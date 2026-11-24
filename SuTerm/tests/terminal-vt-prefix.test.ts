@@ -19,3 +19,33 @@ test("aborted strings, parser resets and completed charset escapes discard stale
 test("unfinished control budgets fail without retaining unbounded input", () => {
   const tracker = new TerminalVtPrefix(64); assert.throws(() => tracker.feed("\x1b]" + "x".repeat(64)), /预算/u); assert.equal(tracker.prefix, "");
 });
+test("ground fast path skips pure printable text and recovers split ESC, CSI, OSC, DCS and C1 sequences across chunks", () => {
+  const tracker = new TerminalVtPrefix();
+  const pureChunk = "0123456789abcdef中文日志输出 line-ok\t\r\n".repeat(1024);
+  tracker.feed(pureChunk);
+  assert.equal(tracker.prefix, "");
+
+  // Split ESC -> CSI across pure-text chunks
+  tracker.feed(pureChunk + "\x1b");
+  assert.equal(tracker.prefix, "\x1b");
+  tracker.feed("[38;5;20");
+  assert.equal(tracker.prefix, "\x1b[38;5;20");
+  tracker.feed("8m" + pureChunk);
+  assert.equal(tracker.prefix, "");
+
+  // Split OSC with ESC \ terminator
+  tracker.feed("prefix-text\x1b]52;c;SGVs");
+  assert.equal(tracker.prefix, "\x1b]52;c;SGVs");
+  tracker.feed("bG8=\x1b");
+  assert.equal(tracker.prefix, "\x1b]52;c;SGVsbG8=\x1b");
+  tracker.feed("\\" + pureChunk);
+  assert.equal(tracker.prefix, "");
+
+  // Split C1 CSI (\u009b) and C1 OSC (\u009d ... \u009c)
+  tracker.feed(pureChunk + "\u009b31");
+  assert.equal(tracker.prefix, "\u009b31");
+  tracker.feed("m" + pureChunk + "\u009d0;window-title");
+  assert.equal(tracker.prefix, "\u009d0;window-title");
+  tracker.feed("\u009c" + pureChunk);
+  assert.equal(tracker.prefix, "");
+});

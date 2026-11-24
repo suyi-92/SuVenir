@@ -36,7 +36,7 @@ pub struct SharedTransportState {
     pub security_context: String,
 }
 #[tauri::command]
-pub fn ssh_shared_transport_state() -> Vec<SharedTransportState> {
+pub async fn ssh_shared_transport_state() -> Vec<SharedTransportState> {
     #[cfg(windows)] { native::transport_state() }
     #[cfg(not(windows))] { Vec::new() }
 }
@@ -46,6 +46,21 @@ pub fn ssh_shared_transport_state() -> Vec<SharedTransportState> {
 mod native;
 #[cfg(windows)]
 pub(crate) use native::*;
+
+#[cfg(not(windows))]
+pub(crate) fn auth_state() -> Vec<SharedAuthPrompt> {
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+pub(crate) fn auth_respond(
+    _transport_id: &str,
+    _prompt_id: &str,
+    _response: String,
+    _remember_password: bool,
+) -> Result<(), String> {
+    Err("共享 OpenSSH 连接当前需要 Windows 桌面应用".into())
+}
 
 #[cfg(windows)]
 static APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
@@ -64,13 +79,20 @@ fn report_save_error(message: String) {
 }
 
 #[tauri::command]
-pub fn ssh_shared_auth_state() -> Vec<SharedAuthPrompt> {
+pub async fn ssh_shared_auth_state() -> Vec<SharedAuthPrompt> {
     #[cfg(windows)] { native::auth_state() }
     #[cfg(not(windows))] { Vec::new() }
 }
 #[tauri::command]
-pub fn ssh_shared_auth_respond(transport_id: String, prompt_id: String, response: String, remember_password: Option<bool>) -> Result<(), String> {
-    #[cfg(windows)] { native::auth_respond(&transport_id, &prompt_id, response, remember_password.unwrap_or(false)) }
+pub async fn ssh_shared_auth_respond(transport_id: String, prompt_id: String, response: String, remember_password: Option<bool>) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            native::auth_respond(&transport_id, &prompt_id, response, remember_password.unwrap_or(false))
+        })
+        .await
+        .map_err(|error| format!("SSH 认证响应任务失败：{error}"))?
+    }
     #[cfg(not(windows))] { let _ = (transport_id, prompt_id, response, remember_password); Err("共享 OpenSSH 连接当前需要 Windows 桌面应用".into()) }
 }
 
@@ -86,25 +108,39 @@ pub fn ssh_saved_password_forget(id: String) -> Result<(), String> {
     #[cfg(not(windows))] { let _ = id; Err("SSH 密码管理当前需要 Windows 桌面应用".into()) }
 }
 #[tauri::command]
-pub fn ssh_shared_auth_cancel(transport_id: String) {
-    #[cfg(windows)] { native::auth_cancel(&transport_id); }
+pub async fn ssh_shared_auth_cancel(transport_id: String) {
+    #[cfg(windows)]
+    {
+        let _ = tauri::async_runtime::spawn_blocking(move || native::auth_cancel(&transport_id)).await;
+    }
     #[cfg(not(windows))] { let _ = transport_id; }
 }
 
 #[tauri::command]
-pub fn ssh_shared_auth_cancel_consumer(transport_id: String, consumer_id: String) -> Vec<SharedAuthPrompt> {
-    #[cfg(windows)] { native::auth_cancel_consumer(&transport_id, &consumer_id); native::auth_state() }
+pub async fn ssh_shared_auth_cancel_consumer(transport_id: String, consumer_id: String) -> Vec<SharedAuthPrompt> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            native::auth_cancel_consumer(&transport_id, &consumer_id);
+            native::auth_state()
+        })
+        .await
+        .unwrap_or_default()
+    }
     #[cfg(not(windows))] { let _ = (transport_id, consumer_id); Vec::new() }
 }
 
 #[tauri::command]
-pub fn ssh_shared_transport_expire(transport_id: String, epoch: String) {
-    #[cfg(windows)] { native::expire_transport(&transport_id, &epoch); }
+pub async fn ssh_shared_transport_expire(transport_id: String, epoch: String) {
+    #[cfg(windows)]
+    {
+        let _ = tauri::async_runtime::spawn_blocking(move || native::expire_transport(&transport_id, &epoch)).await;
+    }
     #[cfg(not(windows))] { let _ = (transport_id, epoch); }
 }
 
 #[tauri::command]
-pub fn ssh_shared_new_generation(host_id: String) -> Result<String, String> {
+pub async fn ssh_shared_new_generation(host_id: String) -> Result<String, String> {
     #[cfg(windows)] { native::new_generation(&host_id) }
     #[cfg(not(windows))] { let _ = host_id; Err("共享 OpenSSH 连接当前需要 Windows 桌面应用".into()) }
 }

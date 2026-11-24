@@ -1,8 +1,8 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import { readHostStorage } from "./host-storage";
-import type { Host, SshConfigHost } from "./hosts";
-import { localSshShells, type DetectedLocalSshShell, type LocalSshShell } from "./session-source";
-import type { ManagedSession } from "./session-recovery";
+import { readHostStorage } from "./host-storage.ts";
+import type { Host, SshConfigHost } from "./hosts.ts";
+import { localSshShells, type DetectedLocalSshShell, type LocalSshShell } from "./session-source.ts";
+import type { ManagedSession } from "./session-recovery.ts";
 
 export type SshStatus = "connecting" | "running" | "connected" | "disconnected" | "error";
 
@@ -42,11 +42,98 @@ export function configEnvironment(previous: SshEnvironment, config: ConfigSnapsh
     configComplete: config.complete, configRevision: config.revision,configTargetRevisions: config.targetRevisions,configSourceDigests:config.sourceDigests};
 }
 
+export type SshDataPayload = {
+  dataBase64?: string;
+  data?: number[] | Uint8Array;
+};
+
 export type SshEvent =
   | { type: "localShellInfo"; shellVersion: string }
-  | { type: "data"; data: number[]; sequence?: number; origin?: "remote" | "localCommand" | "localShell" }
+  | ({ type: "data"; sequence?: number; origin?: "remote" | "localCommand" | "localShell" } & SshDataPayload)
   | { type: "transport"; transportId: string; epoch: string; channelId: number; pid: number; backend: "raw"; securityContext?: string; effectiveConfig?: Record<string, string[]> }
   | { type: "status"; status: SshStatus; phase?: "process" | "authenticated" | "session-ready" | "shared-channel" | "transport-lost" | "local-command"; message?: string; windowsPty?: { backend: "conpty"; buildNumber?: number } };
+
+const BASE64_DECODE_TABLE = (() => {
+  const table = new Uint8Array(256);
+  table.fill(255);
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  for (let i = 0; i < alphabet.length; i++) {
+    table[alphabet.charCodeAt(i)] = i;
+  }
+  return table;
+})();
+
+export function decodeBase64ToBytes(encoded: string): Uint8Array {
+  const len = encoded.length;
+  if (len === 0) return new Uint8Array(0);
+  if ((len & 3) !== 0) {
+    throw new Error("SSH 输出 Base64 长度无效");
+  }
+  let padding = 0;
+  if (encoded.charCodeAt(len - 1) === 0x3d) {
+    padding++;
+    if (encoded.charCodeAt(len - 2) === 0x3d) padding++;
+  }
+  const outLen = (len >> 2) * 3 - padding;
+  const out = new Uint8Array(outLen);
+  const fullGroupsEnd = padding > 0 ? len - 4 : len;
+  let inIdx = 0;
+  let outIdx = 0;
+  while (inIdx < fullGroupsEnd) {
+    const c0 = encoded.charCodeAt(inIdx);
+    const c1 = encoded.charCodeAt(inIdx + 1);
+    const c2 = encoded.charCodeAt(inIdx + 2);
+    const c3 = encoded.charCodeAt(inIdx + 3);
+    const b0 = c0 < 256 ? BASE64_DECODE_TABLE[c0]! : 255;
+    const b1 = c1 < 256 ? BASE64_DECODE_TABLE[c1]! : 255;
+    const b2 = c2 < 256 ? BASE64_DECODE_TABLE[c2]! : 255;
+    const b3 = c3 < 256 ? BASE64_DECODE_TABLE[c3]! : 255;
+    if ((b0 | b1 | b2 | b3) === 255) {
+      throw new Error("SSH 输出 Base64 包含无效字符");
+    }
+    const triple = (b0 << 18) | (b1 << 12) | (b2 << 6) | b3;
+    out[outIdx] = (triple >> 16) & 0xff;
+    out[outIdx + 1] = (triple >> 8) & 0xff;
+    out[outIdx + 2] = triple & 0xff;
+    inIdx += 4;
+    outIdx += 3;
+  }
+  if (padding > 0) {
+    const c0 = encoded.charCodeAt(inIdx);
+    const c1 = encoded.charCodeAt(inIdx + 1);
+    const b0 = c0 < 256 ? BASE64_DECODE_TABLE[c0]! : 255;
+    const b1 = c1 < 256 ? BASE64_DECODE_TABLE[c1]! : 255;
+    if ((b0 | b1) === 255) {
+      throw new Error("SSH 输出 Base64 尾组无效");
+    }
+    if (padding === 2) {
+      out[outIdx] = ((b0 << 2) | (b1 >> 4)) & 0xff;
+    } else {
+      const c2 = encoded.charCodeAt(inIdx + 2);
+      const b2 = c2 < 256 ? BASE64_DECODE_TABLE[c2]! : 255;
+      if (b2 === 255) {
+        throw new Error("SSH 输出 Base64 尾组无效");
+      }
+      const triple = (b0 << 18) | (b1 << 12) | (b2 << 6);
+      out[outIdx] = (triple >> 16) & 0xff;
+      out[outIdx + 1] = (triple >> 8) & 0xff;
+    }
+  }
+  return out;
+}
+
+export function decodeSshEventData(event: SshDataPayload): Uint8Array {
+  if (typeof event.dataBase64 === "string") {
+    return decodeBase64ToBytes(event.dataBase64);
+  }
+  if (event.data instanceof Uint8Array) {
+    return event.data;
+  }
+  if (Array.isArray(event.data)) {
+    return new Uint8Array(event.data);
+  }
+  return new Uint8Array(0);
+}
 
 export interface SharedAuthPrompt {
   transportId: string;

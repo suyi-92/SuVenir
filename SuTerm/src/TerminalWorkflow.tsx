@@ -12,10 +12,10 @@ const newRule = (): TriggerRule => ({ id: crypto.randomUUID(), name: "", pattern
   action: "notice", value: "", arguments: [], cooldown: 5000, maxHits: 10 });
 
 /** Runs in the owner and returns expanded shared components for native views. */
-export function useTerminalWorkflowView({ workflow, sessions, runtime, repository, page, onPage, onHostEncoding, onTransferCommand }: {
+export function useTerminalWorkflowView({ workflow, sessions, runtime, repository, page, onPage, onHostEncoding, onTransferCommand, open = true }: {
   workflow: TerminalWorkflow; sessions: readonly SessionSnapshot[]; runtime?: SessionRuntime; repository: CommandRepositoryStore;
   page: WorkflowPage; onPage(value: WorkflowPage): void; onHostEncoding(hostId: string): void;
-  onTransferCommand(runtime: SessionRuntime, command: string): void;
+  onTransferCommand(runtime: SessionRuntime, command: string): void; open?: boolean;
 }) {
   const state = useSyncExternalStore(workflow.subscribe, workflow.getSnapshot);
   const commands = useSyncExternalStore(repository.subscribe, repository.getSnapshot);
@@ -41,6 +41,7 @@ export function useTerminalWorkflowView({ workflow, sessions, runtime, repositor
     catch (reason) { commandError = String(reason); }
   }
   useEffect(() => { setSecrets({}); }, [runtime?.sessionId, snapshot?.attempt, snapshot?.status, snapshot?.tmux?.activePaneId, draft.id, draft.value, JSON.stringify(selectedCommand)]);
+  if (!open) return null;
   const ready = snapshot?.status === "connected";
   const broadcast = <section aria-label="广播输入">
       <TextField label="广播组名称" value={state.groupName} maxLength={80} onChange={event => workflow.setGroupName(event.target.value)} />

@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Button, Notice, SelectField } from "@sukit/core";
 import { NativeDialog as Dialog } from "./native-windows";
 import type { Host } from "./hosts";
 import { terminalEndpoint } from "./session-source";
 import { cancelSshConfigPreview, resolveSshConfig, sshConfigPreviewCurrent, type SshConfigPreviewResult } from "./ssh";
 
-export function SshConfigPreview({ origin, open, onOpenChange, host, commonKeyPath, hosts, onSelectHost, existingConfigOnly }: {
+export const SshConfigPreview = memo(function SshConfigPreview({ origin, open, onOpenChange, host, commonKeyPath, hosts, onSelectHost, existingConfigOnly }: {
   origin: "draft" | "check" | "session";
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -100,7 +100,7 @@ export function SshConfigPreview({ origin, open, onOpenChange, host, commonKeyPa
       <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "45vh", overflow: "auto" }}>{Object.entries(result.values).flatMap(([name, values]) => values.map(value => `${name} ${value}`)).join("\n")}</pre>
     </section>}
   </Dialog>;
-}
+});
 
 function SshConnectionRoute({ host, effective, overrides }: {
   host: Host;

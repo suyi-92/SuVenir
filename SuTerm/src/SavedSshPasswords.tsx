@@ -10,6 +10,7 @@ export function useSavedSshPasswordsView(settingsOpen: boolean) {
   const [error, setError] = useState("");
   const desktop = isDesktop();
   useEffect(() => { if (!settingsOpen) setExpanded(false); }, [settingsOpen]);
+  if (!settingsOpen) return null;
 
   async function update(action: () => Promise<void>) {
     setBusy(true);

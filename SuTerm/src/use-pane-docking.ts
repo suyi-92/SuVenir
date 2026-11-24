@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import type { PaneDropSide } from "./workspace";
 
 export interface DropRect {
@@ -366,7 +366,7 @@ export function usePaneDocking(options: DockingOptions) {
     refreshPreview.current();
   }, [options.layoutVersion, options.width, options.height]);
 
-  function begin(event: ReactPointerEvent<HTMLButtonElement>, kind: "pane" | "tab", sourceId: string, onTap: () => void) {
+  const begin = useCallback((event: ReactPointerEvent<HTMLButtonElement>, kind: "pane" | "tab", sourceId: string, onTap: () => void) => {
     if (event.button !== 0 || !event.isPrimary) return;
     event.preventDefault();
     cancel.current();
@@ -377,7 +377,16 @@ export function usePaneDocking(options: DockingOptions) {
       active: false, onTap,
     };
     document.documentElement.setPointerCapture(event.pointerId);
-  }
+  }, []);
+
+  const start = useCallback(
+    (event: ReactPointerEvent<HTMLButtonElement>, sourceId: string, onTap: () => void) => begin(event, "pane", sourceId, onTap),
+    [begin],
+  );
+  const startTab = useCallback(
+    (event: ReactPointerEvent<HTMLButtonElement>, tabId: string, onTap: () => void) => begin(event, "tab", tabId, onTap),
+    [begin],
+  );
 
   const target = preview?.target;
   const panePreview: PaneDragPreview | null = preview && target?.side !== "reorder"
@@ -387,7 +396,7 @@ export function usePaneDocking(options: DockingOptions) {
     guide: preview?.guide ?? null,
     draggedTabId: preview?.kind === "tab" ? preview.sourceId : null,
     tabInsertion: target?.side === "reorder" ? target : null,
-    start: (event: ReactPointerEvent<HTMLButtonElement>, sourceId: string, onTap: () => void) => begin(event, "pane", sourceId, onTap),
-    startTab: (event: ReactPointerEvent<HTMLButtonElement>, tabId: string, onTap: () => void) => begin(event, "tab", tabId, onTap),
+    start,
+    startTab,
   };
 }

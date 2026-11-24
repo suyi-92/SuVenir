@@ -367,3 +367,102 @@ test("a stale recovery window cannot retarget a manual action after host changes
     assert.equal(state.reconnects, 0);
   } finally { coordinator.dispose(); }
 });
+
+test("repeated 1Hz health polls and unchanged scans preserve snapshot identity and emit zero subscriber notifications", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 0 });
+  let transportState: "active" | "suspect" = "active";
+  let graceRemainingMs: number | undefined = undefined;
+  let healthCalls = 0;
+
+  const listeners = new Set<() => void>();
+  const emit = () => { for (const listener of listeners) listener(); };
+  const subscribe = (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); };
+  const state = {
+    sessions: [{
+      sessionId: "session-1",
+      host,
+      attempt: 1,
+      status: "connected",
+      transportId: "transport-1",
+      epoch: "epoch-1",
+      recoveryStopped: false,
+      unreadOutput: false,
+      message: "connected",
+    }] as any[],
+    monitors: [{ host, attemptId: "mon-1", status: "running" }] as any[],
+    jobs: [{ id: "mon-1", status: "running", transportId: "transport-1", epoch: "epoch-1" }] as any[],
+    sftp: [{
+      host,
+      jobId: "sftp-1",
+      ready: true,
+      finalizing: false,
+      recoveryStopped: false,
+      job: { id: "sftp-1", status: "running", transportId: "transport-1", epoch: "epoch-1" },
+    }] as any[],
+    forwards: [] as any[],
+  };
+
+  const coordinator = new SharedRecoveryCoordinator({
+    sessions: { subscribe, getSnapshot: () => state.sessions, get: () => ({ getSnapshot: () => state.sessions[0] }) } as any,
+    tools: { subscribe, getSnapshot: () => state.jobs, cancel() {} } as any,
+    monitors: { subscribe, getAllSnapshot: () => state.monitors, start() {}, stop() {}, setTransportProbe() {} } as any,
+    sftp: { subscribe, getSnapshot: () => state.sftp, start() {}, disconnect() {} } as any,
+    forwards: { subscribe, getSnapshot: () => state.forwards, stop() {} } as any,
+    health: async () => {
+      healthCalls++;
+      return [{
+        transportId: "transport-1",
+        epoch: "epoch-1",
+        pid: 4200,
+        state: transportState,
+        target: "fixture@127.0.0.1:2222",
+        consumerCount: 3,
+        graceRemainingMs,
+        securityContext: "ctx-1",
+      }];
+    },
+    terminate: async () => {},
+  });
+  coordinator.configureContext([host], null, "revision");
+
+  try {
+    // Allow initial constructor void this.poll() to settle.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const baselineSnapshot = coordinator.getSnapshot();
+    assert.equal(baselineSnapshot.entries.length, 3);
+
+    let notifications = 0;
+    const unsubscribe = coordinator.subscribe(() => { notifications++; });
+
+    // Advance 10 seconds (10 x 1Hz polls returning fresh objects with identical scalar values).
+    const beforePolls = healthCalls;
+    await advanceRecoveryClock(t, 10_000);
+    assert.ok(healthCalls - beforePolls >= 10);
+    assert.equal(notifications, 0);
+    assert.equal(coordinator.getSnapshot(), baselineSnapshot);
+
+    // Non-recovery session mutations (e.g. unreadOutput / shell cwd churn) also must not notify.
+    for (let i = 0; i < 5; i++) {
+      state.sessions = [{ ...state.sessions[0], unreadOutput: Boolean(i % 2), cwd: `/tmp/${i}` }];
+      emit();
+    }
+    assert.equal(notifications, 0);
+    assert.equal(coordinator.getSnapshot(), baselineSnapshot);
+
+    // Genuine transport state transition notifies once, then stabilizes again.
+    transportState = "suspect";
+    graceRemainingMs = 15_000;
+    await advanceRecoveryClock(t, 1000);
+    assert.equal(notifications, 1);
+    const suspectSnapshot = coordinator.getSnapshot();
+    assert.notEqual(suspectSnapshot, baselineSnapshot);
+
+    await advanceRecoveryClock(t, 4000);
+    assert.equal(notifications, 1);
+    assert.equal(coordinator.getSnapshot(), suspectSnapshot);
+    unsubscribe();
+  } finally {
+    coordinator.dispose();
+    t.mock.timers.reset();
+  }
+});

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { Button, DropdownMenu, IconButton, type DropdownMenuItem } from "@sukit/core";
 import { WorkbenchContextMenu, type WorkbenchMenuItem } from "./WorkbenchContextMenu";
 import { getLocalSshShells, isSessionActive, type LocalSshShellAvailability, type SshStatus } from "./ssh";
@@ -31,7 +31,7 @@ function unavailableShellReason(installed: LocalShellAvailability, shell: Detect
   return availability?.available ? undefined : `不可用：${availability?.reason || "未检测到可启动的终端"}`;
 }
 
-export function NewSessionMenu({ disabled, workbenchInert, onChooseHost, onLocalShell }: {
+export const NewSessionMenu = memo(function NewSessionMenu({ disabled, workbenchInert, onChooseHost, onLocalShell }: {
   disabled: boolean;
   workbenchInert?: boolean;
   onChooseHost?: () => void;
@@ -69,7 +69,7 @@ export function NewSessionMenu({ disabled, workbenchInert, onChooseHost, onLocal
     trigger={onChooseHost ? <IconButton icon="plus" size="sm" label="新建终端" disabled={disabled && !workbenchInert} onFocus={runPending} />
       : <Button variant="secondary" size="sm" disabled={disabled} onFocus={runPending}>选择本地终端</Button>}
     items={items} />;
-}
+});
 
 type SshTerminalMode = "builtin" | LocalSshShell;
 const sshTerminalLabels: Record<SshTerminalMode, string> = {
@@ -192,8 +192,125 @@ function TabLabel({ tab, measuring = false }: { tab: Tab; measuring?: boolean })
   </span>;
 }
 
-export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, onMenuTarget, menuItems, draggedTabId, dragging, onDragStart, onReorder, onFocusTab, newSessionAction }: WorkspaceTabsProps) {
-  const [hoveredCloseId, setHoveredCloseId] = useState<string | null>(null);
+const SessionTabRow = memo(function SessionTabRow({
+  tab,
+  index,
+  isActive,
+  isHidden,
+  widthLimit,
+  isDragging,
+  pointerFocused,
+  buttons,
+  menuItems,
+  onMenuTarget,
+  onFocusedTab,
+  onPointerFocusChange,
+  onNavigate,
+  onStartTabDrag,
+  onSelectTab,
+  onClose,
+}: {
+  tab: Tab;
+  index: number;
+  isActive: boolean;
+  isHidden: boolean;
+  widthLimit: number | undefined;
+  isDragging: boolean;
+  pointerFocused: boolean;
+  buttons: RefObject<Map<string, HTMLButtonElement>>;
+  menuItems: (tab: Tab) => WorkbenchMenuItem[];
+  onMenuTarget: (sessionId: string) => void;
+  onFocusedTab: (tabId: string) => void;
+  onPointerFocusChange: (tabId: string | null, expected?: string) => void;
+  onNavigate: (event: KeyboardEvent, index: number) => void;
+  onStartTabDrag: (event: PointerEvent<HTMLButtonElement>, tabId: string) => void;
+  onSelectTab: (tabId: string) => void;
+  onClose: (tabId: string) => void;
+}) {
+  const [hoveredClose, setHoveredClose] = useState(false);
+  return (
+    <div
+      className="session-tab"
+      data-active={isActive || undefined}
+      data-dock-tab-id={tab.id}
+      hidden={isHidden}
+      style={widthLimit !== undefined ? { maxWidth: widthLimit } : undefined}
+      onFocus={() => onFocusedTab(tab.id)}
+      data-tab-dragging={isDragging || undefined}
+    >
+      <WorkbenchContextMenu
+        label={`${tab.name} 标签操作`}
+        items={menuItems(tab)}
+        onOpenChange={open => { if (open) onMenuTarget(tab.sessionId); }}
+        trigger={<button
+          className="session-tab-trigger"
+          type="button"
+          aria-pressed={isActive}
+          aria-label={`切换到 ${tab.name} 会话 ${tab.number}`}
+          aria-description={`${tab.statusLabel}${tab.count > 1 ? `，${tab.count} 个分屏面板` : ""}${tab.unreadOutput ? "，有新输出" : ""}`}
+          data-unread-output={tab.unreadOutput || undefined}
+          data-pointer-focus={pointerFocused ? "" : undefined}
+          aria-keyshortcuts="Control+Shift+ArrowLeft Control+Shift+ArrowRight Shift+F10 Alt+F10"
+          ref={node => {
+            if (node) buttons.current.set(tab.id, node);
+            else buttons.current.delete(tab.id);
+          }}
+          onFocus={event => {
+            if (event.currentTarget.hasAttribute("data-pointer-focus")
+              || event.currentTarget.ownerDocument.documentElement.getAttribute("data-ui-input-modality") === "pointer") {
+              event.currentTarget.setAttribute("data-pointer-focus", "");
+              onPointerFocusChange(tab.id);
+            }
+          }}
+          onKeyDown={event => {
+            if (!event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229
+              && ((event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey
+                && (event.key === "ArrowLeft" || event.key === "ArrowRight"))
+                || ((event.altKey || event.shiftKey) && !event.ctrlKey && !event.metaKey && event.key === "F10")
+                || (!event.ctrlKey && !event.altKey && !event.metaKey
+                  && ["Tab", "ArrowLeft", "ArrowRight", "Home", "End", "Enter", " ", "Spacebar", "F6", "F8", "F10", "ContextMenu"].includes(event.key)))) {
+              event.currentTarget.removeAttribute("data-pointer-focus");
+              onPointerFocusChange(null);
+            }
+            onNavigate(event, index);
+          }}
+          onPointerDown={event => {
+            event.currentTarget.setAttribute("data-pointer-focus", "");
+            onPointerFocusChange(tab.id);
+            onStartTabDrag(event, tab.id);
+          }}
+          onBlur={event => {
+            if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget) {
+              event.currentTarget.removeAttribute("data-pointer-focus");
+              onPointerFocusChange(null, tab.id);
+            }
+          }}
+          onClick={event => { if (event.detail === 0) onSelectTab(tab.id); }}
+        >
+          <TabLabel tab={tab} />
+        </button>}
+      />
+      <span
+        className="session-tab-close"
+        onMouseEnter={() => setHoveredClose(true)}
+        onMouseLeave={() => setHoveredClose(false)}
+      >
+        <IconButton
+          icon="close"
+          size="sm"
+          variant={hoveredClose ? "danger" : "ghost"}
+          label={`关闭 ${tab.name} 会话 ${tab.number}`}
+          onClick={() => {
+            setHoveredClose(false);
+            onClose(tab.id);
+          }}
+        />
+      </span>
+    </div>
+  );
+});
+
+export const WorkspaceTabs = memo(function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, onMenuTarget, menuItems, draggedTabId, dragging, onDragStart, onReorder, onFocusTab, newSessionAction }: WorkspaceTabsProps) {
   const [focusedTabId, setFocusedTabId] = useState<string | null>(null);
   const [pointerFocusedTabId, setPointerFocusedTabId] = useState<string | null>(null);
   const [overflowOpen, setOverflowOpen] = useState(false);
@@ -256,11 +373,8 @@ export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, o
         const offset = anchor ? tabOffsets.current.get(anchor) : undefined;
         if (tab && offset !== undefined) nav.scrollLeft = tab.offsetLeft - offset;
       }
-    } else {
+    } else if (nav.scrollLeft !== 0) {
       nav.scrollLeft = 0;
-      tabOffsets.current = new Map(visible.map(tab => [
-        tab.id, buttons.current.get(tab.id)?.closest<HTMLElement>(".session-tab")?.offsetLeft ?? 0,
-      ]));
     }
     wasDragScrolling.current = dragScrolling;
 
@@ -283,38 +397,60 @@ export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, o
     }
   }, [hasOverflow, overflowOpen, activeTabId, buttons]);
 
-  function selectTab(tabId: string) {
+  const selectTab = useCallback((tabId: string) => {
     const tab = latest.current.tabs.find(item => item.id === tabId);
     if (tab) latest.current.onSelect(tab.sessionId);
-  }
+  }, []);
 
-  function navigate(event: KeyboardEvent, index: number) {
+  const navLatest = useRef({ tabs, visibleIds, onReorder, onFocusTab, onDragStart });
+  navLatest.current = { tabs, visibleIds, onReorder, onFocusTab, onDragStart };
+
+  const handleNavigate = useCallback((event: KeyboardEvent, index: number) => {
+    const { tabs: curTabs, visibleIds: curVisible, onReorder: curReorder, onFocusTab: curFocusTab } = navLatest.current;
     if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey
       && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
       event.preventDefault();
-      const target = tabs[index + (event.key === "ArrowLeft" ? -1 : 1)];
+      const target = curTabs[index + (event.key === "ArrowLeft" ? -1 : 1)];
       if (target) {
-        onReorder(tabs[index].id, target.id, event.key === "ArrowLeft" ? "before" : "after");
-        onFocusTab(tabs[index].id);
+        curReorder(curTabs[index].id, target.id, event.key === "ArrowLeft" ? "before" : "after");
+        curFocusTab(curTabs[index].id);
       }
       return;
     }
     let target: number;
     switch (event.key) {
-      case "ArrowLeft": target = (index + tabs.length - 1) % tabs.length; break;
-      case "ArrowRight": target = (index + 1) % tabs.length; break;
+      case "ArrowLeft": target = (index + curTabs.length - 1) % curTabs.length; break;
+      case "ArrowRight": target = (index + 1) % curTabs.length; break;
       case "Home": target = 0; break;
-      case "End": target = tabs.length - 1; break;
+      case "End": target = curTabs.length - 1; break;
       default: return;
     }
     event.preventDefault();
-    const id = tabs[target].id;
-    if (visibleIds.has(id)) buttons.current.get(id)?.focus();
+    const id = curTabs[target].id;
+    if (curVisible.has(id)) buttons.current.get(id)?.focus();
     else {
       pendingFocus.current = id;
       setFocusedTabId(id);
     }
-  }
+  }, [buttons]);
+
+  const handlePointerFocusChange = useCallback((nextId: string | null, expected?: string) => {
+    if (expected !== undefined) {
+      setPointerFocusedTabId(current => current === expected ? null : current);
+    } else {
+      setPointerFocusedTabId(nextId);
+    }
+  }, []);
+
+  const handleStartTabDrag = useCallback((event: PointerEvent<HTMLButtonElement>, tabId: string) => {
+    const nextOffsets = new Map<string, number>();
+    for (const [id, button] of buttons.current) {
+      const row = button.closest<HTMLElement>(".session-tab");
+      if (row && !row.hidden) nextOffsets.set(id, row.offsetLeft);
+    }
+    tabOffsets.current = nextOffsets;
+    navLatest.current.onDragStart(event, tabId, () => selectTab(tabId));
+  }, [buttons, selectTab]);
 
   return (
     <div className="workspace-tab-strip" data-pane-tab-strip="" data-overflow={hasOverflow || undefined} ref={strip}>
@@ -328,80 +464,27 @@ export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, o
       </div>
       <nav className="session-tabs" aria-label="切换终端会话" data-drag-scroll={dragScrolling || undefined} ref={list}
         onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocusedTabId(null); }}>
-        {tabs.map((tab, index) => {
-          return (
-            <div className="session-tab" data-active={tab.id === activeTabId || undefined} data-dock-tab-id={tab.id}
-              hidden={!dragScrolling && !visibleIds.has(tab.id)}
-              style={dragScrolling ? undefined : { maxWidth: widthLimit }}
-              onFocus={() => setFocusedTabId(tab.id)}
-              data-tab-dragging={tab.id === draggedTabId || undefined} key={tab.id}>
-              <WorkbenchContextMenu label={`${tab.name} 标签操作`} items={menuItems(tab)}
-                onOpenChange={open => { if (open) onMenuTarget(tab.sessionId); }} trigger={<button
-                className="session-tab-trigger"
-                type="button"
-                aria-pressed={tab.id === activeTabId}
-                aria-label={`切换到 ${tab.name} 会话 ${tab.number}`}
-                aria-description={`${tab.statusLabel}${tab.count > 1 ? `，${tab.count} 个分屏面板` : ""}${tab.unreadOutput ? "，有新输出" : ""}`}
-                data-unread-output={tab.unreadOutput || undefined}
-                data-pointer-focus={pointerFocusedTabId === tab.id ? "" : undefined}
-                aria-keyshortcuts="Control+Shift+ArrowLeft Control+Shift+ArrowRight Shift+F10 Alt+F10"
-                ref={node => {
-                  if (node) buttons.current.set(tab.id, node);
-                  else buttons.current.delete(tab.id);
-                }}
-                onFocus={event => {
-                  if (event.currentTarget.hasAttribute("data-pointer-focus")
-                    || event.currentTarget.ownerDocument.documentElement.getAttribute("data-ui-input-modality") === "pointer") {
-                    event.currentTarget.setAttribute("data-pointer-focus", "");
-                    setPointerFocusedTabId(tab.id);
-                  }
-                }}
-                onKeyDown={event => {
-                  if (!event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229
-                    && ((event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey
-                      && (event.key === "ArrowLeft" || event.key === "ArrowRight"))
-                      || ((event.altKey || event.shiftKey) && !event.ctrlKey && !event.metaKey && event.key === "F10")
-                      || (!event.ctrlKey && !event.altKey && !event.metaKey
-                        && ["Tab", "ArrowLeft", "ArrowRight", "Home", "End", "Enter", " ", "Spacebar", "F6", "F8", "F10", "ContextMenu"].includes(event.key)))) {
-                    event.currentTarget.removeAttribute("data-pointer-focus");
-                    setPointerFocusedTabId(null);
-                  }
-                  navigate(event, index);
-                }}
-                onPointerDown={event => {
-                  event.currentTarget.setAttribute("data-pointer-focus", "");
-                  setPointerFocusedTabId(tab.id);
-                  onDragStart(event, tab.id, () => selectTab(tab.id));
-                }}
-                onBlur={event => {
-                  if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget) {
-                    event.currentTarget.removeAttribute("data-pointer-focus");
-                    setPointerFocusedTabId(current => current === tab.id ? null : current);
-                  }
-                }}
-                onClick={event => { if (event.detail === 0) selectTab(tab.id); }}
-              >
-                <TabLabel tab={tab} />
-              </button>} />
-              <span
-                className="session-tab-close"
-                onMouseEnter={() => setHoveredCloseId(tab.id)}
-                onMouseLeave={() => setHoveredCloseId(null)}
-              >
-                <IconButton
-                  icon="close"
-                  size="sm"
-                  variant={hoveredCloseId === tab.id ? "danger" : "ghost"}
-                  label={`关闭 ${tab.name} 会话 ${tab.number}`}
-                  onClick={() => {
-                    setHoveredCloseId(null);
-                    onClose(tab.id);
-                  }}
-                />
-              </span>
-            </div>
-          );
-        })}
+        {tabs.map((tab, index) => (
+          <SessionTabRow
+            key={tab.id}
+            tab={tab}
+            index={index}
+            isActive={tab.id === activeTabId}
+            isHidden={!dragScrolling && !visibleIds.has(tab.id)}
+            widthLimit={dragScrolling ? undefined : widthLimit}
+            isDragging={tab.id === draggedTabId}
+            pointerFocused={pointerFocusedTabId === tab.id}
+            buttons={buttons}
+            menuItems={menuItems}
+            onMenuTarget={onMenuTarget}
+            onFocusedTab={setFocusedTabId}
+            onPointerFocusChange={handlePointerFocusChange}
+            onNavigate={handleNavigate}
+            onStartTabDrag={handleStartTabDrag}
+            onSelectTab={selectTab}
+            onClose={onClose}
+          />
+        ))}
       </nav>
       <span className="session-tabs-overflow" ref={overflow} data-session-overflow=""
         data-measure-only={!hasOverflow || undefined} inert={!hasOverflow && !overflowOpen}>
@@ -434,4 +517,4 @@ export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, o
       {newSessionAction && <span className="session-tabs-create" ref={create}>{newSessionAction}</span>}
     </div>
   );
-}
+});

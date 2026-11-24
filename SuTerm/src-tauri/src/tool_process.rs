@@ -264,6 +264,25 @@ impl PinnedExecutable {
         Ok(Self(File::options().read(true).share_mode(1).open(path)?))
     }
 
+    pub(crate) fn sha256_and_len(&self) -> io::Result<(u64, [u8; 32])> {
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Seek, SeekFrom};
+        let mut reader = self.0.try_clone()?;
+        reader.seek(SeekFrom::Start(0))?;
+        let mut hasher = Sha256::new();
+        let mut total = 0u64;
+        let mut buffer = [0u8; 65536];
+        loop {
+            let count = reader.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            total += count as u64;
+            hasher.update(&buffer[..count]);
+        }
+        Ok((total, hasher.finalize().into()))
+    }
+
     fn matches(&self, image: &Path) -> io::Result<bool> {
         fn identity(file: &File) -> io::Result<FileIdentity> {
             let mut information = FileIdentity::default();

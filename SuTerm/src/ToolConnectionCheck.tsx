@@ -1,6 +1,6 @@
 import { NativeAuthentication } from "./native-view-protocol";
 import { NativeDialog as Dialog, useNativeWindows } from "./native-windows";
-import { useEffect,useRef,useState, useSyncExternalStore, type FormEvent } from "react";
+import { memo, useEffect,useRef,useState, useSyncExternalStore, type FormEvent } from "react";
 import {
   Badge,
   Button,
@@ -27,7 +27,7 @@ const statusText = {
   finished: "已结束",
 };
 
-export function ToolConnectionCheck({
+export const ToolConnectionCheck = memo(function ToolConnectionCheck({
   open,
   onOpenChange,
   hosts,
@@ -89,6 +89,7 @@ export function ToolConnectionCheck({
           </Button>
         }
       >
+        {open && <>
         <div className="tool-check-form">
           <SelectField
             label="检查主机"
@@ -163,18 +164,19 @@ export function ToolConnectionCheck({
           ))}
         </div>
         <p className="ssh-hint">取消完成表示本地连接资源已清理。</p>
+        </>}
       </Dialog>
     </>
   );
-}
+});
 
-export function ToolAuthenticationQueue({ manager, delegateSftp = false }: { manager: ToolJobManager; delegateSftp?: boolean }) {
+export const ToolAuthenticationQueue = memo(function ToolAuthenticationQueue({ manager, delegateSftp = false }: { manager: ToolJobManager; delegateSftp?: boolean }) {
   const jobs = useSyncExternalStore(manager.subscribe, manager.getSnapshot);
   const next = jobs.flatMap(job => job.prompts.map(prompt => ({ job, prompt })))
     .sort((left, right) => left.prompt.order - right.prompt.order)[0];
   return next && !(delegateSftp && next.job.owner === "sftp") ? <ToolAuthentication key={`${next.job.id}:${next.prompt.id}`}
     job={next.job} prompt={next.prompt} manager={manager} /> : null;
-}
+});
 
 export function ToolAuthentication({
   job,

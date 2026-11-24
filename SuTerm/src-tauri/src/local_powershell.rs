@@ -416,7 +416,7 @@ mod tests {
                     }
                     Some("data") => {
                         assert_eq!(event["origin"], "localShell");
-                        let bytes: Vec<u8> = serde_json::from_value(event["data"].clone()).unwrap();
+                        let bytes = crate::ssh::decode_test_event_data(&event);
                         self.output.extend_from_slice(&bytes);
                         if let Ok(session) = self.sessions.get("local-test") {
                             session.output.lock().unwrap().acknowledge(event["sequence"].as_u64().unwrap()).unwrap();

@@ -1,7 +1,7 @@
 import { NativeDownload } from "./native-view-protocol";
 import { LinuxListenerDiscovery } from "./LinuxListenerDiscovery";
 import { ToolSidebar } from "./ToolSidebar";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { ActionButton, Badge, Button, Checkbox, Collapsible, Notice, SelectField, TextField } from "@sukit/core";
 import { hostPickerOptions, type Host } from "./hosts";
 import { isDesktop } from "./ssh";
@@ -22,7 +22,7 @@ function forwardFailed(attempt?: ForwardAttempt): boolean {
     || attempt?.job?.result?.reason === "completed" && attempt.job.result.exitCode !== 0);
 }
 
-export function PortForwarding({ open, onOpenChange, hosts, manager, tools, configRevision, hostMessage, onScan,request,blocked=false,onPresented=()=>{} }: {
+export const PortForwarding = memo(function PortForwarding({ open, onOpenChange, hosts, manager, tools, configRevision, hostMessage, onScan,request,blocked=false,onPresented=()=>{} }: {
   open: boolean; onOpenChange: (open: boolean) => void; hosts: readonly Host[]; manager: PortForwardManager;
   tools: ToolJobManager; configRevision?: string;
   hostMessage: (id: string) => string; onScan: () => void;
@@ -256,4 +256,4 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, tools, conf
       </Collapsible>
     </div>
   </ToolSidebar>;
-}
+});

@@ -28,7 +28,11 @@ export function useSharedAuthentication(): readonly SharedAuthPrompt[] {
       try {
         const next = await sharedAuthState();
         if (!Array.isArray(next)) throw new Error("共享认证状态格式无效。");
-        if (active) setPrompts(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
+        if (active) setPrompts(previous =>
+          previous.length === 0 && next.length === 0
+            ? previous
+            : JSON.stringify(previous) === JSON.stringify(next) ? previous : next
+        );
       } catch { /* The transport also reports startup failures to its consumers. */ }
       finally { if (active) timer = setTimeout(() => { void poll(); }, 250); }
     };

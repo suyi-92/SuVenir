@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import "@xterm/xterm/css/xterm.css";
 import type { SessionRuntime } from "./session-runtime";
 import type { TerminalAction } from "./terminal-actions";
@@ -26,7 +26,7 @@ export function TerminalPane({ runtime, visible, onFocus, onAction, onPaste, inp
     return runtime.attach(container.current, () => focusCallback.current());
   }, [runtime]);
 
-  useEffect(() => runtime.setVisible(visible), [runtime, visible]);
+  useLayoutEffect(() => runtime.setVisible(visible), [runtime, visible]);
 
   useEffect(() => runtime.setActionHandler(action => actionCallback.current(action)), [runtime]);
   useEffect(() => runtime.setPasteHandler((text, paneId) => pasteCallback.current(text, paneId)), [runtime]);

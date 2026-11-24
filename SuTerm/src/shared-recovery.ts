@@ -94,6 +94,23 @@ function sideEffects(config?: Record<string, string[]>): boolean {
   return active("permitlocalcommand") && active("localcommand") || active("localforward") || active("remoteforward") || active("tunnel");
 }
 
+function sameRecoveryEntry(first: SharedRecoveryEntry, second: SharedRecoveryEntry): boolean {
+  return first.id === second.id
+    && first.attempt === second.attempt
+    && first.intentId === second.intentId
+    && first.target === second.target
+    && first.kind === second.kind
+    && first.hostId === second.hostId
+    && first.label === second.label
+    && first.state === second.state
+    && first.enabled === second.enabled
+    && first.message === second.message
+    && first.transportId === second.transportId
+    && first.epoch === second.epoch
+    && first.nextRetryAt === second.nextRetryAt
+    && first.failures === second.failures;
+}
+
 /** Coordinates the live consumers while each manager retains its existing data and stop intent. */
 export class SharedRecoveryCoordinator {
   private readonly entries = new Map<string, Entry>();
@@ -103,6 +120,7 @@ export class SharedRecoveryCoordinator {
   private readonly terminated = new Set<string>();
   private context: Context = { hosts: [], commonKeyPath: null, configRevision: "" };
   private snapshot: SharedRecoverySnapshot = { entries: [], error: "" };
+  private lastError = "";
   private timer: ReturnType<typeof setInterval>;
   private disposed = false;
   private scanning = false;
@@ -443,13 +461,28 @@ export class SharedRecoveryCoordinator {
         const health = this.health.get(entry.binding.epoch);
         if (health) this.dependencies.monitors.setTransportProbe(entry.binding.host.id, health.state === "suspect" ? "suspect" : health.state === "closed" ? "closed" : "connected");
       }
-      this.snapshot = { ...this.snapshot, error: "" };
+      this.lastError = "";
       this.scan();
-    } catch (error) { this.snapshot = { ...this.snapshot, error: String(error) }; this.publish(); }
+    } catch (error) { this.lastError = String(error); this.publish(); }
     finally { this.polling = false; }
   }
   private publish(): void {
-    this.snapshot = { entries: [...this.entries.values()].map(entry => ({ ...entry.view })), error: this.snapshot.error };
+    const previousEntries = this.snapshot.entries;
+    const nextError = this.lastError;
+    let changed = previousEntries.length !== this.entries.size || this.snapshot.error !== nextError;
+    const nextEntries: SharedRecoveryEntry[] = [];
+    let index = 0;
+    for (const entry of this.entries.values()) {
+      const previous = previousEntries[index++];
+      if (previous && sameRecoveryEntry(previous, entry.view)) {
+        nextEntries.push(previous);
+      } else {
+        changed = true;
+        nextEntries.push({ ...entry.view });
+      }
+    }
+    if (!changed) return;
+    this.snapshot = { entries: nextEntries, error: nextError };
     for (const listener of this.listeners) listener();
   }
 }

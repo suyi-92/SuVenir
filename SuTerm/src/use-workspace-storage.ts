@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   readWorkspaceStorage,
   writeWorkspaceStorage,
@@ -8,12 +8,14 @@ import {
 } from "./workspace-storage";
 
 type WorkspaceCommitResult = WorkspaceWriteResult & { applied: boolean; message?: string };
+const AUTOSAVE_DEBOUNCE_MS = 180;
 
 /** Serialize writes and stop on errors; a stale window never overwrites a newer archive. */
 export function useWorkspaceStorage(initial: WorkspaceStorageSnapshot, document: WorkspaceDocument, ready: boolean) {
   const base = useRef(initial.raw);
   const saved = useRef(JSON.stringify(initial.document));
   const pending = useRef<string | null>(null);
+  const debounceTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const writing = useRef(false);
   const committing = useRef(false);
   const idle = useRef(new Set<() => void>());
@@ -21,13 +23,24 @@ export function useWorkspaceStorage(initial: WorkspaceStorageSnapshot, document:
   const paused = useRef(initial.status === "invalid" || initial.status === "unavailable");
   const [status, setStatus] = useState({ message: initial.message, raw: initial.raw, retryable: false });
   const currentStatus = useRef(status);
-  const serialized = JSON.stringify(document);
+  const serialized = useMemo(() => JSON.stringify(document), [document]);
   const currentDocument = useRef(serialized);
   currentDocument.current = serialized;
 
+  function clearDebounce() {
+    if (debounceTimer.current !== undefined) {
+      clearTimeout(debounceTimer.current);
+      debounceTimer.current = undefined;
+    }
+  }
+
   function report(next: typeof status) {
     currentStatus.current = next;
-    setStatus(next);
+    setStatus(prev => (
+      prev.message === next.message &&
+      prev.retryable === next.retryable &&
+      prev.raw === next.raw
+    ) ? prev : next);
   }
 
   function notifyIdle() {
@@ -67,23 +80,66 @@ export function useWorkspaceStorage(initial: WorkspaceStorageSnapshot, document:
     }
   }
 
+  function scheduleDrain() {
+    if (paused.current || committing.current) return;
+    clearDebounce();
+    if (base.current === null) {
+      void drain();
+      return;
+    }
+    debounceTimer.current = setTimeout(() => {
+      debounceTimer.current = undefined;
+      void drain();
+    }, AUTOSAVE_DEBOUNCE_MS);
+  }
+
   useEffect(() => {
-    if (!ready) return;
+    if (!ready) {
+      clearDebounce();
+      return;
+    }
     pending.current = serialized;
-    void drain();
+    if (serialized === saved.current && !writing.current) {
+      clearDebounce();
+      pending.current = null;
+      return;
+    }
+    scheduleDrain();
   }, [serialized, ready]);
 
-  useEffect(() => () => { epoch.current++; pending.current = null; }, []);
+  useEffect(() => {
+    const flushPending = () => {
+      if (pending.current !== null && !paused.current && !committing.current) {
+        clearDebounce();
+        void drain();
+      }
+    };
+    const onVisibilityChange = () => {
+      if (typeof globalThis.document !== "undefined" && globalThis.document.visibilityState === "hidden") {
+        flushPending();
+      }
+    };
+    window.addEventListener("pagehide", flushPending);
+    window.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("pagehide", flushPending);
+      window.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
+
+  useEffect(() => () => { clearDebounce(); epoch.current++; pending.current = null; }, []);
 
   return {
     ...status,
     async flush() {
+      clearDebounce();
       await drain();
       while (writing.current || committing.current) await new Promise<void>(resolve => idle.current.add(resolve));
       return { ok: !paused.current, ...currentStatus.current };
     },
     async commit(candidate: WorkspaceDocument, applyCommitted: () => void): Promise<WorkspaceCommitResult> {
       if (committing.current) throw new Error("终端设置正在保存，请等待原操作完成。");
+      clearDebounce();
       const generation = epoch.current;
       const sourceDocument = currentDocument.current;
       const wasPaused = paused.current;
@@ -151,11 +207,13 @@ export function useWorkspaceStorage(initial: WorkspaceStorageSnapshot, document:
       }
     },
     retry() {
+      clearDebounce();
       paused.current = false;
       pending.current = serialized;
       void drain();
     },
     reset(snapshot: WorkspaceStorageSnapshot) {
+      clearDebounce();
       epoch.current++;
       base.current = snapshot.raw;
       saved.current = JSON.stringify(snapshot.document);

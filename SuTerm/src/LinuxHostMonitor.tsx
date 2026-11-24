@@ -1,5 +1,5 @@
 import { ToolSidebar } from "./ToolSidebar";
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Badge, Button, Collapsible, Dialog, Icon, IconButton, Notice, Popover, Progress, SearchField, SelectField, Tabs } from "@sukit/core";
 import { hostPickerOptions, type Host } from "./hosts";
 import { isDesktop } from "./ssh";
@@ -78,7 +78,7 @@ function Trend({ history }: { history: readonly MonitorHistoryPoint[] }) {
   </section>;
 }
 
-export function LinuxHostMonitor({ open, onOpenChange, hosts, manager, tools, configRevision, hostMessage,
+export const LinuxHostMonitor = memo(function LinuxHostMonitor({ open, onOpenChange, hosts, manager, tools, configRevision, hostMessage,
   request,blocked=false,onPresented=()=>{}, reconnectControl }: {
   open: boolean; onOpenChange: (open: boolean) => void; hosts: readonly Host[]; manager: LinuxMonitorManager;
   tools: ToolJobManager; configRevision?: string; hostMessage?(hostId: string): string;
@@ -336,7 +336,7 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager, tools, co
       </dl> : <p role="status" className="monitor-note">当前样本中已找不到原进程。</p>}
     </Dialog>
   </ToolSidebar>;
-}
+});
 
 function useMonitorHistoryView({open,host,manager}:{open:boolean;host:Host|null|undefined;manager:LinuxMonitorManager}) {
   const [targets,setTargets]=useState<MonitorHistoryTarget[]>([]);

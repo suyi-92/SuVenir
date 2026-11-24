@@ -1,7 +1,7 @@
 use super::{SavedSshPassword, SharedAuthPrompt, SharedTransportState};
 use crate::{ssh::{self, SshHost}, tool_jobs::process::NativeProcess};
 use serde::{Deserialize, Serialize};
-use std::{collections::{HashMap, HashSet, VecDeque}, ffi::OsString, fs::File, io::{BufRead, BufReader, Read, Write}, net::{TcpListener, TcpStream},  sync::{atomic::{AtomicBool, AtomicU32, Ordering}, Arc, Condvar, Mutex, OnceLock, Weak}, thread, time::Duration};
+use std::{collections::{HashMap, HashSet, VecDeque}, ffi::OsString, fs::File, io::{BufRead, BufReader, Read, Write}, net::{TcpListener, TcpStream},  sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering}, Arc, Condvar, Mutex, OnceLock, Weak}, thread, time::Duration};
 use zeroize::Zeroizing;
 #[path = "ssh_shared_pipe.rs"]
 mod pipe;
@@ -16,6 +16,17 @@ const MAX_CHANNELS: usize = 128;
 static POOL: OnceLock<Mutex<HashMap<String, Weak<Transport>>>> = OnceLock::new();
 static GENERATIONS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 fn pool() -> &'static Mutex<HashMap<String, Weak<Transport>>> { POOL.get_or_init(Default::default) }
+
+struct InFlightSpawn {
+    result: Mutex<Option<Result<Arc<Transport>, String>>>,
+    ready: Condvar,
+}
+#[derive(Default)]
+struct SpawnCoordinator {
+    in_flight: HashMap<String, Arc<InFlightSpawn>>,
+}
+static SPAWNS: OnceLock<Mutex<SpawnCoordinator>> = OnceLock::new();
+fn spawns() -> &'static Mutex<SpawnCoordinator> { SPAWNS.get_or_init(Default::default) }
 
 pub(super) fn new_generation(host_id: &str) -> Result<String, String> {
     if host_id.is_empty() { return Err("新建物理 SSH 连接需要主机存档身份".into()); }
@@ -183,9 +194,11 @@ struct Transport {
     scoped_revision: Option<String>,
     effective_config: Mutex<std::collections::BTreeMap<String, Vec<String>>>,
     proxy_configs: Mutex<Vec<String>>,
+    security_context_generation: AtomicU64,
+    cached_security_context: Mutex<Option<(u64, String)>>,
     local_proxy: Option<crate::ssh_local_proxy::ProxyCommand>,
     direct_route: bool,
-    _directory: tempfile::TempDir,
+    runtime_bundle: Arc<ssh::engine::PinnedRuntimeBundle>,
 }
 
 pub(crate) struct SharedChannel {
@@ -231,11 +244,15 @@ impl Transport {
         let mut sources = self.security_sources.lock().map_err(|_| "SSH 安全上下文状态不可用")?;
         if let Some(source) = sources.iter_mut().find(|s| s.path == path) {
             if op == 108 && value == 1 {
-                if !self.authenticated.load(Ordering::Acquire) { source.digest = digest; }
+                if !self.authenticated.load(Ordering::Acquire) {
+                    source.digest = digest;
+                    self.invalidate_security_context();
+                }
             } else if source.digest != digest { return Err("SSH 身份或配置在认证期间发生变化".into()); }
         } else {
             if sources.len() >= 128 { return Err("SSH 安全来源超过 128 文件预算".into()); }
             sources.push(SecuritySource { path, digest, config: op == 109 });
+            self.invalidate_security_context();
         }
         Ok(())
     }
@@ -296,12 +313,35 @@ impl Transport {
         self.prompt_ready.notify_all();
         Ok(())
     }
+    fn invalidate_security_context(&self) {
+        self.security_context_generation.fetch_add(1, Ordering::AcqRel);
+    }
     fn proxy_scope(&self, text: &str) {
         if let Ok(mut config) = self.effective_config.lock() {
             config.entry("suterm-proxy-source-scope".into()).or_default().push(text.into());
+            self.invalidate_security_context();
         }
     }
     fn security_context(&self) -> String {
+        let generation = self.security_context_generation.load(Ordering::Acquire);
+        if let Ok(cache) = self.cached_security_context.lock() {
+            if let Some((cached_gen, ref value)) = *cache {
+                if cached_gen == generation {
+                    return value.clone();
+                }
+            }
+        }
+        let computed = self.compute_security_context();
+        if !computed.is_empty() {
+            if let Ok(mut cache) = self.cached_security_context.lock() {
+                if self.security_context_generation.load(Ordering::Acquire) == generation {
+                    *cache = Some((generation, computed.clone()));
+                }
+            }
+        }
+        computed
+    }
+    fn compute_security_context(&self) -> String {
         use sha2::{Digest, Sha256};
         let Ok(sources) = self.security_sources.lock() else { return String::new(); };
         let Ok(config) = self.effective_config.lock() else { return String::new(); };
@@ -542,6 +582,52 @@ fn source_digest(path: &std::path::Path, config: bool) -> Result<String, String>
     Ok(format!("{:x}", hash.finalize()))
 }
 
+struct SpawnFlightGuard {
+    key: String,
+    flight: Arc<InFlightSpawn>,
+    completed: bool,
+}
+
+impl SpawnFlightGuard {
+    fn finish(mut self, result: Result<Arc<Transport>, String>) -> Result<Arc<Transport>, String> {
+        self.completed = true;
+        if let Ok(mut coord) = spawns().lock() {
+            if let Ok(ref transport) = result {
+                if let Ok(mut pool) = pool().lock() {
+                    pool.insert(format!("{}-{}", self.key, transport.epoch), Arc::downgrade(transport));
+                }
+            }
+            coord.in_flight.remove(&self.key);
+        }
+        if let Ok(mut slot) = self.flight.result.lock() {
+            *slot = Some(result.clone());
+        }
+        self.flight.ready.notify_all();
+        result
+    }
+}
+
+impl Drop for SpawnFlightGuard {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        if let Ok(mut coord) = spawns().lock() {
+            coord.in_flight.remove(&self.key);
+        }
+        if let Ok(mut slot) = self.flight.result.lock() {
+            *slot = Some(Err("SSH 物理连接启动异常中断".into()));
+        }
+        self.flight.ready.notify_all();
+    }
+}
+
+enum AcquireDecision {
+    Candidate(Vec<Arc<Transport>>),
+    Wait(Arc<InFlightSpawn>),
+    Spawn(SpawnFlightGuard),
+}
+
 fn acquire(host: &SshHost, common_key: Option<&str>, revision: Option<&str>, files: Option<&crate::tool_jobs::ConnectionFiles>) -> Result<Arc<Transport>, String> {
     use sha2::{Digest, Sha256};
     let identity = ssh::identity_path(host, common_key)?;
@@ -552,28 +638,127 @@ fn acquire(host: &SshHost, common_key: Option<&str>, revision: Option<&str>, fil
         .get(host.id.as_deref().unwrap_or_default()).cloned();
     let raw_key = format!("broker-v3|{}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{:?}", serde_json::to_string(host).map_err(|e| e.to_string())?, identity, key_meta, config_revision, generation, std::env::var_os("SSH_AUTH_SOCK"), std::env::var_os("SSH_AGENT_PID"), sources);
     let key = format!("{:x}", Sha256::digest(raw_key.as_bytes()));
-    let mut pool = pool().lock().map_err(|_| "SSH transport pool 不可用")?;
-    for (_, weak) in pool.iter().filter(|(stored, _)| stored.starts_with(&key)) {
-        if let Some(transport) = weak.upgrade().filter(|t| t.closing.load(Ordering::Acquire) || !t.alive.load(Ordering::Acquire)) { transport.stop(); transport.wait_for_cleanup(); }
-    }
-    pool.retain(|_, t| t.upgrade().is_some_and(|t| t.alive.load(Ordering::Acquire)));
-    for (stored_key, weak) in pool.iter().filter(|(stored_key, _)| stored_key.starts_with(&key)) {
-        let _ = stored_key;
-        if let Some(transport) = weak.upgrade() {
-            if transport.alive.load(Ordering::Acquire) && !transport.closing.load(Ordering::Acquire) && transport.security_sources_current() { return Ok(transport); }
+    let mut rejected_epochs = HashSet::<String>::new();
+
+    loop {
+        let (dead_for_key, candidates) = {
+            let mut pool = pool().lock().map_err(|_| "SSH transport pool 不可用")?;
+            let dead: Vec<Arc<Transport>> = pool
+                .iter()
+                .filter(|(stored, _)| stored.starts_with(&key))
+                .filter_map(|(_, weak)| {
+                    weak.upgrade()
+                        .filter(|t| t.closing.load(Ordering::Acquire) || !t.alive.load(Ordering::Acquire))
+                })
+                .collect();
+            pool.retain(|_, t| t.upgrade().is_some_and(|t| t.alive.load(Ordering::Acquire)));
+            let live: Vec<Arc<Transport>> = pool
+                .iter()
+                .filter(|(stored, _)| stored.starts_with(&key))
+                .filter_map(|(_, weak)| {
+                    weak.upgrade().filter(|t| {
+                        t.alive.load(Ordering::Acquire)
+                            && !t.closing.load(Ordering::Acquire)
+                            && !rejected_epochs.contains(&t.epoch)
+                    })
+                })
+                .collect();
+            (dead, live)
+        };
+
+        for transport in dead_for_key {
+            transport.stop();
+            transport.wait_for_cleanup();
+        }
+        for transport in candidates {
+            if transport.alive.load(Ordering::Acquire) && !transport.closing.load(Ordering::Acquire) {
+                if transport.security_sources_current() {
+                    return Ok(transport);
+                }
+                rejected_epochs.insert(transport.epoch.clone());
+            }
+        }
+
+        let decision = {
+            let mut coord = spawns().lock().map_err(|_| "SSH transport 启动协调状态不可用")?;
+            let mut pool = pool().lock().map_err(|_| "SSH transport pool 不可用")?;
+            pool.retain(|_, t| t.upgrade().is_some_and(|t| t.alive.load(Ordering::Acquire)));
+            let newly_registered: Vec<Arc<Transport>> = pool
+                .iter()
+                .filter(|(stored, _)| stored.starts_with(&key))
+                .filter_map(|(_, weak)| {
+                    weak.upgrade().filter(|t| {
+                        t.alive.load(Ordering::Acquire)
+                            && !t.closing.load(Ordering::Acquire)
+                            && !rejected_epochs.contains(&t.epoch)
+                    })
+                })
+                .collect();
+            if !newly_registered.is_empty() {
+                AcquireDecision::Candidate(newly_registered)
+            } else if let Some(existing) = coord.in_flight.get(&key) {
+                AcquireDecision::Wait(existing.clone())
+            } else {
+                if pool.len() + coord.in_flight.len() >= MAX_TRANSPORTS {
+                    return Err("已达到 16 条 SSH 物理连接上限".into());
+                }
+                let flight = Arc::new(InFlightSpawn {
+                    result: Mutex::new(None),
+                    ready: Condvar::new(),
+                });
+                coord.in_flight.insert(key.clone(), flight.clone());
+                AcquireDecision::Spawn(SpawnFlightGuard {
+                    key: key.clone(),
+                    flight,
+                    completed: false,
+                })
+            }
+        };
+
+        match decision {
+            AcquireDecision::Candidate(list) => {
+                for transport in list {
+                    if transport.alive.load(Ordering::Acquire) && !transport.closing.load(Ordering::Acquire) {
+                        if transport.security_sources_current() {
+                            return Ok(transport);
+                        }
+                        rejected_epochs.insert(transport.epoch.clone());
+                    }
+                }
+            }
+            AcquireDecision::Wait(flight) => {
+                let outcome = {
+                    let guard = flight.result.lock().map_err(|_| "SSH 连接等待状态不可用")?;
+                    let guard = flight
+                        .ready
+                        .wait_while(guard, |slot| slot.is_none())
+                        .map_err(|_| "SSH 连接等待状态不可用")?;
+                    guard.clone().unwrap_or_else(|| Err("SSH 物理连接启动异常中断".into()))
+                }?;
+                if outcome.alive.load(Ordering::Acquire)
+                    && !outcome.closing.load(Ordering::Acquire)
+                    && outcome.security_sources_current()
+                {
+                    return Ok(outcome);
+                }
+                rejected_epochs.insert(outcome.epoch.clone());
+            }
+            AcquireDecision::Spawn(guard) => {
+                let scoped = (sources.config.is_none() && config_revision.starts_with("host-"))
+                    .then(|| config_revision.clone());
+                let result = spawn_transport(host, identity.as_deref(), &sources, scoped);
+                return guard.finish(result);
+            }
         }
     }
-    if pool.len() >= MAX_TRANSPORTS { return Err("已达到 16 条 SSH 物理连接上限".into()); }
-    let transport = spawn_transport(host, identity.as_deref(), &sources,
-        (sources.config.is_none() && config_revision.starts_with("host-")).then_some(config_revision))?;
-    pool.insert(format!("{key}-{}", transport.epoch), Arc::downgrade(&transport));
-    Ok(transport)
 }
 
 fn spawn_transport(host: &SshHost, identity: Option<&std::path::Path>, connection_sources: &ConnectionSources, scoped_revision: Option<String>) -> Result<Arc<Transport>, String> {
     let local_proxy = crate::ssh_local_proxy::ProxyCommand::prepare(host.uses_local_proxy())?;
-    let directory = tempfile::Builder::new().prefix("suterm-transport-").tempdir().map_err(|e| e.to_string())?;
-    let binary = ssh::engine::prepare(directory.path())?;
+    let helper = std::env::current_exe().map_err(|e| e.to_string())?;
+    #[cfg(test)]
+    let helper = std::env::var_os("SUTERM_NATIVE_HELPER").map(std::path::PathBuf::from).unwrap_or(helper);
+    let runtime_bundle = ssh::engine::prepare_shared(&helper)?;
     let epoch = crate::tool_jobs::process::capability().map_err(|e| e.to_string())?;
     let capability = crate::tool_jobs::process::capability().map_err(|e| e.to_string())?;
     let source_capability = crate::tool_jobs::process::capability().map_err(|e| e.to_string())?;
@@ -584,17 +769,11 @@ fn spawn_transport(host: &SshHost, identity: Option<&std::path::Path>, connectio
     let askpass = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     askpass.set_nonblocking(true).map_err(|e| e.to_string())?;
     let askpass_token = crate::tool_jobs::process::capability().map_err(|e| e.to_string())?;
-    let helper = std::env::current_exe().map_err(|e| e.to_string())?;
-    #[cfg(test)]
-    let helper = std::env::var_os("SUTERM_NATIVE_HELPER").map(std::path::PathBuf::from).unwrap_or(helper);
-    let helpers = directory.path().join("askpass");
-    std::fs::create_dir(&helpers).map_err(|e| e.to_string())?;
-    std::fs::copy(helper, helpers.join("suterm-askpass.exe")).map_err(|e| e.to_string())?;
     let mut environment: Vec<(OsString, OsString)> = std::env::vars_os().filter(|(name, _)| {
         let name = name.to_string_lossy().to_ascii_uppercase();
         !name.starts_with("SUTERM_") && !name.starts_with("SSH_ASKPASS") && name != "PATH"
     }).collect();
-    let search = std::env::join_paths(std::iter::once(helpers).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).map_err(|e| e.to_string())?;
+    let search = std::env::join_paths(std::iter::once(runtime_bundle.askpass_dir.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).map_err(|e| e.to_string())?;
     environment.extend([
         ("PATH".into(), search),
         ("SSH_ASKPASS".into(), "suterm-askpass.exe".into()), ("SSH_ASKPASS_REQUIRE".into(), "force".into()),
@@ -613,7 +792,7 @@ fn spawn_transport(host: &SshHost, identity: Option<&std::path::Path>, connectio
     if let Some(config) = &connection_sources.config { arguments.extend(["-F".into(), config.clone().into()]); }
     if let Some(known) = &connection_sources.known_hosts { arguments.extend(["-o".into(), format!("UserKnownHostsFile=\"{}\"", known.display()).into(), "-o".into(), "GlobalKnownHostsFile=NUL".into()]); }
     arguments.extend(ssh::connection_arguments(host, identity)?);
-    let (process, stdout, stderr) = NativeProcess::spawn(&binary, &arguments, &environment).map_err(|e| format!("无法启动共享 OpenSSH：{e}"))?;
+    let (process, stdout, stderr) = NativeProcess::spawn(&runtime_bundle.ssh_binary, &arguments, &environment).map_err(|e| format!("无法启动共享 OpenSSH：{e}"))?;
     let pid = process.pid;
     let target = host.ssh_alias.clone().unwrap_or_else(|| {
         let mut target = String::new();
@@ -625,7 +804,7 @@ fn spawn_transport(host: &SshHost, identity: Option<&std::path::Path>, connectio
     let transport = Arc::new(Transport {
         id: epoch[..24].into(), epoch, capability, source_capability, source_state: Mutex::new(SourceState::default()), target, endpoint,
         process: Mutex::new(Some(process)), pid, controller: Mutex::new(Controller { writer: Some(controller.reader().map_err(|e| e.to_string())?), sequence: 0 }),
-        users: Mutex::new(HashMap::new()), prompt: Mutex::new(None), prompt_ready: Condvar::new(), password_auth: Mutex::new(PasswordAuth::default()), alive: AtomicBool::new(true), closing: AtomicBool::new(false), connected: AtomicBool::new(false), authenticated: AtomicBool::new(false), suspect_since: Mutex::new(None), next_channel: AtomicU32::new(1), diagnostics: Mutex::new(Vec::new()), effective_config: Mutex::new(Default::default()), proxy_configs: Mutex::new(Vec::new()), security_sources: Mutex::new(Vec::new()), scoped_revision, local_proxy, direct_route: host.direct_route(), _directory: directory,
+        users: Mutex::new(HashMap::new()), prompt: Mutex::new(None), prompt_ready: Condvar::new(), password_auth: Mutex::new(PasswordAuth::default()), alive: AtomicBool::new(true), closing: AtomicBool::new(false), connected: AtomicBool::new(false), authenticated: AtomicBool::new(false), suspect_since: Mutex::new(None), next_channel: AtomicU32::new(1), diagnostics: Mutex::new(Vec::new()), effective_config: Mutex::new(Default::default()), proxy_configs: Mutex::new(Vec::new()), security_context_generation: AtomicU64::new(0), cached_security_context: Mutex::new(None), security_sources: Mutex::new(Vec::new()), scoped_revision, local_proxy, direct_route: host.direct_route(), runtime_bundle,
     });
     let mut startup = TransportStartup(Some(transport.clone()));
     let reader_transport = transport.clone();
@@ -720,7 +899,10 @@ fn receive(transport: &Arc<Transport>, controller: &pipe::Pipe) -> Result<(), St
             while let Some(end) = config_pending.find('\n') {
                 let line: String = config_pending.drain(..=end).collect();
                 if let Some((key, value)) = line.trim_end().split_once(' ') {
-                    if let Ok(mut config) = transport.effective_config.lock() { config.entry(key.into()).or_default().push(value.into()); }
+                    if let Ok(mut config) = transport.effective_config.lock() {
+                        config.entry(key.into()).or_default().push(value.into());
+                        transport.invalidate_security_context();
+                    }
                 }
             }
         }
@@ -777,7 +959,7 @@ fn receive_sources(transport: &Arc<Transport>, sources: &pipe::Pipe) -> Result<(
         if !sequences.contains_key(&pid) {
             if sequences.len() >= 64 { return Err("SSH 跳板来源超过 64 进程预算".into()); }
             let process = transport.process.lock().map_err(|_| "SSH 受管进程状态不可用")?;
-            let verified = process.as_ref().ok_or("SSH 受管进程已结束")?.verifies_member_image(pid, &transport._directory.path().join("ssh.exe")).map_err(|e| e.to_string())?;
+            let verified = process.as_ref().ok_or("SSH 受管进程已结束")?.verifies_member_image(pid, &transport.runtime_bundle.ssh_binary).map_err(|e| e.to_string())?;
             if !verified { return Err("SSH 跳板来源进程未归属本 transport 或固定引擎".into()); }
         }
         let expected = sequences.entry(pid).or_insert(0u32);
@@ -790,7 +972,11 @@ fn receive_sources(transport: &Arc<Transport>, sources: &pipe::Pipe) -> Result<(
             116 if value == pid => {
                 let config = config_pending.remove(&pid).ok_or("SSH 跳板有效配置快照缺失")?;
                 if !config.ends_with('\n') { return Err("SSH 跳板有效配置快照不完整".into()); }
-                transport.proxy_configs.lock().map_err(|_| "SSH 跳板有效配置状态不可用")?.push(config);
+                {
+                    let mut proxies = transport.proxy_configs.lock().map_err(|_| "SSH 跳板有效配置状态不可用")?;
+                    proxies.push(config);
+                    transport.invalidate_security_context();
+                }
                 if !transport.source_state.lock().map_err(|_| "SSH 跳板来源状态不可用")?.sealed.insert(pid) {
                     return Err("SSH 跳板来源重复封存".into());
                 }
@@ -834,9 +1020,12 @@ fn serve_prompt(mut stream: TcpStream, transport: &Arc<Transport>, token: &str) 
     if let Some(response) = response { let _ = stream.set_write_timeout(Some(Duration::from_secs(2))); let _ = serde_json::to_writer(&mut stream, &AskpassResponse { response: &response }); let _ = stream.write_all(b"\n"); }
 }
 
-pub(super) fn auth_state() -> Vec<SharedAuthPrompt> {
-    let Ok(pool) = pool().lock() else { return Vec::new(); };
-    pool.values().filter_map(Weak::upgrade).filter_map(|t| {
+pub(crate) fn auth_state() -> Vec<SharedAuthPrompt> {
+    let transports: Vec<Arc<Transport>> = match pool().lock() {
+        Ok(pool) => pool.values().filter_map(Weak::upgrade).collect(),
+        Err(_) => return Vec::new(),
+    };
+    transports.into_iter().filter_map(|t| {
         let prompt = t.prompt.lock().ok()?; let p = prompt.as_ref()?;
         let users = t.users.lock().ok()?;
         let mut consumer_labels = std::collections::BTreeMap::new();
@@ -852,7 +1041,7 @@ pub(super) fn auth_state() -> Vec<SharedAuthPrompt> {
         Some(SharedAuthPrompt { transport_id: t.id.clone(), epoch: t.epoch.clone(), prompt_id: p.id.clone(), text: p.text.clone(), target: t.target.clone(), can_remember_password: p.password_attempt.is_some(), waiting_consumers, consumer_labels, waiting_tool_job_ids })
     }).collect()
 }
-pub(super) fn auth_respond(id: &str, prompt_id: &str, response: String, remember_password: bool) -> Result<(), String> {
+pub(crate) fn auth_respond(id: &str, prompt_id: &str, response: String, remember_password: bool) -> Result<(), String> {
     let response = Zeroizing::new(response);
     if response.len() > 1023 || response.contains(['\0', '\r', '\n']) { return Err("SSH 认证响应无效".into()); }
     let transport = pool().lock().map_err(|_| "SSH pool 不可用")?.values().filter_map(Weak::upgrade).find(|t| t.id == id).ok_or("SSH 认证尝试已结束")?;
@@ -880,22 +1069,24 @@ pub(super) fn auth_respond(id: &str, prompt_id: &str, response: String, remember
     Ok(())
 }
 pub(super) fn auth_cancel(id: &str) {
-    if let Ok(pool) = pool().lock() {
-        for transport in pool.values().filter_map(Weak::upgrade).filter(|t| t.id == id) {
-            if let Ok(users) = transport.users.lock() { for user in users.values() { user.cancelled.store(true, Ordering::Release); } }
-            transport.stop();
-        }
+    let targets: Vec<Arc<Transport>> = pool().lock()
+        .map(|pool| pool.values().filter_map(Weak::upgrade).filter(|t| t.id == id).collect())
+        .unwrap_or_default();
+    for transport in targets {
+        if let Ok(users) = transport.users.lock() { for user in users.values() { user.cancelled.store(true, Ordering::Release); } }
+        transport.stop();
     }
 }
 pub(super) fn auth_cancel_consumer(id: &str, consumer_id: &str) {
     let Ok(consumer_id) = consumer_id.parse::<u32>() else { return; };
-    if let Ok(pool) = pool().lock() {
-        for transport in pool.values().filter_map(Weak::upgrade).filter(|t| t.id == id) {
-            if let Ok(users) = transport.users.lock() {
-                if let Some(user) = users.get(&consumer_id) {
-                    user.cancelled.store(true, Ordering::Release);
-                    if let Ok(_state) = user.state.lock() { user.output_source_ready.notify_all(); }
-                }
+    let targets: Vec<Arc<Transport>> = pool().lock()
+        .map(|pool| pool.values().filter_map(Weak::upgrade).filter(|t| t.id == id).collect())
+        .unwrap_or_default();
+    for transport in targets {
+        if let Ok(users) = transport.users.lock() {
+            if let Some(user) = users.get(&consumer_id) {
+                user.cancelled.store(true, Ordering::Release);
+                if let Ok(_state) = user.state.lock() { user.output_source_ready.notify_all(); }
             }
         }
     }
@@ -906,8 +1097,11 @@ pub(super) fn auth_cancel_consumer(id: &str, consumer_id: &str) {
 mod tests;
 
 pub(super) fn transport_state() -> Vec<SharedTransportState> {
-    let Ok(pool) = pool().lock() else { return Vec::new(); };
-    pool.values().filter_map(Weak::upgrade).map(|t| {
+    let transports: Vec<Arc<Transport>> = match pool().lock() {
+        Ok(pool) => pool.values().filter_map(Weak::upgrade).collect(),
+        Err(_) => return Vec::new(),
+    };
+    transports.into_iter().map(|t| {
         let remaining = t.suspect_since.lock().ok().and_then(|since| *since).map(|since| 30_000u64.saturating_sub(since.elapsed().as_millis() as u64));
         let state = if !t.alive.load(Ordering::Acquire) || t.closing.load(Ordering::Acquire) { "closed" }
             else if !t.authenticated.load(Ordering::Acquire) { "connecting" }
@@ -918,7 +1112,10 @@ pub(super) fn transport_state() -> Vec<SharedTransportState> {
 }
 
 pub(super) fn expire_transport(id: &str, epoch: &str) {
-    if let Ok(pool) = pool().lock() { for transport in pool.values().filter_map(Weak::upgrade).filter(|t| t.id == id && t.epoch == epoch) { transport.stop(); } }
+    let targets: Vec<Arc<Transport>> = pool().lock()
+        .map(|pool| pool.values().filter_map(Weak::upgrade).filter(|t| t.id == id && t.epoch == epoch).collect())
+        .unwrap_or_default();
+    for transport in targets { transport.stop(); }
 }
 #[cfg(test)]
 fn open(host: &SshHost, common_key: Option<&str>, revision: Option<&str>, files: Option<&crate::tool_jobs::ConnectionFiles>, label: &str, kind: u32, command: &str, a: u32, b: u32, cancelled: impl Fn() -> bool) -> Result<OpenedChannel, String> {

@@ -1008,7 +1008,7 @@ mod tests {
         let mut handled_shared_prompts = std::collections::HashSet::new();
         while finished < cases.len() && started.elapsed() < Duration::from_secs(90) {
 
-            for prompt in crate::ssh_shared::ssh_shared_auth_state() {
+            for prompt in crate::ssh_shared::auth_state() {
                 if !handled_shared_prompts.insert(prompt.prompt_id.clone()) { continue; }
                 for id in prompt.waiting_tool_job_ids {
                     let Some((case, answer_index, cancelled)) = cases.get_mut(&id) else { continue; };
@@ -1019,9 +1019,9 @@ mod tests {
                     else if case.shutdown_on_prompt { jobs.shutdown(); *cancelled = true; closed = true; }
                     else if case.cancel_on_prompt { jobs.cancel(&id); *cancelled = true; closed = true; }
                     else if let Some(answer) = case.answers.get(*answer_index) {
-                        crate::ssh_shared::ssh_shared_auth_respond(prompt.transport_id.clone(), prompt.prompt_id.clone(), answer.clone(), None).unwrap();
+                        crate::ssh_shared::auth_respond(&prompt.transport_id, &prompt.prompt_id, answer.clone(), false).unwrap();
                         *answer_index += 1; closed = true;
-                        assert!(crate::ssh_shared::ssh_shared_auth_respond(prompt.transport_id.clone(), prompt.prompt_id.clone(), "late duplicate".into(), None).is_err());
+                        assert!(crate::ssh_shared::auth_respond(&prompt.transport_id, &prompt.prompt_id, "late duplicate".into(), false).is_err());
                     }
                     if closed {
                         serde_json::to_writer(&mut events, &serde_json::json!({"jobId":id,"event":{"type":"promptClosed","id":prompt.prompt_id}})).unwrap();

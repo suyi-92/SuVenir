@@ -58,6 +58,120 @@ fn output_source_failure_precedes_exit_and_normal_eof_keeps_pending_events() {
     assert_eq!(sibling.next_event().unwrap_err(), "transport closed");
 }
 
+#[test]
+fn security_context_cache_matches_uncached_digest_and_invalidates_on_every_mutation() {
+    let dir = tempfile::tempdir().unwrap();
+    let helper = dir.path().join("helper.exe");
+    std::fs::write(&helper, b"MZ-test-helper").unwrap();
+    let cache_dir = dir.path().join("runtime-cache");
+    let runtime_bundle = ssh::engine::prepare_shared_in(Some(&cache_dir), &helper).unwrap();
+
+    let identity_file = dir.path().join("id_ed25519");
+    std::fs::write(&identity_file, b"PRIVATE_KEY_V1").unwrap();
+    let config_file = dir.path().join("ssh_config");
+    std::fs::write(&config_file, b"Host demo\n  HostName 127.0.0.1\n").unwrap();
+
+    let transport = Transport {
+        id: "ctx-cache-test".into(),
+        epoch: "1".into(),
+        capability: "cap".into(),
+        source_capability: "src-cap".into(),
+        source_state: Mutex::default(),
+        target: "tester@127.0.0.1:22".into(),
+        endpoint: "tester@127.0.0.1:22".into(),
+        process: Mutex::new(None),
+        pid: 4242,
+        controller: Mutex::new(Controller { writer: None, sequence: 0 }),
+        users: Mutex::default(),
+        prompt: Mutex::new(None),
+        prompt_ready: Condvar::new(),
+        password_auth: Mutex::new(PasswordAuth {
+            endpoint: None,
+            attempt: 0,
+            checked_vault: false,
+            submission: None,
+            accepted: None,
+        }),
+        alive: AtomicBool::new(true),
+        closing: AtomicBool::new(false),
+        connected: AtomicBool::new(true),
+        authenticated: AtomicBool::new(false),
+        suspect_since: Mutex::new(None),
+        next_channel: AtomicU32::new(1),
+        diagnostics: Mutex::default(),
+        security_sources: Mutex::default(),
+        scoped_revision: Some("rev-1".into()),
+        effective_config: Mutex::default(),
+        proxy_configs: Mutex::default(),
+        security_context_generation: AtomicU64::new(0),
+        cached_security_context: Mutex::new(None),
+        local_proxy: None,
+        direct_route: false,
+        runtime_bundle,
+    };
+
+    let ctx0 = transport.security_context();
+    assert!(!ctx0.is_empty());
+    assert_eq!(ctx0, transport.compute_security_context());
+    assert_eq!(transport.cached_security_context.lock().unwrap().as_ref().unwrap().0, 0);
+    assert_eq!(transport.security_context(), ctx0);
+
+    // 1) apply_source (config + identity) invalidates and matches uncached digest
+    let cfg_digest = source_digest(&config_file, true).unwrap();
+    transport
+        .apply_source(109, 0, &format!("{cfg_digest}\t{}", config_file.display()))
+        .unwrap();
+    let ctx1 = transport.security_context();
+    assert_ne!(ctx1, ctx0);
+    assert_eq!(ctx1, transport.compute_security_context());
+
+    transport
+        .apply_source(108, 0, &identity_file.display().to_string())
+        .unwrap();
+    let ctx2 = transport.security_context();
+    assert_ne!(ctx2, ctx1);
+    assert_eq!(ctx2, transport.compute_security_context());
+
+    // Pre-auth mutable source refresh (op 108, value 1) invalidates cache
+    std::fs::write(&identity_file, b"PRIVATE_KEY_V2").unwrap();
+    transport
+        .apply_source(108, 1, &identity_file.display().to_string())
+        .unwrap();
+    let ctx3 = transport.security_context();
+    assert_ne!(ctx3, ctx2);
+    assert_eq!(ctx3, transport.compute_security_context());
+
+    // 2) proxy_scope invalidates cache
+    transport.proxy_scope("jump-hop-1");
+    let ctx4 = transport.security_context();
+    assert_ne!(ctx4, ctx3);
+    assert_eq!(ctx4, transport.compute_security_context());
+
+    // 3) effective_config update (op 107) invalidates cache
+    transport
+        .effective_config
+        .lock()
+        .unwrap()
+        .entry("hostname".into())
+        .or_default()
+        .push("10.0.0.8".into());
+    transport.invalidate_security_context();
+    let ctx5 = transport.security_context();
+    assert_ne!(ctx5, ctx4);
+    assert_eq!(ctx5, transport.compute_security_context());
+
+    // 4) proxy_configs update (op 116) invalidates cache
+    transport
+        .proxy_configs
+        .lock()
+        .unwrap()
+        .push("hop1\thostname=10.0.0.1".into());
+    transport.invalidate_security_context();
+    let ctx6 = transport.security_context();
+    assert_ne!(ctx6, ctx5);
+    assert_eq!(ctx6, transport.compute_security_context());
+}
+
 fn event(channel: &Arc<SharedChannel>, wanted: u32) -> BrokerEvent {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {

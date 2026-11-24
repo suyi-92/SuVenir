@@ -22,6 +22,7 @@ export function useHostDefaultEncoding(host: Host | null, validate: (id: string)
     } catch (error) { setError(`无法读取主机编码。${String(error)}`); }
   }
   useEffect(() => { if (open) read(); else current.current = null; }, [host?.id, open]);
+  if (!open) return null;
   async function save() {
     if (!host || base === undefined || busy || current.current !== host.id) return;
     const id = host.id;

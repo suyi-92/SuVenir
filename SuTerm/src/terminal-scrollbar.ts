@@ -28,8 +28,11 @@ export function createTerminalScrollbarVisibility(element: HTMLElement, terminal
     clearActivity();
     element.removeAttribute("data-scrollbar-pointer");
   };
+  let lastSuspended: boolean | undefined;
   const updateAvailability = () => {
     const suspended = !paneVisible || !windowActive || document.hidden;
+    if (lastSuspended === suspended) return;
+    lastSuspended = suspended;
     element.toggleAttribute("data-scrollbar-suspended", suspended);
     if (suspended) {
       finishDrag();

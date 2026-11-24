@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState, type Ref } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useState, type Ref } from "react";
 import {
   ActionButton,
   Button,
@@ -142,7 +142,7 @@ function HostGroupRows({ group, depth = 0, collapsed, toggle, renderHost }: {
   </li>;
 }
 
-export function ConnectionPanel({
+export const ConnectionPanel = memo(function ConnectionPanel({
   open,
   hosts,
   visibleHosts,
@@ -208,13 +208,13 @@ export function ConnectionPanel({
     setGroupOpen(false);
   }
 
-  function toggleGroup(key: string) {
+  const toggleGroup = useCallback((key: string) => {
     const next = new Set(shownCollapsed);
     if (next.has(key)) next.delete(key);
     else next.add(key);
     if (filtering) setFilteredCollapse({ key: filterKey, collapsed: next });
     else setCollapsed(next);
-  }
+  }, [shownCollapsed, filtering, filterKey]);
 
   function renderHost(host: Host) {
     return <li key={host.id}>
@@ -372,4 +372,4 @@ export function ConnectionPanel({
       </footer>
     </aside>
   );
-}
+});

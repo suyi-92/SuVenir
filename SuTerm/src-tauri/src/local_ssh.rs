@@ -220,7 +220,7 @@ mod tests {
                     Some("status") => assert_eq!(event["status"], "running", "{alias}: {event}: {}", String::from_utf8_lossy(&output)),
                     Some("data") => {
                         assert_eq!(event["origin"], "remote");
-                        let data: Vec<u8> = serde_json::from_value(event["data"].clone()).unwrap();
+                        let data = crate::ssh::decode_test_event_data(&event);
                         if data.windows(4).any(|bytes| bytes == b"\x1b[6n") {
                             session.write_input(b"\x1b[1;1R").unwrap();
                         }

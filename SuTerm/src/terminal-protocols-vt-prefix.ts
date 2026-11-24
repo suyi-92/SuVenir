@@ -16,17 +16,27 @@ export class TerminalVtPrefix {
     this.parts.push(text); this.length += text.length;
   }
   feed(text: string) {
+    let index = 0;
+    const len = text.length;
+    if (this.mode === "ground") {
+      while (index < len) {
+        const code = text.charCodeAt(index);
+        if (code === 0x1b || code === 0x18 || code === 0x1a || (code >= 0x90 && code <= 0x9f)) break;
+        index++;
+      }
+      if (index === len) return;
+    }
     let start = this.mode === "ground" ? -1 : 0;
-    for (let index = 0; index < text.length; index++) {
+    for (; index < len; index++) {
       const code = text.charCodeAt(index);
       if (code === 0x18 || code === 0x1a) { this.reset(); start = -1; continue; }
       if (this.mode === "string") {
-        if (code === 0x9c || this.osc && code === 7 || this.escaped && code === 0x5c) { this.reset(); start = -1; continue; }
+        if (code === 0x9c || (this.osc && code === 7) || (this.escaped && code === 0x5c)) { this.reset(); start = -1; continue; }
         if (!this.escaped) { if (code === 0x1b) this.escaped = true; continue; }
         // ESC followed by a different introducer aborts the old string.
         this.reset(); this.mode = "escape"; this.parts = ["\x1b"]; this.length = 1; start = index;
       }
-      if ([0x90, 0x98, 0x9b, 0x9d, 0x9e, 0x9f].includes(code)) {
+      if (code === 0x90 || code === 0x98 || code === 0x9b || code === 0x9d || code === 0x9e || code === 0x9f) {
         this.reset(); start = index;
         this.mode = code === 0x9b ? "csi" : "string"; this.osc = code === 0x9d; this.header = 1; continue;
       }
@@ -39,7 +49,7 @@ export class TerminalVtPrefix {
         if (code >= 0x20 && code <= 0x2f) { this.intermediate = true; continue; }
         if (code < 0x30 || code > 0x7e) continue;
         if (!this.intermediate && code === 0x5b) this.mode = "csi";
-        else if (!this.intermediate && [0x50, 0x58, 0x5d, 0x5e, 0x5f].includes(code)) {
+        else if (!this.intermediate && (code === 0x50 || code === 0x58 || code === 0x5d || code === 0x5e || code === 0x5f)) {
           this.mode = "string"; this.osc = code === 0x5d; this.header = this.length + index - start + 1;
         } else { this.reset(); start = -1; }
       } else if (this.mode === "csi" && code >= 0x40 && code <= 0x7e) { this.reset(); start = -1; }

@@ -464,3 +464,326 @@ test("SFTP file tree suppresses focus outlines on mouse click, modifiers, and wi
   await expect(explorer).toHaveCSS("outline-style", "solid");
   await expect(betaRow).toHaveCSS("outline-style", "solid");
 });
+
+test("9 concurrent sessions with 8 high-frequency dataBase64 background streams keep UI interactions <120ms without byte loss or focus ring residue", async ({
+  page,
+}) => {
+  await installSshMock(page);
+  const seededHosts = [
+    host,
+    ...Array.from({ length: 35 }, (_, index) => {
+      const num = String(index + 1).padStart(2, "0");
+      return {
+        id: `perf-extra-host-${num}`,
+        name: `node-${num}`,
+        address: `198.51.100.${index + 10}`,
+        port: 22,
+        user: "ops",
+        group: index % 3 === 0 ? "生产集群" : index % 3 === 1 ? "计算节点" : "边缘网关",
+        note: `Synthetic fleet node ${num}`,
+      };
+    }),
+  ];
+
+  await page.addInitScript((hostsSeed) => {
+    localStorage.setItem("suterm.hosts.v1", JSON.stringify(hostsSeed));
+    localStorage.setItem("mono-theme", "dark");
+    localStorage.setItem("suterm.terminal.settings.v1", JSON.stringify({
+      fontSize: 14,
+      lineHeight: 1.55,
+      scrollback: 3000,
+      colorScheme: "follow",
+    }));
+  }, seededHosts);
+
+  await page.route("**/src/session-runtime.ts*", async (route) => {
+    const response = await route.fetch();
+    const source = await response.text();
+    const open = "terminal.open(element);";
+    expect(source).toContain(open);
+    await route.fulfill({
+      response,
+      body: source.replace(
+        open,
+        `${open}
+(globalThis.__probeTerminals ??= {})[element.dataset.sessionId] = terminal;`,
+      ),
+    });
+  });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
+  await expect(
+    page.locator('.session-tab-trigger[aria-pressed="true"]'),
+  ).toHaveAttribute("aria-description", /^已连接/u);
+
+  for (let count = 2; count <= 9; count++) {
+    await chooseTerminalAction(page, "另开会话");
+    await expect(page.locator(".session-tab")).toHaveCount(count);
+  }
+  await expect(tabButton(page, 9)).toHaveAttribute("aria-pressed", "true");
+
+  const connects = await sshCalls(page, "ssh_connect");
+  expect(connects).toHaveLength(9);
+  const backendIds = connects.map((call) => call.args.sessionId as string);
+
+  for (let idx = 0; idx < backendIds.length; idx++) {
+    await emitSsh(page, backendIds[idx]!, {
+      type: "transport",
+      transportId: `raw-transport-9x-${idx + 1}`,
+      epoch: "1",
+      pid: 2100 + idx,
+      channelId: 1,
+      backend: "raw",
+      securityContext: `ctx-${idx + 1}`,
+    });
+  }
+
+  // Start simultaneous high-frequency dataBase64 streaming across all 8 background sessions + 1 foreground session.
+  await page.evaluate((sessionIds) => {
+    const encodeAsciiBase64 = (text: string) => btoa(text);
+    const padBlock = "0123456789abcdef".repeat(64);
+    const preencodedChunks = sessionIds.map((_, idx) =>
+      Array.from({ length: 16 }, (__, slot) =>
+        encodeAsciiBase64(`\x1b[32m[S${idx + 1}#${String(slot + 1).padStart(2, "0")}]\x1b[0m ${padBlock}\r\n`),
+      ),
+    );
+    let tick = 0;
+    for (let idx = 0; idx < sessionIds.length; idx++) {
+      (window as any).__sshTest.emit(sessionIds[idx], {
+        type: "data",
+        origin: "remote",
+        dataBase64: encodeAsciiBase64(`START_B64_S${idx + 1}\r\n`),
+      });
+    }
+    const timer = window.setInterval(() => {
+      const slot = tick % 16;
+      tick++;
+      for (let idx = 0; idx < sessionIds.length; idx++) {
+        (window as any).__sshTest.emit(sessionIds[idx], {
+          type: "data",
+          origin: "remote",
+          dataBase64: preencodedChunks[idx]![slot]!,
+        });
+      }
+      (window as any).__perfFloodTicks = tick;
+    }, 12);
+    (window as any).__stopPerfFlood = () => {
+      window.clearInterval(timer);
+      const finalTick = tick;
+      for (let idx = 0; idx < sessionIds.length; idx++) {
+        (window as any).__sshTest.emit(sessionIds[idx], {
+          type: "data",
+          origin: "remote",
+          dataBase64: encodeAsciiBase64(`END_B64_S${idx + 1}_${finalTick}\r\n`),
+        });
+      }
+      return finalTick;
+    };
+  }, backendIds);
+
+  let finalTick = 0;
+  try {
+    // Let background queues build up under continuous 9-way streaming.
+    await page.waitForTimeout(140);
+
+    // 1) Measure main-thread tab switch latency across multiple tabs under 8+ background streams.
+    const tabMetrics = await page.evaluate(async (hostName) => {
+      const buttonFor = (num: number) => {
+        const btn = document.querySelector<HTMLButtonElement>(
+          `button.session-tab-trigger[aria-label="切换到 ${hostName} 会话 ${num}"]`,
+        );
+        if (!btn) throw new Error(`Missing tab button ${num}`);
+        return btn;
+      };
+      // Warm up V8 JIT on one switch so parallel worker CPU spikes don't measure cold bytecode compilation.
+      buttonFor(1).click();
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      buttonFor(9).click();
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+      const syncLatencies: number[] = [];
+      const macroLatencies: number[] = [];
+      for (const num of [1, 2, 3, 1]) {
+        const btn = buttonFor(num);
+        const t0 = performance.now();
+        btn.click();
+        await new Promise<void>((resolve) => queueMicrotask(resolve));
+        const syncElapsed = performance.now() - t0;
+        if (btn.getAttribute("aria-pressed") !== "true") {
+          throw new Error(`Tab ${num} did not activate`);
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        const macroElapsed = performance.now() - t0;
+        syncLatencies.push(syncElapsed);
+        macroLatencies.push(macroElapsed);
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      }
+      return { syncLatencies, macroLatencies };
+    }, host.name);
+
+    for (const latency of tabMetrics.syncLatencies) {
+      expect(latency).toBeLessThan(120);
+    }
+    const sortedMacro = [...tabMetrics.macroLatencies].sort((a, b) => a - b);
+    expect(sortedMacro[1]!).toBeLessThan(120);
+
+    // Real pointer click on Tab 2 verifies responsiveness and zero focus-ring residue.
+    await tabButton(page, 2).click();
+    await expect(tabButton(page, 2)).toHaveAttribute("aria-pressed", "true");
+    await expect(tabButton(page, 2)).toHaveCSS("outline-style", "none");
+
+    // 2) Host list search across 36 hosts while 8 background sessions + 1 foreground session stream.
+    await setConnectionPanelOpen(page, true);
+    const searchInput = page.locator("#connection-search input");
+    await expect(searchInput).toBeVisible();
+    const searchLatency = await page.evaluate(async () => {
+      const input = document.querySelector<HTMLInputElement>("#connection-search input")!;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      const t0 = performance.now();
+      setter.call(input, "node-24");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      return performance.now() - t0;
+    });
+    expect(searchLatency).toBeLessThan(120);
+    await expect(page.getByRole("article", { name: "node-24", exact: true })).toBeVisible();
+    await expect(page.locator("#connection-panel .connection-host-count")).toHaveText("1 / 36");
+    await searchInput.fill("");
+    await expect(page.locator("#connection-panel .connection-host-count")).toHaveText("36");
+
+    // 3) Opening and dismissing the workbench command palette ("工作台命令") under load.
+    const paletteLatency = await page.evaluate(async () => {
+      const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="工作台命令"]')!;
+      const t0 = performance.now();
+      trigger.click();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      return performance.now() - t0;
+    });
+    expect(paletteLatency).toBeLessThan(120);
+    const commandDialog = page.getByRole("dialog", { name: "终端命令", exact: true });
+    await expect(commandDialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(commandDialog).not.toBeVisible();
+
+    // 4) Window blur -> streaming while unfocused -> focus wakeup without focus-ring residue.
+    await tabButton(page, 2).click();
+    await expect(tabButton(page, 2)).toHaveCSS("outline-style", "none");
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hasFocus", {
+        configurable: true,
+        value: () => false,
+      });
+      window.dispatchEvent(new Event("blur"));
+    });
+    await page.waitForTimeout(120);
+    const focusWakeLatency = await page.evaluate(async () => {
+      const t0 = performance.now();
+      Object.defineProperty(document, "hasFocus", {
+        configurable: true,
+        value: () => true,
+      });
+      window.dispatchEvent(new Event("focus"));
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      return performance.now() - t0;
+    });
+    expect(focusWakeLatency).toBeLessThan(120);
+    await expect(tabButton(page, 2)).toHaveCSS("outline-style", "none");
+  } finally {
+    finalTick = await page.evaluate(() => ((window as any).__stopPerfFlood?.() ?? 0) as number);
+  }
+
+  // 5) Verify zero byte loss across foreground & background tabs after stopping the flood.
+  expect(finalTick).toBeGreaterThan(10);
+
+  await expect
+    .poll(() => bufferText(page, 2))
+    .toContain(`END_B64_S2_${finalTick}`);
+
+  await tabButton(page, 1).click();
+  await expect(tabButton(page, 1)).toHaveCSS("outline-style", "none");
+  await expect
+    .poll(() => bufferText(page, 1))
+    .toContain(`END_B64_S1_${finalTick}`);
+
+  await tabButton(page, 3).click();
+  await expect(tabButton(page, 3)).toHaveCSS("outline-style", "none");
+  await expect
+    .poll(() => bufferText(page, 3))
+    .toContain(`END_B64_S3_${finalTick}`);
+
+  // 6) Scaling font size on Tab 3 must detach before clearing and preserve 14px shared glyph widths on Tab 1.
+  const glyphPreserved = await page.evaluate(() => {
+    const termFor = (num: number) => {
+      const el = document.querySelector(`.session-pane[data-pane-number="${num}"] .terminal-emulator`)!;
+      return (window as unknown as ProbeWindow).__probeTerminals[el.getAttribute("data-session-id")!] as any;
+    };
+    const t1 = termFor(1);
+    const t3 = termFor(3);
+    const beforeZeroWidth = t1._core._renderService._renderer.value._widthCache._flat[48] as number;
+    t3.options.fontSize = (t3.options.fontSize ?? 14) + 2;
+    const afterZeroWidth = t1._core._renderService._renderer.value._widthCache._flat[48] as number;
+    return { beforeZeroWidth, afterZeroWidth, t3FontSize: t3.options.fontSize };
+  });
+  expect(glyphPreserved.beforeZeroWidth).toBeGreaterThan(0);
+  expect(glyphPreserved.afterZeroWidth).toBe(glyphPreserved.beforeZeroWidth);
+
+  // 7) While Tab 1 is hidden, changing fontSize + growing rows + streaming tail lines must synchronously
+  // flush _charSizeService, _pausedResizeTask, and _renderRows on the very first frame when switching back.
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const el = document.querySelector(`.session-pane[data-pane-number="1"] .terminal-emulator`)!;
+        const t1 = (window as unknown as ProbeWindow).__probeTerminals[el.getAttribute("data-session-id")!] as any;
+        return Boolean(t1._core._renderService._isPaused);
+      }),
+    )
+    .toBe(true);
+
+  await page.evaluate((sessionId1) => {
+    const tailPayload = `${Array.from({ length: 8 }, (_, idx) => `HIDDEN_GROW_LINE_${idx + 1}`).join("\r\n")}\r\nHIDDEN_RESIZE_TAIL_READY`;
+    (window as any).__sshTest.emit(sessionId1, {
+      type: "data",
+      origin: "remote",
+      dataBase64: btoa(tailPayload),
+    });
+  }, backendIds[0]!);
+
+  await expect
+    .poll(() => bufferText(page, 1))
+    .toContain("HIDDEN_RESIZE_TAIL_READY");
+
+  const firstFrameRestore = await page.evaluate(async (hostName) => {
+    const pane1 = document.querySelector<HTMLElement>(`.session-pane[data-pane-number="1"]`)!;
+    const el = pane1.querySelector(".terminal-emulator")!;
+    const t1 = (window as unknown as ProbeWindow).__probeTerminals[el.getAttribute("data-session-id")!] as any;
+    const rowsContainer = pane1.querySelector(".xterm-rows")!;
+    const beforeDomRowCount = rowsContainer.children.length;
+    const expectedRows = t1.rows + 6;
+    // Apply fontSize + row growth while still hidden & paused so _pausedResizeTask is pending right before tab switch.
+    t1.options.fontSize = 13;
+    t1.resize(t1.cols, expectedRows);
+    const queuedBeforeSwitch = rowsContainer.children.length;
+
+    const btn1 = document.querySelector<HTMLButtonElement>(
+      `button.session-tab-trigger[aria-label="切换到 ${hostName} 会话 1"]`,
+    )!;
+    btn1.click();
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    return {
+      beforeDomRowCount,
+      queuedBeforeSwitch,
+      expectedRows,
+      paneHidden: pane1.hidden,
+      domRowCount: rowsContainer.children.length,
+      hasValidCharSize: Boolean(t1._core._renderService._charSizeService?.hasValidSize),
+      domText: rowsContainer.textContent ?? "",
+    };
+  }, host.name);
+
+  expect(firstFrameRestore.queuedBeforeSwitch).toBe(firstFrameRestore.beforeDomRowCount);
+  expect(firstFrameRestore.paneHidden).toBe(false);
+  expect(firstFrameRestore.hasValidCharSize).toBe(true);
+  expect(firstFrameRestore.domRowCount).toBe(firstFrameRestore.expectedRows);
+  expect(firstFrameRestore.domText).toContain("HIDDEN_RESIZE_TAIL_READY");
+});

@@ -1,9 +1,14 @@
-import { useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { Badge, Button, Checkbox, Notice, SelectField } from "@sukit/core";
-import type { SharedRecoveryCoordinator, SharedRecoveryEntry } from "./shared-recovery";
+import { NativeDialog } from "./native-windows";
+import type { SharedRecoveryCoordinator, SharedRecoveryEntry, SharedRecoverySnapshot } from "./shared-recovery";
+import { pendingTmuxRecoveries } from "./tool-workflow";
 
 export type ReconnectScope = "all" | "monitor" | "sftp";
 export type ToolReconnectControl = (kind: "monitor" | "sftp", hostId: string, attemptId: string) => React.ReactNode;
+
+const noopSubscribe = () => () => undefined;
+const emptyRecoverySnapshot: SharedRecoverySnapshot = { entries: [], error: "" };
 
 function reconnectControl(entry: SharedRecoveryEntry, coordinator: SharedRecoveryCoordinator, onError: (message: string) => void) {
   return <Checkbox key={entry.intentId} label={`${entry.label}断线后自动重连（仅本次运行）`} checked={entry.enabled}
@@ -18,9 +23,63 @@ const stateLabels = {
   needsAction: "待操作", stopped: "已停止", finished: "已结束",
 };
 
+export function usePendingTmuxRecovery(coordinator: SharedRecoveryCoordinator): Pick<SharedRecoveryEntry, "id" | "intentId"> | null {
+  const cached = useRef<Pick<SharedRecoveryEntry, "id" | "intentId"> | null>(null);
+  const getSelected = useCallback(() => {
+    const first = pendingTmuxRecoveries(coordinator.getSnapshot().entries)[0];
+    if (!first) {
+      cached.current = null;
+      return null;
+    }
+    const previous = cached.current;
+    if (previous && previous.id === first.id && previous.intentId === first.intentId) {
+      return previous;
+    }
+    const next = { id: first.id, intentId: first.intentId };
+    cached.current = next;
+    return next;
+  }, [coordinator]);
+  return useSyncExternalStore(coordinator.subscribe, getSelected);
+}
+
+const ToolReconnectSetting = memo(function ToolReconnectSetting({
+  coordinator,
+  kind,
+  hostId,
+  attemptId,
+}: {
+  coordinator: SharedRecoveryCoordinator;
+  kind: "monitor" | "sftp";
+  hostId: string;
+  attemptId: string;
+}) {
+  const getEntry = useCallback(
+    () => coordinator.getSnapshot().entries.find(value => value.kind === kind && value.hostId === hostId && value.attempt === attemptId) ?? null,
+    [coordinator, kind, hostId, attemptId],
+  );
+  const entry = useSyncExternalStore(coordinator.subscribe, getEntry);
+  const [error, setError] = useState("");
+  if (!entry) return null;
+  return <>{reconnectControl(entry, coordinator, setError)}{error && <Notice tone="warning">{error}</Notice>}</>;
+});
+
+export function createToolReconnectControl(coordinator: SharedRecoveryCoordinator): ToolReconnectControl {
+  return (kind, hostId, attemptId) => <ToolReconnectSetting coordinator={coordinator} kind={kind} hostId={hostId} attemptId={attemptId} />;
+}
+
 /** Expand this hook in the owner before publishing the native recovery window. */
-export function useSharedRecoveryView(coordinator: SharedRecoveryCoordinator, scope: ReconnectScope, selectedId: string, onSelect: (id: string) => void, intentId?: string) {
-  const snapshot = useSyncExternalStore(coordinator.subscribe, coordinator.getSnapshot);
+export function useSharedRecoveryView(
+  coordinator: SharedRecoveryCoordinator,
+  scope: ReconnectScope,
+  selectedId: string,
+  onSelect: (id: string) => void,
+  intentId?: string,
+  active = true,
+) {
+  const snapshot = useSyncExternalStore(
+    active ? coordinator.subscribe : noopSubscribe,
+    active ? coordinator.getSnapshot : () => emptyRecoverySnapshot,
+  );
   const [error, setError] = useState("");
   const run = async (id: string, intentId: string) => { setError(""); try { await coordinator.resume(id, intentId); } catch (error) { setError(String(error)); } };
   const entries = snapshot.entries.filter(entry => scope === "all" || entry.kind === scope);
@@ -61,3 +120,37 @@ export function useSharedRecoveryView(coordinator: SharedRecoveryCoordinator, sc
   </div>;
   return { view, toolControl };
 }
+
+export const SharedRecoveryDialog = memo(function SharedRecoveryDialog({
+  coordinator,
+  scope,
+  selectedId,
+  onSelect,
+  intentId,
+  open,
+  onOpenChange,
+}: {
+  coordinator: SharedRecoveryCoordinator;
+  scope: ReconnectScope;
+  selectedId: string;
+  onSelect: (id: string) => void;
+  intentId?: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const { view } = useSharedRecoveryView(coordinator, scope, selectedId, onSelect, intentId, open);
+  return (
+    <NativeDialog
+      nativeKind="shared-recovery"
+      nativeSource={JSON.stringify([scope, selectedId, intentId])}
+      open={open}
+      onOpenChange={onOpenChange}
+      title="连接状态与恢复"
+      modal={false}
+      dismissOnOutsidePointer={false}
+      size="wide"
+    >
+      {open ? view : null}
+    </NativeDialog>
+  );
+});

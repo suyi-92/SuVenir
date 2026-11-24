@@ -4354,18 +4354,18 @@ mod tests {
             let mut download_guard: Option<File> = None;
             let mut handled_prompts = HashSet::new();
             while began.elapsed() < Duration::from_secs(150) && !finished {
-                for prompt in crate::ssh_shared::ssh_shared_auth_state() {
+                for prompt in crate::ssh_shared::auth_state() {
                     if prompt.waiting_tool_job_ids.contains(&case.job_id)
                         && handled_prompts.insert(prompt.prompt_id.clone())
                     {
-                        crate::ssh_shared::ssh_shared_auth_respond(
-                            prompt.transport_id,
-                            prompt.prompt_id,
+                        crate::ssh_shared::auth_respond(
+                            &prompt.transport_id,
+                            &prompt.prompt_id,
                             case.answers
                                 .get(answer)
                                 .expect("unexpected authentication prompt")
                                 .clone(),
-                            None,
+                            false,
                         )
                         .unwrap();
                         answer += 1;
@@ -5117,18 +5117,18 @@ mod tests {
             let mut final_state = None;
             let mut handled_prompts = HashSet::new();
             while began.elapsed() < Duration::from_secs(120) && !done {
-                for prompt in crate::ssh_shared::ssh_shared_auth_state() {
+                for prompt in crate::ssh_shared::auth_state() {
                     if prompt.waiting_tool_job_ids.contains(&case.job_id)
                         && handled_prompts.insert(prompt.prompt_id.clone())
                     {
-                        crate::ssh_shared::ssh_shared_auth_respond(
-                            prompt.transport_id,
-                            prompt.prompt_id,
+                        crate::ssh_shared::auth_respond(
+                            &prompt.transport_id,
+                            &prompt.prompt_id,
                             case.answers
                                 .get(answer)
                                 .expect("unexpected tree auth")
                                 .clone(),
-                            None,
+                            false,
                         )
                         .unwrap();
                         answer += 1;

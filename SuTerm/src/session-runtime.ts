@@ -7,6 +7,7 @@ import { localSshShellLabels, type LocalSshShell, type SessionSource } from "./s
 import {
   ackSsh,
   connectSsh,
+  decodeSshEventData,
   startLocalShell,
   disconnectSsh,
   resizeSsh,
@@ -146,9 +147,12 @@ export interface TerminalSearchResult {
 }
 
 const MAX_OUTPUT_BATCH_BYTES = 256 * 1024;
-const THROTTLE_BURST_BYTES = 64 * 1024;
-const BACKGROUND_TAB_THROTTLE_MS = 60;
-const UNFOCUSED_WINDOW_THROTTLE_MS = 32;
+const THROTTLE_BURST_BYTES = 128 * 1024;
+const BACKGROUND_TAB_THROTTLE_MS = 240;
+const BACKGROUND_TAB_BURST_YIELD_MS = 24;
+const UNFOCUSED_WINDOW_THROTTLE_MS = 48;
+const UNFOCUSED_WINDOW_BURST_YIELD_MS = 16;
+const FOREGROUND_FRAME_BUDGET_MS = 8;
 
 type QueuedOutputItem =
   | {
@@ -178,6 +182,7 @@ interface ConnectionAttempt {
   outputConsumerRunning: boolean;
   outputThrottleTimer?: ReturnType<typeof setTimeout>;
   outputThrottleDelay: number;
+  yieldingFrame: boolean;
   flushImmediate: boolean;
   pipeline?: TerminalBytePipeline;
   transfer?: TerminalTransferController;
@@ -220,7 +225,329 @@ function messageText(value: unknown): string {
   return text.replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ");
 }
 
+const sharedGlyphWidths = new Map<
+  string,
+  { flat: Float32Array; holey: Map<string, number> }
+>();
+
+function getSharedGlyphCache(key: string): {
+  flat: Float32Array;
+  holey: Map<string, number>;
+} {
+  let entry = sharedGlyphWidths.get(key);
+  if (!entry) {
+    const flat = new Float32Array(256);
+    flat.fill(-9999);
+    entry = { flat, holey: new Map() };
+    sharedGlyphWidths.set(key, entry);
+  }
+  return entry;
+}
+
+interface BackgroundDrainWaiter {
+  shouldBypass: () => boolean;
+  grant: (release: () => void) => void;
+}
+let backgroundDrainActive = false;
+const backgroundDrainQueue: BackgroundDrainWaiter[] = [];
+
+function pumpBackgroundDrainQueue(): void {
+  for (let i = 0; i < backgroundDrainQueue.length; ) {
+    const waiter = backgroundDrainQueue[i]!;
+    if (waiter.shouldBypass()) {
+      backgroundDrainQueue.splice(i, 1);
+      waiter.grant(() => undefined);
+    } else {
+      i++;
+    }
+  }
+  if (backgroundDrainActive || backgroundDrainQueue.length === 0) return;
+  backgroundDrainActive = true;
+  const next = backgroundDrainQueue.shift()!;
+  let released = false;
+  next.grant(() => {
+    if (released) return;
+    released = true;
+    setTimeout(() => {
+      backgroundDrainActive = false;
+      pumpBackgroundDrainQueue();
+    }, 4);
+  });
+}
+
+function acquireBackgroundDrainSlot(
+  shouldBypass: () => boolean,
+): Promise<() => void> {
+  if (shouldBypass()) return Promise.resolve(() => undefined);
+  return new Promise<() => void>((resolve) => {
+    backgroundDrainQueue.push({ shouldBypass, grant: resolve });
+    pumpBackgroundDrainQueue();
+  });
+}
+
 /** Owns one logical terminal independently of the React layout that displays it. */
+function guardPausedTerminalSelectionRedraw(
+  terminal: Terminal,
+  element: HTMLElement,
+  isVisible: () => boolean,
+): () => void {
+  const renderService = (
+    terminal as unknown as {
+      _core?: {
+        _renderService?: {
+          _isPaused?: boolean;
+          _rowCount?: number;
+          _isNextRenderRedrawOnly?: boolean;
+          _needsFullRefresh?: boolean;
+          _needsSelectionRefresh?: boolean;
+          _pausedResizeTask?: { flush?: () => void };
+          _charSizeService?: { hasValidSize?: boolean; measure?: () => void };
+          _coreService?: { decPrivateModes?: { synchronizedOutput?: boolean } };
+          _syncOutputHandler?: { flush?: () => void };
+          _renderRows?: (start: number, end: number) => void;
+          _selectionState?: {
+            start: unknown;
+            end: unknown;
+            columnSelectMode: boolean;
+          };
+          _renderer?: {
+            value?: {
+              renderRows?: (start: number, end: number) => void;
+            };
+          };
+          handleBlur?: () => void;
+          handleFocus?: () => void;
+          handleSelectionChanged?: (
+            start: unknown,
+            end: unknown,
+            columnSelectMode: boolean,
+          ) => void;
+        };
+      };
+    }
+  )._core?._renderService;
+  if (!renderService) {
+    return () => undefined;
+  }
+  const isHidden = () => !isVisible() || Boolean(renderService._isPaused);
+  let fontMutatedWhileHidden = false;
+  let originalRenderRowsRef: ((start: number, end: number) => void) | undefined;
+  let originalSelectionRef:
+    | ((start: unknown, end: unknown, columnSelectMode: boolean) => void)
+    | undefined;
+
+  const patchRenderer = () => {
+    const renderer = renderService._renderer?.value as
+      | {
+          renderRows?: (start: number, end: number) => void;
+          _widthCache?: {
+            _flat?: Float32Array;
+            _holey?: Map<string, number>;
+            _font?: string;
+            _fontSize?: number;
+            _weight?: string | number;
+            _weightBold?: string | number;
+            setFont?: (
+              font: string,
+              fontSize: number,
+              weight: string | number,
+              weightBold: string | number,
+            ) => void;
+            clear?: () => void;
+            __sutermShared?: boolean;
+          };
+          __sutermGuarded?: boolean;
+        }
+      | undefined;
+    if (!renderer) {
+      return;
+    }
+    const widthCache = renderer._widthCache;
+    if (
+      widthCache &&
+      !widthCache.__sutermShared &&
+      typeof widthCache.setFont === "function" &&
+      typeof widthCache.clear === "function"
+    ) {
+      widthCache.__sutermShared = true;
+      let inSetFont = false;
+      let boundKey = "";
+      const computeKey = () => {
+        if (!widthCache._font || !widthCache._fontSize) return "";
+        const dpr =
+          typeof globalThis.devicePixelRatio === "number"
+            ? globalThis.devicePixelRatio
+            : 1;
+        return `${widthCache._font}\0${widthCache._fontSize}\0${String(widthCache._weight ?? "")}\0${String(widthCache._weightBold ?? "")}\0${dpr}`;
+      };
+      const bindShared = () => {
+        const key = computeKey();
+        if (!key) return;
+        const shared = getSharedGlyphCache(key);
+        boundKey = key;
+        widthCache._flat = shared.flat;
+        widthCache._holey = shared.holey;
+      };
+      const originalSetFont = widthCache.setFont.bind(widthCache);
+      widthCache.setFont = (font, fontSize, weight, weightBold) => {
+        if (isHidden()) fontMutatedWhileHidden = true;
+        inSetFont = true;
+        // Detach from the previous font size's shared array before originalSetFont calls this.clear().
+        widthCache._flat = new Float32Array(256);
+        widthCache._holey = new Map();
+        try {
+          originalSetFont(font, fontSize, weight, weightBold);
+        } finally {
+          inSetFont = false;
+        }
+        bindShared();
+      };
+      const originalClear = widthCache.clear.bind(widthCache);
+      widthCache.clear = () => {
+        if (inSetFont) {
+          originalClear();
+          return;
+        }
+        const key = computeKey();
+        widthCache._flat = new Float32Array(256);
+        widthCache._holey = new Map();
+        originalClear();
+        if (!key) return;
+        const shared = getSharedGlyphCache(key);
+        if (key === boundKey && !isHidden()) {
+          shared.flat.fill(-9999);
+          shared.holey.clear();
+        }
+        boundKey = key;
+        widthCache._flat = shared.flat;
+        widthCache._holey = shared.holey;
+      };
+      bindShared();
+    }
+    if (renderer.__sutermGuarded || typeof renderer.renderRows !== "function") {
+      return;
+    }
+    const originalRenderRows = renderer.renderRows.bind(renderer);
+    originalRenderRowsRef = originalRenderRows;
+    renderer.__sutermGuarded = true;
+    renderer.renderRows = (start: number, end: number) => {
+      if (isHidden()) {
+        renderService._needsFullRefresh = true;
+        return;
+      }
+      originalRenderRows(start, end);
+    };
+  };
+  patchRenderer();
+
+  if (typeof renderService.handleBlur === "function") {
+    const originalBlur = renderService.handleBlur.bind(renderService);
+    renderService.handleBlur = () => {
+      if (isHidden()) {
+        element.querySelector(".xterm-rows")?.classList.remove("xterm-focus");
+        renderService._needsFullRefresh = true;
+        return;
+      }
+      originalBlur();
+    };
+  }
+
+  if (typeof renderService.handleFocus === "function") {
+    const originalFocus = renderService.handleFocus.bind(renderService);
+    renderService.handleFocus = () => {
+      if (isHidden()) {
+        element.querySelector(".xterm-rows")?.classList.add("xterm-focus");
+        renderService._needsFullRefresh = true;
+        return;
+      }
+      originalFocus();
+    };
+  }
+
+  if (typeof renderService.handleSelectionChanged === "function") {
+    const originalSelection =
+      renderService.handleSelectionChanged.bind(renderService);
+    originalSelectionRef = originalSelection;
+    renderService.handleSelectionChanged = (start, end, columnSelectMode) => {
+      if (isHidden()) {
+        if (renderService._selectionState) {
+          renderService._selectionState.start = start;
+          renderService._selectionState.end = end;
+          renderService._selectionState.columnSelectMode = columnSelectMode;
+        }
+        renderService._needsSelectionRefresh = true;
+        renderService._needsFullRefresh = true;
+        return;
+      }
+      originalSelection(start, end, columnSelectMode);
+    };
+  }
+
+  return () => {
+    patchRenderer();
+    element
+      .querySelector(".xterm-rows")
+      ?.classList.toggle(
+        "xterm-focus",
+        element.ownerDocument.activeElement === terminal.textarea,
+      );
+    if (!isVisible() || !renderService._needsFullRefresh) return;
+    if (element.getBoundingClientRect().width > 0) {
+      renderService._isPaused = false;
+      if (
+        renderService._charSizeService &&
+        (!renderService._charSizeService.hasValidSize || fontMutatedWhileHidden)
+      ) {
+        renderService._charSizeService.measure?.();
+      }
+      if (fontMutatedWhileHidden) {
+        fontMutatedWhileHidden = false;
+        (
+          renderService._renderer?.value as
+            | { _setDefaultSpacing?: () => void }
+            | undefined
+        )?._setDefaultSpacing?.();
+      }
+      renderService._pausedResizeTask?.flush?.();
+      renderService._needsFullRefresh = false;
+      if (typeof renderService._renderRows === "function") {
+        if (!renderService._coreService?.decPrivateModes?.synchronizedOutput) {
+          renderService._syncOutputHandler?.flush?.();
+        }
+        renderService._isNextRenderRedrawOnly = false;
+        const lastRow = Math.max(
+          0,
+          (renderService._rowCount ?? terminal.rows) - 1,
+        );
+        renderService._renderRows(0, lastRow);
+      } else {
+        if (
+          renderService._needsSelectionRefresh &&
+          renderService._selectionState &&
+          originalSelectionRef
+        ) {
+          renderService._needsSelectionRefresh = false;
+          originalSelectionRef(
+            renderService._selectionState.start,
+            renderService._selectionState.end,
+            renderService._selectionState.columnSelectMode,
+          );
+        }
+        if (originalRenderRowsRef) {
+          originalRenderRowsRef(0, Math.max(0, terminal.rows - 1));
+        } else {
+          terminal.refresh(0, Math.max(0, terminal.rows - 1));
+        }
+      }
+      return;
+    }
+    if (!renderService._isPaused) {
+      renderService._needsFullRefresh = false;
+      terminal.refresh(0, Math.max(0, terminal.rows - 1));
+    }
+  };
+}
+
 export class SessionRuntime {
   private readonly terminal: Terminal;
   private readonly readline: BashReadlineCursor;
@@ -250,6 +577,7 @@ export class SessionRuntime {
   >();
   private readonly fitAddon = new FitAddon();
   private readonly searchAddon = new SearchAddon();
+  private flushPausedSelectionRedraw: () => void = () => undefined;
   private readonly scrollbarVisibility: ReturnType<
     typeof createTerminalScrollbarVisibility
   >;
@@ -662,6 +990,11 @@ export class SessionRuntime {
       const terminal = this.terminal;
       const element = this.element;
       terminal.open(element);
+      this.flushPausedSelectionRedraw = guardPausedTerminalSelectionRedraw(
+        terminal,
+        element,
+        () => this.visible,
+      );
       installTerminalLinks(terminal, (message) => this.update({ terminalIssue: message }));
       this.inputAdapter.bindComposition();
       this.graphics = installTerminalGraphics(terminal, {
@@ -684,16 +1017,26 @@ export class SessionRuntime {
     };
   }
 
+  clearUnread(): void {
+    if (this.disposed || !this.snapshot.unreadOutput) return;
+    this.update({ unreadOutput: false });
+  }
+
   setVisible(visible: boolean): void {
     if (this.disposed) return;
     this.visible = visible;
     this.scrollbarVisibility.setVisible(visible);
     if (visible) {
       if (this.snapshot.unreadOutput) this.update({ unreadOutput: false });
-      this.flushThrottledOutput();
+      this.flushPausedSelectionRedraw();
+      this.wakeThrottledOutput(this.connection, true);
       this.fit();
+    } else {
+      this.cancelFit();
+      if (this.terminal.hasSelection()) {
+        this.terminal.clearSelection();
+      }
     }
-    else this.terminal.clearSelection();
   }
 
   fitToContainer(): void {
@@ -876,6 +1219,7 @@ export class SessionRuntime {
       statusQueuedCount: 0,
       outputConsumerRunning: false,
       outputThrottleDelay: 0,
+      yieldingFrame: false,
       flushImmediate: false,
       started: Promise.resolve(),
       writeQueue: Promise.resolve(),
@@ -980,11 +1324,17 @@ export class SessionRuntime {
           if (managedSession?.controlMode)
             connection.tmuxPrelude = new TmuxControlPrelude();
         } else if (event.type === "data") {
+          let bytes: Uint8Array;
+          try {
+            bytes = decodeSshEventData(event);
+          } catch (error) {
+            this.fail(connection, error);
+            return;
+          }
           this.outputVersion++;
           connection.pendingOutput++;
           const rawAtArrival = connection.raw;
           const origin = event.origin === "localCommand" ? "localCommand" : "remote";
-          const bytes = new Uint8Array(event.data);
           if (!rawAtArrival && origin === "localCommand") this.pasteEcho.release();
           if (!this.visible && !this.snapshot.unreadOutput && bytes.length && !connection.tmuxPrelude) {
             this.update({ unreadOutput: true });
@@ -1244,11 +1594,13 @@ export class SessionRuntime {
     this.terminal.options.disableStdin = true;
     if (!connection) return;
     connection.disposed = true;
+    pumpBackgroundDrainQueue();
     if (connection.outputThrottleTimer !== undefined) {
       clearTimeout(connection.outputThrottleTimer);
       connection.outputThrottleTimer = undefined;
       connection.outputThrottleDelay = 0;
     }
+    connection.yieldingFrame = false;
     let droppedData = 0;
     for (const item of connection.outputItems) {
       if (item.kind === "data") droppedData++;
@@ -1822,15 +2174,19 @@ export class SessionRuntime {
     ) {
       return 0;
     }
-    if (connection.queuedDataBytes >= THROTTLE_BURST_BYTES) return 0;
-    if (!this.visible) return BACKGROUND_TAB_THROTTLE_MS;
+    const burst = connection.queuedDataBytes >= THROTTLE_BURST_BYTES;
+    if (!this.visible) {
+      return burst ? BACKGROUND_TAB_BURST_YIELD_MS : BACKGROUND_TAB_THROTTLE_MS;
+    }
     const doc = this.element.ownerDocument;
     if (
       doc.hidden ||
       !this.windowFocused ||
       (typeof doc.hasFocus === "function" && !doc.hasFocus())
     ) {
-      return UNFOCUSED_WINDOW_THROTTLE_MS;
+      return burst
+        ? UNFOCUSED_WINDOW_BURST_YIELD_MS
+        : UNFOCUSED_WINDOW_THROTTLE_MS;
     }
     return 0;
   }
@@ -1853,6 +2209,13 @@ export class SessionRuntime {
   private scheduleOutputDrain(connection: ConnectionAttempt): void {
     if (connection.outputConsumerRunning || connection.outputItems.length === 0)
       return;
+    if (
+      connection.yieldingFrame &&
+      !connection.flushImmediate &&
+      connection.outputThrottleTimer !== undefined
+    ) {
+      return;
+    }
     const delay = this.getOutputThrottleMs(connection);
     if (delay <= 0) {
       if (connection.outputThrottleTimer !== undefined) {
@@ -1860,6 +2223,7 @@ export class SessionRuntime {
         connection.outputThrottleTimer = undefined;
         connection.outputThrottleDelay = 0;
       }
+      connection.yieldingFrame = false;
       void this.runOutputConsumer(connection);
       return;
     }
@@ -1869,9 +2233,11 @@ export class SessionRuntime {
     ) {
       clearTimeout(connection.outputThrottleTimer);
       connection.outputThrottleTimer = undefined;
+      connection.yieldingFrame = false;
     }
     if (connection.outputThrottleTimer === undefined) {
       connection.outputThrottleDelay = delay;
+      connection.yieldingFrame = false;
       connection.outputThrottleTimer = setTimeout(() => {
         connection.outputThrottleTimer = undefined;
         connection.outputThrottleDelay = 0;
@@ -1880,22 +2246,46 @@ export class SessionRuntime {
     }
   }
 
-  private flushThrottledOutput(connection = this.connection): void {
+  private wakeThrottledOutput(connection = this.connection, defer = false): void {
     if (!connection || connection.outputItems.length === 0) return;
-    connection.flushImmediate = true;
     if (connection.outputThrottleTimer !== undefined) {
       clearTimeout(connection.outputThrottleTimer);
       connection.outputThrottleTimer = undefined;
       connection.outputThrottleDelay = 0;
     }
+    connection.yieldingFrame = false;
+    pumpBackgroundDrainQueue();
     if (!connection.outputConsumerRunning) {
-      void this.runOutputConsumer(connection);
+      if (defer && !connection.flushImmediate) {
+        connection.outputThrottleDelay = 0;
+        connection.yieldingFrame = true;
+        connection.outputThrottleTimer = setTimeout(() => {
+          connection.outputThrottleTimer = undefined;
+          connection.outputThrottleDelay = 0;
+          connection.yieldingFrame = false;
+          void this.runOutputConsumer(connection);
+        }, 0);
+      } else {
+        void this.runOutputConsumer(connection);
+      }
     }
+  }
+
+  private flushThrottledOutput(connection = this.connection): void {
+    if (
+      !connection ||
+      (connection.outputItems.length === 0 && !connection.outputConsumerRunning)
+    ) {
+      return;
+    }
+    connection.flushImmediate = true;
+    this.wakeThrottledOutput(connection);
   }
 
   private async runOutputConsumer(connection: ConnectionAttempt): Promise<void> {
     if (connection.outputConsumerRunning) return;
     connection.outputConsumerRunning = true;
+    const sliceStartedAt = performance.now();
     try {
       while (connection.outputItems.length > 0) {
         if (!this.isCurrent(connection)) {
@@ -1957,15 +2347,35 @@ export class SessionRuntime {
             connection.pendingOutput = Math.max(0, connection.pendingOutput - 1);
           }
         } else {
+          const releaseBgSlot =
+            !this.visible &&
+            !connection.flushImmediate &&
+            first.origin !== "localCommand"
+              ? await acquireBackgroundDrainSlot(
+                  () =>
+                    this.visible ||
+                    connection.flushImmediate ||
+                    !this.isCurrent(connection),
+                )
+              : () => undefined;
+          if (!this.isCurrent(connection) || connection.outputItems.length === 0) {
+            releaseBgSlot();
+            continue;
+          }
+          const head = connection.outputItems[0]!;
+          if (head.kind !== "data" || !head.raw) {
+            releaseBgSlot();
+            continue;
+          }
           let count = 1;
-          let totalBytes = first.bytes.byteLength;
-          let maxSequence = first.sequence;
+          let totalBytes = head.bytes.byteLength;
+          let maxSequence = head.sequence;
           while (count < connection.outputItems.length) {
             const next = connection.outputItems[count]!;
             if (
               next.kind !== "data" ||
               !next.raw ||
-              next.origin !== first.origin ||
+              next.origin !== head.origin ||
               totalBytes + next.bytes.byteLength > MAX_OUTPUT_BATCH_BYTES
             ) {
               break;
@@ -1977,7 +2387,7 @@ export class SessionRuntime {
           let merged: Uint8Array;
           if (count === 1) {
             connection.outputItems.shift();
-            merged = first.bytes;
+            merged = head.bytes;
           } else {
             merged = new Uint8Array(totalBytes);
             let offset = 0;
@@ -1995,7 +2405,7 @@ export class SessionRuntime {
             connection.queuedDataBytes - totalBytes,
           );
           try {
-            if (first.origin === "localCommand") {
+            if (head.origin === "localCommand") {
               this.pasteEcho.release();
               await connection.pipeline?.feedDisplay(merged);
             } else if (connection.tmux) {
@@ -2022,6 +2432,7 @@ export class SessionRuntime {
                 this.acknowledgeParsedOutput(connection, maxSequence);
             }
           } finally {
+            releaseBgSlot();
             connection.pendingOutput = Math.max(
               0,
               connection.pendingOutput - count,
@@ -2033,11 +2444,26 @@ export class SessionRuntime {
           const nextDelay = this.getOutputThrottleMs(connection);
           if (nextDelay > 0) {
             connection.outputThrottleDelay = nextDelay;
+            connection.yieldingFrame = false;
             connection.outputThrottleTimer = setTimeout(() => {
               connection.outputThrottleTimer = undefined;
               connection.outputThrottleDelay = 0;
               void this.runOutputConsumer(connection);
             }, nextDelay);
+            return;
+          }
+          if (
+            !connection.flushImmediate &&
+            performance.now() - sliceStartedAt >= FOREGROUND_FRAME_BUDGET_MS
+          ) {
+            connection.outputThrottleDelay = 0;
+            connection.yieldingFrame = true;
+            connection.outputThrottleTimer = setTimeout(() => {
+              connection.outputThrottleTimer = undefined;
+              connection.outputThrottleDelay = 0;
+              connection.yieldingFrame = false;
+              void this.runOutputConsumer(connection);
+            }, 0);
             return;
           }
         }
@@ -2562,15 +2988,13 @@ export class SessionRuntime {
   private onWindowFocus = (): void => {
     this.windowFocused = true;
     if (!this.element.ownerDocument.hidden && this.visible) {
-      this.flushThrottledOutput();
-    } else if (this.connection) {
-      this.scheduleOutputDrain(this.connection);
+      this.wakeThrottledOutput(this.connection, true);
     }
   };
 
   private onDocumentVisibilityChange = (): void => {
-    if (!this.element.ownerDocument.hidden) {
-      if (this.visible && this.windowFocused) this.flushThrottledOutput();
+    if (!this.element.ownerDocument.hidden && this.visible) {
+      if (this.windowFocused) this.wakeThrottledOutput(this.connection, true);
       else if (this.connection) this.scheduleOutputDrain(this.connection);
     }
   };
@@ -2688,7 +3112,8 @@ export class SessionRuntime {
     if (
       event.button === 0 &&
       event.target instanceof Node &&
-      !this.element.contains(event.target)
+      !this.element.contains(event.target) &&
+      this.terminal.hasSelection()
     ) {
       this.terminal.clearSelection();
     }

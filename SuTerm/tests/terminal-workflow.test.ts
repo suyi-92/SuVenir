@@ -155,3 +155,41 @@ test("split ANSI charset and alignment intermediates stay outside trigger text",
   assert.equal(stream.feed("8c\x1b%"), "c");
   assert.equal(stream.feed("Gd"), "d");
 });
+
+test("disabled triggers bypass TriggerTextStream completely and match cleanly after dynamic enablement", async () => {
+  const { workflow, one, two } = setup();
+  await workflow.saveRule(rule());
+  assert.equal(workflow.getSnapshot().triggersEnabled, false);
+
+  const originalFeed = TriggerTextStream.prototype.feed;
+  let feedCalls = 0;
+  TriggerTextStream.prototype.feed = function (...args) {
+    feedCalls++;
+    return originalFeed.apply(this, args);
+  };
+
+  try {
+    for (let i = 0; i < 200; i++) {
+      one.emitOutput(`\x1b[32mchunk-${i}\x1b[0m pre-enable ERROR line\r\n`);
+      two.emitOutput(`plain high-throughput output ${i} ERROR\r\n`);
+    }
+    await settle();
+    assert.equal(feedCalls, 0);
+    assert.equal(workflow.getSnapshot().hits.rule, undefined);
+
+    workflow.setTriggersEnabled(true);
+    one.emitOutput("safe baseline\r\n");
+    await settle();
+    assert.equal(workflow.getSnapshot().hits.rule, undefined);
+
+    const callsBeforeMatch = feedCalls;
+    one.emitOutput("\x1b[31mER");
+    one.emitOutput("ROR\x1b[0m\r\n");
+    await settle();
+    assert.equal(feedCalls - callsBeforeMatch, 2);
+    assert.equal(workflow.getSnapshot().hits.rule, 1);
+  } finally {
+    TriggerTextStream.prototype.feed = originalFeed;
+    workflow.dispose();
+  }
+});

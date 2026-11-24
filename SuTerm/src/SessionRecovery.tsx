@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Badge, Button, Notice, SelectField, TextField } from "@sukit/core";
 import { NativeDialog as Dialog } from "./native-windows";
 import { NativeDownload } from "./native-view-protocol";
@@ -28,7 +28,7 @@ export interface SessionRecoveryProps {
 }
 const stateNames = {unverified:"待核实",available:"已核实存在",missing:"会话缺失或身份变化",ended:"已明确结束"};
 
-export function SessionRecovery({open,onOpenChange,hosts,tools,hostMessage,onAttach,onDetach,onRecoverableChange,activeSessionIds=[],activeRecordIds,captureLayout=()=>null,request,onPresented=()=>{},blocked=false,configRevision}:SessionRecoveryProps) {
+export const SessionRecovery = memo(function SessionRecovery({open,onOpenChange,hosts,tools,hostMessage,onAttach,onDetach,onRecoverableChange,activeSessionIds=[],activeRecordIds,captureLayout=()=>null,request,onPresented=()=>{},blocked=false,configRevision}:SessionRecoveryProps) {
   const jobs = useSyncExternalStore(tools.subscribe,tools.getSnapshot);
   const [storage,setStorage] = useState(readRecoveryStorage);
   useEffect(() => {
@@ -154,7 +154,7 @@ export function SessionRecovery({open,onOpenChange,hosts,tools,hostMessage,onAtt
   }
   return <Dialog ref={dialogRef} nativeKind="session-recovery" open={open} onOpenChange={onOpenChange} title="终端现场恢复" description="tmux 托管远端终端 · 手动创建与恢复" modal={false} draggable size="wide"
     footer={<><Button variant="secondary" disabled={!operation} onClick={()=>operation&&tools.cancel(operation.id)}>取消远端操作</Button><Button variant="secondary" onClick={()=>onOpenChange(false)}>隐藏恢复窗口</Button></>}>
-    <div className="port-forwarding">
+    {open && <div className="port-forwarding">
       <p>可恢复终端由远端 tmux 保持运行。关闭面板、断线或退出 SuTerm 会断开附着，后续可从此处恢复。tmux 进程或远端主机重启后，原现场结束。已有普通终端可新建 tmux 托管终端。</p>
       {!isDesktop()&&<Notice tone="warning">请使用桌面应用连接和恢复远端终端。</Notice>}
       {storage.message&&<Notice tone="warning">{storage.message}{storage.raw!==null&&<NativeDownload label="导出恢复记录原文" fileName="suterm-session-recovery-original.json" text={storage.raw}/>}</Notice>}
@@ -206,6 +206,6 @@ export function SessionRecovery({open,onOpenChange,hosts,tools,hostMessage,onAtt
           </section>;
         })}
       </div>
-    </div>
+    </div>}
   </Dialog>;
-}
+});

@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { activeBackendId, chooseTerminalAction, installSshMock, outputSsh, sshCalls, terminalShortcut } from "./ssh-fixture";
+import { activeBackendId, chooseTerminalAction, emitSsh, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls, terminalShortcut } from "./ssh-fixture";
 
 const host = { id: "shared-entry", name: "Shared entry", address: "192.0.2.207", port: 22, user: "tester", group: "test", note: "Synthetic shared terminal entry" };
 async function connectSharedHost(page: Page) {
@@ -650,4 +650,87 @@ test("a secret Tab is shell-escaped and the prepared paste plus execution Enter 
   expect(sent).toMatch(/\x1b\[201~\r$/u);
   expect(sent).not.toContain("\t");
   expect(sent).toContain("\\t");
+});
+
+test("closing the command library clears unsent text and secret drafts across distinct hosts sharing channelId 1", async ({ page }) => {
+  const hostAlpha = { id: "host-alpha", name: "Host Alpha", address: "192.0.2.211", port: 22, user: "tester", group: "test", note: "" };
+  const hostBeta = { id: "host-beta", name: "Host Beta", address: "192.0.2.212", port: 22, user: "tester", group: "test", note: "" };
+  await installSshMock(page);
+  await page.goto("/");
+  await page.evaluate(({ hostAlpha, hostBeta }) => {
+    localStorage.setItem("suterm.hosts.v1", JSON.stringify([hostAlpha, hostBeta]));
+    localStorage.setItem("suterm.commands.v1", JSON.stringify({
+      version: 1,
+      commands: [{
+        id: "scoped-secret-cmd",
+        name: "合成命令",
+        group: "test",
+        description: "",
+        template: "printf '%s:%s' {{env}} {{token}}",
+        pinned: false,
+        hostIds: [],
+        hostGroups: [],
+        parameters: [
+          { name: "env", label: "环境名", kind: "text", required: true },
+          { name: "token", label: "密钥口令", kind: "secret", required: true },
+        ],
+      }],
+    }));
+  }, { hostAlpha, hostBeta });
+  await page.reload();
+
+  await page.getByRole("button", { name: "打开 Host Alpha 终端", exact: true }).click();
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
+  await setConnectionPanelOpen(page, true);
+  await page.getByRole("button", { name: "打开 Host Beta 终端", exact: true }).click();
+  await expect(page.locator(".session-tab")).toHaveCount(2);
+
+  const connects = await sshCalls(page, "ssh_connect");
+  expect(connects).toHaveLength(2);
+  // Both independent transports assign channelId = 1 on attempt 0.
+  await emitSsh(page, connects[0]!.args.sessionId as string, {
+    type: "transport",
+    transportId: "transport-alpha",
+    epoch: "1",
+    pid: 3101,
+    channelId: 1,
+    backend: "raw",
+    securityContext: "ctx-alpha",
+  });
+  await emitSsh(page, connects[1]!.args.sessionId as string, {
+    type: "transport",
+    transportId: "transport-beta",
+    epoch: "1",
+    pid: 3102,
+    channelId: 1,
+    backend: "raw",
+    securityContext: "ctx-beta",
+  });
+
+  await page.getByRole("button", { name: "切换到 Host Alpha 会话 1", exact: true }).click();
+  const alphaDialog = await selectCommand(page);
+  await alphaDialog.getByLabel("环境名", { exact: true }).fill("prod-alpha");
+  await alphaDialog.getByLabel("密钥口令", { exact: true }).fill("alpha-top-secret");
+  await expect(alphaDialog.getByLabel("脱敏命令预览", { exact: true })).toContainText("prod-alpha");
+  await expect(alphaDialog.getByLabel("脱敏命令预览", { exact: true })).toContainText("<secret>");
+  await expect(alphaDialog.getByRole("button", { name: "填入终端", exact: true })).toBeEnabled();
+
+  // Close without sending, switch to Host Beta (also channelId = 1, attempt = 0, bash), and reopen.
+  await alphaDialog.getByRole("button", { name: "关闭命令窗口", exact: true }).click();
+  await expect(alphaDialog).not.toBeVisible();
+
+  await page.getByRole("button", { name: "切换到 Host Beta 会话 1", exact: true }).click();
+  const betaDialog = await selectCommand(page);
+  await expect(betaDialog.getByLabel("环境名", { exact: true })).toHaveValue("");
+  await expect(betaDialog.getByLabel("密钥口令", { exact: true })).toHaveValue("");
+  await expect(betaDialog.getByRole("button", { name: "填入终端", exact: true })).toBeDisabled();
+
+  // Switching back to Host Alpha also starts clean after closing the unsent secret draft.
+  await betaDialog.getByRole("button", { name: "关闭命令窗口", exact: true }).click();
+  await page.getByRole("button", { name: "切换到 Host Alpha 会话 1", exact: true }).click();
+  const reopenedAlpha = await selectCommand(page);
+  await expect(reopenedAlpha.getByLabel("环境名", { exact: true })).toHaveValue("");
+  await expect(reopenedAlpha.getByLabel("密钥口令", { exact: true })).toHaveValue("");
+  await expect(reopenedAlpha.getByRole("button", { name: "填入终端", exact: true })).toBeDisabled();
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
 });

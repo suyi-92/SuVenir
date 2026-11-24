@@ -102,7 +102,7 @@ fn start(plan: &Plan, case: &Case, suffix: &str, output: &mut BufWriter<File>) -
     };
     let began = Instant::now();
     loop {
-        if crate::ssh_shared::ssh_shared_auth_state()
+        if crate::ssh_shared::auth_state()
             .iter()
             .any(|prompt| prompt.waiting_tool_job_ids.contains(&running.job_id))
         {

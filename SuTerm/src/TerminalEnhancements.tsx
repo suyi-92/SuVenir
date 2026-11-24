@@ -79,7 +79,7 @@ export function resolveTerminalEnhancementTarget(target: TerminalEnhancementTarg
 }
 
 /** Keeps per-surface operations and confirmation state for the captured terminal. */
-export function useTerminalEnhancementsView(target: TerminalEnhancementTarget | null, sourceActive: boolean, sessions: SessionManager, tools: ToolJobManager) {
+export function useTerminalEnhancementsView(target: TerminalEnhancementTarget | null, sourceActive: boolean, sessions: SessionManager, tools: ToolJobManager, open = true) {
   const [storedState, setState] = useState<EnhancementState>(emptyState);
   const working = useRef<EnhancementOperation | null>(null);
   const confirm = useRef<InstallationConfirmation | undefined>(undefined);
@@ -198,7 +198,7 @@ export function useTerminalEnhancementsView(target: TerminalEnhancementTarget | 
 
   const availableShells = state.capabilities?.filter(capability => capability.available).map(capability => shellKindLabels[capability.shell]);
   const loading = state.busy === "session" && !requested;
-  const view = <div className="terminal-enhancement"
+  const view = !open ? null : <div className="terminal-enhancement"
     key={target?.intent ?? "unavailable"} data-setting-item="terminal-enhancement">
     {target && <div className="terminal-enhancement-target">
       <strong>{target.hostName || "SSH 终端"}{target.splitNumber ? ` · 分屏 ${target.splitNumber}` : ""}{target.paneId && ` · tmux 面板 ${target.paneId}`}</strong>

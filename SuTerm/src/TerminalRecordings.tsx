@@ -23,6 +23,7 @@ export function useTerminalRecordingView({ manager, source, open, onOpenPolicy }
       .catch(error => { if (live) setError(String(error)); });
     return () => { live = false; setProtectedId(null); if (release) void release().catch(error => setError(String(error))); };
   }, [open, selectedId, manager]);
+  if (!open) return null;
   const selected = snapshot.recordings.find(recording => recording.id === selectedId);
   const active = snapshot.active;
   const capturing = !!active && ["starting", "recording", "paused", "stopping"].includes(active.state);
@@ -72,6 +73,7 @@ export function useRecordingPolicyView(manager: TerminalRecordingManager, open: 
   const [policyDirty, setPolicyDirty] = useState(false);
   useEffect(() => { if (open && isDesktop()) void manager.refreshPolicy(); else if (!open) { setPolicyDirty(false); setError(""); setFeedback(""); } }, [open, manager]);
   useEffect(() => { if (!policyDirty) { setPolicy({ ...snapshot.policy.settings }); setPolicyRaw(snapshot.policy.raw); } }, [snapshot.policy.raw, policyDirty]);
+  if (!open) return { busy, view: null };
   function editPolicy(change: Partial<RecordingSettings>) { setFeedback(""); if (!policyDirty) setPolicyRaw(snapshot.policy.raw); setPolicyDirty(true); setPolicy(current => ({ ...current, ...change })); }
   async function run(action: () => Promise<unknown>) {
     if (busy) return;

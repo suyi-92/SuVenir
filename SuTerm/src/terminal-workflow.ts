@@ -50,29 +50,73 @@ export class TriggerTextStream {
   private mode: "text" | "escape" | "escape-intermediate" | "csi" | "string" | "end" = "text";
   private bellTerminates = false;
   feed(text: string): string {
-    let output = "";
-    for (const char of text) {
-      const code = char.charCodeAt(0);
-      if (code === 0x18 || code === 0x1a || code === 0x9c) { this.mode = "text"; continue; }
+    const len = text.length;
+    if (len === 0) return "";
+    let chunks: string[] | null = null;
+    let firstChunk: string | null = null;
+    const pushSlice = (slice: string) => {
+      if (!slice) return;
+      if (firstChunk === null) firstChunk = slice;
+      else if (chunks === null) chunks = [firstChunk, slice];
+      else chunks.push(slice);
+    };
+    let i = 0;
+    while (i < len) {
       if (this.mode === "text") {
-        if (char === "\x1b") this.mode = "escape";
+        const runStart = i;
+        while (i < len) {
+          const c = text.charCodeAt(i);
+          if (c === 0x0a || c === 0x0d || c === 0x09 || (c >= 0x20 && (c < 0x7f || c > 0x9f))) {
+            i++;
+          } else {
+            break;
+          }
+        }
+        if (i > runStart) {
+          if (runStart === 0 && i === len) return text;
+          pushSlice(text.slice(runStart, i));
+          if (i === len) break;
+        }
+        const code = text.charCodeAt(i++);
+        if (code === 0x1b) this.mode = "escape";
         else if (code === 0x9b) this.mode = "csi";
-        else if ([0x90, 0x98, 0x9d, 0x9e, 0x9f].includes(code)) { this.mode = "string"; this.bellTerminates = code === 0x9d; }
-        else if (char === "\n" || char === "\r" || char === "\t" || code >= 0x20 && !(code >= 0x7f && code <= 0x9f)) output += char;
-      } else if (this.mode === "escape") {
-        this.bellTerminates = char === "]";
-        this.mode = char === "[" ? "csi" : "]P_^X".includes(char) ? "string" : code >= 0x20 && code <= 0x2f ? "escape-intermediate" : "text";
+        else if (code === 0x90 || code === 0x98 || code === 0x9d || code === 0x9e || code === 0x9f) {
+          this.mode = "string";
+          this.bellTerminates = code === 0x9d;
+        }
+        // C0 controls other than \t\r\n (including 0x18/0x1a) and 0x7f..0x9f stay in "text" without emitting.
+        continue;
+      }
+
+      const code = text.charCodeAt(i++);
+      if (code === 0x18 || code === 0x1a || code === 0x9c) {
+        this.mode = "text";
+        continue;
+      }
+      if (code >= 0xd800 && code <= 0xdbff && i < len) {
+        const low = text.charCodeAt(i);
+        if (low >= 0xdc00 && low <= 0xdfff) i++;
+      }
+      if (this.mode === "escape") {
+        this.bellTerminates = code === 0x5d;
+        this.mode = code === 0x5b ? "csi"
+          : (code === 0x5d || code === 0x50 || code === 0x5f || code === 0x5e || code === 0x58) ? "string"
+          : (code >= 0x20 && code <= 0x2f) ? "escape-intermediate"
+          : "text";
       } else if (this.mode === "escape-intermediate") {
-        if (char === "\x1b") this.mode = "escape";
+        if (code === 0x1b) this.mode = "escape";
         else if (code >= 0x30 && code <= 0x7e) this.mode = "text";
       } else if (this.mode === "csi") {
-        if (char >= "@" && char <= "~") this.mode = "text";
+        if (code >= 0x40 && code <= 0x7e) this.mode = "text";
       } else if (this.mode === "string") {
-        if (char === "\x07" && this.bellTerminates) this.mode = "text";
-        else if (char === "\x1b") this.mode = "end";
-      } else this.mode = char === "\\" ? "text" : "string";
+        if (code === 0x07 && this.bellTerminates) this.mode = "text";
+        else if (code === 0x1b) this.mode = "end";
+      } else {
+        this.mode = code === 0x5c ? "text" : "string";
+      }
     }
-    return output;
+    if (chunks !== null) return (chunks as string[]).join("");
+    return firstChunk ?? "";
   }
 }
 
@@ -150,7 +194,18 @@ export class TerminalWorkflow {
     this.generation++;
     for (const stream of this.streams.values()) for (const rule of this.snapshot.rules) stream.lastEnd.set(rule.id, stream.offset);
   }
-  setTriggersEnabled(triggersEnabled: boolean) { this.resetMatchBaseline(); this.update({ triggersEnabled }); }
+  setTriggersEnabled(triggersEnabled: boolean) {
+    if (triggersEnabled && !this.snapshot.triggersEnabled) {
+      for (const stream of this.streams.values()) {
+        stream.strip = new TriggerTextStream();
+        stream.tail = "";
+        stream.offset = 0;
+        stream.lastEnd.clear();
+      }
+    }
+    this.resetMatchBaseline();
+    this.update({ triggersEnabled });
+  }
   async saveRule(rule: TriggerRule): Promise<void> {
     validateTriggerRule(rule);
     this.ruleSecrets.delete(rule.id);
@@ -236,13 +291,13 @@ export class TerminalWorkflow {
     return stream;
   }
   private output(stream: StreamState, output: string) {
+    if (!this.snapshot.triggersEnabled) return;
     const text = stream.strip.feed(output);
     if (!text) return;
     const combined = stream.tail + text;
     const base = stream.offset - stream.tail.length;
     stream.offset += text.length;
     stream.tail = combined.slice(-8192);
-    if (!this.snapshot.triggersEnabled) return;
     const rules = this.snapshot.rules.filter(rule => rule.enabled && (!rule.hostId || rule.hostId === stream.runtime.getSnapshot().host.id));
     if (!rules.length) return;
     if (stream.queued >= 32) { this.emergencyStop(); this.notice("触发器处理队列达到预算，已紧急停止自动动作。"); return; }

@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { memo, useRef } from "react";
 import { Button } from "@sukit/core";
 import { Pencil } from "lucide-react";
 import type { Host } from "./hosts";
@@ -24,7 +24,21 @@ interface HostRowProps {
   onEdit(host: Host, entry: HTMLElement | null, intent?: "remove"): void;
 }
 
-export function HostRow({ host, session, current, identityLabel, qualifier, choosingSplitHost, onOpen, onSelectSession, onEdit }: HostRowProps) {
+function sameHostRowProps(previous: HostRowProps, next: HostRowProps): boolean {
+  return previous.host === next.host
+    && previous.current === next.current
+    && previous.identityLabel === next.identityLabel
+    && previous.qualifier === next.qualifier
+    && previous.choosingSplitHost === next.choosingSplitHost
+    && previous.onOpen === next.onOpen
+    && previous.onSelectSession === next.onSelectSession
+    && previous.onEdit === next.onEdit
+    && previous.session?.id === next.session?.id
+    && previous.session?.status === next.session?.status
+    && previous.session?.label === next.session?.label;
+}
+
+export const HostRow = memo(function HostRow({ host, session, current, identityLabel, qualifier, choosingSplitHost, onOpen, onSelectSession, onEdit }: HostRowProps) {
   const entry = useRef<HTMLButtonElement>(null);
   const status = session?.label ?? "无会话";
   const address = host.port === 22 ? host.address : `${host.address}:${host.port}`;
@@ -57,4 +71,4 @@ export function HostRow({ host, session, current, identityLabel, qualifier, choo
       </Button>
     </article>
   );
-}
+}, sameHostRowProps);

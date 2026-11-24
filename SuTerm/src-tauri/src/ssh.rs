@@ -420,7 +420,8 @@ pub enum SshEvent {
         #[serde(rename = "effectiveConfig")] effective_config: std::collections::BTreeMap<String, Vec<String>>,
     },
     Data {
-        data: Vec<u8>,
+        #[serde(rename = "dataBase64")]
+        data_base64: String,
         sequence: u64,
         origin: &'static str,
     },
@@ -1395,60 +1396,289 @@ fn forward_output(
     forward_output_with_sources(reader, session, channel, |length| Ok(vec![(length, "remote")]));
 }
 
+const OUTPUT_READ_BUFFER_BYTES: usize = 65536;
+const OUTPUT_COALESCE_MAX_BYTES: usize = 65536;
+const OUTPUT_COALESCE_WINDOW: Duration = Duration::from_millis(4);
+
+pub(crate) fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if bytes.is_empty() {
+        return String::new();
+    }
+    let mut out = Vec::with_capacity(bytes.len().div_ceil(3) * 4);
+    let mut chunks = bytes.chunks_exact(3);
+    for chunk in &mut chunks {
+        let n = ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | (chunk[2] as u32);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize]);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize]);
+        out.push(TABLE[((n >> 6) & 0x3f) as usize]);
+        out.push(TABLE[(n & 0x3f) as usize]);
+    }
+    match chunks.remainder() {
+        [b0] => {
+            let n = (*b0 as u32) << 16;
+            out.push(TABLE[((n >> 18) & 0x3f) as usize]);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize]);
+            out.push(b'=');
+            out.push(b'=');
+        }
+        [b0, b1] => {
+            let n = ((*b0 as u32) << 16) | ((*b1 as u32) << 8);
+            out.push(TABLE[((n >> 18) & 0x3f) as usize]);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize]);
+            out.push(TABLE[((n >> 6) & 0x3f) as usize]);
+            out.push(b'=');
+        }
+        _ => {}
+    }
+    // SAFETY: all bytes pushed into `out` are ASCII characters from `TABLE` or `'='`.
+    unsafe { String::from_utf8_unchecked(out) }
+}
+
+enum ReaderSegment {
+    Data { bytes: Vec<u8>, origin: &'static str },
+    Error(String),
+}
+
+fn emit_output_batch(
+    session: &Arc<SshSession>,
+    channel: &Channel<SshEvent>,
+    bytes: &[u8],
+    origin: &'static str,
+) {
+    if bytes.is_empty() || session.cancelled.load(Ordering::Acquire) {
+        return;
+    }
+    let Ok(_emission) = session.emission.lock() else {
+        session.stop();
+        return;
+    };
+    let sequence = match session.reserve_output(bytes.len()) {
+        Ok(Some(sequence)) => sequence,
+        // Keep draining after cancellation so ConPTY can close.
+        Ok(None) => return,
+        Err(error) => {
+            status(channel, "error", error);
+            session.stop();
+            return;
+        }
+    };
+    if channel
+        .send(SshEvent::Data {
+            data_base64: encode_base64(bytes),
+            sequence,
+            origin,
+        })
+        .is_err()
+    {
+        session.stop();
+    }
+}
+
+fn emit_coalesced_output(
+    rx: std::sync::mpsc::Receiver<ReaderSegment>,
+    session: Arc<SshSession>,
+    channel: Channel<SshEvent>,
+) {
+    use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
+    use std::time::Instant;
+
+    let mut warm_until: Option<Instant> = None;
+    let mut pending: Option<ReaderSegment> = None;
+
+    loop {
+        if session.cancelled.load(Ordering::Acquire) {
+            drop(pending.take());
+            while rx.recv().is_ok() {}
+            break;
+        }
+
+        if let Some(deadline) = warm_until {
+            if pending.is_none() {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    warm_until = None;
+                    continue;
+                }
+                match rx.recv_timeout(remaining) {
+                    Ok(segment) => pending = Some(segment),
+                    Err(RecvTimeoutError::Timeout) => {
+                        warm_until = None;
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+
+            match pending.take().unwrap() {
+                ReaderSegment::Error(error) => {
+                    if !session.cancelled.load(Ordering::Acquire) {
+                        status(&channel, "error", error);
+                        session.stop();
+                    }
+                    while rx.recv().is_ok() {}
+                    break;
+                }
+                ReaderSegment::Data { mut bytes, origin } => {
+                    if bytes.len() >= OUTPUT_COALESCE_MAX_BYTES {
+                        emit_output_batch(&session, &channel, &bytes, origin);
+                        warm_until = Some(Instant::now() + OUTPUT_COALESCE_WINDOW);
+                        continue;
+                    }
+                    let batch_deadline = Instant::now() + OUTPUT_COALESCE_WINDOW;
+                    loop {
+                        if session.cancelled.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let remaining = batch_deadline.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            break;
+                        }
+                        match rx.recv_timeout(remaining) {
+                            Ok(ReaderSegment::Data { bytes: next, origin: next_origin }) => {
+                                if next_origin != origin || bytes.len() + next.len() > OUTPUT_COALESCE_MAX_BYTES {
+                                    pending = Some(ReaderSegment::Data { bytes: next, origin: next_origin });
+                                    break;
+                                }
+                                bytes.extend_from_slice(&next);
+                                if bytes.len() >= OUTPUT_COALESCE_MAX_BYTES {
+                                    break;
+                                }
+                            }
+                            Ok(ReaderSegment::Error(error)) => {
+                                pending = Some(ReaderSegment::Error(error));
+                                break;
+                            }
+                            Err(RecvTimeoutError::Timeout) => break,
+                            Err(RecvTimeoutError::Disconnected) => {
+                                emit_output_batch(&session, &channel, &bytes, origin);
+                                return;
+                            }
+                        }
+                    }
+                    emit_output_batch(&session, &channel, &bytes, origin);
+                    warm_until = Some(Instant::now() + OUTPUT_COALESCE_WINDOW);
+                }
+            }
+        } else {
+            let first = match pending.take() {
+                Some(segment) => segment,
+                None => match rx.recv() {
+                    Ok(segment) => segment,
+                    Err(_) => break,
+                },
+            };
+            match first {
+                ReaderSegment::Error(error) => {
+                    if !session.cancelled.load(Ordering::Acquire) {
+                        status(&channel, "error", error);
+                        session.stop();
+                    }
+                    while rx.recv().is_ok() {}
+                    break;
+                }
+                ReaderSegment::Data { mut bytes, origin } => {
+                    while bytes.len() < OUTPUT_COALESCE_MAX_BYTES {
+                        match rx.try_recv() {
+                            Ok(ReaderSegment::Data { bytes: next, origin: next_origin }) => {
+                                if next_origin != origin || bytes.len() + next.len() > OUTPUT_COALESCE_MAX_BYTES {
+                                    pending = Some(ReaderSegment::Data { bytes: next, origin: next_origin });
+                                    break;
+                                }
+                                bytes.extend_from_slice(&next);
+                            }
+                            Ok(ReaderSegment::Error(error)) => {
+                                pending = Some(ReaderSegment::Error(error));
+                                break;
+                            }
+                            Err(TryRecvError::Empty) => break,
+                            Err(TryRecvError::Disconnected) => {
+                                emit_output_batch(&session, &channel, &bytes, origin);
+                                return;
+                            }
+                        }
+                    }
+                    emit_output_batch(&session, &channel, &bytes, origin);
+                    warm_until = Some(Instant::now() + OUTPUT_COALESCE_WINDOW);
+                }
+            }
+        }
+    }
+}
+
 fn forward_output_with_sources(
     mut reader: Box<dyn Read + Send>,
     session: Arc<SshSession>,
     channel: Channel<SshEvent>,
     mut sources: impl FnMut(usize) -> Result<Vec<(usize, &'static str)>, String>,
 ) {
-    let mut buffer = [0; 16384];
-    loop {
-        match reader.read(&mut buffer) {
-            Ok(0) => break,
-            Err(error) => {
-                if !session.cancelled.load(Ordering::Acquire) {
-                    status(&channel, "error", format!("SSH 输出读取失败：{error}"));
-                    session.stop();
-                }
-                break;
-            }
-            Ok(length) => {
-                let parts = match sources(length) {
-                    Ok(parts) => parts,
-                    Err(error) => {
-                        if !session.cancelled.load(Ordering::Acquire) { status(&channel, "error", error); session.stop(); }
-                        break;
+    let (tx, rx) = std::sync::mpsc::sync_channel::<ReaderSegment>(8);
+    thread::scope(|scope| {
+        let sender_session = session.clone();
+        let sender_channel = channel.clone();
+        scope.spawn(move || {
+            emit_coalesced_output(rx, sender_session, sender_channel);
+        });
+
+        let mut buffer = vec![0u8; OUTPUT_READ_BUFFER_BYTES];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Err(error) => {
+                    if !session.cancelled.load(Ordering::Acquire) {
+                        let _ = tx.send(ReaderSegment::Error(format!("SSH 输出读取失败：{error}")));
                     }
-                };
-                let Ok(_emission) = session.emission.lock() else { session.stop(); break; };
-                let mut offset = 0;
-                for (length, origin) in parts {
-                    let data = &buffer[offset..offset + length];
-                    offset += length;
-                    let sequence = match session.reserve_output(length) {
-                        Ok(Some(sequence)) => sequence,
-                        // Keep draining after cancellation so ConPTY can close.
-                        Ok(None) => continue,
+                    break;
+                }
+                Ok(length) => {
+                    let parts = match sources(length) {
+                        Ok(parts) => parts,
                         Err(error) => {
-                            status(&channel, "error", error);
-                            session.stop();
-                            continue;
+                            if !session.cancelled.load(Ordering::Acquire) {
+                                let _ = tx.send(ReaderSegment::Error(error));
+                            }
+                            break;
                         }
                     };
-                    if channel
-                        .send(SshEvent::Data {
-                            data: data.to_vec(),
-                            sequence,
-                            origin,
-                        })
-                        .is_err()
-                    {
-                        session.stop();
+                    let mut offset = 0usize;
+                    let mut merged_origin: Option<&'static str> = None;
+                    let mut merged_start = 0usize;
+                    let mut merged_len = 0usize;
+                    let mut disconnected = false;
+                    for (part_len, origin) in parts {
+                        if part_len == 0 {
+                            continue;
+                        }
+                        if merged_origin == Some(origin) {
+                            merged_len += part_len;
+                        } else {
+                            if let Some(prev_origin) = merged_origin {
+                                let slice = buffer[merged_start..merged_start + merged_len].to_vec();
+                                if tx.send(ReaderSegment::Data { bytes: slice, origin: prev_origin }).is_err() {
+                                    disconnected = true;
+                                    break;
+                                }
+                            }
+                            merged_origin = Some(origin);
+                            merged_start = offset;
+                            merged_len = part_len;
+                        }
+                        offset += part_len;
+                    }
+                    if disconnected {
+                        break;
+                    }
+                    if let Some(prev_origin) = merged_origin {
+                        let slice = buffer[merged_start..merged_start + merged_len].to_vec();
+                        if tx.send(ReaderSegment::Data { bytes: slice, origin: prev_origin }).is_err() {
+                            break;
+                        }
                     }
                 }
             }
         }
-    }
+        drop(tx);
+    });
 }
 
 #[cfg(not(windows))]
@@ -1672,7 +1902,7 @@ pub async fn ssh_disconnect(
 }
 
 #[tauri::command]
-pub fn ssh_ack(
+pub async fn ssh_ack(
     state: State<'_, SshSessions>,
     session_id: String,
     sequence: u64,
@@ -1688,6 +1918,17 @@ pub fn ssh_ack(
     output.acknowledge(sequence)?;
     session.output_ready.notify_all();
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn decode_test_event_data(event: &serde_json::Value) -> Vec<u8> {
+    if let Some(encoded) = event.get("dataBase64").and_then(|value| value.as_str()) {
+        use base64::Engine as _;
+        return base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .expect("valid base64 in SshEvent::Data");
+    }
+    serde_json::from_value(event["data"].clone()).expect("valid byte array in event")
 }
 
 #[cfg(test)]
@@ -2283,17 +2524,24 @@ mod tests {
             let session = session.clone(); let channel = channel.clone();
             workers.push(thread::spawn(move || forward_output(Box::new(std::io::Cursor::new(vec![byte; 1024 * 1024])), session, channel)));
         }
+        drop(channel);
         let mut count = [0usize; 2];
-        for sequence in 1..=128 {
+        let mut expected_sequence = 0u64;
+        while count[0] + count[1] < 2 * 1024 * 1024 {
             let event = receiver.recv_timeout(Duration::from_secs(3)).unwrap();
-            assert_eq!(event["sequence"].as_u64(), Some(sequence));
+            expected_sequence += 1;
+            assert_eq!(event["sequence"].as_u64(), Some(expected_sequence));
             assert_eq!(event["origin"], "remote");
-            let data: Vec<u8> = serde_json::from_value(event["data"].clone()).unwrap();
+            assert!(event.get("dataBase64").is_some());
+            assert!(event.get("data").is_none());
+            let data = decode_test_event_data(&event);
+            assert!(data.len() <= OUTPUT_COALESCE_MAX_BYTES);
             for byte in data { count[usize::from(byte == b'b')] += 1; }
-            session.output.lock().unwrap().acknowledge(sequence).unwrap();
+            session.output.lock().unwrap().acknowledge(expected_sequence).unwrap();
             session.output_ready.notify_all();
         }
         for worker in workers { worker.join().unwrap(); }
+        assert_eq!(expected_sequence, 32);
         assert_eq!(count, [1024 * 1024, 1024 * 1024]);
     }
 
@@ -2314,9 +2562,193 @@ mod tests {
             let event = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
             assert_eq!(event["sequence"].as_u64(), Some(sequence));
             assert_eq!(event["origin"], origin);
-            actual.extend(serde_json::from_value::<Vec<u8>>(event["data"].clone()).unwrap());
+            actual.extend(decode_test_event_data(&event));
         }
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn base64_encoder_round_trips_all_byte_values_and_padding_boundaries() {
+        use base64::Engine as _;
+
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"foob"), "Zm9vYg==");
+        assert_eq!(encode_base64(b"fooba"), "Zm9vYmE=");
+        assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+
+        let all_bytes: Vec<u8> = (0..=255).collect();
+        let encoded_all = encode_base64(&all_bytes);
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(&encoded_all)
+                .unwrap(),
+            all_bytes
+        );
+
+        for len in [0, 1, 2, 3, 4, 5, 63, 64, 65, 4095, 4096, 4097, 65535, 65536] {
+            let payload: Vec<u8> = (0..len)
+                .map(|index| ((index * 131 + 17) & 0xff) as u8)
+                .collect();
+            let encoded = encode_base64(&payload);
+            assert_eq!(encoded.len(), payload.len().div_ceil(3) * 4);
+            assert_eq!(
+                base64::engine::general_purpose::STANDARD
+                    .decode(&encoded)
+                    .unwrap(),
+                payload,
+                "length {len}"
+            );
+        }
+    }
+
+    #[test]
+    fn forward_output_emits_first_packet_immediately_coalesces_burst_and_isolates_origins() {
+        use std::collections::VecDeque;
+        use std::sync::mpsc;
+
+        struct ScriptedRead {
+            rx: mpsc::Receiver<Option<(Vec<u8>, Vec<(usize, &'static str)>)>>,
+            spans: Arc<Mutex<VecDeque<Vec<(usize, &'static str)>>>>,
+        }
+
+        impl Read for ScriptedRead {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                match self.rx.recv() {
+                    Ok(Some((bytes, read_spans))) => {
+                        assert!(bytes.len() <= buf.len());
+                        buf[..bytes.len()].copy_from_slice(&bytes);
+                        self.spans.lock().unwrap().push_back(read_spans);
+                        Ok(bytes.len())
+                    }
+                    Ok(None) | Err(_) => Ok(0),
+                }
+            }
+        }
+
+        let session = full_output_session();
+        *session.output.lock().unwrap() = OutputWindow::default();
+        let ack_session = session.clone();
+        let (event_tx, event_rx) = mpsc::channel();
+        let channel = Channel::new(move |body| {
+            let value = body.deserialize::<serde_json::Value>().unwrap();
+            if value["type"] == "data" {
+                let seq = value["sequence"].as_u64().unwrap();
+                ack_session.output.lock().unwrap().acknowledge(seq).unwrap();
+                ack_session.output_ready.notify_all();
+            }
+            event_tx.send(value).unwrap();
+            Ok(())
+        });
+
+        let (read_tx, read_rx) = mpsc::channel();
+        let spans = Arc::new(Mutex::new(VecDeque::new()));
+        let reader_spans = spans.clone();
+        let worker_session = session.clone();
+        let worker = thread::spawn(move || {
+            forward_output_with_sources(
+                Box::new(ScriptedRead {
+                    rx: read_rx,
+                    spans: reader_spans,
+                }),
+                worker_session,
+                channel,
+                move |length| {
+                    let next = spans.lock().unwrap().pop_front().unwrap();
+                    let sum: usize = next.iter().map(|(len, _)| *len).sum();
+                    assert_eq!(sum, length);
+                    Ok(next)
+                },
+            );
+        });
+
+        // 1) Idle first packet is emitted immediately while ScriptedRead is still blocked waiting for more reads.
+        read_tx
+            .send(Some((b"KEYSTROKE".to_vec(), vec![(9, "remote")])))
+            .unwrap();
+        let first = event_rx.recv_timeout(Duration::from_millis(500)).unwrap();
+        assert_eq!(first["type"], "data");
+        assert_eq!(first["sequence"].as_u64(), Some(1));
+        assert_eq!(first["origin"], "remote");
+        assert_eq!(decode_test_event_data(&first), b"KEYSTROKE");
+
+        // Let the 4ms warm window expire so we cleanly re-enter idle -> warm burst transition.
+        thread::sleep(Duration::from_millis(12));
+
+        // 2) Continuous same-origin burst coalesces multiple reads into fewer IPC events without losing a byte.
+        let mut expected_burst = Vec::new();
+        for index in 0..16u8 {
+            let chunk = vec![b'A' + (index % 26); 512];
+            expected_burst.extend_from_slice(&chunk);
+            read_tx
+                .send(Some((chunk, vec![(512, "remote")])))
+                .unwrap();
+        }
+        let mut received_burst = Vec::new();
+        let mut burst_events = 0usize;
+        while received_burst.len() < expected_burst.len() {
+            let event = event_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert_eq!(event["type"], "data");
+            assert_eq!(event["origin"], "remote");
+            received_burst.extend_from_slice(&decode_test_event_data(&event));
+            burst_events += 1;
+        }
+        assert_eq!(received_burst, expected_burst);
+        assert!(
+            burst_events < 16,
+            "expected burst coalescing across 16 chunks, got {burst_events} events"
+        );
+
+        thread::sleep(Duration::from_millis(12));
+
+        // 3) Intra-read adjacent identical origins merge, while localCommand <-> remote switches never cross-mix.
+        read_tx
+            .send(Some((
+                b"LOC1LOC2REM1REM2LOC3".to_vec(),
+                vec![
+                    (4, "localCommand"),
+                    (4, "localCommand"),
+                    (4, "remote"),
+                    (4, "remote"),
+                    (4, "localCommand"),
+                ],
+            )))
+            .unwrap();
+        read_tx
+            .send(Some((b"LOC4".to_vec(), vec![(4, "localCommand")])))
+            .unwrap();
+        read_tx
+            .send(Some((b"REM3".to_vec(), vec![(4, "remote")])))
+            .unwrap();
+        read_tx.send(None).unwrap();
+
+        let mut tail_segments: Vec<(String, Vec<u8>)> = Vec::new();
+        while let Ok(event) = event_rx.recv_timeout(Duration::from_secs(1)) {
+            if event["type"] == "data" {
+                let origin = event["origin"].as_str().unwrap().to_owned();
+                let data = decode_test_event_data(&event);
+                if let Some((prev_origin, prev_bytes)) = tail_segments.last_mut() {
+                    if *prev_origin == origin {
+                        prev_bytes.extend_from_slice(&data);
+                        continue;
+                    }
+                }
+                tail_segments.push((origin, data));
+            }
+        }
+        worker.join().unwrap();
+
+        assert_eq!(
+            tail_segments,
+            vec![
+                ("localCommand".to_owned(), b"LOC1LOC2".to_vec()),
+                ("remote".to_owned(), b"REM1REM2".to_vec()),
+                ("localCommand".to_owned(), b"LOC3LOC4".to_vec()),
+                ("remote".to_owned(), b"REM3".to_vec()),
+            ]
+        );
     }
 
     #[test]
@@ -2367,7 +2799,7 @@ mod tests {
                 let sequence = event["sequence"].as_u64().unwrap();
                 let expected = if ssh_event { &mut ssh_sequence } else { &mut tool_sequence };
                 *expected += 1; assert_eq!(sequence, *expected);
-                let data: Vec<u8> = serde_json::from_value(event["data"].clone()).unwrap();
+                let data = decode_test_event_data(&event);
                 if ssh_event {
                     assert_eq!(event["origin"], "remote");
                     ssh_bytes.extend_from_slice(&data);

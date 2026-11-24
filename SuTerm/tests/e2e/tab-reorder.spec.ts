@@ -53,11 +53,24 @@ async function tabNumbers(page: Page) {
 }
 
 async function savedWorkspace(page: Page): Promise<Workspace> {
-  const ids = await page.locator(".session-tab").evaluateAll(elements => elements.map(element => element.getAttribute("data-dock-tab-id")));
+  const expected = await page.evaluate(() => ({
+    ids: Array.from(document.querySelectorAll<HTMLElement>(".session-tab"), element => element.getAttribute("data-dock-tab-id")),
+    activeTabId: document.querySelector<HTMLElement>('.session-tab:has(.session-tab-trigger[aria-pressed="true"])')?.getAttribute("data-dock-tab-id") ?? null,
+    paneSessionIds: Array.from(document.querySelectorAll<HTMLElement>(".session-pane"), element => element.getAttribute("data-pane-session-id")).sort(),
+  }));
   await expect.poll(() => page.evaluate(() => {
     const raw = localStorage.getItem("suterm.workspace.v1");
-    return raw ? JSON.parse(raw).workspace.tabs.map((item: { id: string }) => item.id) : [];
-  })).toEqual(ids);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      workspace: { tabs: { id: string }[]; activeTabId: string | null };
+      sessions: { sessionId: string }[];
+    };
+    return {
+      ids: parsed.workspace.tabs.map(item => item.id),
+      activeTabId: parsed.workspace.activeTabId,
+      paneSessionIds: parsed.sessions.map(item => item.sessionId).sort(),
+    };
+  })).toEqual(expected);
   return page.evaluate(() => JSON.parse(localStorage.getItem("suterm.workspace.v1")!).workspace);
 }
 

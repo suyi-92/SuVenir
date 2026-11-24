@@ -169,6 +169,7 @@ export function useShellCommandsView({ target, repository, history, integration,
   const [sourceRaw, setSourceRaw] = useState<string | null>(null);
   const [parameterDraft, setParameterDraft] = useState<{ scope: string; values: Record<string, string> }>({ scope: "", values: {} });
   const [secretSerial, setSecretSerial] = useState(0);
+  const hadActiveSurfaceOrSecretRef = useRef(false);
   const [selectedShell, setShell] = useState<ShellKind>(target?.shell ?? "bash");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -179,19 +180,44 @@ export function useShellCommandsView({ target, repository, history, integration,
   const [toBroadcast, setToBroadcast] = useState(false);
   const shell = quickFill ? target?.shell ?? "bash" : selectedShell;
   const activeCommandId = quickFill?.command.id ?? selectedId;
-  const parameterScope = JSON.stringify([quickFill?.intent, target?.channelId, target?.attempt, shell, activeCommandId]);
+  const surfaceActive = Boolean(libraryVisible || quickFill || draft);
+  const parameterScope = surfaceActive ? JSON.stringify([quickFill?.intent, target?.hostId, target?.channelId, target?.attempt, shell, activeCommandId]) : "";
   const values = parameterDraft.scope === parameterScope ? parameterDraft.values : {};
   function setParameter(name: string, value: string) {
+    hadActiveSurfaceOrSecretRef.current = true;
     setParameterDraft(current => ({ scope: parameterScope, values: { ...(current.scope === parameterScope ? current.values : {}), [name]: value } }));
   }
-  useEffect(() => { setParameterDraft({scope: "", values: {}}); setSecretSerial(value => value + 1); setClearHistory(false); setShell(target?.shell ?? "bash"); }, [target?.channelId, target?.attempt, target?.shell, selectedId]);
-  useEffect(() => { setMessage(""); setParameterDraft({scope: "", values: {}}); }, [quickFill?.intent]);
-  const current = saved.commands.find(command => command.id === activeCommandId);
+  useEffect(() => {
+    if (surfaceActive) {
+      hadActiveSurfaceOrSecretRef.current = true;
+      return;
+    }
+    if (!hadActiveSurfaceOrSecretRef.current) return;
+    hadActiveSurfaceOrSecretRef.current = false;
+    setParameterDraft(current => current.scope === "" && Object.keys(current.values).length === 0 ? current : { scope: "", values: {} });
+    setSecretSerial(value => value + 1);
+    setClearHistory(current => current ? false : current);
+  }, [surfaceActive]);
+  useEffect(() => {
+    const nextShell = target?.shell ?? "bash";
+    setParameterDraft(current => current.scope === "" && Object.keys(current.values).length === 0 ? current : { scope: "", values: {} });
+    if (surfaceActive || selectedId || hadActiveSurfaceOrSecretRef.current) {
+      hadActiveSurfaceOrSecretRef.current = surfaceActive;
+      setSecretSerial(value => value + 1);
+    }
+    setClearHistory(current => current ? false : current);
+    setShell(current => current === nextShell ? current : nextShell);
+  }, [target?.hostId, target?.channelId, target?.attempt, target?.shell, selectedId]);
+  useEffect(() => {
+    setMessage(current => current === "" ? current : "");
+    setParameterDraft(current => current.scope === "" && Object.keys(current.values).length === 0 ? current : { scope: "", values: {} });
+  }, [quickFill?.intent]);
+  const current = surfaceActive ? saved.commands.find(command => command.id === activeCommandId) : undefined;
   const selected = quickFill && (saved.status !== "ready" || current !== quickFill.command) ? undefined : current;
-  const visibleCommands = useMemo(() => tab === "commands" ? searchCommands(saved.commands, query, group, sortOrder) : [],
-    [saved.commands, tab, query, group, sortOrder]);
+  const visibleCommands = useMemo(() => surfaceActive && tab === "commands" ? searchCommands(saved.commands, query, group, sortOrder) : [],
+    [surfaceActive, saved.commands, tab, query, group, sortOrder]);
   // A drop may only apply to the repository and visual order where the gesture began.
-  const reorderScope = useMemo(() => crypto.randomUUID(), [visibleCommands]);
+  const reorderScope = useMemo(() => surfaceActive ? crypto.randomUUID() : "", [surfaceActive, visibleCommands]);
   const historyReady = Boolean(shellHookInstalled && integration?.ready);
   const showHistory = tab === "history" && !!target && (historyReady || historical.status !== "ready"
     || historical.records.some(record => record.connectionId === target.connectionId));
@@ -214,7 +240,7 @@ export function useShellCommandsView({ target, repository, history, integration,
     } catch (reason) { preparationError = String(reason); }
   }
   const sendIdentity = JSON.stringify([quickFill?.intent, selected, shell, preview,
-    broadcast ? broadcastKey : [target?.channelId, target?.attempt, integration?.binding.generation], broadcastPreviews]);
+    broadcast ? broadcastKey : [target?.hostId, target?.channelId, target?.attempt, integration?.binding.generation], broadcastPreviews]);
   const canSend = !!target?.connected && !!selected && applicable && !preparationError && !busy;
   async function run(action: () => Promise<unknown>, duringEdit = false) {
     // A native background click may already be queued when the modal opens.
@@ -364,6 +390,9 @@ export function useShellCommandsView({ target, repository, history, integration,
   const sidebarEditor = draft && editorOrigin === "sidebar"
     ? { id: draft.id, title: editorTitle, content: editorContent, footer: editorFooter, busy, close: cancelEdit }
     : null;
+  if (!surfaceActive) {
+    return { content: null, sidebarEditor, openSidebarEditor };
+  }
   const content = quickFill ? <div className="shell-commands" data-shell-commands>
     {message && <Notice tone="warning">{message}</Notice>}
     {!target?.connected && <Notice tone="warning">原 SSH 分屏已变化，请关闭后重新选择指令。</Notice>}
