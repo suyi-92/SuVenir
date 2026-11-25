@@ -16,7 +16,7 @@
 .connection-browser-heading {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   min-height: 38px;
   padding: 3px 6px 3px 10px;
   border-bottom: 1px solid var(--app-border);

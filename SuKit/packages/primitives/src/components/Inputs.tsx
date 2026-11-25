@@ -313,6 +313,7 @@ export function Select({
   const bindPortal = useOwnedPortal();
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
   const dismissedByPointer = React.useRef(false);
+  const pointerInteracted = React.useRef(false);
   const autoId = React.useId();
   const controlId = id ?? autoId;
 
@@ -389,13 +390,19 @@ export function Select({
           data-testid={testId}
           className={cx('sk-select-trigger', className)}
           onPointerDown={() => {
-            if (!disabled) setPointerFocus(true);
+            if (!disabled) {
+              pointerInteracted.current = true;
+              setPointerFocus(true);
+            }
           }}
           onFocus={(event) => {
             if (!disabled && isPointerInteraction(event.currentTarget.ownerDocument)) setPointerFocus(true);
           }}
           onKeyDown={(event) => {
-            if (shouldClearPointerFocus(event.nativeEvent)) setPointerFocus(false);
+            if (shouldClearPointerFocus(event.nativeEvent)) {
+              pointerInteracted.current = false;
+              setPointerFocus(false);
+            }
           }}
           onBlur={(event) => {
             if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget) setPointerFocus(false);
@@ -418,19 +425,34 @@ export function Select({
               sideOffset={6}
               collisionPadding={12}
               className="sk-select-content"
-              onPointerDownCapture={() => setPointerFocus(true)}
-              onPointerUpCapture={() => setPointerFocus(true)}
+              onPointerDownCapture={() => {
+                pointerInteracted.current = true;
+                setPointerFocus(true);
+              }}
+              onPointerUpCapture={() => {
+                pointerInteracted.current = true;
+                setPointerFocus(true);
+              }}
               onKeyDownCapture={(event) => {
-                if (shouldClearPointerFocus(event.nativeEvent)) setPointerFocus(false);
+                if (shouldClearPointerFocus(event.nativeEvent)) {
+                  pointerInteracted.current = false;
+                  setPointerFocus(false);
+                }
               }}
               onPointerDownOutside={() => {
                 dismissedByPointer.current = true;
+                pointerInteracted.current = true;
               }}
               onCloseAutoFocus={(event) => {
-                if (!owned.isActive()) event.preventDefault();
-                else if (dismissedByPointer.current) {
+                const dismissedOutside = dismissedByPointer.current;
+                dismissedByPointer.current = false;
+                if (!owned.isActive()) {
+                  event.preventDefault();
+                } else if (dismissedOutside) {
                   event.preventDefault();
                   triggerRef.current?.blur();
+                } else if (pointerInteracted.current) {
+                  setPointerFocus(true);
                 }
               }}
             >

@@ -148,7 +148,7 @@
     transition: border-color var(--sk-dur-fast) var(--sk-ease), box-shadow var(--sk-dur-fast) var(--sk-ease);
   }
 
-  .sk-composer:focus-within,
+  .sk-composer:has(textarea:focus, input:focus, [contenteditable="true"]:focus),
   .sk-composer[data-focused="true"] {
     border-color: var(--sk-border-focus);
     box-shadow: var(--sk-shadow-md), var(--sk-ring-focus);
@@ -181,7 +181,7 @@
   .sk-composer-actions {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     flex-wrap: wrap;
   }
 
@@ -459,6 +459,8 @@
     margin: 0;
     padding: 10px 0;
     overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--sk-border-strong) transparent;
     font-family: var(--sk-font-mono);
     font-size: 12.5px;
     line-height: 1.55;
@@ -515,5 +517,11 @@
   .sk-diff-line[data-kind="hunk"] {
     color: var(--sk-info);
     background: var(--sk-info-bg);
+  }
+
+  :root[data-theme-changing="true"] *,
+  :root[data-theme-changing="true"] *::before,
+  :root[data-theme-changing="true"] *::after {
+    transition-duration: 0ms;
   }
 }

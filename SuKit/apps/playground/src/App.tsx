@@ -360,7 +360,7 @@ function PlaygroundContent() {
               </Text>
               <div className="pg-grid-2">
                 <TextField label="工作区路径" defaultValue="D:\SuMeshing\SuVenir" hint="支持直接粘贴本地目录路径" />
-                <SearchField label="快速检索" value={search} onChange={(e) => setSearch(e.target.value)} onClear={() => setSearch('')} />
+                <SearchField label="快速检索" hideLabel={false} value={search} onChange={(e) => setSearch(e.target.value)} onClear={() => setSearch('')} />
                 <Select
                   label="执行策略"
                   value={model}

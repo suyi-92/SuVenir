@@ -3306,7 +3306,7 @@ function Workbench() {
               <TextField label="连接名称" placeholder="例如 mesh-dev" value={draft.name} maxLength={80}
                 onChange={event => setDraft({...draft, name:event.target.value})} />
               <Combobox label="分组" value={draft.group || null} allowCustomValue maxLength={100}
-                disabled={hostFieldsDisabled} placeholder="" options={hostGroupOptions}
+                disabled={hostFieldsDisabled} placeholder="输入或选择分组" options={hostGroupOptions}
                 onValueChange={group => setDraft(current => ({ ...current, group: group ?? "" }))} />
             </div>
             <div className="host-form-address">
@@ -3374,12 +3374,12 @@ function Workbench() {
               onClick={() => setHostDetails("preferences")}>主机编码与命令历史</Button>}
           </div>}
           {!removingHost && <div className="host-editor-actions">
-            <Button type="button" size="sm" variant="ghost" disabled={hostFieldsDisabled || (newConfigHost && !(draft.sshAlias || draft.name).trim())}
+            <Button type="button" size="sm" variant="secondary" disabled={hostFieldsDisabled || (newConfigHost && !(draft.sshAlias || draft.name).trim())}
               onClick={() => { setConfigPreviewOrigin("draft"); setHostDialog(false); setConfigPreviewOpen(true); }}>{newConfigHost ? "查看现有 SSH 配置" : "SSH 有效配置"}</Button>
-            {editingHost && <Button type="button" size="sm" variant="ghost" disabled={hostFieldsDisabled} onClick={() => {
+            {editingHost && <Button type="button" size="sm" variant="secondary" disabled={hostFieldsDisabled} onClick={() => {
               setPendingHostDiagnostic(editingHost.id); setHostDialog(false);
             }}>主机诊断</Button>}
-            {localAuthentication && isDesktop() && draft.id && <Button type="button" size="sm" variant="ghost" disabled={hostFieldsDisabled} onClick={() => {
+            {localAuthentication && isDesktop() && draft.id && <Button type="button" size="sm" variant="secondary" disabled={hostFieldsDisabled} onClick={() => {
               let key = draft.keyPath;
               if (draft.auth === "common") {
                 try { key = localStorage.getItem(commonKeyStorageKey) ?? ""; } catch(error) { setFormError(String(error)); return; }

@@ -40,6 +40,7 @@ export const NavItem = React.forwardRef<HTMLButtonElement, NavItemProps>(functio
         type={type}
         disabled={disabled}
         aria-current={active ? 'page' : undefined}
+        data-pointer-focus={pf.pointerFocus ? '' : undefined}
         className="sk-nav-btn"
         onPointerDown={composeHandlers(onPointerDown, pf.onPointerDown)}
         onFocus={composeHandlers(onFocus, pf.onFocus)}

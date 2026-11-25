@@ -83,7 +83,9 @@ export function DropdownMenu({
   const bindPortal = useOwnedPortal();
   const returningFocusRef = React.useRef(false);
   const [pointerFocus, setPointerFocus] = React.useState(false);
+  const pointerInteractedRef = React.useRef(false);
   const pointerDismissRef = React.useRef(false);
+  const dismissedOutsideRef = React.useRef(false);
   const closeTimerRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const latestOnOpenChange = React.useRef(onOpenChange);
   latestOnOpenChange.current = onOpenChange;
@@ -111,7 +113,10 @@ export function DropdownMenu({
   const returnFocusRef = React.useRef<ReturnType<typeof captureReturnFocus>>({ target: null, scope: null });
 
   React.useLayoutEffect(() => {
-    if (owned.open) returnFocusRef.current = captureReturnFocus(triggerRef.current);
+    if (owned.open) {
+      dismissedOutsideRef.current = false;
+      returnFocusRef.current = captureReturnFocus(triggerRef.current);
+    }
   }, [owned.open]);
 
   React.useLayoutEffect(() => {
@@ -141,9 +146,15 @@ export function DropdownMenu({
       asChild
       data-pointer-focus={pointerFocus ? '' : undefined}
       disabled={Boolean(triggerProps.disabled || triggerProps.loading)}
-      onPointerDown={() => setPointerFocus(true)}
+      onPointerDown={() => {
+        pointerInteractedRef.current = true;
+        setPointerFocus(true);
+      }}
       onKeyDown={(e) => {
-        if (shouldClearPointerFocus(e.nativeEvent)) setPointerFocus(false);
+        if (shouldClearPointerFocus(e.nativeEvent)) {
+          pointerInteractedRef.current = false;
+          setPointerFocus(false);
+        }
       }}
       onBlur={(e) => {
         if (e.currentTarget.ownerDocument.activeElement !== e.currentTarget) setPointerFocus(false);
@@ -180,11 +191,19 @@ export function DropdownMenu({
             collisionPadding={12}
             loop
             className={cx('sk-menu-content sk-scroll', className)}
-            onPointerDownCapture={() => setPointerFocus(true)}
+            onPointerDownCapture={() => {
+              pointerInteractedRef.current = true;
+              setPointerFocus(true);
+            }}
             onKeyDownCapture={(e) => {
-              if (shouldClearPointerFocus(e.nativeEvent)) setPointerFocus(false);
+              if (shouldClearPointerFocus(e.nativeEvent)) {
+                pointerInteractedRef.current = false;
+                setPointerFocus(false);
+              }
             }}
             onPointerDownOutside={() => {
+              pointerInteractedRef.current = true;
+              dismissedOutsideRef.current = true;
               setPointerFocus(true);
               pointerDismissRef.current = true;
               queueMicrotask(() => {
@@ -192,9 +211,19 @@ export function DropdownMenu({
               });
             }}
             onCloseAutoFocus={(event) => {
+              const dismissedOutside = dismissedOutsideRef.current;
+              dismissedOutsideRef.current = false;
               if (!owned.isActive()) {
                 event.preventDefault();
                 return;
+              }
+              if (dismissedOutside) {
+                event.preventDefault();
+                triggerRef.current?.blur();
+                return;
+              }
+              if (pointerInteractedRef.current) {
+                setPointerFocus(true);
               }
               const doc = event.target instanceof HTMLElement ? event.target.ownerDocument : document;
               const saved = returnFocusRef.current;

@@ -942,7 +942,13 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                     设置
                   </Button>
                   {extensionsCount > 0 ? (
-                    <Badge tone="neutral">{extensionsCount}</Badge>
+                    <Badge
+                      tone="accent"
+                      title={`已启用 ${extensionsCount} 项扩展`}
+                      aria-label={`已启用 ${extensionsCount} 项扩展`}
+                    >
+                      {extensionsCount}
+                    </Badge>
                   ) : null}
                 </div>
                 <div className="sudex-rail-theme-wrap" data-testid="sudex-theme-toggle">

@@ -19,6 +19,15 @@ body {
 summary {
   user-select: none;
 }
+.terminal-emulator,
+.tool-authentication-prompt,
+.ssh-environment,
+.sftp-path,
+.sftp-properties dd,
+.host-details dd,
+.startup-failure pre {
+  user-select: text;
+}
 summary:focus,
 summary[data-pointer-focus]:focus-visible,
 :root[data-ui-input-modality="pointer"] summary:focus-visible {
@@ -89,7 +98,7 @@ input {
   overflow-wrap: anywhere;
 }
 .workbench {
-  --sidebar-default: clamp(180px, calc(16vw - 44px), 226px);
+  --sidebar-default: clamp(220px, calc(18vw - 16px), 256px);
   --app-canvas: var(--sk-bg-canvas);
   --app-sidebar: var(--sk-bg-rail);
   --app-panel: var(--sk-bg-surface);

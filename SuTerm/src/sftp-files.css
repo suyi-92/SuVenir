@@ -99,7 +99,7 @@
 }
 
 .sftp-explorer-toolbar {
-  --sftp-main-action-width: 56px;
+  --sftp-main-action-width: 68px;
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--sftp-main-action-width);
   grid-template-areas: "host action";
@@ -108,7 +108,7 @@
   min-width: 0;
 }
 .sftp-native-toolbar {
-  --sftp-main-action-width: 48px;
+  --sftp-main-action-width: 58px;
   grid-template-columns: minmax(0, 1fr) 4.75rem var(--sftp-main-action-width) var(--sk-h-sm);
   grid-template-areas: "host status action more";
   gap: 4px;

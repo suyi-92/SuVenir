@@ -2,7 +2,8 @@ import React from 'react';
 import * as RadixCheckbox from '@radix-ui/react-checkbox';
 import * as RadixRadioGroup from '@radix-ui/react-radio-group';
 import { Check, Minus } from 'lucide-react';
-import { cx } from '../internal/utils.ts';
+import { usePointerFocus } from '../internal/input-modality.ts';
+import { composeHandlers, cx } from '../internal/utils.ts';
 
 export interface CheckboxProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'checked' | 'defaultChecked' | 'onChange' | 'value'> {
   checked?: boolean | 'indeterminate';
@@ -29,12 +30,17 @@ export function Checkbox({
   'aria-label': ariaLabel,
   'aria-labelledby': ariaLabelledBy,
   'aria-describedby': ariaDescribedBy,
+  onPointerDown,
+  onFocus,
+  onKeyDown,
+  onBlur,
   ...rest
 }: CheckboxProps) {
   const autoId = React.useId();
   const boxId = id ?? autoId;
   const labelId = `${boxId}-label`;
   const descId = `${boxId}-desc`;
+  const pf = usePointerFocus(Boolean(disabled));
   const resolvedLabelledBy = ariaLabelledBy ?? (!hideLabel && label ? labelId : undefined);
   const resolvedDescribedBy = [ariaDescribedBy, !hideLabel && description ? descId : undefined].filter(Boolean).join(' ') || undefined;
   return (
@@ -47,7 +53,12 @@ export function Checkbox({
         aria-label={ariaLabel ?? (hideLabel && typeof label === 'string' ? label : undefined)}
         aria-labelledby={resolvedLabelledBy}
         aria-describedby={resolvedDescribedBy}
+        data-pointer-focus={pf.pointerFocus ? '' : undefined}
         onCheckedChange={(v) => onCheckedChange?.(v === true)}
+        onPointerDown={composeHandlers(onPointerDown, pf.onPointerDown)}
+        onFocus={composeHandlers(onFocus, pf.onFocus)}
+        onKeyDown={composeHandlers(onKeyDown, pf.onKeyDown)}
+        onBlur={composeHandlers(onBlur, pf.onBlur)}
         className="sk-checkbox"
         {...rest}
       >
@@ -148,40 +159,71 @@ export interface ToggleProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonE
   onChange?: (checked: boolean) => void;
   onCheckedChange?: (checked: boolean) => void;
   label?: React.ReactNode;
+  hideLabel?: boolean;
   size?: 'sm' | 'md';
 }
 
 export const Toggle = React.forwardRef<HTMLButtonElement, ToggleProps>(function Toggle(
-  { checked, onChange, onCheckedChange, label, size = 'md', disabled, className, ...rest },
+  {
+    checked,
+    onChange,
+    onCheckedChange,
+    label,
+    hideLabel = false,
+    size = 'md',
+    disabled,
+    className,
+    id,
+    'aria-label': ariaLabel,
+    onPointerDown,
+    onFocus,
+    onKeyDown,
+    onBlur,
+    ...rest
+  },
   ref,
 ) {
+  const autoId = React.useId();
+  const switchId = id ?? autoId;
+  const labelId = `${switchId}-label`;
+  const pf = usePointerFocus(Boolean(disabled));
   const handleToggle = () => {
     const next = !checked;
     onChange?.(next);
     onCheckedChange?.(next);
   };
+  const showLabel = Boolean(label && !hideLabel);
   const sw = (
     <button
       ref={ref}
+      id={switchId}
       type="button"
       role="switch"
       aria-checked={checked}
-      aria-label={typeof label === 'string' ? label : undefined}
+      aria-label={ariaLabel ?? (hideLabel && typeof label === 'string' ? label : undefined)}
+      aria-labelledby={showLabel ? labelId : undefined}
       disabled={disabled}
       data-size={size}
       data-checked={checked ? 'true' : 'false'}
+      data-pointer-focus={pf.pointerFocus ? '' : undefined}
       className={cx('sk-toggle', className)}
       onClick={handleToggle}
+      onPointerDown={composeHandlers(onPointerDown, pf.onPointerDown)}
+      onFocus={composeHandlers(onFocus, pf.onFocus)}
+      onKeyDown={composeHandlers(onKeyDown, pf.onKeyDown)}
+      onBlur={composeHandlers(onBlur, pf.onBlur)}
       {...rest}
     >
       <span className="sk-toggle-thumb" />
     </button>
   );
-  if (!label || typeof label === 'string') return sw;
+  if (!showLabel) return sw;
   return (
-    <span className="sk-toggle-wrap">
+    <div className="sk-toggle-wrap" data-disabled={disabled ? 'true' : undefined}>
       {sw}
-      <span className="sk-check-label">{label}</span>
-    </span>
+      <label id={labelId} htmlFor={switchId} className="sk-check-label">
+        {label}
+      </label>
+    </div>
   );
 });

@@ -338,6 +338,7 @@
   overflow-wrap: anywhere;
   font-size: var(--sk-text-md);
   line-height: 1.55;
+  user-select: text;
 }
 
 .sudex-item-assistant {
@@ -370,6 +371,7 @@
   font-size: var(--sk-text-md);
   line-height: 1.65;
   overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .sudex-md-paragraph {

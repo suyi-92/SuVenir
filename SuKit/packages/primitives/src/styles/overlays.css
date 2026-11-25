@@ -4,9 +4,19 @@
     to { opacity: 1; }
   }
 
+  @keyframes sk-dialog-in {
+    from { opacity: 0; scale: 0.975; translate: 0 6px; }
+    to { opacity: 1; scale: 1; translate: 0 0; }
+  }
+
+  @keyframes sk-drawer-in {
+    from { opacity: 0; translate: 16px 0; }
+    to { opacity: 1; translate: 0 0; }
+  }
+
   @keyframes sk-pop-in {
-    from { opacity: 0; transform: translateY(4px) scale(0.985); }
-    to { opacity: 1; transform: translateY(0) scale(1); }
+    from { opacity: 0; scale: 0.98; translate: 0 3px; }
+    to { opacity: 1; scale: 1; translate: 0 0; }
   }
 
   /* Dialog & ConfirmDialog */
@@ -16,7 +26,7 @@
     z-index: var(--sk-z-modal);
     background: var(--sk-bg-scrim);
     backdrop-filter: var(--sk-scrim-blur);
-    animation: sk-fade-in 140ms var(--sk-ease);
+    animation: sk-fade-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
   }
 
   .sk-dialog-content {
@@ -38,6 +48,7 @@
       calc(-50% + var(--sk-dialog-drag-x, 0px)),
       calc(-50% + var(--sk-dialog-drag-y, 0px))
     );
+    animation: sk-dialog-in 165ms cubic-bezier(0.16, 1, 0.3, 1) both;
     outline: none;
     overflow: hidden;
   }
@@ -137,7 +148,7 @@
     box-shadow: var(--sk-shadow-md);
     color: var(--sk-fg);
     outline: none;
-    animation: sk-pop-in 130ms var(--sk-ease);
+    animation: sk-pop-in 130ms cubic-bezier(0.16, 1, 0.3, 1) both;
   }
 
   .sk-popover-header {
@@ -174,7 +185,7 @@
     box-shadow: var(--sk-shadow-md);
     color: var(--sk-fg);
     outline: none;
-    animation: sk-pop-in 110ms var(--sk-ease);
+    animation: sk-pop-in 115ms cubic-bezier(0.16, 1, 0.3, 1) both;
   }
 
   .sk-menu-label {
@@ -321,6 +332,7 @@
     transform: none;
     max-height: calc(100dvh - 24px);
     width: min(520px, calc(100vw - 24px));
+    animation: sk-drawer-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
   }
 
   .sk-dialog-content[data-sk-dialog-front="false"] {

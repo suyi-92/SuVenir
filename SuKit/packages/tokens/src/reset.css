@@ -11,9 +11,24 @@
     font-family: var(--sk-font-sans);
     font-size: var(--sk-text-md);
     line-height: 1.5;
+    user-select: none;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
+  }
+
+  input,
+  textarea,
+  [contenteditable="true"],
+  [contenteditable=""],
+  pre,
+  code,
+  dd,
+  .sk-code-card,
+  .sk-diff-line,
+  .sk-notice-text,
+  [data-selectable="true"] {
+    user-select: text;
   }
 
   code, pre, kbd, samp {
@@ -30,10 +45,9 @@
   }
 
   /* Pointer modality focus-ring guard */
-  :root[data-ui-input-modality="pointer"] [data-pointer-focus]:focus,
-  :root[data-ui-input-modality="pointer"] [data-pointer-focus]:focus-visible {
+  :root[data-ui-input-modality="pointer"] :where(:not(input):not(textarea):not([contenteditable="true"]):not([contenteditable=""])):is(:focus, :focus-visible),
+  [data-pointer-focus]:is(:focus, :focus-visible) {
     outline: none;
-    box-shadow: none;
   }
 
   /* Subtle native scrollbars (opt-in via .sk-scroll) */
