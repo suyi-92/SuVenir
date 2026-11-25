@@ -155,7 +155,7 @@ test('Battle 2 wide mode: workspace-grouped rail, auto-switch & missing-dir read
   await expect(page.locator('.sudex-notice-text').last()).toContainText('已撤销');
 
   // Toggle dark theme and assert zero horizontal overflow
-  await page.locator('header.sudex-app-topbar button').last().click();
+  await page.getByTestId('sudex-theme-toggle').getByRole('button').click();
   await assertZeroOverflow(page);
 
   // Check History view displays project badges
@@ -191,7 +191,7 @@ test('Battle 2 360x760 narrow sidebar mode: @file popup, /compact popup, image c
   await assertZeroOverflow(page);
 
   // Toggle dark theme in 360px mode
-  await page.locator('header.sudex-app-topbar button').last().click();
+  await page.getByTestId('sudex-theme-toggle').getByRole('button').click();
   await assertZeroOverflow(page);
 });
 

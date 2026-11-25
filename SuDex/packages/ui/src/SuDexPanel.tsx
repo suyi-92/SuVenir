@@ -8,6 +8,7 @@ import {
   Divider,
   DropdownMenu,
   EmptyState,
+  Icon,
   IconButton,
   Inline,
   Notice,
@@ -60,6 +61,20 @@ type SettingsTabKey = 'models' | 'skills' | 'prompts' | 'mcp';
 export interface SuDexPanelProps {
   client: SuDexClient;
   presentation?: 'sidebar' | 'workspace';
+  /** Controlled active view (`chat` | `history` | `settings`). Falls back to internal state when omitted. */
+  view?: SuDexView;
+  onViewChange?: (next: SuDexView) => void;
+  /** Optional leading slot in panel header (e.g. expand-sidebar toggle in desktop workspace mode). */
+  headerLeading?: React.ReactNode;
+  /** Optional extra trailing controls in panel header (e.g. workspace & theme controls when external rail is collapsed). */
+  headerExtra?: React.ReactNode;
+  /** Hide duplicate new-thread / history / settings header actions when an external navigation rail owns them. */
+  hideHeaderNavigation?: boolean;
+  /** Optional callback reporting enabled Skills/MCP counts for external navigation badges. */
+  onExtensionsSummaryChange?: (summary: {
+    enabledSkillsCount: number;
+    enabledMcpCount: number;
+  }) => void;
   /** Explicitly opt in/out of the workspace auto-approve selector. Defaults to true only in `workspace` presentation so embedded sidebars (e.g. SuTerm) never expose it accidentally. */
   allowApprovalModeToggle?: boolean;
   activeThreadId?: string | null;
@@ -283,6 +298,12 @@ function formatRelativeTime(epochMs: number): string {
 export function SuDexPanel({
   client,
   presentation = 'workspace',
+  view: controlledView,
+  onViewChange,
+  headerLeading,
+  headerExtra,
+  hideHeaderNavigation = false,
+  onExtensionsSummaryChange,
   allowApprovalModeToggle,
   activeThreadId: controlledThreadId,
   onActiveThreadChange,
@@ -294,8 +315,29 @@ export function SuDexPanel({
   onClose,
 }: SuDexPanelProps) {
   const { toast } = useToast();
-  const [view, setView] = React.useState<SuDexView>('chat');
+  const [internalView, setInternalView] = React.useState<SuDexView>('chat');
+  const view: SuDexView = controlledView ?? internalView;
+  const viewRef = React.useRef<SuDexView>(view);
+  viewRef.current = view;
+  const controlledViewRef = React.useRef(controlledView);
+  controlledViewRef.current = controlledView;
+  const onViewChangeRef = React.useRef(onViewChange);
+  onViewChangeRef.current = onViewChange;
+  const setView = React.useCallback(
+    (next: SuDexView | ((prev: SuDexView) => SuDexView)) => {
+      const resolved = typeof next === 'function' ? next(viewRef.current) : next;
+      if (controlledViewRef.current === undefined) {
+        setInternalView(resolved);
+      }
+      onViewChangeRef.current?.(resolved);
+    },
+    [],
+  );
+  const settingsDraftEpochRef = React.useRef(0);
+  const pendingSettingsProviderIdRef = React.useRef<string | null>(null);
   const [providers, setProviders] = React.useState<ProviderProfile[]>([]);
+  const providersRef = React.useRef<ProviderProfile[]>(providers);
+  providersRef.current = providers;
   const [snapshot, setSnapshot] = React.useState<ThreadSnapshot | null>(null);
   const [draft, setDraft] = React.useState('');
   const [referencedFiles, setReferencedFiles] = React.useState<string[]>([]);
@@ -501,6 +543,7 @@ export function SuDexPanel({
   }, [refreshProvidersFromHost]);
 
   const syncSettingsDraftFromProvider = React.useCallback((p: ProviderProfile) => {
+    settingsDraftEpochRef.current += 1;
     setIsCreatingProvider(false);
     setSelectedSettingsId(p.id);
     setFormName(p.name);
@@ -1642,26 +1685,34 @@ export function SuDexPanel({
 
   const handleOpenSettingsForProvider = React.useCallback(
     async (providerId?: string | null, initialTab: SettingsTabKey = 'models') => {
-      const fresh = (await refreshProvidersFromHost()) ?? providers;
-      const target =
-        (providerId ? fresh.find((p) => p.id === providerId) : null) ??
-        fresh.find((p) => p.id === snapshot?.activeProviderId) ??
-        fresh[0] ??
-        null;
-      if (target) {
-        syncSettingsDraftFromProvider(target);
-      }
+      pendingSettingsProviderIdRef.current = providerId ?? null;
       setSettingsTab(hasExtensionsTabs ? initialTab : 'models');
-      if (hasExtensionsTabs) {
-        void refreshAllExtensions();
+      if (viewRef.current === 'settings') {
+        const capturedEpoch = ++settingsDraftEpochRef.current;
+        const fresh = (await refreshProvidersFromHost()) ?? providersRef.current;
+        if (settingsDraftEpochRef.current !== capturedEpoch) {
+          return;
+        }
+        const target =
+          (providerId ? fresh.find((p) => p.id === providerId) : null) ??
+          fresh.find((p) => p.id === snapshot?.activeProviderId) ??
+          fresh[0] ??
+          null;
+        if (target) {
+          syncSettingsDraftFromProvider(target);
+        }
+        if (hasExtensionsTabs) {
+          void refreshAllExtensions();
+        }
+        return;
       }
       setView('settings');
     },
     [
       hasExtensionsTabs,
-      providers,
       refreshAllExtensions,
       refreshProvidersFromHost,
+      setView,
       snapshot?.activeProviderId,
       syncSettingsDraftFromProvider,
     ],
@@ -1990,6 +2041,7 @@ export function SuDexPanel({
 
   const handleStartCreateProvider = React.useCallback(
     (preset?: ProviderPreset) => {
+      settingsDraftEpochRef.current += 1;
       const chosen = preset ?? PROVIDER_PRESETS[0];
       setIsCreatingProvider(true);
       setFormName(chosen.name);
@@ -2304,6 +2356,57 @@ export function SuDexPanel({
     () => mcpServers.filter((s) => s.enabled).length,
     [mcpServers],
   );
+
+  React.useEffect(() => {
+    onExtensionsSummaryChange?.({
+      enabledSkillsCount,
+      enabledMcpCount,
+    });
+  }, [enabledMcpCount, enabledSkillsCount, onExtensionsSummaryChange]);
+
+  const prevViewRef = React.useRef<SuDexView>(view);
+  React.useEffect(() => {
+    const prev = prevViewRef.current;
+    prevViewRef.current = view;
+    if (view === 'settings' && prev !== 'settings') {
+      let cancelled = false;
+      const explicitProviderId = pendingSettingsProviderIdRef.current;
+      pendingSettingsProviderIdRef.current = null;
+      const capturedEpoch = settingsDraftEpochRef.current;
+      void (async () => {
+        const fresh = (await refreshProvidersFromHost()) ?? providersRef.current;
+        if (cancelled || settingsDraftEpochRef.current !== capturedEpoch) {
+          return;
+        }
+        const target =
+          (explicitProviderId ? fresh.find((p) => p.id === explicitProviderId) : null) ??
+          fresh.find((p) => p.id === snapshot?.activeProviderId) ??
+          fresh[0] ??
+          null;
+        if (target) {
+          syncSettingsDraftFromProvider(target);
+        }
+      })();
+      if (hasExtensionsTabs) {
+        void refreshAllExtensions();
+      }
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (view === 'history' && prev !== 'history') {
+      setHistoryQuery('');
+      setSearchResult(null);
+    }
+    return undefined;
+  }, [
+    hasExtensionsTabs,
+    refreshAllExtensions,
+    refreshProvidersFromHost,
+    snapshot?.activeProviderId,
+    syncSettingsDraftFromProvider,
+    view,
+  ]);
   const activePromptName = React.useMemo(() => {
     const id = promptsOverview?.activePresetId;
     if (!id) return null;
@@ -2351,6 +2454,14 @@ export function SuDexPanel({
     enabledSkillsCount,
   ]);
 
+  const isEmptyThread = !snapshot || snapshot.items.length === 0;
+  const isEmptyHero = presentation === 'workspace' && isEmptyThread && !pendingConsent;
+  const threadWorkspaceTag = React.useMemo(() => {
+    const root = snapshot?.workspaceRoot?.trim();
+    if (!root) return null;
+    return formatProjectBadge(root, null);
+  }, [snapshot?.workspaceRoot]);
+
   const headerTitle =
     view === 'history'
       ? '历史对话与搜索'
@@ -2360,6 +2471,430 @@ export function SuDexPanel({
           : '模型与 API 设置'
         : snapshot?.title || '新对话';
 
+  const composerPopupPlacement = isEmptyHero ? 'bottom' : 'top';
+
+  const renderComposerFrame = () => (
+    <div className="sudex-composer-frame">
+      {userPausedFollow && !isEmptyHero ? (
+        <div className="sudex-follow-pill" data-testid="sudex-JumpToLatest">
+          <Button
+            variant="secondary"
+            size="sm"
+            icon="arrow-down"
+            onClick={handleResumeFollow}
+          >
+            回到最新
+          </Button>
+        </div>
+      ) : null}
+
+      {slashPopupOpen ? (
+        <div
+          className="sudex-composer-popup ui-scroll-area"
+          data-placement={composerPopupPlacement}
+          role="listbox"
+          aria-label="快捷斜杠命令"
+          data-testid="sudex-slash-popup"
+        >
+          {slashMatches.map((cmd, idx) => {
+            const isActive = idx === Math.min(slashActiveIdx, slashMatches.length - 1);
+            return (
+              <div
+                key={cmd.command}
+                className="sudex-composer-popup-row"
+                data-active={isActive ? 'true' : undefined}
+                role="option"
+                aria-selected={isActive}
+              >
+                <Button
+                  variant="ghost"
+                  treatment="text"
+                  fullWidth
+                  onClick={() => void executeSlashCommand(cmd.command)}
+                  data-testid={`sudex-slash-item-${cmd.command.slice(1)}`}
+                >
+                  {`${cmd.command} · ${cmd.description}`}
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+      ) : mentionPopupOpen ? (
+        <div
+          className="sudex-composer-popup ui-scroll-area"
+          data-placement={composerPopupPlacement}
+          role="listbox"
+          aria-label="引用工作区文件"
+          data-testid="sudex-mention-popup"
+        >
+          {mentionItems.map((relPath, idx) => {
+            const isActive = idx === Math.min(mentionActiveIdx, mentionItems.length - 1);
+            return (
+              <div
+                key={relPath}
+                className="sudex-composer-popup-row"
+                data-active={isActive ? 'true' : undefined}
+                role="option"
+                aria-selected={isActive}
+              >
+                <Button
+                  variant="ghost"
+                  treatment="text"
+                  icon="file"
+                  fullWidth
+                  onClick={() => selectMentionFile(relPath)}
+                  data-testid={`sudex-mention-item-${idx}`}
+                >
+                  {relPath}
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      <div className="sudex-composer-card">
+        {pendingImages.length > 0 &&
+        activeProvider &&
+        activeProvider.capabilities.supportsVision === false ? (
+          <div data-testid="sudex-vision-hint">
+            <Notice tone="info">
+              当前模型标注不支持识图，可切换支持视觉的模型，或继续尝试发送给兼容中转。
+            </Notice>
+          </div>
+        ) : null}
+
+        {defaultScopeLabel || referencedFiles.length > 0 ? (
+          <div className="sudex-composer-context">
+            <Inline gap={1} wrap>
+              {defaultScopeLabel ? (
+                contextChipActive ? (
+                  <span className="sudex-scope-pill">
+                    <Badge tone="neutral">{defaultScopeLabel}</Badge>
+                    <Tooltip content="移除本轮上下文标签">
+                      <IconButton
+                        icon="close"
+                        label="移除上下文标签"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          userDismissedContextRef.current = true;
+                          setContextChipActive(false);
+                        }}
+                      />
+                    </Tooltip>
+                  </span>
+                ) : (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    icon="plus"
+                    onClick={() => {
+                      userDismissedContextRef.current = false;
+                      setContextChipActive(true);
+                    }}
+                  >
+                    附加上下文 {defaultScopeLabel}
+                  </Button>
+                )
+              ) : null}
+              {referencedFiles.map((relPath) => (
+                <span
+                  key={relPath}
+                  className="sudex-ref-chip"
+                  data-testid="sudex-ref-file-chip"
+                >
+                  <Badge tone="accent">{`@${relPath}`}</Badge>
+                  <Tooltip content={`移除引用 ${relPath}`}>
+                    <IconButton
+                      icon="close"
+                      label={`移除引用 ${relPath}`}
+                      variant="ghost"
+                      size="sm"
+                      onClick={() =>
+                        setReferencedFiles((prev) => prev.filter((f) => f !== relPath))
+                      }
+                    />
+                  </Tooltip>
+                </span>
+              ))}
+            </Inline>
+          </div>
+        ) : null}
+
+        {pendingImages.length > 0 ? (
+          <div
+            className="sudex-pending-images"
+            data-testid="sudex-pending-images"
+          >
+            {pendingImages.map((img) => (
+              <div key={img.id} className="sudex-image-chip">
+                <img
+                  src={img.previewDataUrl}
+                  alt={img.name}
+                  className="sudex-image-thumb"
+                />
+                <span className="sudex-image-chip-name" title={img.name}>
+                  {img.name}
+                </span>
+                <Tooltip content={`移除图片 ${img.name}`}>
+                  <IconButton
+                    icon="close"
+                    label={`移除图片 ${img.name}`}
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      setPendingImages((prev) => prev.filter((item) => item.id !== img.id))
+                    }
+                  />
+                </Tooltip>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        <TextArea
+          hideLabel
+          label="输入对话消息"
+          placeholder={
+            client.listWorkspaceFiles
+              ? '输入问题、@ 引用文件或 / 使用命令，Enter 发送，Shift+Enter 换行…'
+              : '输入问题或 / 使用命令，Enter 发送，Shift+Enter 换行…'
+          }
+          rows={presentation === 'sidebar' ? 2 : 3}
+          value={draft}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            setMentionDismissed(false);
+            setSlashDismissed(false);
+          }}
+          onPaste={handleComposerPaste}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            composingRef.current = false;
+          }}
+          onBlur={() => {
+            composingRef.current = false;
+          }}
+          onKeyDown={handleComposerKeyDown}
+          data-testid="sudex-composer-input"
+        />
+
+        <div className="sudex-composer-bar">
+          <div className="sudex-composer-bar-left">
+            {client.pickImageFiles || client.listWorkspaceFiles ? (
+              <DropdownMenu
+                side="top"
+                align="start"
+                tooltip="附加图片或引用工作区文件"
+                trigger={
+                  <IconButton
+                    icon="plus"
+                    label="附加图片或引用文件"
+                    variant="ghost"
+                    size="sm"
+                    disabled={isStreaming || isAwaitingApproval || compacting}
+                    data-testid="sudex-attach-menu"
+                  />
+                }
+                items={[
+                  ...(client.pickImageFiles
+                    ? [
+                        {
+                          id: 'attach-pick-image',
+                          label: '附加图片…（PNG / JPEG / WebP / GIF）',
+                          icon: 'file' as const,
+                          onSelect: () => {
+                            void handlePickImages();
+                          },
+                        },
+                      ]
+                    : []),
+                  ...(client.listWorkspaceFiles
+                    ? [
+                        {
+                          id: 'attach-mention-file',
+                          label: '引用工作区文件 (@)',
+                          icon: 'code' as const,
+                          onSelect: () => {
+                            setMentionDismissed(false);
+                            setDraft((prev) =>
+                              !prev || prev.endsWith(' ') || prev.endsWith('\n')
+                                ? `${prev}@`
+                                : `${prev} @`,
+                            );
+                          },
+                        },
+                      ]
+                    : []),
+                ]}
+              />
+            ) : null}
+            <div className="sudex-model-selector-wrap">
+              <DropdownMenu
+                side="top"
+                align="start"
+                tooltip="切换模型或配置 API"
+                onOpenChange={(open) => {
+                  if (open) {
+                    void refreshProvidersFromHost();
+                  }
+                }}
+                trigger={
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    icon="layers"
+                    data-testid="sudex-model-selector"
+                  >
+                    {currentModelDisplay}
+                  </Button>
+                }
+                items={modelMenuItems}
+              />
+            </div>
+            <DropdownMenu
+              side="top"
+              align="start"
+              tooltip={
+                isOpenAiResponses
+                  ? '调整模型思考强度'
+                  : '思考强度在 OpenAI Responses 协议生效（当前协议将保持默认）'
+              }
+              trigger={
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon="sliders"
+                  data-testid="sudex-reasoning-selector"
+                >
+                  {reasoningButtonLabel}
+                </Button>
+              }
+              items={reasoningMenuItems}
+            />
+            {supportsApprovalModeToggle ? (
+              <DropdownMenu
+                side="top"
+                align="start"
+                tooltip="写操作确认 / 工作区改文件自动批准（受保护路径与运行命令始终需确认）"
+                trigger={
+                  <Button
+                    variant={approvalMode === 'workspaceAuto' ? 'secondary' : 'ghost'}
+                    size="sm"
+                    icon="check"
+                    data-testid="sudex-approval-mode-selector"
+                  >
+                    {approvalButtonLabel}
+                  </Button>
+                }
+                items={approvalModeMenuItems}
+              />
+            ) : null}
+            {snapshot?.contextUsage ? (
+              client.compactThread ? (
+                <DropdownMenu
+                  side="top"
+                  align="start"
+                  tooltip={`估算已用 ${snapshot.contextUsage.estimatedTokens.toLocaleString()} / ${snapshot.contextUsage.contextWindow.toLocaleString()} tokens（${snapshot.contextUsage.usagePercent}%）`}
+                  trigger={
+                    <Button
+                      variant={
+                        snapshot.contextUsage.usagePercent >= 75 ? 'secondary' : 'ghost'
+                      }
+                      size="sm"
+                      loading={compacting}
+                      disabled={isStreaming || isAwaitingApproval}
+                      data-testid="sudex-context-usage"
+                    >
+                      {presentation === 'sidebar'
+                        ? `${snapshot.contextUsage.usagePercent}%`
+                        : `上下文 ${snapshot.contextUsage.usagePercent}%`}
+                    </Button>
+                  }
+                  items={[
+                    {
+                      id: 'ctx-stats',
+                      label: `估算 ${snapshot.contextUsage.estimatedTokens.toLocaleString()} / ${snapshot.contextUsage.contextWindow.toLocaleString()} tokens`,
+                      disabled: true,
+                      onSelect: () => {},
+                    },
+                    ...(snapshot.contextUsage.hasCompactionSummary
+                      ? [
+                          {
+                            id: 'ctx-has-summary',
+                            label: '已启用历史摘要压缩（原记录无损保留）',
+                            disabled: true,
+                            onSelect: () => {},
+                          },
+                        ]
+                      : []),
+                    { id: 'ctx-sep', type: 'separator' as const },
+                    {
+                      id: 'ctx-compact-now',
+                      label: '压缩历史上下文 (/compact)',
+                      icon: 'layers' as const,
+                      disabled: isStreaming || isAwaitingApproval || compacting,
+                      onSelect: () => {
+                        void handleCompactThread();
+                      },
+                    },
+                  ]}
+                />
+              ) : (
+                <span data-testid="sudex-context-usage">
+                  <Badge
+                    tone={
+                      snapshot.contextUsage.usagePercent >= 75 ? 'accent' : 'neutral'
+                    }
+                  >
+                    {presentation === 'sidebar'
+                      ? `${snapshot.contextUsage.usagePercent}%`
+                      : `上下文 ${snapshot.contextUsage.usagePercent}%`}
+                  </Badge>
+                </span>
+              )
+            ) : null}
+            {isAwaitingApproval ? (
+              <Badge tone="accent">等待审批确认</Badge>
+            ) : snapshot?.pendingModelSwitch ? (
+              <Badge tone="accent">下轮生效</Badge>
+            ) : null}
+          </div>
+
+          <div className="sudex-composer-bar-right">
+            {isStreaming || isAwaitingApproval ? (
+              <Tooltip content="停止生成">
+                <IconButton
+                  icon="pause"
+                  label="停止生成"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void handleInterrupt()}
+                  data-testid="sudex-stop-btn"
+                />
+              </Tooltip>
+            ) : (
+              <Tooltip content="发送消息 (Enter)">
+                <IconButton
+                  icon="arrow"
+                  label="发送消息"
+                  variant="primary"
+                  size="sm"
+                  disabled={!canSendDraft || isAwaitingApproval || compacting}
+                  onClick={() => void submitPrompt(draft)}
+                  data-testid="sudex-send-btn"
+                />
+              </Tooltip>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
   return (
     <section
       className="sudex-panel"
@@ -2367,8 +2902,14 @@ export function SuDexPanel({
       aria-label="SuDex 智能助手面板"
       onKeyDown={handlePanelKeyDown}
     >
-      <header className="sudex-panel-header">
+      <header
+        className="sudex-panel-header"
+        data-empty-hero={view === 'chat' && isEmptyHero ? 'true' : undefined}
+      >
         <div className="sudex-panel-header-main">
+          {headerLeading ? (
+            <div className="sudex-panel-header-leading">{headerLeading}</div>
+          ) : null}
           {view !== 'chat' ? (
             <Button
               variant="ghost"
@@ -2379,7 +2920,11 @@ export function SuDexPanel({
               返回对话
             </Button>
           ) : null}
-          <div className="sudex-header-title" title={headerTitle}>
+          <div
+            className="sudex-header-title"
+            data-muted={view === 'chat' && isEmptyHero ? 'true' : undefined}
+            title={headerTitle}
+          >
             {headerTitle}
           </div>
           {view === 'chat' && isAwaitingApproval ? (
@@ -2389,42 +2934,54 @@ export function SuDexPanel({
           ) : null}
         </div>
         <div className="sudex-panel-header-actions">
-          <Tooltip content="新建对话">
-            <IconButton
-              icon="plus"
-              label="新建对话"
-              variant="ghost"
-              size="sm"
-              onClick={() => void handleNewThread()}
-              data-testid="sudex-new-thread-btn"
-            />
-          </Tooltip>
-          <Tooltip content="历史对话与搜索 (Ctrl+H)">
-            <IconButton
-              icon="clock"
-              label="历史对话与搜索"
-              variant={view === 'history' ? 'secondary' : 'ghost'}
-              size="sm"
-              onClick={openHistoryView}
-              data-testid="sudex-history-btn"
-            />
-          </Tooltip>
-          <Tooltip content={settingsTooltip}>
-            <IconButton
-              icon="settings"
-              label="模型与 API 设置"
-              variant={view === 'settings' ? 'secondary' : 'ghost'}
-              size="sm"
-              onClick={() => {
-                if (view === 'settings') {
-                  setView('chat');
-                } else {
-                  void handleOpenSettingsForProvider(activeProvider?.id);
-                }
-              }}
-              data-testid="sudex-settings-btn"
-            />
-          </Tooltip>
+          {headerExtra ? (
+            <div className="sudex-panel-header-extra">{headerExtra}</div>
+          ) : null}
+          {hideHeaderNavigation ? (
+            view === 'chat' && threadWorkspaceTag ? (
+              <span
+                className="sudex-header-workspace-pill"
+                title={snapshot?.workspaceRoot ?? undefined}
+              >
+                {threadWorkspaceTag}
+              </span>
+            ) : null
+          ) : (
+            <>
+              <Tooltip content="新建对话">
+                <IconButton
+                  icon="plus"
+                  label="新建对话"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void handleNewThread()}
+                  data-testid="sudex-new-thread-btn"
+                />
+              </Tooltip>
+              <Tooltip content="历史对话与搜索 (Ctrl+H)">
+                <IconButton
+                  icon="clock"
+                  label="历史对话与搜索"
+                  variant={view === 'history' ? 'secondary' : 'ghost'}
+                  size="sm"
+                  onClick={openHistoryView}
+                  data-testid="sudex-history-btn"
+                />
+              </Tooltip>
+              <Tooltip content={settingsTooltip}>
+                <IconButton
+                  icon="settings"
+                  label="模型与 API 设置"
+                  variant={view === 'settings' ? 'secondary' : 'ghost'}
+                  size="sm"
+                  onClick={() =>
+                    setView((cur) => (cur === 'settings' ? 'chat' : 'settings'))
+                  }
+                  data-testid="sudex-settings-btn"
+                />
+              </Tooltip>
+            </>
+          )}
           {onClose ? (
             <Tooltip content="收起 SuDex 助手 (Ctrl+Shift+I)">
               <IconButton
@@ -2441,7 +2998,10 @@ export function SuDexPanel({
       </header>
 
       {view === 'chat' ? (
-        <div className="sudex-chat-stage">
+        <div
+          className="sudex-chat-stage ui-scroll-area"
+          data-empty-hero={isEmptyHero ? 'true' : undefined}
+        >
           <div
             ref={transcriptRef}
             className="sudex-transcript ui-scroll-area"
@@ -2450,61 +3010,100 @@ export function SuDexPanel({
           >
             <div className="sudex-transcript-inner">
               {statusBanner ? (
-                <Notice
-                  tone={statusBanner.tone}
-                  onDismiss={() => setStatusBanner(null)}
-                >
-                  {statusBanner.text}
-                </Notice>
+                <div className={isEmptyHero ? 'sudex-hero-notice' : undefined}>
+                  <Notice
+                    tone={statusBanner.tone}
+                    onDismiss={() => setStatusBanner(null)}
+                  >
+                    {statusBanner.text}
+                  </Notice>
+                </div>
               ) : null}
 
-              {!snapshot || snapshot.items.length === 0 ? (
-                <div className="sudex-empty-welcome">
-                  <Stack gap={4}>
-                    <Stack gap={2}>
-                      <Inline gap={2} wrap>
-                        <Text size="label">SuDex</Text>
-                        <Badge tone="neutral">{currentModelDisplay}</Badge>
-                      </Inline>
-                      <Text tone="secondary">
-                        安静、克制的双协议原生工作台助手。支持同会话无缝切换 Claude、OpenAI 与本地模型，历史对话毫秒级中文检索。
-                      </Text>
-                    </Stack>
-
-                    {needsApiKeySetup ? (
-                      <Notice tone="info" title="当前服务商尚未填写 API 密钥">
-                        <Stack gap={2}>
-                          <Text size="small" tone="secondary">
-                            可前往设置将密钥安全存入系统凭据箱，或直接切换至本地免密钥 Ollama 模型。
-                          </Text>
-                          <Inline gap={2} wrap>
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              icon="settings"
-                              onClick={() => void handleOpenSettingsForProvider(activeProvider?.id)}
-                            >
-                              配置 API 密钥
-                            </Button>
-                          </Inline>
-                        </Stack>
-                      </Notice>
-                    ) : null}
-
-                    <div className="sudex-starter-grid">
-                      {STARTER_PROMPTS.map((prompt) => (
-                        <Button
-                          key={prompt}
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => setDraft(prompt)}
-                        >
-                          {prompt}
-                        </Button>
-                      ))}
+              {isEmptyThread ? (
+                isEmptyHero ? (
+                  <div className="sudex-empty-hero">
+                    <div className="sudex-hero-mark" aria-hidden="true">
+                      <Icon name="layers" size={20} />
                     </div>
-                  </Stack>
-                </div>
+                    <h1 className="sudex-hero-title">今天想推进什么？</h1>
+                    <div className="sudex-hero-sub">
+                      {threadWorkspaceTag ? <span>{threadWorkspaceTag}</span> : null}
+                      {threadWorkspaceTag ? <span aria-hidden="true">·</span> : null}
+                      <span>{currentModelDisplay}</span>
+                    </div>
+                    {needsApiKeySetup ? (
+                      <div className="sudex-hero-notice">
+                        <Notice tone="info" title="当前服务商尚未填写 API 密钥">
+                          <Stack gap={2}>
+                            <Text size="small" tone="secondary">
+                              前往设置填入密钥存入凭据箱，或直接切换至本地免密钥 Ollama 模型。
+                            </Text>
+                            <Inline gap={2} wrap>
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                icon="settings"
+                                onClick={() => void handleOpenSettingsForProvider(activeProvider?.id)}
+                              >
+                                配置 API 密钥
+                              </Button>
+                            </Inline>
+                          </Stack>
+                        </Notice>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div className="sudex-empty-welcome">
+                    <Stack gap={4}>
+                      <div className="sudex-sidebar-hero">
+                        <div className="sudex-hero-mark sudex-hero-mark-sm" aria-hidden="true">
+                          <Icon name="layers" size={16} />
+                        </div>
+                        <div className="sudex-sidebar-hero-copy">
+                          <Text size="label">今天想推进什么？</Text>
+                          <Text size="small" tone="muted">
+                            {currentModelDisplay}
+                          </Text>
+                        </div>
+                      </div>
+
+                      {needsApiKeySetup ? (
+                        <Notice tone="info" title="当前服务商尚未填写 API 密钥">
+                          <Stack gap={2}>
+                            <Text size="small" tone="secondary">
+                              前往设置填入密钥，或切换至本地免密钥 Ollama 模型。
+                            </Text>
+                            <Inline gap={2} wrap>
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                icon="settings"
+                                onClick={() => void handleOpenSettingsForProvider(activeProvider?.id)}
+                              >
+                                配置 API 密钥
+                              </Button>
+                            </Inline>
+                          </Stack>
+                        </Notice>
+                      ) : null}
+
+                      <div className="sudex-starter-grid">
+                        {STARTER_PROMPTS.map((prompt) => (
+                          <Button
+                            key={prompt}
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => setDraft(prompt)}
+                          >
+                            {prompt}
+                          </Button>
+                        ))}
+                      </div>
+                    </Stack>
+                  </div>
+                )
               ) : (
                 <div className="sudex-message-list">
                   {snapshot.items.map((item) => {
@@ -2576,415 +3175,22 @@ export function SuDexPanel({
             </div>
           </div>
 
-          {userPausedFollow ? (
-            <div className="sudex-follow-pill" data-testid="sudex-JumpToLatest">
-              <Button
-                variant="secondary"
-                size="sm"
-                icon="arrow-down"
-                onClick={handleResumeFollow}
-              >
-                回到最新
-              </Button>
-            </div>
-          ) : null}
-
-          <footer className="sudex-composer">
-            {slashPopupOpen ? (
-              <div
-                className="sudex-composer-popup ui-scroll-area"
-                role="listbox"
-                aria-label="快捷斜杠命令"
-                data-testid="sudex-slash-popup"
-              >
-                {slashMatches.map((cmd, idx) => {
-                  const isActive = idx === Math.min(slashActiveIdx, slashMatches.length - 1);
-                  return (
-                    <div
-                      key={cmd.command}
-                      className="sudex-composer-popup-row"
-                      role="option"
-                      aria-selected={isActive}
-                    >
-                      <Button
-                        variant={isActive ? 'secondary' : 'ghost'}
-                        size="sm"
-                        fullWidth
-                        onClick={() => void executeSlashCommand(cmd.command)}
-                        data-testid={`sudex-slash-item-${cmd.command.slice(1)}`}
-                      >
-                        {`${cmd.command} · ${cmd.description}`}
-                      </Button>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : mentionPopupOpen ? (
-              <div
-                className="sudex-composer-popup ui-scroll-area"
-                role="listbox"
-                aria-label="引用工作区文件"
-                data-testid="sudex-mention-popup"
-              >
-                {mentionItems.map((relPath, idx) => {
-                  const isActive = idx === Math.min(mentionActiveIdx, mentionItems.length - 1);
-                  return (
-                    <div
-                      key={relPath}
-                      className="sudex-composer-popup-row"
-                      role="option"
-                      aria-selected={isActive}
-                    >
-                      <Button
-                        variant={isActive ? 'secondary' : 'ghost'}
-                        size="sm"
-                        icon="file"
-                        fullWidth
-                        onClick={() => selectMentionFile(relPath)}
-                        data-testid={`sudex-mention-item-${idx}`}
-                      >
-                        {relPath}
-                      </Button>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : null}
-
-            {pendingImages.length > 0 &&
-            activeProvider &&
-            activeProvider.capabilities.supportsVision === false ? (
-              <div data-testid="sudex-vision-hint">
-                <Notice tone="info">
-                  当前模型标注不支持识图，可切换支持视觉的模型，或继续尝试发送给兼容中转。
-                </Notice>
-              </div>
-            ) : null}
-
-            {defaultScopeLabel || referencedFiles.length > 0 ? (
-              <div className="sudex-composer-context">
-                <Inline gap={1} wrap>
-                  {defaultScopeLabel ? (
-                    contextChipActive ? (
-                      <Inline gap={1} wrap>
-                        <Badge tone="neutral">{defaultScopeLabel}</Badge>
-                        <Tooltip content="移除本轮上下文标签">
-                          <IconButton
-                            icon="close"
-                            label="移除上下文标签"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => {
-                              userDismissedContextRef.current = true;
-                              setContextChipActive(false);
-                            }}
-                          />
-                        </Tooltip>
-                      </Inline>
-                    ) : (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        icon="plus"
-                        onClick={() => {
-                          userDismissedContextRef.current = false;
-                          setContextChipActive(true);
-                        }}
-                      >
-                        附加上下文 {defaultScopeLabel}
-                      </Button>
-                    )
-                  ) : null}
-                  {referencedFiles.map((relPath) => (
-                    <span
-                      key={relPath}
-                      className="sudex-ref-chip"
-                      data-testid="sudex-ref-file-chip"
-                    >
-                      <Badge tone="accent">{`@${relPath}`}</Badge>
-                      <Tooltip content={`移除引用 ${relPath}`}>
-                        <IconButton
-                          icon="close"
-                          label={`移除引用 ${relPath}`}
-                          variant="ghost"
-                          size="sm"
-                          onClick={() =>
-                            setReferencedFiles((prev) => prev.filter((f) => f !== relPath))
-                          }
-                        />
-                      </Tooltip>
-                    </span>
-                  ))}
-                </Inline>
-              </div>
-            ) : null}
-
-            {pendingImages.length > 0 ? (
-              <div
-                className="sudex-pending-images"
-                data-testid="sudex-pending-images"
-              >
-                {pendingImages.map((img) => (
-                  <div key={img.id} className="sudex-image-chip">
-                    <img
-                      src={img.previewDataUrl}
-                      alt={img.name}
-                      className="sudex-image-thumb"
-                    />
-                    <span className="sudex-image-chip-name" title={img.name}>
-                      {img.name}
-                    </span>
-                    <Tooltip content={`移除图片 ${img.name}`}>
-                      <IconButton
-                        icon="close"
-                        label={`移除图片 ${img.name}`}
-                        variant="ghost"
-                        size="sm"
-                        onClick={() =>
-                          setPendingImages((prev) => prev.filter((item) => item.id !== img.id))
-                        }
-                      />
-                    </Tooltip>
-                  </div>
+          <footer className="sudex-composer-dock">
+            {renderComposerFrame()}
+            {isEmptyHero ? (
+              <div className="sudex-hero-starters" data-testid="sudex-starter-grid">
+                {STARTER_PROMPTS.map((prompt) => (
+                  <Button
+                    key={prompt}
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setDraft(prompt)}
+                  >
+                    {prompt}
+                  </Button>
                 ))}
               </div>
             ) : null}
-
-            <TextArea
-              hideLabel
-              label="输入对话消息"
-              placeholder={
-                client.listWorkspaceFiles
-                  ? '输入问题、@ 引用文件或 / 使用命令，Enter 发送，Shift+Enter 换行…'
-                  : '输入问题或 / 使用命令，Enter 发送，Shift+Enter 换行…'
-              }
-              rows={presentation === 'sidebar' ? 2 : 3}
-              value={draft}
-              onChange={(e) => {
-                setDraft(e.target.value);
-                setMentionDismissed(false);
-                setSlashDismissed(false);
-              }}
-              onPaste={handleComposerPaste}
-              onCompositionStart={() => {
-                composingRef.current = true;
-              }}
-              onCompositionEnd={() => {
-                composingRef.current = false;
-              }}
-              onKeyDown={handleComposerKeyDown}
-              data-testid="sudex-composer-input"
-            />
-
-            <div className="sudex-composer-bar">
-              <div className="sudex-composer-bar-left">
-                {client.pickImageFiles || client.listWorkspaceFiles ? (
-                  <DropdownMenu
-                    side="top"
-                    align="start"
-                    tooltip="附加图片或引用工作区文件"
-                    trigger={
-                      <IconButton
-                        icon="plus"
-                        label="附加图片或引用文件"
-                        variant="ghost"
-                        size="sm"
-                        disabled={isStreaming || isAwaitingApproval || compacting}
-                        data-testid="sudex-attach-menu"
-                      />
-                    }
-                    items={[
-                      ...(client.pickImageFiles
-                        ? [
-                            {
-                              id: 'attach-pick-image',
-                              label: '附加图片…（PNG / JPEG / WebP / GIF）',
-                              icon: 'file' as const,
-                              onSelect: () => {
-                                void handlePickImages();
-                              },
-                            },
-                          ]
-                        : []),
-                      ...(client.listWorkspaceFiles
-                        ? [
-                            {
-                              id: 'attach-mention-file',
-                              label: '引用工作区文件 (@)',
-                              icon: 'code' as const,
-                              onSelect: () => {
-                                setMentionDismissed(false);
-                                setDraft((prev) =>
-                                  !prev || prev.endsWith(' ') || prev.endsWith('\n')
-                                    ? `${prev}@`
-                                    : `${prev} @`,
-                                );
-                              },
-                            },
-                          ]
-                        : []),
-                    ]}
-                  />
-                ) : null}
-                <div className="sudex-model-selector-wrap">
-                  <DropdownMenu
-                    side="top"
-                    align="start"
-                    tooltip="切换模型或配置 API"
-                    onOpenChange={(open) => {
-                      if (open) {
-                        void refreshProvidersFromHost();
-                      }
-                    }}
-                    trigger={
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        icon="layers"
-                        data-testid="sudex-model-selector"
-                      >
-                        {currentModelDisplay}
-                      </Button>
-                    }
-                    items={modelMenuItems}
-                  />
-                </div>
-                <DropdownMenu
-                  side="top"
-                  align="start"
-                  tooltip={
-                    isOpenAiResponses
-                      ? '调整模型思考强度'
-                      : '思考强度在 OpenAI Responses 协议生效（当前协议将保持默认）'
-                  }
-                  trigger={
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      icon="sliders"
-                      data-testid="sudex-reasoning-selector"
-                    >
-                      {reasoningButtonLabel}
-                    </Button>
-                  }
-                  items={reasoningMenuItems}
-                />
-                {supportsApprovalModeToggle ? (
-                  <DropdownMenu
-                    side="top"
-                    align="start"
-                    tooltip="写操作确认 / 工作区改文件自动批准（受保护路径与运行命令始终需确认）"
-                    trigger={
-                      <Button
-                        variant={approvalMode === 'workspaceAuto' ? 'secondary' : 'ghost'}
-                        size="sm"
-                        icon="check"
-                        data-testid="sudex-approval-mode-selector"
-                      >
-                        {approvalButtonLabel}
-                      </Button>
-                    }
-                    items={approvalModeMenuItems}
-                  />
-                ) : null}
-                {snapshot?.contextUsage ? (
-                  client.compactThread ? (
-                    <DropdownMenu
-                      side="top"
-                      align="start"
-                      tooltip={`估算已用 ${snapshot.contextUsage.estimatedTokens.toLocaleString()} / ${snapshot.contextUsage.contextWindow.toLocaleString()} tokens（${snapshot.contextUsage.usagePercent}%）`}
-                      trigger={
-                        <Button
-                          variant={
-                            snapshot.contextUsage.usagePercent >= 75 ? 'secondary' : 'ghost'
-                          }
-                          size="sm"
-                          loading={compacting}
-                          disabled={isStreaming || isAwaitingApproval}
-                          data-testid="sudex-context-usage"
-                        >
-                          {presentation === 'sidebar'
-                            ? `${snapshot.contextUsage.usagePercent}%`
-                            : `上下文 ${snapshot.contextUsage.usagePercent}%`}
-                        </Button>
-                      }
-                      items={[
-                        {
-                          id: 'ctx-stats',
-                          label: `估算 ${snapshot.contextUsage.estimatedTokens.toLocaleString()} / ${snapshot.contextUsage.contextWindow.toLocaleString()} tokens`,
-                          disabled: true,
-                          onSelect: () => {},
-                        },
-                        ...(snapshot.contextUsage.hasCompactionSummary
-                          ? [
-                              {
-                                id: 'ctx-has-summary',
-                                label: '已启用历史摘要压缩（原记录无损保留）',
-                                disabled: true,
-                                onSelect: () => {},
-                              },
-                            ]
-                          : []),
-                        { id: 'ctx-sep', type: 'separator' as const },
-                        {
-                          id: 'ctx-compact-now',
-                          label: '压缩历史上下文 (/compact)',
-                          icon: 'layers' as const,
-                          disabled: isStreaming || isAwaitingApproval || compacting,
-                          onSelect: () => {
-                            void handleCompactThread();
-                          },
-                        },
-                      ]}
-                    />
-                  ) : (
-                    <span data-testid="sudex-context-usage">
-                      <Badge
-                        tone={
-                          snapshot.contextUsage.usagePercent >= 75 ? 'accent' : 'neutral'
-                        }
-                      >
-                        {presentation === 'sidebar'
-                          ? `${snapshot.contextUsage.usagePercent}%`
-                          : `上下文 ${snapshot.contextUsage.usagePercent}%`}
-                      </Badge>
-                    </span>
-                  )
-                ) : null}
-                {isAwaitingApproval ? (
-                  <Badge tone="accent">等待审批确认</Badge>
-                ) : snapshot?.pendingModelSwitch ? (
-                  <Badge tone="accent">下轮生效</Badge>
-                ) : null}
-              </div>
-
-              <div className="sudex-composer-bar-right">
-                {isStreaming || isAwaitingApproval ? (
-                  <Tooltip content="停止生成">
-                    <IconButton
-                      icon="pause"
-                      label="停止生成"
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => void handleInterrupt()}
-                      data-testid="sudex-stop-btn"
-                    />
-                  </Tooltip>
-                ) : (
-                  <Tooltip content="发送消息 (Enter)">
-                    <IconButton
-                      icon="arrow"
-                      label="发送消息"
-                      variant="primary"
-                      size="sm"
-                      disabled={!canSendDraft || isAwaitingApproval || compacting}
-                      onClick={() => void submitPrompt(draft)}
-                      data-testid="sudex-send-btn"
-                    />
-                  </Tooltip>
-                )}
-              </div>
-            </div>
           </footer>
         </div>
       ) : null}
@@ -2992,135 +3198,147 @@ export function SuDexPanel({
       {view === 'history' ? (
         <div className="sudex-subview" data-testid="sudex-history-view">
           <div className="sudex-history-searchbar">
-            <TextField
-              hideLabel
-              label="搜索历史对话"
-              icon="search"
-              type="search"
-              autoFocus
-              placeholder="输入中文短词（如 证书、端口）或片段秒搜…"
-              value={historyQuery}
-              onChange={(e) => setHistoryQuery(e.target.value)}
-              onCompositionStart={() => {
-                historyComposingRef.current = true;
-              }}
-              onCompositionEnd={() => {
-                historyComposingRef.current = false;
-              }}
-              onKeyDown={handleHistorySearchKeyDown}
-              data-testid="sudex-history-search-input"
-              trailing={
-                historyQuery ? (
-                  <IconButton
-                    icon="close"
-                    label="清空搜索词"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setHistoryQuery('')}
-                  />
-                ) : undefined
-              }
-            />
+            <div className="sudex-subview-inner">
+              <TextField
+                hideLabel
+                label="搜索历史对话"
+                icon="search"
+                type="search"
+                autoFocus
+                placeholder="输入中文短词（如 证书、端口）或片段秒搜…"
+                value={historyQuery}
+                onChange={(e) => setHistoryQuery(e.target.value)}
+                onCompositionStart={() => {
+                  historyComposingRef.current = true;
+                }}
+                onCompositionEnd={() => {
+                  historyComposingRef.current = false;
+                }}
+                onKeyDown={handleHistorySearchKeyDown}
+                data-testid="sudex-history-search-input"
+                trailing={
+                  historyQuery ? (
+                    <IconButton
+                      icon="close"
+                      label="清空搜索词"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setHistoryQuery('')}
+                    />
+                  ) : undefined
+                }
+              />
+            </div>
           </div>
 
           <div className="sudex-history-body ui-scroll-area">
-            {historyQuery.trim() ? (
-              searchResult && searchResult.hits.length > 0 ? (
-                <Stack gap={2}>
-                  <Text size="small" tone="muted">
-                    找到 {searchResult.hits.length} 条匹配（
-                    {searchResult.matchStrategy === 'fts5Trigram'
-                      ? 'FTS5 全文索引'
-                      : '中文短词精准匹配'}
-                    ）
-                  </Text>
-                  {searchResult.hits.map((hit, idx) => (
-                    <div
-                      key={`${hit.threadId}-${hit.itemId ?? idx}`}
-                      className="sudex-history-card"
-                    >
-                      <div className="sudex-history-card-top">
-                        <Button
-                          variant="ghost"
-                          treatment="text"
-                          onClick={() => void handleOpenHistoryHit(hit.threadId, hit.itemId)}
-                          data-testid={`sudex-search-hit-${idx}`}
+            <div className="sudex-subview-inner">
+              {historyQuery.trim() ? (
+                searchResult && searchResult.hits.length > 0 ? (
+                  <Stack gap={2}>
+                    <Text size="small" tone="muted">
+                      找到 {searchResult.hits.length} 条匹配（
+                      {searchResult.matchStrategy === 'fts5Trigram'
+                        ? 'FTS5 全文索引'
+                        : '中文短词精准匹配'}
+                      ）
+                    </Text>
+                    <div className="sudex-history-list">
+                      {searchResult.hits.map((hit, idx) => (
+                        <div
+                          key={`${hit.threadId}-${hit.itemId ?? idx}`}
+                          className="sudex-history-card"
                         >
-                          {hit.threadTitle}
-                        </Button>
-                        <Inline gap={1} wrap>
-                          <Badge tone="neutral">
-                            {formatProjectBadge(hit.workspaceRoot, hit.scopeLabel)}
-                          </Badge>
-                          <Text size="small" tone="muted">
-                            {formatRelativeTime(hit.updatedAt)}
+                          <div className="sudex-history-card-top">
+                            <div className="sudex-history-title-btn">
+                              <Button
+                                variant="ghost"
+                                treatment="text"
+                                fullWidth
+                                onClick={() => void handleOpenHistoryHit(hit.threadId, hit.itemId)}
+                                data-testid={`sudex-search-hit-${idx}`}
+                              >
+                                {hit.threadTitle}
+                              </Button>
+                            </div>
+                            <Inline gap={2} wrap>
+                              <Badge tone="neutral">
+                                {formatProjectBadge(hit.workspaceRoot, hit.scopeLabel)}
+                              </Badge>
+                              <Text size="small" tone="muted">
+                                {formatRelativeTime(hit.updatedAt)}
+                              </Text>
+                            </Inline>
+                          </div>
+                          <Text size="small" tone="secondary">
+                            {hit.snippet}
                           </Text>
-                        </Inline>
+                        </div>
+                      ))}
+                    </div>
+                  </Stack>
+                ) : (
+                  <EmptyState
+                    icon="search"
+                    title="未找到匹配的历史记录"
+                    description="可尝试更短的关键词（支持 1～2 字中文短词检索）或清空搜索词浏览全部会话。"
+                  />
+                )
+              ) : historyOverview.groups.length > 0 ? (
+                <Stack gap={5}>
+                  {historyOverview.groups.map((group) => (
+                    <div key={group.bucket} className="sudex-history-group">
+                      <div className="sudex-history-group-title">
+                        <Text size="small" tone="muted">
+                          {group.label}
+                        </Text>
                       </div>
-                      <Text size="small" tone="secondary">
-                        {hit.snippet}
-                      </Text>
+                      <div className="sudex-history-list">
+                        {group.threads.map((th) => (
+                          <div key={th.id} className="sudex-history-row">
+                            <div className="sudex-history-row-main">
+                              <div className="sudex-history-title-btn">
+                                <Button
+                                  variant="ghost"
+                                  treatment="text"
+                                  fullWidth
+                                  onClick={() => void handleOpenHistoryHit(th.id, null)}
+                                >
+                                  {th.title}
+                                </Button>
+                              </div>
+                            </div>
+                            <div className="sudex-history-row-meta">
+                              <Badge tone="neutral">
+                                {formatProjectBadge(th.workspaceRoot, th.scopeLabel)}
+                              </Badge>
+                              <span className="sudex-history-time">
+                                {formatRelativeTime(th.updatedAt)}
+                              </span>
+                              <Tooltip content="删除此会话">
+                                <IconButton
+                                  icon="trash"
+                                  label={`删除会话 ${th.title}`}
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => void handleDeleteHistoryThread(th.id)}
+                                />
+                              </Tooltip>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   ))}
                 </Stack>
               ) : (
                 <EmptyState
-                  icon="search"
-                  title="未找到匹配的历史记录"
-                  description="可尝试更短的关键词（支持 1～2 字中文短词检索）或清空搜索词浏览全部会话。"
+                  icon="clock"
+                  title="暂无历史会话"
+                  description="发起提问后，所有对话会自动保存在本地 SQLite 数据库中。"
                 />
-              )
-            ) : historyOverview.groups.length > 0 ? (
-              <Stack gap={4}>
-                {historyOverview.groups.map((group) => (
-                  <div key={group.bucket} className="sudex-history-group">
-                    <div className="sudex-history-group-title">
-                      <Text size="small" tone="muted">
-                        {group.label}
-                      </Text>
-                    </div>
-                    <Stack gap={2}>
-                      {group.threads.map((th) => (
-                        <div key={th.id} className="sudex-history-row">
-                          <div className="sudex-history-row-main">
-                            <Button
-                              variant="ghost"
-                              treatment="text"
-                              onClick={() => void handleOpenHistoryHit(th.id, null)}
-                            >
-                              {th.title}
-                            </Button>
-                            <Inline gap={2} wrap>
-                              <Badge tone="neutral">
-                                {formatProjectBadge(th.workspaceRoot, th.scopeLabel)}
-                              </Badge>
-                              <Text size="small" tone="muted">
-                                {formatRelativeTime(th.updatedAt)}
-                              </Text>
-                            </Inline>
-                          </div>
-                          <Tooltip content="删除此会话">
-                            <IconButton
-                              icon="trash"
-                              label={`删除会话 ${th.title}`}
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => void handleDeleteHistoryThread(th.id)}
-                            />
-                          </Tooltip>
-                        </div>
-                      ))}
-                    </Stack>
-                  </div>
-                ))}
-              </Stack>
-            ) : (
-              <EmptyState
-                icon="clock"
-                title="暂无历史会话"
-                description="发起提问后，所有对话会自动保存在本地 SQLite 数据库中。"
-              />
-            )}
+              )}
+            </div>
           </div>
         </div>
       ) : null}
@@ -3128,393 +3346,450 @@ export function SuDexPanel({
       {view === 'settings' ? (
         <div className="sudex-subview" data-testid="sudex-settings-view">
           <div className="sudex-settings-body ui-scroll-area">
-            <Stack gap={4}>
-              {hasExtensionsTabs ? (
-                <div
-                  className="sudex-settings-main-tabs ui-scroll-area"
-                  data-testid="sudex-settings-tabs"
-                >
-                  <TabBar
-                    label="设置分类"
-                    value={settingsTab}
-                    onValueChange={(nextTab) => {
-                      setSettingsTab(nextTab);
-                      if (nextTab === 'skills') void refreshSkills();
-                      if (nextTab === 'prompts') void refreshPrompts();
-                      if (nextTab === 'mcp') void refreshMcpServers();
-                    }}
-                    items={settingsMainTabItems}
-                  />
-                </div>
-              ) : null}
-
-              {settingsTab === 'skills' && client.listSkills ? (
-                <SkillsSettingsTab
-                  client={client}
-                  overview={skillsOverview}
-                  loading={loadingSkills}
-                  onReload={() => refreshSkills({ throwOnError: true })}
-                  onOverviewChange={setSkillsOverview}
-                />
-              ) : null}
-
-              {settingsTab === 'prompts' && client.listPrompts ? (
-                <PromptsSettingsTab
-                  client={client}
-                  overview={promptsOverview}
-                  onOverviewChange={setPromptsOverview}
-                />
-              ) : null}
-
-              {settingsTab === 'mcp' && client.listMcpServers ? (
-                <McpSettingsTab
-                  client={client}
-                  servers={mcpServers}
-                  onReload={refreshMcpServers}
-                />
-              ) : null}
-
-              {!hasExtensionsTabs || settingsTab === 'models' ? (
-                <>
-                  <div className="sudex-settings-provider-bar">
-                <TabBar
-                  label="选择模型服务商"
-                  value={isCreatingProvider ? '__new__' : selectedSettingsId}
-                  onValueChange={(val) => {
-                    if (val === '__new__') {
-                      handleStartCreateProvider();
-                      return;
-                    }
-                    const found = providers.find((p) => p.id === val);
-                    if (found) {
-                      syncSettingsDraftFromProvider(found);
-                    }
-                  }}
-                  items={[
-                    ...providers.map((p) => ({
-                      value: p.id,
-                      label: p.name,
-                    })),
-                    ...(isCreatingProvider
-                      ? [{ value: '__new__', label: '新增服务商' }]
-                      : []),
-                  ]}
-                />
-                <Inline gap={2} wrap>
-                  {PROVIDER_PRESETS.map((preset) => (
-                    <Button
-                      key={preset.id}
-                      variant="secondary"
-                      size="sm"
-                      icon="plus"
-                      onClick={() => handleStartCreateProvider(preset)}
-                      data-testid={`sudex-preset-${preset.id}`}
-                    >
-                      {preset.buttonLabel}
-                    </Button>
-                  ))}
-                  {client.importCodexConfig ? (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      icon="download"
-                      loading={importingCodex}
-                      onClick={() => void handleImportCodexConfig()}
-                      data-testid="sudex-import-codex-btn"
-                    >
-                      导入本机 Codex 配置
-                    </Button>
-                  ) : null}
-                </Inline>
-              </div>
-
-              {settingsFeedback ? (
-                <div data-testid="sudex-settings-feedback">
-                  <Notice
-                    tone={settingsFeedback.tone}
-                    onDismiss={() => setSettingsFeedback(null)}
+            <div className="sudex-settings-inner">
+              <Stack gap={5}>
+                {hasExtensionsTabs ? (
+                  <div
+                    className="sudex-settings-main-tabs"
+                    data-testid="sudex-settings-tabs"
                   >
-                    {settingsFeedback.text}
-                  </Notice>
-                </div>
-              ) : null}
-
-              <Panel
-                title={isCreatingProvider ? '新增自定义服务商' : `配置 ${formName}`}
-                description="支持直接填写 Base URL（如 https://host/v1），API 密钥仅保存在操作系统凭据箱。"
-              >
-                <Stack gap={4}>
-                  <TextField
-                    label="服务商名称"
-                    value={formName}
-                    onChange={(e) => setFormName(e.target.value)}
-                    data-testid="sudex-provider-name-input"
-                  />
-
-                  <SelectField
-                    label="通信协议"
-                    value={formProtocol}
-                    onValueChange={(val) => {
-                      setFormProtocol(val as WireProtocol);
-                      setFetchedModels(null);
-                      setFetchedModelsUrl(null);
-                      setFetchedModelsFilter('');
-                    }}
-                    options={PROTOCOL_OPTIONS}
-                  />
-
-                  <Stack gap={2}>
-                    <TextField
-                      label="Base URL / 接口地址"
-                      description="可直接填写 Base URL（自动按协议补全路径）；公网强制 https://，http:// 仅允许本地回环"
-                      value={formEndpoint}
-                      onChange={(e) => {
-                        setFormEndpoint(e.target.value);
-                        setFetchedModels(null);
-                        setFetchedModelsUrl(null);
-                        setFetchedModelsFilter('');
+                    <TabBar
+                      label="设置分类"
+                      value={settingsTab}
+                      onValueChange={(nextTab) => {
+                        setSettingsTab(nextTab);
+                        if (nextTab === 'skills') void refreshSkills();
+                        if (nextTab === 'prompts') void refreshPrompts();
+                        if (nextTab === 'mcp') void refreshMcpServers();
                       }}
-                      data-testid="sudex-provider-endpoint-input"
+                      items={settingsMainTabItems}
                     />
-                    <div
-                      className="sudex-endpoint-preview"
-                      data-testid="sudex-resolved-endpoint-preview"
-                      data-valid={endpointPreview.ok ? 'true' : 'false'}
-                    >
-                      {endpointPreview.ok ? (
-                        <Stack gap={2}>
-                          <Text size="small" tone="secondary">
-                            实际请求地址：{endpointPreview.requestUrl}
-                          </Text>
-                        </Stack>
-                      ) : (
+                  </div>
+                ) : null}
+
+                {settingsTab === 'skills' && client.listSkills ? (
+                  <SkillsSettingsTab
+                    client={client}
+                    overview={skillsOverview}
+                    loading={loadingSkills}
+                    onReload={() => refreshSkills({ throwOnError: true })}
+                    onOverviewChange={setSkillsOverview}
+                  />
+                ) : null}
+
+                {settingsTab === 'prompts' && client.listPrompts ? (
+                  <PromptsSettingsTab
+                    client={client}
+                    overview={promptsOverview}
+                    onOverviewChange={setPromptsOverview}
+                  />
+                ) : null}
+
+                {settingsTab === 'mcp' && client.listMcpServers ? (
+                  <McpSettingsTab
+                    client={client}
+                    servers={mcpServers}
+                    onReload={refreshMcpServers}
+                  />
+                ) : null}
+
+                {!hasExtensionsTabs || settingsTab === 'models' ? (
+                  <div className="sudex-provider-split">
+                    <aside className="sudex-provider-nav" aria-label="模型服务商列表">
+                      <div className="sudex-provider-nav-heading">
                         <Text size="small" tone="muted">
-                          地址校验提示：{endpointPreview.error}
+                          服务商
                         </Text>
-                      )}
-                    </div>
-                  </Stack>
-
-                  <Stack gap={2}>
-                    <Inline justify="between" wrap>
-                      <Text size="small" tone="secondary">
-                        密钥保管状态
-                      </Text>
-                      {selectedSavedProvider?.hasApiKey && !formClearKey ? (
-                        <Badge tone="positive">密钥已存入系统凭据箱</Badge>
-                      ) : endpointPreview.ok && endpointPreview.isLocalLoopback ? (
-                        <Badge tone="neutral">本地回环免密钥</Badge>
-                      ) : (
-                        <Badge tone="neutral">尚未存入密钥</Badge>
-                      )}
-                    </Inline>
-
-                    <TextField
-                      label="API 密钥"
-                      type="password"
-                      placeholder={
-                        selectedSavedProvider?.hasApiKey && !formClearKey
-                          ? '留空保存不覆盖原密钥；输入新密钥将更新'
-                          : '输入 API Key（本地回环可留空）'
-                      }
-                      value={formApiKey}
-                      onChange={(e) => {
-                        setFormApiKey(e.target.value);
-                        if (e.target.value.trim()) {
-                          setFormClearKey(false);
-                        }
-                      }}
-                      data-testid="sudex-provider-apikey-input"
-                    />
-
-                    {selectedSavedProvider?.hasApiKey && !formClearKey ? (
-                      <Inline gap={2}>
-                        <Button
-                          variant="danger"
-                          size="sm"
-                          onClick={() => {
-                            setFormClearKey(true);
-                            setFormApiKey('');
-                          }}
-                        >
-                          清除已存密钥
-                        </Button>
-                      </Inline>
-                    ) : null}
-                  </Stack>
-
-                  <Divider />
-
-                  <Stack gap={3}>
-                    <Inline justify="between" wrap>
-                      <Text size="label">可用模型列表</Text>
-                      {client.fetchProviderModels ? (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          icon="download"
-                          loading={fetchingModels}
-                          disabled={!endpointPreview.ok}
-                          onClick={() => void handleFetchProviderModels()}
-                          data-testid="sudex-fetch-models-btn"
-                        >
-                          拉取模型
-                        </Button>
-                      ) : null}
-                    </Inline>
-
-                    {fetchedModels ? (
-                      <div
-                        className="sudex-fetched-models-box"
-                        data-testid="sudex-fetched-models-panel"
-                      >
-                        <Stack gap={2}>
-                          <Inline justify="between" wrap>
-                            <Text size="small" tone="secondary">
-                              远端返回 {fetchedModels.length} 个模型
-                              {fetchedModelsUrl ? `（${fetchedModelsUrl}）` : ''}
-                            </Text>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => setFetchedModels(null)}
+                      </div>
+                      <div className="sudex-provider-list">
+                        {providers.map((p) => {
+                          const isSelected = !isCreatingProvider && selectedSettingsId === p.id;
+                          const isReady = p.hasApiKey || p.isLocalLoopback;
+                          return (
+                            <div
+                              key={p.id}
+                              className="sudex-provider-nav-item"
+                              data-active={isSelected ? 'true' : undefined}
                             >
-                              收起
-                            </Button>
-                          </Inline>
-                          <TextField
-                            hideLabel
-                            label="筛选拉取的模型"
-                            icon="search"
-                            placeholder="输入关键词筛选远端模型…"
-                            value={fetchedModelsFilter}
-                            onChange={(e) => setFetchedModelsFilter(e.target.value)}
-                            data-testid="sudex-fetched-models-filter"
-                          />
-                          <div className="sudex-fetched-model-list ui-scroll-area">
-                            {filteredFetchedModels.length > 0 ? (
-                              filteredFetchedModels.map((m) => {
-                                const selected = formModels.some((x) => x.id === m.id);
-                                return (
-                                  <div
-                                    key={m.id}
-                                    className="sudex-fetched-model-row"
-                                    data-testid={`sudex-fetched-model-${m.id}`}
-                                  >
-                                    <Checkbox
-                                      label={
-                                        m.label !== m.id ? `${m.label} (${m.id})` : m.id
-                                      }
-                                      checked={selected}
-                                      onCheckedChange={(next) =>
-                                        handleToggleFetchedModel(m, next === true)
-                                      }
-                                    />
-                                  </div>
-                                );
-                              })
-                            ) : (
-                              <Text size="small" tone="muted">
-                                无匹配模型，可清空筛选词或手动添加。
-                              </Text>
-                            )}
-                          </div>
-                        </Stack>
-                      </div>
-                    ) : null}
-
-                    <Stack gap={2}>
-                      {formModels.map((m) => (
-                        <div key={m.id} className="sudex-model-item-row">
-                          <div className="sudex-model-item-meta">
-                            <Text size="small">{m.label}</Text>
-                            <Text size="mono" tone="muted">
-                              {m.id}
-                            </Text>
-                          </div>
-                          <Tooltip content="移除此模型">
-                            <IconButton
-                              icon="trash"
-                              label={`移除模型 ${m.id}`}
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => handleRemoveModelOption(m.id)}
+                              <div className="sudex-provider-nav-btn">
+                                <Button
+                                  variant="ghost"
+                                  treatment="text"
+                                  fullWidth
+                                  onClick={() => syncSettingsDraftFromProvider(p)}
+                                >
+                                  {p.name}
+                                </Button>
+                              </div>
+                              <span
+                                className="sudex-provider-status-dot"
+                                data-configured={isReady ? 'true' : 'false'}
+                                title={
+                                  p.hasApiKey
+                                    ? '已配置 API 密钥'
+                                    : p.isLocalLoopback
+                                      ? '本地回环免密钥'
+                                      : '尚未配置密钥'
+                                }
+                                aria-hidden="true"
+                              />
+                            </div>
+                          );
+                        })}
+                        {isCreatingProvider ? (
+                          <div className="sudex-provider-nav-item" data-active="true">
+                            <div className="sudex-provider-nav-btn">
+                              <Button
+                                variant="ghost"
+                                treatment="text"
+                                fullWidth
+                                onClick={() => {}}
+                              >
+                                {formName.trim() || '新增服务商'}
+                              </Button>
+                            </div>
+                            <span
+                              className="sudex-provider-status-dot"
+                              data-configured="false"
+                              aria-hidden="true"
                             />
-                          </Tooltip>
-                        </div>
-                      ))}
-                    </Stack>
-
-                    <div className="sudex-add-model-grid">
-                      <TextField
-                        label="新增模型 ID"
-                        placeholder="如 gpt-5.4-mini"
-                        value={newModelId}
-                        onChange={(e) => setNewModelId(e.target.value)}
-                      />
-                      <TextField
-                        label="显示名称（可选）"
-                        placeholder="如 GPT-5.4 Mini"
-                        value={newModelLabel}
-                        onChange={(e) => setNewModelLabel(e.target.value)}
-                      />
-                      <div className="sudex-add-model-action">
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          icon="plus"
-                          disabled={!newModelId.trim()}
-                          onClick={handleAddModelOption}
-                        >
-                          添加模型
-                        </Button>
+                          </div>
+                        ) : null}
                       </div>
+
+                      <Divider />
+
+                      <div className="sudex-provider-nav-actions">
+                        {PROVIDER_PRESETS.map((preset) => (
+                          <Button
+                            key={preset.id}
+                            variant="secondary"
+                            size="sm"
+                            icon="plus"
+                            fullWidth
+                            onClick={() => handleStartCreateProvider(preset)}
+                            data-testid={`sudex-preset-${preset.id}`}
+                          >
+                            {preset.buttonLabel}
+                          </Button>
+                        ))}
+                        {client.importCodexConfig ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            icon="download"
+                            fullWidth
+                            loading={importingCodex}
+                            onClick={() => void handleImportCodexConfig()}
+                            data-testid="sudex-import-codex-btn"
+                          >
+                            导入本机 Codex 配置
+                          </Button>
+                        ) : null}
+                      </div>
+                    </aside>
+
+                    <div className="sudex-provider-detail">
+                      <Stack gap={4}>
+                        {settingsFeedback ? (
+                          <div data-testid="sudex-settings-feedback">
+                            <Notice
+                              tone={settingsFeedback.tone}
+                              onDismiss={() => setSettingsFeedback(null)}
+                            >
+                              {settingsFeedback.text}
+                            </Notice>
+                          </div>
+                        ) : null}
+
+                        <Panel
+                          surface="plain"
+                          title={isCreatingProvider ? '新增自定义服务商' : `配置 ${formName}`}
+                          description="支持直接填写 Base URL（如 https://host/v1），API 密钥仅保存在操作系统凭据箱。"
+                        >
+                          <Stack gap={4}>
+                            <div className="sudex-form-two-col">
+                              <TextField
+                                label="服务商名称"
+                                value={formName}
+                                onChange={(e) => {
+                                  settingsDraftEpochRef.current += 1;
+                                  setFormName(e.target.value);
+                                }}
+                                data-testid="sudex-provider-name-input"
+                              />
+
+                              <SelectField
+                                label="通信协议"
+                                value={formProtocol}
+                                onValueChange={(val) => {
+                                  settingsDraftEpochRef.current += 1;
+                                  setFormProtocol(val as WireProtocol);
+                                  setFetchedModels(null);
+                                  setFetchedModelsUrl(null);
+                                  setFetchedModelsFilter('');
+                                }}
+                                options={PROTOCOL_OPTIONS}
+                              />
+                            </div>
+
+                            <Stack gap={2}>
+                              <TextField
+                                label="Base URL / 接口地址"
+                                description="可直接填写 Base URL（自动按协议补全路径）；公网强制 https://，http:// 仅允许本地回环"
+                                value={formEndpoint}
+                                onChange={(e) => {
+                                  settingsDraftEpochRef.current += 1;
+                                  setFormEndpoint(e.target.value);
+                                  setFetchedModels(null);
+                                  setFetchedModelsUrl(null);
+                                  setFetchedModelsFilter('');
+                                }}
+                                data-testid="sudex-provider-endpoint-input"
+                              />
+                              <div
+                                className="sudex-endpoint-preview"
+                                data-testid="sudex-resolved-endpoint-preview"
+                                data-valid={endpointPreview.ok ? 'true' : 'false'}
+                              >
+                                {endpointPreview.ok ? (
+                                  <Text size="small" tone="secondary">
+                                    实际请求地址：{endpointPreview.requestUrl}
+                                  </Text>
+                                ) : (
+                                  <Text size="small" tone="muted">
+                                    地址校验提示：{endpointPreview.error}
+                                  </Text>
+                                )}
+                              </div>
+                            </Stack>
+
+                            <Stack gap={2}>
+                              <Inline justify="between" wrap>
+                                <Text size="small" tone="secondary">
+                                  密钥保管状态
+                                </Text>
+                                {selectedSavedProvider?.hasApiKey && !formClearKey ? (
+                                  <Badge tone="positive">密钥已存入系统凭据箱</Badge>
+                                ) : endpointPreview.ok && endpointPreview.isLocalLoopback ? (
+                                  <Badge tone="neutral">本地回环免密钥</Badge>
+                                ) : (
+                                  <Badge tone="neutral">尚未存入密钥</Badge>
+                                )}
+                              </Inline>
+
+                              <TextField
+                                label="API 密钥"
+                                type="password"
+                                placeholder={
+                                  selectedSavedProvider?.hasApiKey && !formClearKey
+                                    ? '留空保存不覆盖原密钥；输入新密钥将更新'
+                                    : '输入 API Key（本地回环可留空）'
+                                }
+                                value={formApiKey}
+                                onChange={(e) => {
+                                  settingsDraftEpochRef.current += 1;
+                                  setFormApiKey(e.target.value);
+                                  if (e.target.value.trim()) {
+                                    setFormClearKey(false);
+                                  }
+                                }}
+                                data-testid="sudex-provider-apikey-input"
+                              />
+
+                              {selectedSavedProvider?.hasApiKey && !formClearKey ? (
+                                <Inline gap={2}>
+                                  <Button
+                                    variant="danger"
+                                    size="sm"
+                                    onClick={() => {
+                                      setFormClearKey(true);
+                                      setFormApiKey('');
+                                    }}
+                                  >
+                                    清除已存密钥
+                                  </Button>
+                                </Inline>
+                              ) : null}
+                            </Stack>
+
+                            <Divider />
+
+                            <Stack gap={3}>
+                              <Inline justify="between" wrap>
+                                <Text size="label">可用模型列表</Text>
+                                {client.fetchProviderModels ? (
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    icon="download"
+                                    loading={fetchingModels}
+                                    disabled={!endpointPreview.ok}
+                                    onClick={() => void handleFetchProviderModels()}
+                                    data-testid="sudex-fetch-models-btn"
+                                  >
+                                    拉取模型
+                                  </Button>
+                                ) : null}
+                              </Inline>
+
+                              {fetchedModels ? (
+                                <div
+                                  className="sudex-fetched-models-box"
+                                  data-testid="sudex-fetched-models-panel"
+                                >
+                                  <Stack gap={2}>
+                                    <Inline justify="between" wrap>
+                                      <Text size="small" tone="secondary">
+                                        远端返回 {fetchedModels.length} 个模型
+                                        {fetchedModelsUrl ? `（${fetchedModelsUrl}）` : ''}
+                                      </Text>
+                                      <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        onClick={() => setFetchedModels(null)}
+                                      >
+                                        收起
+                                      </Button>
+                                    </Inline>
+                                    <TextField
+                                      hideLabel
+                                      label="筛选拉取的模型"
+                                      icon="search"
+                                      placeholder="输入关键词筛选远端模型…"
+                                      value={fetchedModelsFilter}
+                                      onChange={(e) => setFetchedModelsFilter(e.target.value)}
+                                      data-testid="sudex-fetched-models-filter"
+                                    />
+                                    <div className="sudex-fetched-model-list ui-scroll-area">
+                                      {filteredFetchedModels.length > 0 ? (
+                                        filteredFetchedModels.map((m) => {
+                                          const selected = formModels.some((x) => x.id === m.id);
+                                          return (
+                                            <div
+                                              key={m.id}
+                                              className="sudex-fetched-model-row"
+                                              data-testid={`sudex-fetched-model-${m.id}`}
+                                            >
+                                              <Checkbox
+                                                label={
+                                                  m.label !== m.id ? `${m.label} (${m.id})` : m.id
+                                                }
+                                                checked={selected}
+                                                onCheckedChange={(next) =>
+                                                  handleToggleFetchedModel(m, next === true)
+                                                }
+                                              />
+                                            </div>
+                                          );
+                                        })
+                                      ) : (
+                                        <Text size="small" tone="muted">
+                                          无匹配模型，可清空筛选词或手动添加。
+                                        </Text>
+                                      )}
+                                    </div>
+                                  </Stack>
+                                </div>
+                              ) : null}
+
+                              <div className="sudex-model-list">
+                                {formModels.map((m) => (
+                                  <div key={m.id} className="sudex-model-item-row">
+                                    <div className="sudex-model-item-meta">
+                                      <Text size="small">{m.label}</Text>
+                                      <Text size="mono" tone="muted">
+                                        {m.id}
+                                      </Text>
+                                    </div>
+                                    <Tooltip content="移除此模型">
+                                      <IconButton
+                                        icon="trash"
+                                        label={`移除模型 ${m.id}`}
+                                        variant="ghost"
+                                        size="sm"
+                                        onClick={() => handleRemoveModelOption(m.id)}
+                                      />
+                                    </Tooltip>
+                                  </div>
+                                ))}
+                              </div>
+
+                              <div className="sudex-add-model-grid">
+                                <TextField
+                                  label="新增模型 ID"
+                                  placeholder="如 gpt-5.4-mini"
+                                  value={newModelId}
+                                  onChange={(e) => setNewModelId(e.target.value)}
+                                />
+                                <TextField
+                                  label="显示名称（可选）"
+                                  placeholder="如 GPT-5.4 Mini"
+                                  value={newModelLabel}
+                                  onChange={(e) => setNewModelLabel(e.target.value)}
+                                />
+                                <div className="sudex-add-model-action">
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    icon="plus"
+                                    disabled={!newModelId.trim()}
+                                    onClick={handleAddModelOption}
+                                  >
+                                    添加模型
+                                  </Button>
+                                </div>
+                              </div>
+
+                              <SelectField
+                                label="默认模型"
+                                value={formDefaultModel}
+                                onValueChange={setFormDefaultModel}
+                                options={formModels.map((m) => ({
+                                  value: m.id,
+                                  label: `${m.label} (${m.id})`,
+                                }))}
+                              />
+                            </Stack>
+
+                            <Divider />
+
+                            <Inline justify="between" wrap>
+                              <Inline gap={2} wrap>
+                                <ActionButton
+                                  action="save"
+                                  label="保存配置"
+                                  loading={savingProvider}
+                                  onClick={() => void handleSaveProvider()}
+                                  data-testid="sudex-save-provider-btn"
+                                />
+                                <Button
+                                  variant="secondary"
+                                  icon="refresh"
+                                  loading={testingProvider}
+                                  onClick={() => void handleTestProvider()}
+                                  data-testid="sudex-test-provider-btn"
+                                >
+                                  测试连接
+                                </Button>
+                              </Inline>
+                              {!isCreatingProvider && providers.length > 1 ? (
+                                <ActionButton
+                                  action="delete"
+                                  label="删除服务商"
+                                  emphasis="subtle"
+                                  onClick={() => void handleDeleteCurrentProvider()}
+                                />
+                              ) : null}
+                            </Inline>
+                          </Stack>
+                        </Panel>
+                      </Stack>
                     </div>
-
-                    <SelectField
-                      label="默认模型"
-                      value={formDefaultModel}
-                      onValueChange={setFormDefaultModel}
-                      options={formModels.map((m) => ({
-                        value: m.id,
-                        label: `${m.label} (${m.id})`,
-                      }))}
-                    />
-                  </Stack>
-
-                  <Inline justify="between" wrap>
-                    <Inline gap={2} wrap>
-                      <ActionButton
-                        action="save"
-                        label="保存配置"
-                        loading={savingProvider}
-                        onClick={() => void handleSaveProvider()}
-                        data-testid="sudex-save-provider-btn"
-                      />
-                      <Button
-                        variant="secondary"
-                        icon="refresh"
-                        loading={testingProvider}
-                        onClick={() => void handleTestProvider()}
-                        data-testid="sudex-test-provider-btn"
-                      >
-                        测试连接
-                      </Button>
-                    </Inline>
-                    {!isCreatingProvider && providers.length > 1 ? (
-                      <ActionButton
-                        action="delete"
-                        label="删除服务商"
-                        emphasis="subtle"
-                        onClick={() => void handleDeleteCurrentProvider()}
-                      />
-                    ) : null}
-                  </Inline>
-                </Stack>
-              </Panel>
-                </>
-              ) : null}
-            </Stack>
+                  </div>
+                ) : null}
+              </Stack>
+            </div>
           </div>
         </div>
       ) : null}

@@ -151,6 +151,6 @@ test('Battle 3 360x760 narrow sidebar mode: 4-tab settings navigation and dark t
   await assertZeroOverflow(page);
 
   // Switch dark theme in 360px MCP settings view
-  await page.locator('header.sudex-app-topbar button').last().click();
+  await page.getByTestId('sudex-theme-toggle').getByRole('button').click();
   await assertZeroOverflow(page);
 });

@@ -24,11 +24,43 @@ test('zero horizontal overflow across workspace and 360px sidebar modes in both 
   // Verify debug shell remnants are removed from production topbar
   await expect(page.getByText('Stage 2')).toHaveCount(0);
   await expect(page.getByText('360px 侧栏预览')).toHaveCount(0);
+  // Workspace mode uses Codex-style full-height 2-column layout without full-width topbar
+  await expect(page.locator('header.sudex-app-topbar')).toHaveCount(0);
+  await expect(page.locator('aside.sudex-thread-rail')).toBeVisible();
   await assertNoHorizontalOverflow(page);
 
-  // Toggle theme (ThemeToggle switches light/dark)
-  const themeBtn = page.locator('header.sudex-app-topbar button').last();
+  // Toggle theme (ThemeToggle switches light/dark in rail footer)
+  const themeBtn = page.getByTestId('sudex-theme-toggle').getByRole('button');
   await themeBtn.click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await assertNoHorizontalOverflow(page);
+
+  // Collapse and expand left rail while keeping navigation buttons unique and accessible
+  await page.getByTestId('sudex-sidebar-toggle').click();
+  await expect(page.locator('aside.sudex-thread-rail')).toHaveCount(0);
+  await expect(page.getByTestId('sudex-new-thread-btn')).toHaveCount(1);
+  await expect(page.getByTestId('sudex-history-btn')).toHaveCount(1);
+  await expect(page.getByTestId('sudex-settings-btn')).toHaveCount(1);
+  await assertNoHorizontalOverflow(page);
+
+  await page.getByTestId('sudex-sidebar-toggle').click();
+  await expect(page.locator('aside.sudex-thread-rail')).toBeVisible();
+  await expect(page.getByTestId('sudex-new-thread-btn')).toHaveCount(1);
+  await expect(page.getByTestId('sudex-history-btn')).toHaveCount(1);
+  await expect(page.getByTestId('sudex-settings-btn')).toHaveCount(1);
+  await assertNoHorizontalOverflow(page);
+
+  // New thread enters centered empty-hero mode and transitions smoothly to transcript upon sending without losing TextArea focus
+  await page.getByTestId('sudex-new-thread-btn').click();
+  await expect(page.locator('.sudex-chat-stage')).toHaveAttribute('data-empty-hero', 'true');
+  const composer = page.getByTestId('sudex-composer-input');
+  await composer.focus();
+  await expect(composer).toBeFocused();
+  await composer.fill('验证空态居中聚焦切换');
+  await composer.press('Enter');
+  await expect(page.locator('.sudex-chat-stage')).not.toHaveAttribute('data-empty-hero', 'true');
+  await expect(page.locator('.sudex-user-bubble').first()).toContainText('验证空态居中聚焦切换');
+  await expect(composer).toBeFocused();
   await assertNoHorizontalOverflow(page);
 
   // Navigate to isolated 360px sidebar mode via query parameter `?mode=sidebar`
@@ -42,7 +74,7 @@ test('zero horizontal overflow across workspace and 360px sidebar modes in both 
   await assertNoHorizontalOverflow(page);
 
   // Switch theme again in 360px mode
-  await page.locator('header.sudex-app-topbar button').last().click();
+  await page.getByTestId('sudex-theme-toggle').getByRole('button').click();
   await assertNoHorizontalOverflow(page);
 });
 
@@ -274,5 +306,129 @@ test('Codex composer controls (reasoning effort, approval mode), collapsible rea
   await page.goto('/?mode=sidebar&streamDelay=15');
   await expect(page.getByTestId('sudex-reasoning-selector')).toBeVisible();
   await expect(page.getByTestId('sudex-approval-mode-selector')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+});
+
+test('medium viewports (820px & 900px) adapt settings via container queries with zero horizontal overflow across all 4 tabs', async ({
+  page,
+}) => {
+  for (const width of [820, 900]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto('/?workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuTerm');
+    await expect(page.locator('aside.sudex-thread-rail')).toBeVisible();
+
+    await page.getByTestId('sudex-settings-btn').click();
+    const tabs = page.getByTestId('sudex-settings-tabs');
+    await expect(tabs).toBeVisible();
+
+    const assertSettingsZeroOverflow = async () => {
+      await assertNoHorizontalOverflow(page);
+      const settingsOverflow = await page.evaluate(() => {
+        const body = document.querySelector<HTMLElement>('.sudex-settings-body');
+        return body ? body.scrollWidth - body.clientWidth : 0;
+      });
+      expect(settingsOverflow).toBeLessThanOrEqual(0);
+    };
+
+    await assertSettingsZeroOverflow();
+    await tabs.getByRole('button', { name: /Skills/ }).click();
+    await expect(page.getByTestId('sudex-skills-tab-panel')).toBeVisible();
+    await assertSettingsZeroOverflow();
+
+    await tabs.getByRole('button', { name: /提示词/ }).click();
+    await expect(page.getByTestId('sudex-prompts-tab-panel')).toBeVisible();
+    await assertSettingsZeroOverflow();
+
+    await tabs.getByRole('button', { name: /MCP 工具/ }).click();
+    await expect(page.getByTestId('sudex-mcp-tab-panel')).toBeVisible();
+    await assertSettingsZeroOverflow();
+  }
+});
+
+test('rail navigation returns cleanly from settings/history to chat, responsive collapse closes popover and preserves topbar controls, and short viewport empty hero keeps starters and slash menu unclipped', async ({
+  page,
+}) => {
+  // 1. From settings & history, clicking rail thread or group '+' returns to chat with synced active rail state
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/?workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuTerm');
+
+  await page.getByTestId('sudex-settings-btn').click();
+  await expect(page.getByTestId('sudex-settings-view')).toBeVisible();
+  await page.getByTestId('sudex-rail-thread-thread-seed-lock').click();
+  await expect(page.getByTestId('sudex-transcript')).toBeVisible();
+  await expect(
+    page.locator('.sudex-rail-item', {
+      has: page.getByTestId('sudex-rail-thread-thread-seed-lock'),
+    }),
+  ).toHaveAttribute('data-active', 'true');
+
+  await page.getByTestId('sudex-history-btn').click();
+  await expect(page.getByTestId('sudex-history-view')).toBeVisible();
+  await page.getByTestId('sudex-rail-group-new-SuDex').click();
+  await expect(page.getByTestId('sudex-transcript')).toBeVisible();
+  await expect(page.locator('.sudex-chat-stage')).toHaveAttribute('data-empty-hero', 'true');
+
+  // 2. Workspace popover zero overflow + auto-close on narrow collapse + collapsed topbar workspace/theme + manual collapse preference
+  await page.getByTestId('sudex-workspace-trigger').click();
+  const wsPopover = page.getByTestId('sudex-workspace-popover');
+  await expect(wsPopover).toBeVisible();
+  const popOverflow = await wsPopover.evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(popOverflow).toBeLessThanOrEqual(0);
+
+  // Shrink to <= 800px -> rail auto-collapses, popover auto-closes, collapsed header still exposes workspace & theme
+  await page.setViewportSize({ width: 760, height: 800 });
+  await expect(page.locator('aside.sudex-thread-rail')).toHaveCount(0);
+  await expect(page.getByTestId('sudex-workspace-popover')).toHaveCount(0);
+  await expect(page.getByTestId('sudex-workspace-trigger')).toBeVisible();
+  await expect(page.getByTestId('sudex-theme-toggle')).toBeVisible();
+  await page.getByTestId('sudex-theme-toggle').getByRole('button').click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await assertNoHorizontalOverflow(page);
+
+  // Widen back to 1280px -> rail auto-expands and closed popover must NOT reappear
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(page.locator('aside.sudex-thread-rail')).toBeVisible();
+  await expect(page.getByTestId('sudex-workspace-popover')).toHaveCount(0);
+
+  // Manual collapse on wide viewport must stay collapsed after narrow->wide resize
+  await page.getByTestId('sudex-sidebar-toggle').click();
+  await expect(page.locator('aside.sudex-thread-rail')).toHaveCount(0);
+  await page.setViewportSize({ width: 760, height: 800 });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(page.locator('aside.sudex-thread-rail')).toHaveCount(0);
+  await page.getByTestId('sudex-sidebar-toggle').click();
+  await expect(page.locator('aside.sudex-thread-rail')).toBeVisible();
+
+  // 3. 540px short viewport empty hero: hero & starters unclipped, '/' slash popup opens downward without clipping topbar
+  await page.setViewportSize({ width: 1100, height: 540 });
+  await page.getByTestId('sudex-new-thread-btn').click();
+  await expect(page.locator('.sudex-chat-stage')).toHaveAttribute('data-empty-hero', 'true');
+  await expect(page.getByText('今天想推进什么？')).toBeVisible();
+  await expect(page.getByRole('button', { name: '分析项目结构与模块职责边界' })).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+
+  const composer = page.getByTestId('sudex-composer-input');
+  await composer.focus();
+  await assertNoHorizontalOverflow(page);
+  await composer.fill('/');
+
+  const slashPopup = page.getByTestId('sudex-slash-popup');
+  await expect(slashPopup).toBeVisible();
+  const headerBox = await page.locator('.sudex-panel-header').boundingBox();
+  const composerCardBox = await page.locator('.sudex-composer-card').boundingBox();
+  const popupBox = await slashPopup.boundingBox();
+  expect(headerBox).not.toBeNull();
+  expect(composerCardBox).not.toBeNull();
+  expect(popupBox).not.toBeNull();
+  // Popup opens downward below composer card and never overlaps header
+  expect(popupBox!.y).toBeGreaterThanOrEqual(headerBox!.y + headerBox!.height);
+  expect(popupBox!.y).toBeGreaterThanOrEqual(composerCardBox!.y + composerCardBox!.height - 2);
+
+  // Dismiss slash popup, focus textarea and submit a message cleanly while keeping TextArea focused
+  await composer.press('Escape');
+  await composer.fill('矮视口聚焦发送回归');
+  await composer.press('Enter');
+  await expect(page.locator('.sudex-user-bubble').first()).toContainText('矮视口聚焦发送回归');
+  await expect(composer).toBeFocused();
   await assertNoHorizontalOverflow(page);
 });

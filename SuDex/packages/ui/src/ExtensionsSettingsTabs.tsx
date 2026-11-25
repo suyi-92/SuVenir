@@ -137,6 +137,7 @@ export function SkillsSettingsTab({
         ) : null}
 
         <Panel
+          surface="plain"
           title="工作区规则与 Skills 扫描"
           description="仅扫描 1 层子目录中的 SKILL.md；启用后模型仅看到紧凑索引，按需通过只读工具 skill_read 读取正文。"
         >
@@ -194,6 +195,8 @@ export function SkillsSettingsTab({
             </div>
           </Stack>
         </Panel>
+
+        <Divider />
 
         {skills.length > 0 ? (
           <Stack gap={2}>
@@ -376,6 +379,7 @@ export function PromptsSettingsTab({
         ) : null}
 
         <Panel
+          surface="plain"
           title="当前系统提示词预设"
           description="每次对话编译请求时，将按顺序合并：宿主基础指令 → 当前激活预设 → 工作区 AGENTS.md/CLAUDE.md → 已启用 Skills 索引 → 已启用 MCP 说明。"
         >
@@ -485,25 +489,30 @@ export function PromptsSettingsTab({
           </Stack>
         </Panel>
 
+        <Divider />
+
         <Panel
+          surface="plain"
           title={editingId ? '编辑自定义提示词预设' : '新建自定义提示词预设'}
           description="自定义预设保存在本地 extensions-v1.json 中，随时可切换或删除。"
         >
           <Stack gap={3}>
-            <TextField
-              label="预设名称"
-              placeholder="例如：网格算法审阅助手"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              data-testid="sudex-prompt-name-input"
-            />
-            <TextField
-              label="简短说明（可选）"
-              placeholder="一句话说明适用场景"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              data-testid="sudex-prompt-desc-input"
-            />
+            <div className="sudex-form-two-col">
+              <TextField
+                label="预设名称"
+                placeholder="例如：网格算法审阅助手"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                data-testid="sudex-prompt-name-input"
+              />
+              <TextField
+                label="简短说明（可选）"
+                placeholder="一句话说明适用场景"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                data-testid="sudex-prompt-desc-input"
+              />
+            </div>
             <TextArea
               label="提示词正文"
               rows={4}
@@ -895,31 +904,36 @@ export function McpSettingsTab({
           </Stack>
         ) : null}
 
+        {servers.length > 0 ? <Divider /> : null}
+
         <Panel
+          surface="plain"
           title={isCreating ? '新增外部 MCP Server' : `配置 MCP · ${name || selectedId}`}
           description="支持 Stdio 本地子进程与 Streamable HTTP（公网强制 https://）；Bearer 密钥仅存入系统凭据箱，不落盘 JSON。"
         >
           <Stack gap={3}>
-            <TextField
-              label="Server 名称"
-              placeholder="例如：内部文档检索 MCP"
-              value={name}
-              onChange={(e) => {
-                userDraftDirtyRef.current = true;
-                setName(e.target.value);
-              }}
-              data-testid="sudex-mcp-name-input"
-            />
+            <div className="sudex-form-two-col">
+              <TextField
+                label="Server 名称"
+                placeholder="例如：内部文档检索 MCP"
+                value={name}
+                onChange={(e) => {
+                  userDraftDirtyRef.current = true;
+                  setName(e.target.value);
+                }}
+                data-testid="sudex-mcp-name-input"
+              />
 
-            <SelectField
-              label="传输方式"
-              value={transport}
-              onValueChange={(v) => {
-                userDraftDirtyRef.current = true;
-                setTransport(v as McpTransportKind);
-              }}
-              options={MCP_TRANSPORT_OPTIONS}
-            />
+              <SelectField
+                label="传输方式"
+                value={transport}
+                onValueChange={(v) => {
+                  userDraftDirtyRef.current = true;
+                  setTransport(v as McpTransportKind);
+                }}
+                options={MCP_TRANSPORT_OPTIONS}
+              />
+            </div>
 
             <Toggle
               label="启用该 MCP Server（关闭时不会暴露其工具，也不会常驻子进程）"

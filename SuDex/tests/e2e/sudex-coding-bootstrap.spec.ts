@@ -70,7 +70,7 @@ test('workspace binding, inline Unified Diff approval (ApproveOnce), expandable 
   await assertZeroOverflowAndCleanFocus(page);
 
   // Toggle dark/light theme while approval card with wide diff is open
-  const themeBtn = page.locator('header.sudex-app-topbar button').last();
+  const themeBtn = page.getByTestId('sudex-theme-toggle').getByRole('button');
   await themeBtn.click();
   await assertZeroOverflowAndCleanFocus(page);
 
@@ -112,7 +112,7 @@ test('360x760 narrow sidebar mode verifies ApproveForThread auto-grant, Reject f
   await assertZeroOverflowAndCleanFocus(page);
 
   // Switch theme in 360px mode with long diff line inside approval card
-  const themeBtn = page.locator('header.sudex-app-topbar button').last();
+  const themeBtn = page.getByTestId('sudex-theme-toggle').getByRole('button');
   await themeBtn.click();
   await assertZeroOverflowAndCleanFocus(page);
 

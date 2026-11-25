@@ -23,6 +23,7 @@ import {
   normalizeWorkspaceKey,
   SuDexPanel,
   type SuDexClient,
+  type SuDexView,
   type ThreadSummary,
   type WorkspaceInfo,
 } from '@sudex/ui';
@@ -58,8 +59,14 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     }
     return 'workspace';
   }, []);
+
   const [threads, setThreads] = React.useState<ThreadSummary[]>([]);
   const [activeThreadId, setActiveThreadId] = React.useState<string | null>(null);
+  const [activeView, setActiveView] = React.useState<SuDexView>('chat');
+  const [railCollapsed, setRailCollapsed] = React.useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 800 : false,
+  );
+  const [extensionsCount, setExtensionsCount] = React.useState<number>(0);
   const [workspace, setWorkspace] = React.useState<WorkspaceInfo>(EMPTY_WORKSPACE);
   const [wsPopoverOpen, setWsPopoverOpen] = React.useState(false);
   const [wsDraftPath, setWsDraftPath] = React.useState('');
@@ -68,6 +75,39 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   const [pickingWs, setPickingWs] = React.useState(false);
   const suppressTriggerFocusRef = React.useRef(false);
   const selectSeqRef = React.useRef(0);
+  const viewSeqRef = React.useRef(0);
+  const userCollapsedRef = React.useRef<boolean | null>(null);
+
+  const navigateView = React.useCallback(
+    (next: SuDexView | ((prev: SuDexView) => SuDexView)) => {
+      viewSeqRef.current += 1;
+      setActiveView(next);
+    },
+    [],
+  );
+
+  const handleToggleRail = React.useCallback((nextCollapsed: boolean) => {
+    userCollapsedRef.current = nextCollapsed;
+    setRailCollapsed(nextCollapsed);
+  }, []);
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || layoutMode !== 'workspace') return;
+    const mq = window.matchMedia('(max-width: 800px)');
+    const handleMediaChange = (e: MediaQueryListEvent) => {
+      if (e.matches) {
+        setRailCollapsed(true);
+      } else if (userCollapsedRef.current !== true) {
+        setRailCollapsed(false);
+      }
+    };
+    mq.addEventListener('change', handleMediaChange);
+    return () => mq.removeEventListener('change', handleMediaChange);
+  }, [layoutMode]);
+
+  React.useEffect(() => {
+    setWsPopoverOpen(false);
+  }, [railCollapsed]);
 
   const releaseWorkspacePopoverFocus = React.useCallback(() => {
     suppressTriggerFocusRef.current = true;
@@ -93,6 +133,13 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   const handleThreadsChanged = React.useCallback(() => {
     void refreshThreads();
   }, [refreshThreads]);
+
+  const handleExtensionsSummaryChange = React.useCallback(
+    (summary: { enabledSkillsCount: number; enabledMcpCount: number }) => {
+      setExtensionsCount(summary.enabledSkillsCount + summary.enabledMcpCount);
+    },
+    [],
+  );
 
   React.useEffect(() => {
     void refreshThreads();
@@ -185,7 +232,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   const railGroups = React.useMemo<WorkspaceThreadGroup[]>(() => {
     const map = new Map<string, WorkspaceThreadGroup>();
 
-      if (workspace.rootPath && activeWorkspaceKey) {
+    if (workspace.rootPath && activeWorkspaceKey) {
       const normalizedActiveRoot = normalizeWorkspaceDisplayPath(workspace.rootPath);
       map.set(activeWorkspaceKey, {
         key: activeWorkspaceKey,
@@ -250,6 +297,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         workspaceRoot: workspace.rootPath ?? null,
       });
       setActiveThreadId(created.id);
+      navigateView('chat');
       await refreshThreads();
     } catch (err) {
       toast(
@@ -257,7 +305,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         { tone: 'neutral' },
       );
     }
-  }, [client, refreshThreads, scopeLabel, toast, workspace.rootPath]);
+  }, [client, navigateView, refreshThreads, scopeLabel, toast, workspace.rootPath]);
 
   const handleGroupNewThread = React.useCallback(
     async (groupRootPath: string | null) => {
@@ -288,6 +336,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
           workspaceRoot: effectiveRoot ?? '',
         });
         setActiveThreadId(created.id);
+        navigateView('chat');
         await refreshThreads();
       } catch (err) {
         toast(
@@ -296,7 +345,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         );
       }
     },
-    [activeWorkspaceKey, client, refreshThreads, toast],
+    [activeWorkspaceKey, client, navigateView, refreshThreads, toast],
   );
 
   const syncWorkspaceForThread = React.useCallback(
@@ -344,11 +393,15 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   const handleSelectRailThread = React.useCallback(
     async (th: ThreadSummary) => {
       const reqSeq = ++selectSeqRef.current;
+      const capturedViewSeq = viewSeqRef.current;
       await syncWorkspaceForThread(th.workspaceRoot, reqSeq);
       if (selectSeqRef.current !== reqSeq) return;
       setActiveThreadId(th.id);
+      if (viewSeqRef.current === capturedViewSeq) {
+        navigateView('chat');
+      }
     },
-    [syncWorkspaceForThread],
+    [navigateView, syncWorkspaceForThread],
   );
 
   const handleSelectThreadWorkspaceFromPanel = React.useCallback(
@@ -359,284 +412,208 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     [syncWorkspaceForThread],
   );
 
-  return (
-    <div className="sudex-app-shell" data-layout-mode={layoutMode}>
-      <header className="sudex-app-topbar">
-        <div className="sudex-app-brand">
-          <img
-            src="/sudex.png"
-            alt=""
-            width={22}
-            height={22}
-            className="sudex-app-logo"
-          />
-          <Text size="label">SuDex</Text>
-          {client.setWorkspace ? (
-            <Popover
-              open={wsPopoverOpen}
-              onOpenChange={(nextOpen) => {
-                setWsPopoverOpen(nextOpen);
-                if (nextOpen) {
-                  setWsError(null);
-                  setWsDraftPath(workspace.rootPath ?? '');
+  const renderWorkspacePopover = (placement: 'rail' | 'topbar') => {
+    if (!client.setWorkspace) return null;
+    const isRail = placement === 'rail';
+    const triggerLabel = workspace.displayName
+      ? `工作区 · ${workspace.displayName}`
+      : '绑定工作区';
+
+    const handleTriggerFocus = (e: React.FocusEvent<HTMLButtonElement>) => {
+      if (suppressTriggerFocusRef.current) {
+        suppressTriggerFocusRef.current = false;
+        const el = e.currentTarget;
+        queueMicrotask(() => {
+          if (document.activeElement === el) {
+            el.blur();
+          }
+        });
+      }
+    };
+
+    const triggerNode = (
+      <Button
+        variant={workspace.rootPath ? 'secondary' : 'ghost'}
+        size="sm"
+        icon="folder"
+        data-testid="sudex-workspace-trigger"
+        title={workspace.rootPath ?? '绑定本地编码工作区'}
+        onFocus={handleTriggerFocus}
+      >
+        {triggerLabel}
+      </Button>
+    );
+
+    const popoverEl = (
+      <Popover
+        open={wsPopoverOpen}
+        onOpenChange={(nextOpen) => {
+          setWsPopoverOpen(nextOpen);
+          if (nextOpen) {
+            setWsError(null);
+            setWsDraftPath(workspace.rootPath ?? '');
+          }
+        }}
+        title="本地编码工作区"
+        description="绑定本地工程目录后，SuDex 可检索代码、查阅 SuKit 规范并在审批后原子修改文件。"
+        side={isRail ? 'top' : 'bottom'}
+        align={isRail ? 'start' : 'end'}
+        trigger={triggerNode}
+      >
+        <div
+          className="sudex-workspace-popover-body"
+          data-testid="sudex-workspace-popover"
+        >
+          <Stack gap={3}>
+            {workspace.rootPath ? (
+              <Inline gap={1} wrap>
+                <Badge tone="positive">已绑定</Badge>
+                {workspace.isGitRepo ? <Badge tone="neutral">Git</Badge> : null}
+                {workspace.hasSukitSkill ? (
+                  <Badge tone="accent">SuKit Skill</Badge>
+                ) : null}
+                {workspace.hasSukitChecker ? (
+                  <Badge tone="accent">UI 门禁</Badge>
+                ) : null}
+              </Inline>
+            ) : null}
+
+            {wsError ? (
+              <div data-testid="sudex-workspace-error">
+                <Notice tone="danger" onDismiss={() => setWsError(null)}>
+                  {wsError}
+                </Notice>
+              </div>
+            ) : null}
+
+            <TextField
+              label="本地工程目录路径"
+              placeholder="例如 D:\SuMeshing\SuVenir\SuTerm"
+              value={wsDraftPath}
+              onChange={(e) => setWsDraftPath(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleSaveWorkspace();
                 }
               }}
-              title="本地编码工作区"
-              description="绑定本地工程目录后，SuDex 可检索代码、查阅 SuKit 规范并在审批后原子修改文件。"
-              side="bottom"
-              align="start"
-              trigger={
+              data-testid="sudex-workspace-input"
+            />
+
+            <Inline gap={2} wrap>
+              {client.pickWorkspaceFolder ? (
                 <Button
-                  variant={workspace.rootPath ? 'secondary' : 'ghost'}
+                  variant="secondary"
                   size="sm"
                   icon="folder"
-                  data-testid="sudex-workspace-trigger"
-                  onFocus={(e) => {
-                    if (suppressTriggerFocusRef.current) {
-                      suppressTriggerFocusRef.current = false;
-                      const el = e.currentTarget;
-                      queueMicrotask(() => {
-                        if (document.activeElement === el) {
-                          el.blur();
-                        }
-                      });
-                    }
-                  }}
+                  loading={pickingWs}
+                  disabled={savingWs}
+                  onClick={() => void handlePickWorkspaceFolder()}
+                  data-testid="sudex-workspace-pick-btn"
                 >
-                  {workspace.displayName
-                    ? `工作区 · ${workspace.displayName}`
-                    : '绑定工作区'}
+                  选择文件夹…
                 </Button>
-              }
-            >
-              <div
-                className="sudex-workspace-popover-body"
-                data-testid="sudex-workspace-popover"
-              >
-                <Stack gap={3}>
-                  {workspace.rootPath ? (
-                    <Inline gap={1} wrap>
-                      <Badge tone="positive">已绑定</Badge>
-                      {workspace.isGitRepo ? <Badge tone="neutral">Git</Badge> : null}
-                      {workspace.hasSukitSkill ? (
-                        <Badge tone="accent">SuKit Skill</Badge>
-                      ) : null}
-                      {workspace.hasSukitChecker ? (
-                        <Badge tone="accent">UI 门禁</Badge>
-                      ) : null}
-                    </Inline>
-                  ) : null}
-
-                  {wsError ? (
-                    <div data-testid="sudex-workspace-error">
-                      <Notice tone="danger" onDismiss={() => setWsError(null)}>
-                        {wsError}
-                      </Notice>
-                    </div>
-                  ) : null}
-
-                  <TextField
-                    label="本地工程目录路径"
-                    placeholder="例如 D:\SuMeshing\SuVenir\SuTerm"
-                    value={wsDraftPath}
-                    onChange={(e) => setWsDraftPath(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        void handleSaveWorkspace();
-                      }
-                    }}
-                    data-testid="sudex-workspace-input"
-                  />
-
-                  <Inline gap={2} wrap>
-                    {client.pickWorkspaceFolder ? (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        icon="folder"
-                        loading={pickingWs}
-                        disabled={savingWs}
-                        onClick={() => void handlePickWorkspaceFolder()}
-                        data-testid="sudex-workspace-pick-btn"
-                      >
-                        选择文件夹…
-                      </Button>
-                    ) : null}
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      loading={savingWs}
-                      disabled={!wsDraftPath.trim() || pickingWs}
-                      onClick={() => void handleSaveWorkspace()}
-                      data-testid="sudex-workspace-save-btn"
-                    >
-                      绑定目录
-                    </Button>
-                    {workspace.rootPath ? (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={savingWs || pickingWs}
-                        onClick={() => void handleClearWorkspace()}
-                        data-testid="sudex-workspace-clear-btn"
-                      >
-                        解除绑定
-                      </Button>
-                    ) : null}
-                  </Inline>
-
-                  {recentWorkspaces.length > 0 ? (
-                    <>
-                      <Divider />
-                      <Stack gap={2}>
-                        <Text size="small" tone="muted">
-                          最近打开
-                        </Text>
-                        <div
-                          className="sudex-recent-ws-list ui-scroll-area"
-                          data-testid="sudex-recent-workspaces"
-                        >
-                          {recentWorkspaces.map((recentPath, idx) => {
-                            const isCurrent =
-                              activeWorkspaceKey !== null &&
-                              activeWorkspaceKey === normalizeWorkspaceKey(recentPath);
-                            return (
-                              <div key={recentPath} className="sudex-recent-ws-item">
-                                <Button
-                                  variant={isCurrent ? 'secondary' : 'ghost'}
-                                  size="sm"
-                                  icon="folder"
-                                  fullWidth
-                                  disabled={savingWs || pickingWs}
-                                  title={recentPath}
-                                  onClick={() => void bindWorkspacePath(recentPath)}
-                                  data-testid={`sudex-recent-ws-${idx}`}
-                                >
-                                  {formatWorkspaceShortLabel(recentPath)}
-                                </Button>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </Stack>
-                    </>
-                  ) : null}
-                </Stack>
-              </div>
-            </Popover>
-          ) : null}
-        </div>
-
-        <div className="sudex-app-controls">
-          <ThemeToggle />
-        </div>
-      </header>
-
-      {layoutMode === 'workspace' ? (
-        <main className="sudex-workspace-layout">
-          <aside className="sudex-thread-rail" aria-label="最近会话">
-            <div className="sudex-thread-rail-top">
+              ) : null}
               <Button
-                variant="secondary"
+                variant="primary"
                 size="sm"
-                icon="plus"
-                fullWidth
-                onClick={() => void handleRailNewThread()}
+                loading={savingWs}
+                disabled={!wsDraftPath.trim() || pickingWs}
+                onClick={() => void handleSaveWorkspace()}
+                data-testid="sudex-workspace-save-btn"
               >
-                新建对话
+                绑定目录
               </Button>
-            </div>
-            <div className="sudex-rail-list ui-scroll-area" data-testid="sudex-rail-list">
-              {railGroups.map((group) => (
-                <section
-                  key={group.key}
-                  className="sudex-rail-group"
-                  data-active-workspace={group.isActiveWorkspace ? 'true' : undefined}
-                  data-workspace-label={group.label}
-                  data-testid={
-                    group.isGeneral ? 'sudex-rail-group-general' : 'sudex-rail-group-project'
-                  }
+              {workspace.rootPath ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={savingWs || pickingWs}
+                  onClick={() => void handleClearWorkspace()}
+                  data-testid="sudex-workspace-clear-btn"
                 >
-                  <div className="sudex-rail-group-header">
-                    <Tooltip
-                      content={group.rootPath ?? '未绑定工作区的通用对话'}
-                      side="right"
-                    >
-                      <span
-                        className="sudex-rail-group-title"
-                        title={group.rootPath ?? '通用对话'}
-                      >
-                        {group.label}
-                      </span>
-                    </Tooltip>
-                    {group.isActiveWorkspace ? <Badge tone="accent">当前</Badge> : null}
-                    <Tooltip
-                      content={
-                        group.rootPath ? `在 ${group.label} 中新建对话` : '新建通用对话'
-                      }
-                    >
-                      <IconButton
-                        icon="plus"
-                        size="sm"
-                        variant="ghost"
-                        label={
-                          group.rootPath ? `在 ${group.label} 中新建对话` : '新建通用对话'
-                        }
-                        onClick={() => void handleGroupNewThread(group.rootPath)}
-                        data-testid={`sudex-rail-group-new-${group.isGeneral ? 'general' : group.label}`}
-                      />
-                    </Tooltip>
-                  </div>
-                  <div className="sudex-rail-group-items">
-                    {group.threads.length === 0 ? (
-                      <div className="sudex-rail-empty">
-                        <Text size="small" tone="muted">
-                          暂无会话
-                        </Text>
-                      </div>
-                    ) : (
-                      group.threads.map((th) => {
-                        const isActive = th.id === activeThreadId;
-                        return (
-                          <div
-                            key={th.id}
-                            className="sudex-rail-item"
-                            data-active={isActive ? 'true' : undefined}
-                          >
-                            <Button
-                              variant={isActive ? 'secondary' : 'ghost'}
-                              size="sm"
-                              fullWidth
-                              onClick={() => void handleSelectRailThread(th)}
-                              data-testid={`sudex-rail-thread-${th.id}`}
-                            >
-                              {th.title}
-                            </Button>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </section>
-              ))}
-            </div>
-          </aside>
+                  解除绑定
+                </Button>
+              ) : null}
+            </Inline>
 
-          <div className="sudex-workspace-stage" data-testid="sudex-workspace-frame">
-            <SuDexPanel
-              client={client}
-              presentation="workspace"
-              activeThreadId={activeThreadId}
-              onActiveThreadChange={setActiveThreadId}
-              onSelectThreadWorkspace={handleSelectThreadWorkspaceFromPanel}
-              onThreadsChanged={handleThreadsChanged}
-              defaultScopeLabel={scopeLabel}
-              defaultWorkspaceRoot={workspace.rootPath}
+            {recentWorkspaces.length > 0 ? (
+              <>
+                <Divider />
+                <Stack gap={2}>
+                  <Text size="small" tone="muted">
+                    最近打开
+                  </Text>
+                  <div
+                    className="sudex-recent-ws-list ui-scroll-area"
+                    data-testid="sudex-recent-workspaces"
+                  >
+                    {recentWorkspaces.map((recentPath, idx) => {
+                      const isCurrent =
+                        activeWorkspaceKey !== null &&
+                        activeWorkspaceKey === normalizeWorkspaceKey(recentPath);
+                      return (
+                        <div
+                          key={recentPath}
+                          className="sudex-recent-ws-item"
+                          data-active={isCurrent ? 'true' : undefined}
+                        >
+                          <Button
+                            variant="ghost"
+                            treatment="text"
+                            icon="folder"
+                            fullWidth
+                            disabled={savingWs || pickingWs}
+                            title={recentPath}
+                            onClick={() => void bindWorkspacePath(recentPath)}
+                            data-testid={`sudex-recent-ws-${idx}`}
+                          >
+                            {formatWorkspaceShortLabel(recentPath)}
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </Stack>
+              </>
+            ) : null}
+          </Stack>
+        </div>
+      </Popover>
+    );
+
+    if (!isRail) {
+      return popoverEl;
+    }
+
+    return (
+      <div className="sudex-rail-workspace-row">
+        <div className="sudex-rail-workspace-main">{popoverEl}</div>
+        {workspace.isGitRepo ? <Badge tone="neutral">Git</Badge> : null}
+      </div>
+    );
+  };
+
+  if (layoutMode === 'sidebar') {
+    return (
+      <div className="sudex-app-shell" data-layout-mode="sidebar">
+        <header className="sudex-app-topbar">
+          <div className="sudex-app-brand">
+            <img
+              src="/sudex.png"
+              alt=""
+              width={20}
+              height={20}
+              className="sudex-app-logo"
             />
+            <Text size="label">SuDex</Text>
+            {renderWorkspacePopover('topbar')}
           </div>
-        </main>
-      ) : (
+          <div className="sudex-app-controls" data-testid="sudex-theme-toggle">
+            <ThemeToggle />
+          </div>
+        </header>
+
         <main className="sudex-sidebar-preview-stage">
           <div className="sudex-sidebar-host-caption">
             <Text size="small" tone="muted">
@@ -656,7 +633,224 @@ function DesktopShell({ client }: { client: SuDexClient }) {
             />
           </div>
         </main>
-      )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="sudex-app-shell"
+      data-layout-mode="workspace"
+      data-rail-collapsed={railCollapsed ? 'true' : 'false'}
+    >
+      <main className="sudex-workspace-layout">
+        {!railCollapsed ? (
+          <aside className="sudex-thread-rail" aria-label="侧栏导航">
+            <div className="sudex-rail-header">
+              <div className="sudex-rail-brand">
+                <img
+                  src="/sudex.png"
+                  alt=""
+                  width={20}
+                  height={20}
+                  className="sudex-app-logo"
+                />
+                <span className="sudex-rail-brand-name">SuDex</span>
+              </div>
+              <Tooltip content="收起侧栏" side="right">
+                <IconButton
+                  icon="columns"
+                  size="sm"
+                  variant="ghost"
+                  label="收起侧栏"
+                  onClick={() => handleToggleRail(true)}
+                  data-testid="sudex-sidebar-toggle"
+                />
+              </Tooltip>
+            </div>
+
+            <nav className="sudex-rail-actions" aria-label="主导航">
+              <div className="sudex-rail-nav-row">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon="plus"
+                  onClick={() => void handleRailNewThread()}
+                  data-testid="sudex-new-thread-btn"
+                >
+                  新建对话
+                </Button>
+              </div>
+              <div className="sudex-rail-nav-row">
+                <Button
+                  variant={activeView === 'history' ? 'secondary' : 'ghost'}
+                  size="sm"
+                  icon="search"
+                  onClick={() =>
+                    navigateView((cur) => (cur === 'history' ? 'chat' : 'history'))
+                  }
+                  data-testid="sudex-history-btn"
+                >
+                  历史与搜索
+                </Button>
+              </div>
+            </nav>
+
+            <div className="sudex-rail-list ui-scroll-area" data-testid="sudex-rail-list">
+              {railGroups.map((group) => (
+                <section
+                  key={group.key}
+                  className="sudex-rail-group"
+                  data-active-workspace={group.isActiveWorkspace ? 'true' : undefined}
+                  data-workspace-label={group.label}
+                  data-testid={
+                    group.isGeneral ? 'sudex-rail-group-general' : 'sudex-rail-group-project'
+                  }
+                >
+                  <div className="sudex-rail-group-header">
+                    <Tooltip
+                      content={
+                        group.rootPath
+                          ? `${group.isActiveWorkspace ? '当前工作区 · ' : ''}${group.rootPath}`
+                          : '未绑定工作区的通用对话'
+                      }
+                      side="right"
+                    >
+                      <span
+                        className="sudex-rail-group-label-wrap"
+                        title={group.rootPath ?? '通用对话'}
+                      >
+                        {group.isActiveWorkspace ? (
+                          <span className="sudex-rail-active-dot" aria-hidden="true" />
+                        ) : null}
+                        <span className="sudex-rail-group-title">{group.label}</span>
+                      </span>
+                    </Tooltip>
+                    <span className="sudex-rail-group-add">
+                      <Tooltip
+                        content={
+                          group.rootPath ? `在 ${group.label} 中新建对话` : '新建通用对话'
+                        }
+                        side="right"
+                      >
+                        <IconButton
+                          icon="plus"
+                          size="sm"
+                          variant="ghost"
+                          label={
+                            group.rootPath ? `在 ${group.label} 中新建对话` : '新建通用对话'
+                          }
+                          onClick={() => void handleGroupNewThread(group.rootPath)}
+                          data-testid={`sudex-rail-group-new-${group.isGeneral ? 'general' : group.label}`}
+                        />
+                      </Tooltip>
+                    </span>
+                  </div>
+                  <div className="sudex-rail-group-items">
+                    {group.threads.length === 0 ? (
+                      <div className="sudex-rail-empty">
+                        <Text size="small" tone="muted">
+                          暂无会话
+                        </Text>
+                      </div>
+                    ) : (
+                      group.threads.map((th) => {
+                        const isActive = activeView === 'chat' && th.id === activeThreadId;
+                        return (
+                          <div
+                            key={th.id}
+                            className="sudex-rail-item"
+                            data-active={isActive ? 'true' : undefined}
+                          >
+                            <Button
+                              variant="ghost"
+                              treatment="text"
+                              fullWidth
+                              title={th.title}
+                              onClick={() => void handleSelectRailThread(th)}
+                              data-testid={`sudex-rail-thread-${th.id}`}
+                            >
+                              {th.title}
+                            </Button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </section>
+              ))}
+            </div>
+
+            <footer className="sudex-rail-footer">
+              {renderWorkspacePopover('rail')}
+              <div className="sudex-rail-footer-tools">
+                <div className="sudex-rail-settings-main">
+                  <Button
+                    variant={activeView === 'settings' ? 'secondary' : 'ghost'}
+                    size="sm"
+                    icon="settings"
+                    onClick={() =>
+                      navigateView((cur) => (cur === 'settings' ? 'chat' : 'settings'))
+                    }
+                    data-testid="sudex-settings-btn"
+                  >
+                    设置
+                  </Button>
+                  {extensionsCount > 0 ? (
+                    <Badge tone="neutral">{extensionsCount}</Badge>
+                  ) : null}
+                </div>
+                <div className="sudex-rail-theme-wrap" data-testid="sudex-theme-toggle">
+                  <ThemeToggle />
+                </div>
+              </div>
+            </footer>
+          </aside>
+        ) : null}
+
+        <div className="sudex-workspace-stage" data-testid="sudex-workspace-frame">
+          <SuDexPanel
+            client={client}
+            presentation="workspace"
+            view={activeView}
+            onViewChange={navigateView}
+            hideHeaderNavigation={!railCollapsed}
+            headerLeading={
+              railCollapsed ? (
+                <Tooltip content="展开侧栏" side="bottom">
+                  <IconButton
+                    icon="columns"
+                    size="sm"
+                    variant="ghost"
+                    label="展开侧栏"
+                    onClick={() => handleToggleRail(false)}
+                    data-testid="sudex-sidebar-toggle"
+                  />
+                </Tooltip>
+              ) : undefined
+            }
+            headerExtra={
+              railCollapsed ? (
+                <div className="sudex-collapsed-header-tools">
+                  <div className="sudex-collapsed-ws-wrap">
+                    {renderWorkspacePopover('topbar')}
+                  </div>
+                  <div className="sudex-rail-theme-wrap" data-testid="sudex-theme-toggle">
+                    <ThemeToggle />
+                  </div>
+                </div>
+              ) : undefined
+            }
+            activeThreadId={activeThreadId}
+            onActiveThreadChange={setActiveThreadId}
+            onSelectThreadWorkspace={handleSelectThreadWorkspaceFromPanel}
+            onThreadsChanged={handleThreadsChanged}
+            onExtensionsSummaryChange={handleExtensionsSummaryChange}
+            defaultScopeLabel={scopeLabel}
+            defaultWorkspaceRoot={workspace.rootPath}
+          />
+        </div>
+      </main>
     </div>
   );
 }
