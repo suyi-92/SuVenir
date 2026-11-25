@@ -238,6 +238,25 @@ pub trait SecretStore: Send + Sync {
     fn has_api_key(&self, provider_id: &str) -> Result<bool, String> {
         Ok(self.get_api_key(provider_id)?.is_some())
     }
+
+    fn get_mcp_secret(&self, server_id: &str) -> Result<Option<Zeroizing<String>>, String> {
+        validate_provider_id(server_id)?;
+        self.get_api_key(&format!("mcp:{server_id}"))
+    }
+
+    fn set_mcp_secret(&self, server_id: &str, secret: &str) -> Result<(), String> {
+        validate_provider_id(server_id)?;
+        self.set_api_key(&format!("mcp:{server_id}"), secret)
+    }
+
+    fn delete_mcp_secret(&self, server_id: &str) -> Result<(), String> {
+        validate_provider_id(server_id)?;
+        self.delete_api_key(&format!("mcp:{server_id}"))
+    }
+
+    fn has_mcp_secret(&self, server_id: &str) -> Result<bool, String> {
+        Ok(self.get_mcp_secret(server_id)?.is_some())
+    }
 }
 
 #[derive(Default)]
@@ -324,6 +343,11 @@ mod wincred {
     #[cfg(test)]
     const TARGET_PREFIX: &str = "SuDex/test-provider-key/v1/";
 
+    #[cfg(not(test))]
+    const MCP_TARGET_PREFIX: &str = "SuDex/mcp-secret/v1/";
+    #[cfg(test)]
+    const MCP_TARGET_PREFIX: &str = "SuDex/test-mcp-secret/v1/";
+
     #[derive(Default)]
     pub struct WinCredSecretStore;
 
@@ -332,20 +356,14 @@ mod wincred {
             Self
         }
 
-        fn encode_target(provider_id: &str) -> Result<Vec<u16>, String> {
-            validate_provider_id(provider_id)?;
-            let hex_id: String = provider_id
-                .bytes()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
-            let target = format!("{TARGET_PREFIX}{hex_id}");
+        fn encode_target_with_prefix(prefix: &str, id: &str) -> Result<Vec<u16>, String> {
+            validate_provider_id(id)?;
+            let hex_id: String = id.bytes().map(|byte| format!("{byte:02x}")).collect();
+            let target = format!("{prefix}{hex_id}");
             Ok(target.encode_utf16().chain([0]).collect())
         }
-    }
 
-    impl SecretStore for WinCredSecretStore {
-        fn get_api_key(&self, provider_id: &str) -> Result<Option<Zeroizing<String>>, String> {
-            let target = Self::encode_target(provider_id)?;
+        fn read_target(target: &[u16]) -> Result<Option<Zeroizing<String>>, String> {
             let _lock = VaultLock::acquire()?;
             let mut entry = ptr::null_mut();
             match unsafe {
@@ -371,11 +389,10 @@ mod wincred {
             }))
         }
 
-        fn set_api_key(&self, provider_id: &str, api_key: &str) -> Result<(), String> {
-            let mut target = Self::encode_target(provider_id)?;
-            let clean = validate_secret_value(api_key)?;
+        fn write_target(mut target: Vec<u16>, secret: &str) -> Result<(), String> {
+            let clean = validate_secret_value(secret)?;
             if clean.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
-                return Err("API 密钥超出 Windows 凭据箱容量上限".into());
+                return Err("密钥超出 Windows 凭据箱容量上限".into());
             }
             let _lock = VaultLock::acquire()?;
             let mut blob = Zeroizing::new(clean.to_owned());
@@ -390,14 +407,45 @@ mod wincred {
             unsafe { CredWriteW(&credential, 0) }.map_err(vault_error)
         }
 
-        fn delete_api_key(&self, provider_id: &str) -> Result<(), String> {
-            let target = Self::encode_target(provider_id)?;
+        fn delete_target(target: &[u16]) -> Result<(), String> {
             let _lock = VaultLock::acquire()?;
             match unsafe { CredDeleteW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None) } {
                 Ok(()) => Ok(()),
                 Err(err) if is_not_found(&err) => Ok(()),
                 Err(err) => Err(vault_error(err)),
             }
+        }
+    }
+
+    impl SecretStore for WinCredSecretStore {
+        fn get_api_key(&self, provider_id: &str) -> Result<Option<Zeroizing<String>>, String> {
+            let target = Self::encode_target_with_prefix(TARGET_PREFIX, provider_id)?;
+            Self::read_target(&target)
+        }
+
+        fn set_api_key(&self, provider_id: &str, api_key: &str) -> Result<(), String> {
+            let target = Self::encode_target_with_prefix(TARGET_PREFIX, provider_id)?;
+            Self::write_target(target, api_key)
+        }
+
+        fn delete_api_key(&self, provider_id: &str) -> Result<(), String> {
+            let target = Self::encode_target_with_prefix(TARGET_PREFIX, provider_id)?;
+            Self::delete_target(&target)
+        }
+
+        fn get_mcp_secret(&self, server_id: &str) -> Result<Option<Zeroizing<String>>, String> {
+            let target = Self::encode_target_with_prefix(MCP_TARGET_PREFIX, server_id)?;
+            Self::read_target(&target)
+        }
+
+        fn set_mcp_secret(&self, server_id: &str, secret: &str) -> Result<(), String> {
+            let target = Self::encode_target_with_prefix(MCP_TARGET_PREFIX, server_id)?;
+            Self::write_target(target, secret)
+        }
+
+        fn delete_mcp_secret(&self, server_id: &str) -> Result<(), String> {
+            let target = Self::encode_target_with_prefix(MCP_TARGET_PREFIX, server_id)?;
+            Self::delete_target(&target)
         }
     }
 

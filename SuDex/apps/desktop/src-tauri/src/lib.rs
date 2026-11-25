@@ -3,17 +3,20 @@ use sudex_local_tools::LocalCodingToolProvider;
 use sudex_protocol::{
     CompactThreadInput, CompactThreadResult, CreateThreadInput, FetchModelsResult,
     FetchProviderModelsInput, HistoryOverview, HistorySearchResult, ImageAttachmentInput,
-    ImportCodexConfigResult, ProviderProfile, ProviderTestResult, RespondApprovalInput,
-    RuntimeEvent, SaveProviderInput, SelectModelInput, SelectModelResult, SetWorkspaceInput,
-    StartTurnInput, StartTurnOutcome, TestProviderDraftInput, ThreadSnapshot, ThreadSummary,
-    UndoActionInput, UpdateThreadSettingsInput, WorkspaceInfo,
+    ImportCodexConfigResult, ImportCodexMcpResult, McpServerProfile, McpServerTestResult,
+    PromptsOverview, ProviderProfile, ProviderTestResult, RespondApprovalInput, RuntimeEvent,
+    SaveMcpServerInput, SavePromptPresetInput, SaveProviderInput, SelectModelInput,
+    SelectModelResult, SetWorkspaceInput, SkillsOverview, StartTurnInput, StartTurnOutcome,
+    TestProviderDraftInput, ThreadSnapshot, ThreadSummary, UndoActionInput,
+    UpdateThreadSettingsInput, WorkspaceInfo,
 };
 use sudex_runtime::attachments::{
     validate_and_encode_image_bytes, MAX_ATTACHMENTS_PER_TURN, MAX_IMAGE_ATTACHMENT_BYTES,
 };
 use sudex_runtime::credentials::SecretStore;
-use sudex_runtime::SuDexRuntime;
-use tauri::{Emitter, Manager, State};
+use sudex_runtime::skills::default_global_skill_roots;
+use sudex_runtime::{SuDexRuntime, SuDexRuntimeConfig};
+use tauri::{Emitter, Manager, RunEvent, State};
 
 #[cfg(windows)]
 fn default_secret_store() -> Arc<dyn SecretStore> {
@@ -273,22 +276,108 @@ fn sudex_events_after(
     runtime.events_after(thread_id.as_deref(), after_seq)
 }
 
+#[tauri::command]
+fn sudex_list_skills(runtime: State<'_, Arc<SuDexRuntime>>) -> Result<SkillsOverview, String> {
+    runtime.list_skills()
+}
+
+#[tauri::command]
+fn sudex_set_skill_enabled(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    skill_id: String,
+    enabled: bool,
+) -> Result<SkillsOverview, String> {
+    runtime.set_skill_enabled(&skill_id, enabled)
+}
+
+#[tauri::command]
+fn sudex_list_prompts(runtime: State<'_, Arc<SuDexRuntime>>) -> Result<PromptsOverview, String> {
+    runtime.list_prompts()
+}
+
+#[tauri::command]
+fn sudex_save_prompt_preset(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: SavePromptPresetInput,
+) -> Result<PromptsOverview, String> {
+    runtime.save_prompt_preset(input)
+}
+
+#[tauri::command]
+fn sudex_delete_prompt_preset(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    preset_id: String,
+) -> Result<PromptsOverview, String> {
+    runtime.delete_prompt_preset(&preset_id)
+}
+
+#[tauri::command]
+fn sudex_set_active_prompt_preset(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    preset_id: Option<String>,
+) -> Result<PromptsOverview, String> {
+    runtime.set_active_prompt_preset(preset_id)
+}
+
+#[tauri::command]
+fn sudex_list_mcp_servers(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+) -> Result<Vec<McpServerProfile>, String> {
+    runtime.list_mcp_servers()
+}
+
+#[tauri::command]
+fn sudex_save_mcp_server(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: SaveMcpServerInput,
+) -> Result<McpServerProfile, String> {
+    runtime.save_mcp_server(input)
+}
+
+#[tauri::command]
+fn sudex_delete_mcp_server(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    server_id: String,
+) -> Result<(), String> {
+    runtime.delete_mcp_server(&server_id)
+}
+
+#[tauri::command]
+async fn sudex_test_mcp_server(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    server_id: String,
+) -> Result<McpServerTestResult, String> {
+    runtime.test_mcp_server(&server_id).await
+}
+
+#[tauri::command]
+fn sudex_import_codex_mcp(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+) -> Result<ImportCodexMcpResult, String> {
+    runtime.import_codex_mcp()
+}
+
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .setup(|app| {
             let data_dir = app
                 .path()
                 .app_local_data_dir()
                 .map_err(|e| format!("无法获取应用本地数据目录：{e}"))?;
             let db_path = data_dir.join("sudex-history.sqlite3");
-            let shared_providers_path = data_dir
+            let shared_root = data_dir
                 .parent()
                 .unwrap_or(data_dir.as_path())
-                .join("SuDex")
-                .join("providers-v1.json");
-            let runtime = SuDexRuntime::open_with_shared_providers(
+                .join("SuDex");
+            let shared_providers_path = shared_root.join("providers-v1.json");
+            let extensions_path = shared_root.join("extensions-v1.json");
+            let runtime = SuDexRuntime::open_with_config(
                 &db_path,
-                Some(&shared_providers_path),
+                SuDexRuntimeConfig {
+                    shared_providers_path: Some(shared_providers_path),
+                    extensions_path: Some(extensions_path),
+                    global_skill_roots: Some(default_global_skill_roots()),
+                },
                 default_secret_store(),
                 Arc::new(LocalCodingToolProvider::default()),
             )?;
@@ -338,7 +427,27 @@ pub fn run() {
             sudex_pick_image_files,
             sudex_undo_action_edit,
             sudex_events_after,
+            sudex_list_skills,
+            sudex_set_skill_enabled,
+            sudex_list_prompts,
+            sudex_save_prompt_preset,
+            sudex_delete_prompt_preset,
+            sudex_set_active_prompt_preset,
+            sudex_list_mcp_servers,
+            sudex_save_mcp_server,
+            sudex_delete_mcp_server,
+            sudex_test_mcp_server,
+            sudex_import_codex_mcp,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running SuDex application");
+        .build(tauri::generate_context!())
+        .expect("error while building SuDex application");
+
+    app.run(|app_handle, event| {
+        if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
+            if let Some(runtime) = app_handle.try_state::<Arc<SuDexRuntime>>() {
+                runtime.interrupt_all_running_turns();
+                runtime.shutdown_mcp_servers();
+            }
+        }
+    });
 }

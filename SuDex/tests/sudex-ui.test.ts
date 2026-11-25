@@ -617,3 +617,117 @@ test('workspacePath normalization unifies Windows verbatim, slash, trailing slas
   assert.equal(formatWorkspaceShortLabel('\\\\?\\D:\\Repo\\'), 'Repo');
   assert.equal(formatWorkspaceShortLabel('\\\\?\\D:\\'), 'D:\\');
 });
+
+test('InMemorySuDexClient Battle 3: Skills toggle, Prompt Presets CRUD, MCP Server vault/test/import, and mandatory MCP approval under workspaceAuto', async () => {
+  const client = createInMemorySuDexClient({
+    chunkDelayMs: 10,
+    seedSampleHistory: false,
+    initialWorkspacePath: 'D:\\SuMeshing\\SuVenir\\SuDex',
+  });
+
+  // 1. Skills listing & toggle
+  const skills0 = await client.listSkills!();
+  assert.ok(skills0.skills.some((s) => s.id === 'project:mesh-check' && s.enabled));
+  assert.ok(skills0.projectRules.some((r) => r.filename === 'AGENTS.md'));
+  const skills1 = await client.setSkillEnabled!('project:mesh-check', false);
+  assert.equal(
+    skills1.skills.find((s) => s.id === 'project:mesh-check')?.enabled,
+    false,
+  );
+
+  // 2. Prompt presets CRUD & builtin deletion guard
+  const prompts0 = await client.listPrompts!();
+  assert.equal(prompts0.presets.length, 3);
+  await assert.rejects(() => client.deletePromptPreset!('builtin-default'));
+  const prompts1 = await client.savePromptPreset!({
+    name: '网格专家',
+    description: '审阅网格内核',
+    content: '优先核查拓扑闭合性与法向一致性。',
+  });
+  const customPreset = prompts1.presets.find((p) => !p.isBuiltin)!;
+  const prompts2 = await client.setActivePromptPreset!(customPreset.id);
+  assert.equal(prompts2.activePresetId, customPreset.id);
+  const prompts3 = await client.deletePromptPreset!(customPreset.id);
+  assert.equal(prompts3.activePresetId, null);
+
+  // 3. MCP server save, token isolation, tool discovery, per-tool disable, and Codex import (default disabled)
+  const imported = await client.importCodexMcp!();
+  assert.equal(imported.importedCount, 1);
+  const listAfterImport = await client.listMcpServers!();
+  const codexSrv = listAfterImport.find((s) => s.id === imported.importedServerIds[0])!;
+  assert.equal(codexSrv.enabled, false);
+
+  const savedMcp = await client.saveMcpServer!({
+    name: '自定义检索服务',
+    transport: 'streamableHttp',
+    enabled: true,
+    command: null,
+    args: [],
+    env: {},
+    endpoint: 'https://mcp.example.com/rpc',
+    authToken: 'secret-bearer-token-999',
+    clearAuthToken: false,
+    approvalPolicy: 'alwaysAsk',
+    disabledTools: [],
+  });
+  assert.equal(savedMcp.hasAuthToken, true);
+  assert.ok(!JSON.stringify(savedMcp).includes('secret-bearer-token-999'));
+
+  const tested = await client.testMcpServer!(savedMcp.id);
+  assert.equal(tested.ok, true);
+  assert.ok(tested.tools.length >= 2);
+
+  // 4. [mcp] turn under workspaceAuto MUST STILL emit Approval card before executing
+  const th = await client.createThread({ approvalMode: 'workspaceAuto' });
+  const waitApproval = new Promise<{ approvalId: string; planDigest: string }>((resolve) => {
+    const unsub = client.subscribe({
+      threadId: th.id,
+      onEvent: (ev) => {
+        if (
+          ev.payload.type === 'itemUpserted' &&
+          ev.payload.item.kind === 'approval' &&
+          ev.payload.item.decision === null
+        ) {
+          unsub();
+          resolve({
+            approvalId: ev.payload.item.approvalId,
+            planDigest: ev.payload.item.planDigest,
+          });
+        }
+      },
+    });
+  });
+  const waitDone = new Promise<void>((resolve) => {
+    const unsub = client.subscribe({
+      threadId: th.id,
+      onEvent: (ev) => {
+        if (ev.payload.type === 'turnUpdated' && ev.payload.turn.status === 'completed') {
+          unsub();
+          resolve();
+        }
+      },
+    });
+  });
+
+  await client.startTurn({
+    threadId: th.id,
+    clientCommandId: 'cmd-mcp-1',
+    text: '[mcp] 检索规范文档',
+    approvalMode: 'workspaceAuto',
+  });
+  const app = await waitApproval;
+  await client.respondApproval({
+    threadId: th.id,
+    approvalId: app.approvalId,
+    decision: 'approveOnce',
+    expectedPlanDigest: app.planDigest,
+  });
+  await waitDone;
+
+  const snap = await client.openThread(th.id);
+  assert.ok(
+    snap.items.some(
+      (it) => it.kind === 'action' && it.state === 'succeeded' && it.toolName?.startsWith('mcp__'),
+    ),
+  );
+});

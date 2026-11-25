@@ -1,10 +1,28 @@
 use crate::credentials::validate_endpoint;
+use crate::mcp::sanitize_mcp_server_id;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use sudex_protocol::{ModelOption, ReasoningEffort, WireProtocol};
+use sudex_protocol::{McpTransportKind, ModelOption, ReasoningEffort, WireProtocol};
 use zeroize::Zeroizing;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedCodexMcpServer {
+    pub raw_id: String,
+    pub sudex_id: String,
+    pub name: String,
+    pub transport: McpTransportKind,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub endpoint: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ParsedCodexMcpImport {
+    pub servers: Vec<ParsedCodexMcpServer>,
+    pub skipped_notices: Vec<String>,
+}
 
 #[derive(Clone)]
 pub struct ParsedCodexProvider {
@@ -629,6 +647,352 @@ fn unescape_basic_toml(inner: &str) -> String {
     out
 }
 
+/// Strictly read-only import of `[mcp_servers.<id>]` tables from `~/.codex/config.toml`.
+/// Never executes any command and never writes/modifies files in `codex_dir`.
+/// Imported servers must be persisted with `enabled: false` by callers for explicit user review.
+pub fn parse_codex_mcp_servers_from_dir(codex_dir: &Path) -> Result<ParsedCodexMcpImport, String> {
+    let config_path = codex_dir.join("config.toml");
+    if !config_path.exists() {
+        return Err(format!(
+            "未找到本机 Codex 配置文件（{}），请确认已安装或配置过 Codex CLI",
+            config_path.display()
+        ));
+    }
+
+    let raw_toml_owned = std::fs::read_to_string(&config_path)
+        .map_err(|e| format!("读取 Codex 配置文件失败（只读）：{e}"))?;
+    let raw_toml = raw_toml_owned
+        .strip_prefix('\u{FEFF}')
+        .unwrap_or(&raw_toml_owned);
+
+    const MAX_TOML_ARGS_ARRAY_BYTES: usize = 16 * 1024;
+    const MAX_TOML_ARGS_ARRAY_LINES: usize = 100;
+
+    #[derive(Default)]
+    struct RawMcpSection {
+        command: Option<String>,
+        args: Vec<String>,
+        url: Option<String>,
+    }
+
+    struct PendingArgsArray {
+        sec_id: String,
+        buf: String,
+        lines: usize,
+    }
+
+    let mut sections: BTreeMap<String, RawMcpSection> = BTreeMap::new();
+    let mut malformed_sections: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut skipped_notices: Vec<String> = Vec::new();
+    let mut current_mcp_section: Option<String> = None;
+    let mut multiline_state: Option<MultilineKind> = None;
+    let mut pending_array_buf: Option<PendingArgsArray> = None;
+
+    for raw_line in raw_toml.lines() {
+        if let Some(kind) = multiline_state {
+            if find_multiline_close(raw_line, kind).is_some() {
+                multiline_state = None;
+            }
+            continue;
+        }
+
+        if let Some(mut pending) = pending_array_buf.take() {
+            let clean_part = strip_toml_comment(raw_line).trim();
+            if clean_part.starts_with('[') && clean_part.ends_with(']') {
+                // Encountered a new TOML table header before closing `args = [` -> abort malformed array
+                // and fall through so the new table header is parsed normally without being swallowed.
+                if malformed_sections.insert(pending.sec_id.clone()) {
+                    skipped_notices.push(format!(
+                        "已跳过 MCP「{}」：args 多行数组未正确闭合",
+                        pending.sec_id
+                    ));
+                }
+            } else {
+                pending.lines += 1;
+                if !clean_part.is_empty() {
+                    pending.buf.push(' ');
+                    pending.buf.push_str(clean_part);
+                }
+                if pending.lines > MAX_TOML_ARGS_ARRAY_LINES
+                    || pending.buf.len() > MAX_TOML_ARGS_ARRAY_BYTES
+                {
+                    if malformed_sections.insert(pending.sec_id.clone()) {
+                        skipped_notices.push(format!(
+                            "已跳过 MCP「{}」：args 数组超过长度或行数安全上限",
+                            pending.sec_id
+                        ));
+                    }
+                    current_mcp_section = None;
+                } else if is_toml_array_closed(&pending.buf) {
+                    if let Some(parsed_args) = parse_toml_string_array(&pending.buf) {
+                        if let Some(sec) = sections.get_mut(&pending.sec_id) {
+                            sec.args = parsed_args;
+                        }
+                    } else if malformed_sections.insert(pending.sec_id.clone()) {
+                        skipped_notices.push(format!(
+                            "已跳过 MCP「{}」：args 数组格式无效",
+                            pending.sec_id
+                        ));
+                    }
+                } else {
+                    pending_array_buf = Some(pending);
+                }
+                continue;
+            }
+        }
+
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let header = line[1..line.len() - 1].trim();
+            if header.starts_with('[') {
+                current_mcp_section = None;
+                continue;
+            }
+            if let Some(rest) = header.strip_prefix("mcp_servers.") {
+                if let Some(mcp_key) = parse_provider_table_key(rest) {
+                    sections.entry(mcp_key.clone()).or_default();
+                    current_mcp_section = Some(mcp_key);
+                } else {
+                    current_mcp_section = None;
+                }
+            } else {
+                current_mcp_section = None;
+            }
+            continue;
+        }
+
+        let Some((raw_key, raw_val_with_comment)) = raw_line.split_once('=') else {
+            continue;
+        };
+        let key_clean = strip_toml_comment(raw_key).trim();
+        if key_clean.is_empty() {
+            continue;
+        }
+        let val_trimmed_start = raw_val_with_comment.trim_start();
+        if let Some(kind) = detect_unclosed_multiline_start(val_trimmed_start) {
+            multiline_state = Some(kind);
+            continue;
+        }
+
+        let Some(sec_id) = current_mcp_section.as_deref() else {
+            continue;
+        };
+        let key = unquote_toml_key(key_clean);
+        let raw_val = strip_toml_comment(raw_val_with_comment).trim();
+
+        if key == "args" && raw_val.starts_with('[') {
+            if raw_val.len() > MAX_TOML_ARGS_ARRAY_BYTES {
+                if malformed_sections.insert(sec_id.to_string()) {
+                    skipped_notices.push(format!(
+                        "已跳过 MCP「{sec_id}」：args 数组超过长度安全上限"
+                    ));
+                }
+            } else if is_toml_array_closed(raw_val) {
+                if let Some(parsed_args) = parse_toml_string_array(raw_val) {
+                    if let Some(sec) = sections.get_mut(sec_id) {
+                        sec.args = parsed_args;
+                    }
+                } else if malformed_sections.insert(sec_id.to_string()) {
+                    skipped_notices.push(format!("已跳过 MCP「{sec_id}」：args 数组格式无效"));
+                }
+            } else {
+                pending_array_buf = Some(PendingArgsArray {
+                    sec_id: sec_id.to_string(),
+                    buf: raw_val.to_string(),
+                    lines: 1,
+                });
+            }
+            continue;
+        }
+
+        let Some(val) = parse_toml_string(raw_val) else {
+            continue;
+        };
+        if let Some(sec) = sections.get_mut(sec_id) {
+            match key.as_str() {
+                "command" => sec.command = Some(val),
+                "url" => sec.url = Some(val),
+                _ => {}
+            }
+        }
+    }
+
+    if let Some(pending) = pending_array_buf.take() {
+        if malformed_sections.insert(pending.sec_id.clone()) {
+            skipped_notices.push(format!(
+                "已跳过 MCP「{}」：args 多行数组未正确闭合",
+                pending.sec_id
+            ));
+        }
+    }
+
+    let mut servers = Vec::new();
+
+    for (raw_id, sec) in sections {
+        if malformed_sections.contains(&raw_id) {
+            continue;
+        }
+        let sudex_id = sanitize_mcp_server_id(&format!("codex-{raw_id}"));
+        let display_name = format!("{raw_id} (Codex)");
+
+        if let Some(raw_url) = sec
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            match validate_endpoint(raw_url) {
+                Ok(validated) => {
+                    servers.push(ParsedCodexMcpServer {
+                        raw_id,
+                        sudex_id,
+                        name: display_name,
+                        transport: McpTransportKind::StreamableHttp,
+                        command: None,
+                        args: Vec::new(),
+                        endpoint: Some(validated.normalized),
+                    });
+                }
+                Err(err) => {
+                    skipped_notices.push(format!("已跳过 MCP「{raw_id}」：{err}"));
+                }
+            }
+        } else if let Some(cmd) = sec
+            .command
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if cmd.contains(['\0', '\r', '\n'])
+                || sec.args.iter().any(|a| a.contains(['\0', '\r', '\n']))
+            {
+                skipped_notices.push(format!("已跳过 MCP「{raw_id}」：命令或参数包含非法控制字符"));
+                continue;
+            }
+            servers.push(ParsedCodexMcpServer {
+                raw_id,
+                sudex_id,
+                name: display_name,
+                transport: McpTransportKind::Stdio,
+                command: Some(cmd.to_string()),
+                args: sec.args,
+                endpoint: None,
+            });
+        } else {
+            skipped_notices.push(format!("已跳过 MCP「{raw_id}」：缺少 command 或 url 配置"));
+        }
+    }
+
+    if servers.is_empty() {
+        if !skipped_notices.is_empty() {
+            return Err(format!(
+                "Codex 配置中没有通过安全校验的可导入 MCP Server：{}",
+                skipped_notices.join("；")
+            ));
+        }
+        return Err("Codex 配置文件中未发现 `[mcp_servers.*]` 配置项".into());
+    }
+
+    Ok(ParsedCodexMcpImport {
+        servers,
+        skipped_notices,
+    })
+}
+
+fn is_toml_array_closed(raw: &str) -> bool {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    let mut depth = 0i32;
+    for ch in raw.chars() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else {
+            match ch {
+                '"' => in_double = true,
+                '\'' => in_single = true,
+                '[' => depth += 1,
+                ']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+fn parse_toml_string_array(raw: &str) -> Option<Vec<String>> {
+    let trimmed = raw.trim();
+    let inner = trimmed.strip_prefix('[')?.strip_suffix(']')?.trim();
+    if inner.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut items = Vec::new();
+    let mut current = String::new();
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+
+    for ch in inner.chars() {
+        if in_double {
+            current.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            current.push(ch);
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else {
+            match ch {
+                '"' => {
+                    in_double = true;
+                    current.push(ch);
+                }
+                '\'' => {
+                    in_single = true;
+                    current.push(ch);
+                }
+                ',' => {
+                    let tok = current.trim();
+                    if !tok.is_empty() {
+                        items.push(parse_toml_string(tok)?);
+                    }
+                    current.clear();
+                }
+                _ => current.push(ch),
+            }
+        }
+    }
+    let tail = current.trim();
+    if !tail.is_empty() {
+        items.push(parse_toml_string(tail)?);
+    }
+    Some(items)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -838,5 +1202,87 @@ base_url = \"https://b.example.com/v1\"\n";
         let dir = TempDir::new().unwrap();
         let err = parse_codex_config_dir(dir.path()).unwrap_err();
         assert!(err.contains("未找到本机 Codex 配置文件"));
+    }
+
+    #[test]
+    fn parses_codex_mcp_servers_readonly_with_multiline_args_and_skips_unsafe_http() {
+        let dir = TempDir::new().unwrap();
+        let toml_content = "\u{FEFF}model = \"gpt-5.4\"\n\
+\n\
+[mcp_servers.docs_local]\n\
+command = \"npx\"\n\
+args = [\n\
+  \"-y\", # comment inside multiline args\n\
+  \"@example/mcp-docs\",\n\
+  \"--tag=a,b#c\",\n\
+]\n\
+\n\
+[mcp_servers.docs_local.env]\n\
+command = \"should_not_override_parent\"\n\
+\n\
+[mcp_servers.\"remote.kb\"]\n\
+url = \"https://mcp.example.com/rpc\"\n\
+\n\
+[mcp_servers.unsafe_lan]\n\
+url = \"http://192.168.1.9:9000/mcp\"\n";
+        let cfg_path = dir.path().join("config.toml");
+        std::fs::write(&cfg_path, toml_content).unwrap();
+
+        let parsed = parse_codex_mcp_servers_from_dir(dir.path()).unwrap();
+        assert_eq!(parsed.servers.len(), 2);
+        assert_eq!(parsed.skipped_notices.len(), 1);
+        assert!(parsed.skipped_notices[0].contains("unsafe_lan"));
+
+        let stdio = parsed
+            .servers
+            .iter()
+            .find(|s| s.raw_id == "docs_local")
+            .unwrap();
+        assert_eq!(stdio.transport, McpTransportKind::Stdio);
+        assert_eq!(stdio.command.as_deref(), Some("npx"));
+        assert_eq!(stdio.args, vec!["-y", "@example/mcp-docs", "--tag=a,b#c"]);
+
+        let http = parsed
+            .servers
+            .iter()
+            .find(|s| s.raw_id == "remote.kb")
+            .unwrap();
+        assert_eq!(http.transport, McpTransportKind::StreamableHttp);
+        assert_eq!(http.endpoint.as_deref(), Some("https://mcp.example.com/rpc"));
+
+        // Source config.toml stays completely untouched
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), toml_content);
+    }
+
+    #[test]
+    fn unclosed_or_oversized_mcp_args_array_does_not_swallow_following_sections() {
+        let dir = TempDir::new().unwrap();
+        let mut toml_content = String::from(
+            "[mcp_servers.broken_unclosed]\n\
+command = \"npx\"\n\
+args = [\n\
+  \"-y\",\n\
+  \"missing-closing-bracket\"\n\
+\n\
+[mcp_servers.healthy_after]\n\
+command = \"node\"\n\
+args = [\"server.mjs\"]\n\
+\n\
+[mcp_servers.too_many_lines]\n\
+command = \"node\"\n\
+args = [\n",
+        );
+        for i in 0..105 {
+            toml_content.push_str(&format!("  \"arg-{i}\",\n"));
+        }
+        toml_content.push_str("]\n\n[mcp_servers.healthy_tail]\nurl = \"https://tail.example.com/mcp\"\n");
+
+        std::fs::write(dir.path().join("config.toml"), &toml_content).unwrap();
+
+        let parsed = parse_codex_mcp_servers_from_dir(dir.path()).unwrap();
+        let ids: Vec<&str> = parsed.servers.iter().map(|s| s.raw_id.as_str()).collect();
+        assert_eq!(ids, vec!["healthy_after", "healthy_tail"]);
+        assert!(parsed.skipped_notices.iter().any(|n| n.contains("broken_unclosed")));
+        assert!(parsed.skipped_notices.iter().any(|n| n.contains("too_many_lines")));
     }
 }

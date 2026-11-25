@@ -1,4 +1,13 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_json_object() -> serde_json::Value {
+    serde_json::json!({ "type": "object", "properties": {} })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -823,6 +832,209 @@ pub struct HistorySearchResult {
     pub query: String,
     pub match_strategy: SearchStrategy,
     pub hits: Vec<HistorySearchHit>,
+}
+
+// ---------------------------------------------------------------------------
+// Battle 3: Skills, System Prompt Presets, and External MCP Client DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SkillScope {
+    Project,
+    Global,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillEntry {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub scope: SkillScope,
+    pub source_label: String,
+    pub root_dir: String,
+    pub skill_file_path: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectRuleInfo {
+    pub filename: String,
+    pub path: String,
+    #[serde(default)]
+    pub char_count: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillsOverview {
+    #[serde(default)]
+    pub skills: Vec<SkillEntry>,
+    #[serde(default)]
+    pub project_rules: Vec<ProjectRuleInfo>,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptPreset {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub content: String,
+    #[serde(default)]
+    pub is_builtin: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavePromptPresetInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptsOverview {
+    #[serde(default)]
+    pub presets: Vec<PromptPreset>,
+    #[serde(default)]
+    pub active_preset_id: Option<String>,
+    #[serde(default)]
+    pub project_rules: Vec<ProjectRuleInfo>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum McpTransportKind {
+    Stdio,
+    StreamableHttp,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum McpApprovalPolicy {
+    #[default]
+    AlwaysAsk,
+    ReadOnlyHintAuto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolInfo {
+    pub name: String,
+    pub qualified_name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_json_object")]
+    pub input_schema: serde_json::Value,
+    #[serde(default)]
+    pub read_only_hint: bool,
+    #[serde(default)]
+    pub destructive_hint: bool,
+    #[serde(default)]
+    pub disabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerProfile {
+    pub id: String,
+    pub name: String,
+    pub transport: McpTransportKind,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env_keys: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub has_auth_token: bool,
+    #[serde(default)]
+    pub is_local_loopback: bool,
+    #[serde(default)]
+    pub approval_policy: McpApprovalPolicy,
+    #[serde(default)]
+    pub disabled_tools: Vec<String>,
+    #[serde(default)]
+    pub cached_tools: Vec<McpToolInfo>,
+    #[serde(default)]
+    pub last_checked_at: Option<i64>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveMcpServerInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    pub transport: McpTransportKind,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub auth_token: Option<String>,
+    #[serde(default)]
+    pub clear_auth_token: bool,
+    #[serde(default)]
+    pub approval_policy: McpApprovalPolicy,
+    #[serde(default)]
+    pub disabled_tools: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerTestResult {
+    pub ok: bool,
+    pub server_id: String,
+    pub latency_ms: u64,
+    pub message: String,
+    #[serde(default)]
+    pub server_info: Option<String>,
+    #[serde(default)]
+    pub tools: Vec<McpToolInfo>,
+    #[serde(default)]
+    pub checked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportCodexMcpResult {
+    #[serde(default)]
+    pub imported_count: usize,
+    #[serde(default)]
+    pub imported_server_ids: Vec<String>,
+    #[serde(default)]
+    pub imported_server_names: Vec<String>,
+    #[serde(default)]
+    pub skipped_notices: Vec<String>,
+    #[serde(default)]
+    pub message: String,
 }
 
 #[cfg(test)]

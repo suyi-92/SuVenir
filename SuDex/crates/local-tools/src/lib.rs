@@ -2047,8 +2047,7 @@ fn validate_command_safety(
             ));
         }
         if let Some(last_seg) = norm_segments.last() {
-            if (last_seg == ".env" || last_seg.starts_with(".env.")) && last_seg != ".env.example"
-            {
+            if last_seg.starts_with(".env") && last_seg != ".env.example" {
                 return Err(format!(
                     "安全拦截：禁止通过命令行直接读写 .env 敏感环境变量文件 (`{tok}`)"
                 ));

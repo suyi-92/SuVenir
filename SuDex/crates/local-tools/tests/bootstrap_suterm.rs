@@ -1340,6 +1340,8 @@ async fn test_round1_review_regressions_bom_unc_cwd_and_workspace_toctou() {
         "Remove-Item .git/config",
         "Get-Content ~/.ssh/id_rsa",
         "Get-Content .env.production",
+        "Get-Content .envrc",
+        "Get-Content .env_local",
     ] {
         assert!(
             tools

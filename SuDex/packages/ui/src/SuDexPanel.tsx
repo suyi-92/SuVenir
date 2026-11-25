@@ -24,6 +24,11 @@ import {
   type DropdownMenuItem,
 } from '@sukit/core';
 import { resolveEndpointPreview, sanitizeUrlForDisplay } from './endpointPreview.ts';
+import {
+  McpSettingsTab,
+  PromptsSettingsTab,
+  SkillsSettingsTab,
+} from './ExtensionsSettingsTabs.tsx';
 import { isImeComposing, shouldSubmitComposerKey } from './ime.ts';
 import { MarkdownContent } from './markdown.tsx';
 import { normalizeWorkspaceKey } from './workspacePath.ts';
@@ -36,17 +41,21 @@ import type {
   HistorySearchResult,
   ImageAttachmentInput,
   ImageAttachmentMeta,
+  McpServerProfile,
   ModelOption,
   NoticeTone,
+  PromptsOverview,
   ProviderProfile,
   ReasoningEffort,
   RuntimeEvent,
+  SkillsOverview,
   SuDexClient,
   ThreadSnapshot,
   WireProtocol,
 } from './types.ts';
 
 export type SuDexView = 'chat' | 'history' | 'settings';
+type SettingsTabKey = 'models' | 'skills' | 'prompts' | 'mcp';
 
 export interface SuDexPanelProps {
   client: SuDexClient;
@@ -362,6 +371,11 @@ export function SuDexPanel({
   const [searchResult, setSearchResult] = React.useState<HistorySearchResult | null>(null);
 
   // Settings view state
+  const [settingsTab, setSettingsTab] = React.useState<SettingsTabKey>('models');
+  const [skillsOverview, setSkillsOverview] = React.useState<SkillsOverview | null>(null);
+  const [loadingSkills, setLoadingSkills] = React.useState(false);
+  const [promptsOverview, setPromptsOverview] = React.useState<PromptsOverview | null>(null);
+  const [mcpServers, setMcpServers] = React.useState<McpServerProfile[]>([]);
   const [selectedSettingsId, setSelectedSettingsId] = React.useState<string>('openai');
   const [isCreatingProvider, setIsCreatingProvider] = React.useState(false);
   const [formName, setFormName] = React.useState('');
@@ -415,6 +429,67 @@ export function SuDexPanel({
       return null;
     }
   }, [client]);
+
+  const hasExtensionsTabs = Boolean(
+    client.listSkills || client.listPrompts || client.listMcpServers,
+  );
+
+  const refreshSkills = React.useCallback(
+    async (options?: { throwOnError?: boolean }) => {
+      if (!client.listSkills) return;
+      setLoadingSkills(true);
+      try {
+        const ov = await client.listSkills();
+        setSkillsOverview(ov);
+      } catch (err) {
+        if (options?.throwOnError) {
+          throw err;
+        }
+      } finally {
+        setLoadingSkills(false);
+      }
+    },
+    [client],
+  );
+
+  const refreshPrompts = React.useCallback(async () => {
+    if (!client.listPrompts) return;
+    try {
+      const ov = await client.listPrompts();
+      setPromptsOverview(ov);
+    } catch {
+      // Non-fatal
+    }
+  }, [client]);
+
+  const refreshMcpServers = React.useCallback(async (): Promise<McpServerProfile[]> => {
+    if (!client.listMcpServers) return [];
+    try {
+      const list = await client.listMcpServers();
+      setMcpServers(list);
+      return list;
+    } catch {
+      return [];
+    }
+  }, [client]);
+
+  const refreshAllExtensions = React.useCallback(async () => {
+    await Promise.all([refreshSkills(), refreshPrompts(), refreshMcpServers()]);
+  }, [refreshMcpServers, refreshPrompts, refreshSkills]);
+
+  const refreshWorkspaceExtensionsRef = React.useRef<() => void>(() => {});
+  React.useEffect(() => {
+    refreshWorkspaceExtensionsRef.current = () => {
+      if (!hasExtensionsTabs) return;
+      void refreshSkills();
+      void refreshPrompts();
+    };
+  }, [hasExtensionsTabs, refreshPrompts, refreshSkills]);
+
+  React.useEffect(() => {
+    if (!hasExtensionsTabs) return;
+    void refreshAllExtensions();
+  }, [defaultWorkspaceRoot, hasExtensionsTabs, refreshAllExtensions]);
 
   React.useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -550,6 +625,9 @@ export function SuDexPanel({
         }
         if (ev.payload.type === 'threadSummaryUpdated') {
           onThreadsChangedRef.current?.();
+        }
+        if (ev.payload.type === 'workspaceUpdated') {
+          refreshWorkspaceExtensionsRef.current();
         }
         if (ev.threadId !== activeThreadIdRef.current) {
           return;
@@ -1563,7 +1641,7 @@ export function SuDexPanel({
   }, [snapshot]);
 
   const handleOpenSettingsForProvider = React.useCallback(
-    async (providerId?: string | null) => {
+    async (providerId?: string | null, initialTab: SettingsTabKey = 'models') => {
       const fresh = (await refreshProvidersFromHost()) ?? providers;
       const target =
         (providerId ? fresh.find((p) => p.id === providerId) : null) ??
@@ -1573,9 +1651,20 @@ export function SuDexPanel({
       if (target) {
         syncSettingsDraftFromProvider(target);
       }
+      setSettingsTab(hasExtensionsTabs ? initialTab : 'models');
+      if (hasExtensionsTabs) {
+        void refreshAllExtensions();
+      }
       setView('settings');
     },
-    [providers, refreshProvidersFromHost, snapshot?.activeProviderId, syncSettingsDraftFromProvider],
+    [
+      hasExtensionsTabs,
+      providers,
+      refreshAllExtensions,
+      refreshProvidersFromHost,
+      snapshot?.activeProviderId,
+      syncSettingsDraftFromProvider,
+    ],
   );
 
   const handleRetryFailedTurn = React.useCallback(
@@ -2207,11 +2296,68 @@ export function SuDexPanel({
     activeProvider && !activeProvider.isLocalLoopback && !activeProvider.hasApiKey,
   );
 
+  const enabledSkillsCount = React.useMemo(
+    () => (skillsOverview?.skills ?? []).filter((s) => s.enabled).length,
+    [skillsOverview],
+  );
+  const enabledMcpCount = React.useMemo(
+    () => mcpServers.filter((s) => s.enabled).length,
+    [mcpServers],
+  );
+  const activePromptName = React.useMemo(() => {
+    const id = promptsOverview?.activePresetId;
+    if (!id) return null;
+    return promptsOverview?.presets.find((p) => p.id === id)?.name ?? null;
+  }, [promptsOverview]);
+
+  const settingsTooltip = React.useMemo(() => {
+    if (!hasExtensionsTabs) return '模型与 API 设置';
+    const parts: string[] = [];
+    if (enabledSkillsCount > 0) parts.push(`${enabledSkillsCount} Skills`);
+    if (activePromptName) parts.push(`预设: ${activePromptName}`);
+    if (enabledMcpCount > 0) parts.push(`${enabledMcpCount} MCP`);
+    return parts.length > 0
+      ? `设置（模型 / Skills / 提示词 / MCP · ${parts.join(' · ')}）`
+      : '设置（模型 / Skills / 提示词 / MCP）';
+  }, [activePromptName, enabledMcpCount, enabledSkillsCount, hasExtensionsTabs]);
+
+  const settingsMainTabItems = React.useMemo(() => {
+    const items: Array<{ value: SettingsTabKey; label: string; count?: number }> = [
+      { value: 'models', label: '模型与 API' },
+    ];
+    if (client.listSkills) {
+      items.push({
+        value: 'skills',
+        label: 'Skills',
+        count: enabledSkillsCount > 0 ? enabledSkillsCount : undefined,
+      });
+    }
+    if (client.listPrompts) {
+      items.push({ value: 'prompts', label: '提示词' });
+    }
+    if (client.listMcpServers) {
+      items.push({
+        value: 'mcp',
+        label: 'MCP 工具',
+        count: enabledMcpCount > 0 ? enabledMcpCount : undefined,
+      });
+    }
+    return items;
+  }, [
+    client.listMcpServers,
+    client.listPrompts,
+    client.listSkills,
+    enabledMcpCount,
+    enabledSkillsCount,
+  ]);
+
   const headerTitle =
     view === 'history'
       ? '历史对话与搜索'
       : view === 'settings'
-        ? '模型与 API 设置'
+        ? hasExtensionsTabs
+          ? '设置'
+          : '模型与 API 设置'
         : snapshot?.title || '新对话';
 
   return (
@@ -2263,7 +2409,7 @@ export function SuDexPanel({
               data-testid="sudex-history-btn"
             />
           </Tooltip>
-          <Tooltip content="模型与 API 设置">
+          <Tooltip content={settingsTooltip}>
             <IconButton
               icon="settings"
               label="模型与 API 设置"
@@ -2983,7 +3129,54 @@ export function SuDexPanel({
         <div className="sudex-subview" data-testid="sudex-settings-view">
           <div className="sudex-settings-body ui-scroll-area">
             <Stack gap={4}>
-              <div className="sudex-settings-provider-bar">
+              {hasExtensionsTabs ? (
+                <div
+                  className="sudex-settings-main-tabs ui-scroll-area"
+                  data-testid="sudex-settings-tabs"
+                >
+                  <TabBar
+                    label="设置分类"
+                    value={settingsTab}
+                    onValueChange={(nextTab) => {
+                      setSettingsTab(nextTab);
+                      if (nextTab === 'skills') void refreshSkills();
+                      if (nextTab === 'prompts') void refreshPrompts();
+                      if (nextTab === 'mcp') void refreshMcpServers();
+                    }}
+                    items={settingsMainTabItems}
+                  />
+                </div>
+              ) : null}
+
+              {settingsTab === 'skills' && client.listSkills ? (
+                <SkillsSettingsTab
+                  client={client}
+                  overview={skillsOverview}
+                  loading={loadingSkills}
+                  onReload={() => refreshSkills({ throwOnError: true })}
+                  onOverviewChange={setSkillsOverview}
+                />
+              ) : null}
+
+              {settingsTab === 'prompts' && client.listPrompts ? (
+                <PromptsSettingsTab
+                  client={client}
+                  overview={promptsOverview}
+                  onOverviewChange={setPromptsOverview}
+                />
+              ) : null}
+
+              {settingsTab === 'mcp' && client.listMcpServers ? (
+                <McpSettingsTab
+                  client={client}
+                  servers={mcpServers}
+                  onReload={refreshMcpServers}
+                />
+              ) : null}
+
+              {!hasExtensionsTabs || settingsTab === 'models' ? (
+                <>
+                  <div className="sudex-settings-provider-bar">
                 <TabBar
                   label="选择模型服务商"
                   value={isCreatingProvider ? '__new__' : selectedSettingsId}
@@ -3319,6 +3512,8 @@ export function SuDexPanel({
                   </Inline>
                 </Stack>
               </Panel>
+                </>
+              ) : null}
             </Stack>
           </div>
         </div>

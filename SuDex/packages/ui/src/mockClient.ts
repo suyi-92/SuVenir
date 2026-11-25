@@ -21,18 +21,28 @@ import type {
   ImageAttachmentInput,
   ImageAttachmentMeta,
   ImportCodexConfigResult,
+  ImportCodexMcpResult,
+  McpServerProfile,
+  McpServerTestResult,
+  McpToolInfo,
   ModelOption,
   ModelSelection,
+  PromptPreset,
+  PromptsOverview,
   ProviderProfile,
   ProviderTestResult,
   ReasoningEffort,
   RespondApprovalInput,
   RuntimeEvent,
   RuntimeEventPayload,
+  SaveMcpServerInput,
+  SavePromptPresetInput,
   SaveProviderInput,
   SelectModelInput,
   SelectModelResult,
   SetWorkspaceInput,
+  SkillEntry,
+  SkillsOverview,
   StartTurnInput,
   StartTurnOutcome,
   SubscribeOptions,
@@ -132,6 +142,145 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
     ['deepseek', 'sk-demo-deepseek'],
     ['openrouter', 'sk-demo-openrouter'],
   ]);
+  const mcpSecrets = new Map<string, string>();
+  const disabledSkillIds = new Set<string>(['global:rust-audit']);
+  let activePromptPresetId: string | null = null;
+  const builtinPromptPresets: PromptPreset[] = [
+    {
+      id: 'builtin-default',
+      name: '默认务实助手',
+      description: '克制、准确、先取证再修改，直接给出清晰结论与可验证方案。',
+      content: '请保持务实、克制、准确的工程协作风格：先核对现有代码与事实证据，再给出最小可行修改方案。',
+      isBuiltin: true,
+    },
+    {
+      id: 'builtin-reviewer',
+      name: '严格代码审阅',
+      description: '优先排查安全、并发、边界条件与回归风险，按 P0-P3 分级并标明精确行号。',
+      content: '你正在执行严格代码审阅。请按 P0-P3 分级列出安全、并发、边界和回归风险。',
+      isBuiltin: true,
+    },
+    {
+      id: 'builtin-concise',
+      name: '极简中文直答',
+      description: '直奔主题、少铺垫，优先输出可执行代码、命令与最小结论要点。',
+      content: '请使用精炼中文直接回答：跳过寒暄与冗长铺垫，代码与命令优先。',
+      isBuiltin: true,
+    },
+  ];
+  const customPromptPresets: PromptPreset[] = [];
+  const mcpServers: McpServerProfile[] = [
+    {
+      id: 'docs-http',
+      name: '本地文档检索 MCP',
+      transport: 'streamableHttp',
+      enabled: true,
+      command: null,
+      args: [],
+      envKeys: [],
+      env: {},
+      endpoint: 'http://127.0.0.1:8787/mcp',
+      hasAuthToken: false,
+      isLocalLoopback: true,
+      approvalPolicy: 'alwaysAsk',
+      disabledTools: [],
+      cachedTools: [
+        {
+          name: 'search_docs',
+          qualifiedName: 'mcp__docs-http__search_docs',
+          description: '在本地工程文档中按关键词检索规范条目',
+          inputSchema: { type: 'object', properties: { query: { type: 'string' } } },
+          readOnlyHint: true,
+          destructiveHint: false,
+          disabled: false,
+        },
+        {
+          name: 'purge_cache',
+          qualifiedName: 'mcp__docs-http__purge_cache',
+          description: '清空远端文档索引缓存',
+          inputSchema: { type: 'object', properties: {} },
+          readOnlyHint: false,
+          destructiveHint: true,
+          disabled: false,
+        },
+      ],
+      lastCheckedAt: nowBase - 30_000,
+      lastError: null,
+    },
+  ];
+
+  function buildMockSkillsOverview(): SkillsOverview {
+    const ws = workspaceInfo.rootPath;
+    const skills: SkillEntry[] = [];
+    if (ws) {
+      skills.push(
+        {
+          id: 'project:sukit-ui',
+          name: 'sukit-ui',
+          description: '在消费 @sukit/core 的前端或桌面工程中新增、修改与验收界面的标准工作流。',
+          scope: 'project',
+          sourceLabel: '相邻套件 (../SuKit/skills)',
+          rootDir: `${ws}\\..\\SuKit\\skills\\sukit-ui`,
+          skillFilePath: `${ws}\\..\\SuKit\\skills\\sukit-ui\\SKILL.md`,
+          enabled: !disabledSkillIds.has('project:sukit-ui'),
+        },
+        {
+          id: 'project:mesh-check',
+          name: 'mesh-check',
+          description: '检查工作区网格算法与拓扑边界条件的项目级 Skill。',
+          scope: 'project',
+          sourceLabel: '项目 (.agents/skills)',
+          rootDir: `${ws}\\.agents\\skills\\mesh-check`,
+          skillFilePath: `${ws}\\.agents\\skills\\mesh-check\\SKILL.md`,
+          enabled: !disabledSkillIds.has('project:mesh-check'),
+        },
+      );
+    }
+    skills.push({
+      id: 'global:rust-audit',
+      name: 'rust-audit',
+      description: '排查 Rust 异步锁序、TOCTOU 与不安全内存边界的全局 Skill。',
+      scope: 'global',
+      sourceLabel: '全局 (.codex/skills)',
+      rootDir: 'C:\\Users\\demo\\.codex\\skills\\rust-audit',
+      skillFilePath: 'C:\\Users\\demo\\.codex\\skills\\rust-audit\\SKILL.md',
+      enabled: !disabledSkillIds.has('global:rust-audit'),
+    });
+    const projectRules = ws
+      ? [
+          {
+            filename: 'AGENTS.md',
+            path: `${ws}\\AGENTS.md`,
+            charCount: 1420,
+          },
+        ]
+      : [];
+    return {
+      skills,
+      projectRules,
+      workspaceRoot: ws,
+    };
+  }
+
+  function buildMockPromptsOverview(): PromptsOverview {
+    return {
+      presets: [
+        ...builtinPromptPresets.map((p) => ({ ...p })),
+        ...customPromptPresets.map((p) => ({ ...p })),
+      ],
+      activePresetId: activePromptPresetId,
+      projectRules: buildMockSkillsOverview().projectRules,
+    };
+  }
+
+  function sanitizeMockMcpId(raw: string): string {
+    const clean = raw
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    return clean.slice(0, 24) || `mcp-${idSeq++}`;
+  }
 
   const providers: ProviderProfile[] = [
     {
@@ -1432,6 +1581,163 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         };
       }
 
+      // Simulated external MCP tool call with mandatory approval card (NEVER bypassed by workspaceAuto)
+      if (text.includes('[mcp]')) {
+        const activeMcp = mcpServers.find((s) => s.enabled) ?? mcpServers[0];
+        const serverName = activeMcp?.name ?? '本地文档检索 MCP';
+        const serverId = activeMcp?.id ?? 'docs-http';
+        const toolName =
+          activeMcp?.cachedTools.find((tl) => !activeMcp.disabledTools.includes(tl.name))?.name ??
+          'search_docs';
+        const qualifiedName = `mcp__${serverId}__${toolName}`;
+        const mcpActionId = nextId('item');
+        const approvalId = nextId('approval');
+        const planDigest = `mcp-digest-${Date.now()}`;
+        const lockedWorkspaceRoot = workspaceInfo.rootPath ?? null;
+        let mcpTimer: ReturnType<typeof setTimeout> | null = null;
+
+        const finishMcp = (choice: ApprovalChoice) => {
+          if (cancelled) return;
+          const act = t.items.find(
+            (it): it is Extract<ConversationItem, { kind: 'action' }> =>
+              it.kind === 'action' && it.id === mcpActionId,
+          );
+          if (choice === 'reject') {
+            if (act) {
+              act.state = 'cancelled';
+              act.detail = '用户已拒绝调用外部 MCP 工具';
+              act.outputText = '操作已取消，未联系外部 MCP 服务';
+              emit(t.id, { type: 'itemUpserted', item: structuredClone(act) });
+            }
+            const target = t.items.find(
+              (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
+                it.kind === 'assistantMessage' && it.id === assistantId,
+            );
+            if (target) {
+              target.text = `已取消调用外部 MCP 工具 \`${qualifiedName}\`。`;
+              target.streaming = false;
+              emit(t.id, { type: 'itemUpserted', item: structuredClone(target) });
+            }
+            turn.status = 'completed';
+            turn.finishedAt = Date.now();
+            t.updatedAt = turn.finishedAt;
+            runningTimers.delete(t.id);
+            emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+            emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+            return;
+          }
+
+          if (act) {
+            act.state = 'succeeded';
+            act.detail = `外部 MCP 返回 2 条检索命中 (${qualifiedName})`;
+            act.outputText = JSON.stringify(
+              {
+                server: serverName,
+                tool: toolName,
+                hits: ['SuKit 所有权零债务红线', 'MCP 审批隔离规范'],
+              },
+              null,
+              2,
+            );
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(act) });
+          }
+          const target = t.items.find(
+            (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
+              it.kind === 'assistantMessage' && it.id === assistantId,
+          );
+          if (target) {
+            target.text = `已通过外部 MCP 工具 \`${qualifiedName}\` 检索到 2 条文档条目并完成汇总。`;
+            target.streaming = false;
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(target) });
+          }
+          turn.status = 'completed';
+          turn.finishedAt = Date.now();
+          t.updatedAt = turn.finishedAt;
+          runningTimers.delete(t.id);
+          emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+          emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+        };
+
+        runningTimers.set(t.id, {
+          turnId: turn.id,
+          cancel: () => {
+            cancelled = true;
+            if (mcpTimer !== null) clearTimeout(mcpTimer);
+            pendingApprovals.delete(t.id);
+            for (const it of t.items) {
+              if (it.kind === 'approval' && it.approvalId === approvalId && it.decision === null) {
+                it.cancelled = true;
+                emit(t.id, { type: 'itemUpserted', item: structuredClone(it) });
+              }
+            }
+            turn.status = 'cancelled';
+            turn.error = '用户已停止生成';
+            turn.finishedAt = Date.now();
+            t.updatedAt = turn.finishedAt;
+            runningTimers.delete(t.id);
+            emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+            emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+          },
+        });
+
+        mcpTimer = setTimeout(() => {
+          if (cancelled) return;
+          const actionItem: ConversationItem = {
+            kind: 'action',
+            id: mcpActionId,
+            turnId: turn.id,
+            assistantItemId: assistantId,
+            toolCallId: nextId('call-mcp'),
+            toolName: qualifiedName,
+            argumentsJson: JSON.stringify({ query: text }),
+            verb: `MCP · ${serverName}`,
+            targetLabel: toolName,
+            detail: activeMcp?.endpoint ?? activeMcp?.command ?? 'Streamable HTTP',
+            outputText: null,
+            diffPreview: `# MCP ${serverName}\n# 工具: ${toolName}\n{\n  "query": ${JSON.stringify(text)}\n}`,
+            exitCode: null,
+            state: 'awaitingApproval',
+            operationId: nextId('op'),
+            artifactRef: qualifiedName,
+            createdAt: Date.now(),
+          };
+          const approvalItem: ConversationItem = {
+            kind: 'approval',
+            id: nextId('item'),
+            turnId: turn.id,
+            approvalId,
+            title: `确认调用外部 MCP 工具 ${serverName} / ${toolName}`,
+            scopeLabel: toolName,
+            steps: [
+              `外部 MCP 服务：${serverName} (${activeMcp?.transport === 'stdio' ? `stdio: ${activeMcp.command}` : `Streamable HTTP: ${activeMcp?.endpoint ?? 'http://127.0.0.1:8787/mcp'}`})`,
+              `调用工具：${toolName}（命名空间 ${qualifiedName}）`,
+              '安全策略：WorkspaceAuto 绝不跳过外部 MCP 人工确认',
+            ],
+            planDigest,
+            diffPreview: `# MCP ${serverName}\n# 工具: ${toolName}\n{\n  "query": ${JSON.stringify(text)}\n}`,
+            decision: null,
+            cancelled: false,
+            createdAt: Date.now(),
+          };
+          t.items.push(actionItem, approvalItem);
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(actionItem) });
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(approvalItem) });
+          pendingApprovals.set(t.id, {
+            approvalId,
+            planDigest,
+            category: `mcp:${serverId}:${toolName}`,
+            workspaceRoot: lockedWorkspaceRoot,
+            resolve: (choice) => finishMcp(choice),
+          });
+        }, chunkDelayMs);
+
+        return {
+          status: 'started',
+          turn: { ...turn },
+          snapshot: toSnapshot(t),
+        };
+      }
+
       // Simulated single failure for testing retry & "check API settings" UX
       const failKey = `${t.id}::${text}`;
       if (text.includes('[fail-once]') && !failOnceTriggered.has(failKey)) {
@@ -2039,6 +2345,250 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         activeModelId: 'gpt-5.4',
         reasoningEffort: 'high',
         message: '已只读导入 1 个 Codex 服务商配置：SuRelay (Codex)（其中 1 项密钥已安全写入系统凭据箱）',
+      };
+    },
+
+    async listSkills(): Promise<SkillsOverview> {
+      return structuredClone(buildMockSkillsOverview());
+    },
+
+    async setSkillEnabled(skillId: string, enabled: boolean): Promise<SkillsOverview> {
+      if (enabled) {
+        disabledSkillIds.delete(skillId);
+      } else {
+        disabledSkillIds.add(skillId);
+      }
+      return structuredClone(buildMockSkillsOverview());
+    },
+
+    async listPrompts(): Promise<PromptsOverview> {
+      return structuredClone(buildMockPromptsOverview());
+    },
+
+    async savePromptPreset(input: SavePromptPresetInput): Promise<PromptsOverview> {
+      const cleanName = input.name.trim();
+      const cleanContent = input.content.trim();
+      if (!cleanName) throw new Error('系统提示词预设名称不能为空');
+      if (!cleanContent) throw new Error('系统提示词正文内容不能为空');
+      const existingId = input.id?.trim() || null;
+      if (existingId && builtinPromptPresets.some((p) => p.id === existingId)) {
+        throw new Error('内置系统提示词预设为只读，请另建自定义预设');
+      }
+      const id = existingId || nextId('prompt');
+      const rec: PromptPreset = {
+        id,
+        name: cleanName,
+        description: input.description.trim(),
+        content: cleanContent,
+        isBuiltin: false,
+      };
+      const idx = customPromptPresets.findIndex((p) => p.id === id);
+      if (idx >= 0) {
+        customPromptPresets[idx] = rec;
+      } else {
+        customPromptPresets.push(rec);
+      }
+      return structuredClone(buildMockPromptsOverview());
+    },
+
+    async deletePromptPreset(presetId: string): Promise<PromptsOverview> {
+      if (builtinPromptPresets.some((p) => p.id === presetId)) {
+        throw new Error('内置系统提示词预设不允许删除');
+      }
+      const idx = customPromptPresets.findIndex((p) => p.id === presetId);
+      if (idx < 0) throw new Error(`未找到自定义提示词预设：${presetId}`);
+      customPromptPresets.splice(idx, 1);
+      if (activePromptPresetId === presetId) {
+        activePromptPresetId = null;
+      }
+      return structuredClone(buildMockPromptsOverview());
+    },
+
+    async setActivePromptPreset(presetId: string | null): Promise<PromptsOverview> {
+      const cleaned = presetId?.trim() || null;
+      if (cleaned) {
+        const all = [...builtinPromptPresets, ...customPromptPresets];
+        if (!all.some((p) => p.id === cleaned)) {
+          throw new Error(`未找到系统提示词预设：${cleaned}`);
+        }
+      }
+      activePromptPresetId = cleaned;
+      return structuredClone(buildMockPromptsOverview());
+    },
+
+    async listMcpServers(): Promise<McpServerProfile[]> {
+      return mcpServers.map((s) =>
+        structuredClone({
+          ...s,
+          hasAuthToken: mcpSecrets.has(s.id),
+          cachedTools: s.cachedTools.map((t) => ({
+            ...t,
+            disabled: s.disabledTools.includes(t.name),
+          })),
+        }),
+      );
+    },
+
+    async saveMcpServer(input: SaveMcpServerInput): Promise<McpServerProfile> {
+      const cleanName = input.name.trim();
+      if (!cleanName) throw new Error('MCP Server 名称不能为空');
+      let isLoopback = false;
+      let normalizedEndpoint: string | null = null;
+      let cleanCommand: string | null = null;
+      if (input.transport === 'streamableHttp') {
+        const checked = validateMockEndpoint(input.endpoint ?? '');
+        normalizedEndpoint = checked.normalized;
+        isLoopback = checked.isLocalLoopback;
+      } else {
+        cleanCommand = input.command?.trim() ?? '';
+        if (!cleanCommand) throw new Error('Stdio MCP Server 必须填写启动命令 command');
+      }
+
+      const id = input.id?.trim() || sanitizeMockMcpId(cleanName);
+      if (input.clearAuthToken) {
+        mcpSecrets.delete(id);
+      } else if (input.authToken && input.authToken.trim()) {
+        mcpSecrets.set(id, input.authToken.trim());
+      }
+
+      const existingIdx = mcpServers.findIndex((s) => s.id === id);
+      const existing = existingIdx >= 0 ? mcpServers[existingIdx] : null;
+      const sameTarget =
+        existing &&
+        existing.transport === input.transport &&
+        existing.command === cleanCommand &&
+        existing.endpoint === normalizedEndpoint;
+      const cachedTools: McpToolInfo[] = sameTarget
+        ? existing.cachedTools.map((t) => ({
+            ...t,
+            disabled: input.disabledTools.includes(t.name),
+          }))
+        : [];
+      const updated: McpServerProfile = {
+        id,
+        name: cleanName,
+        transport: input.transport,
+        enabled: input.enabled,
+        command: cleanCommand,
+        args: input.transport === 'stdio' ? [...input.args] : [],
+        envKeys: Object.keys(input.env ?? {}),
+        env: { ...(input.env ?? {}) },
+        endpoint: normalizedEndpoint,
+        hasAuthToken: mcpSecrets.has(id),
+        isLocalLoopback: isLoopback,
+        approvalPolicy: input.approvalPolicy,
+        disabledTools: [...input.disabledTools],
+        cachedTools,
+        lastCheckedAt: sameTarget ? existing.lastCheckedAt : null,
+        lastError: sameTarget ? existing.lastError : null,
+      };
+      if (existingIdx >= 0) {
+        mcpServers[existingIdx] = updated;
+      } else {
+        mcpServers.push(updated);
+      }
+      return structuredClone(updated);
+    },
+
+    async deleteMcpServer(serverId: string): Promise<void> {
+      const idx = mcpServers.findIndex((s) => s.id === serverId);
+      if (idx < 0) throw new Error(`未找到 MCP Server：${serverId}`);
+      mcpServers.splice(idx, 1);
+      mcpSecrets.delete(serverId);
+    },
+
+    async testMcpServer(serverId: string): Promise<McpServerTestResult> {
+      const srv = mcpServers.find((s) => s.id === serverId);
+      if (!srv) throw new Error(`未找到 MCP Server：${serverId}`);
+      const now = Date.now();
+      const tools: McpToolInfo[] =
+        srv.transport === 'stdio'
+          ? [
+              {
+                name: 'read_status',
+                qualifiedName: `mcp__${srv.id}__read_status`,
+                description: '读取本地 Stdio MCP 运行状态',
+                inputSchema: { type: 'object', properties: {} },
+                readOnlyHint: true,
+                destructiveHint: false,
+                disabled: srv.disabledTools.includes('read_status'),
+              },
+              {
+                name: 'run_action',
+                qualifiedName: `mcp__${srv.id}__run_action`,
+                description: '执行外部 MCP 写入动作（需人工审批）',
+                inputSchema: { type: 'object', properties: { target: { type: 'string' } } },
+                readOnlyHint: false,
+                destructiveHint: true,
+                disabled: srv.disabledTools.includes('run_action'),
+              },
+            ]
+          : [
+              {
+                name: 'search_docs',
+                qualifiedName: `mcp__${srv.id}__search_docs`,
+                description: '在远端知识库按关键词检索文档',
+                inputSchema: { type: 'object', properties: { query: { type: 'string' } } },
+                readOnlyHint: true,
+                destructiveHint: false,
+                disabled: srv.disabledTools.includes('search_docs'),
+              },
+              {
+                name: 'purge_cache',
+                qualifiedName: `mcp__${srv.id}__purge_cache`,
+                description: '清空远端文档索引缓存',
+                inputSchema: { type: 'object', properties: {} },
+                readOnlyHint: false,
+                destructiveHint: true,
+                disabled: srv.disabledTools.includes('purge_cache'),
+              },
+            ];
+      srv.cachedTools = tools;
+      srv.lastCheckedAt = now;
+      srv.lastError = null;
+      return {
+        ok: true,
+        serverId: srv.id,
+        latencyMs: 24,
+        message: `连接成功（MockMCP 1.0），发现 ${tools.length} 个可用工具（耗时 24 ms）`,
+        serverInfo: 'MockMCP 1.0',
+        tools: structuredClone(tools),
+        checkedAt: now,
+      };
+    },
+
+    async importCodexMcp(): Promise<ImportCodexMcpResult> {
+      const id = 'codex-github-docs';
+      const imported: McpServerProfile = {
+        id,
+        name: 'github-docs (Codex)',
+        transport: 'stdio',
+        enabled: false,
+        command: 'npx',
+        args: ['-y', '@example/mcp-github-docs'],
+        envKeys: [],
+        env: {},
+        endpoint: null,
+        hasAuthToken: false,
+        isLocalLoopback: false,
+        approvalPolicy: 'alwaysAsk',
+        disabledTools: [],
+        cachedTools: [],
+        lastCheckedAt: null,
+        lastError: null,
+      };
+      const idx = mcpServers.findIndex((s) => s.id === id);
+      if (idx >= 0) {
+        mcpServers[idx] = imported;
+      } else {
+        mcpServers.push(imported);
+      }
+      return {
+        importedCount: 1,
+        importedServerIds: [id],
+        importedServerNames: [imported.name],
+        skippedNotices: [],
+        message: '已只读导入 1 个 Codex MCP Server（全部默认禁用，请核对配置后手动开启）：github-docs (Codex)',
       };
     },
 

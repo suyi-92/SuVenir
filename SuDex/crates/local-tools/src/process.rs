@@ -10,6 +10,14 @@ pub const CREATE_NO_WINDOW_FLAG: u32 = 0x0800_0000;
 pub const MAX_SUBPROCESS_OUTPUT_BYTES: usize = 64 * 1024;
 pub type ProcessChunkCallback = Arc<dyn Fn(&str) + Send + Sync>;
 
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ManagedProcessResult {
     pub exit_code: Option<i32>,
@@ -347,7 +355,7 @@ pub async fn run_managed_process_streaming(
             None => String::new(),
         }
     });
-    let stdout_abort = stdout_task.abort_handle();
+    let stdout_abort = AbortOnDrop(stdout_task.abort_handle());
     let stderr_cb = on_chunk;
     let stderr_lock = emit_lock;
     let stderr_task = tokio::spawn(async move {
@@ -365,7 +373,7 @@ pub async fn run_managed_process_streaming(
             None => String::new(),
         }
     });
-    let stderr_abort = stderr_task.abort_handle();
+    let stderr_abort = AbortOnDrop(stderr_task.abort_handle());
 
     enum Outcome {
         Exited(Result<std::process::ExitStatus, std::io::Error>),
@@ -391,7 +399,7 @@ pub async fn run_managed_process_streaming(
                 Ok(Ok(s)) => s,
                 Ok(Err(_)) => String::new(),
                 Err(_) => {
-                    stdout_abort.abort();
+                    stdout_abort.0.abort();
                     String::new()
                 }
             };
@@ -399,7 +407,7 @@ pub async fn run_managed_process_streaming(
                 Ok(Ok(s)) => s,
                 Ok(Err(_)) => String::new(),
                 Err(_) => {
-                    stderr_abort.abort();
+                    stderr_abort.0.abort();
                     String::new()
                 }
             };
@@ -431,7 +439,7 @@ pub async fn run_managed_process_streaming(
                 Ok(Ok(s)) => s,
                 Ok(Err(_)) => String::new(),
                 Err(_) => {
-                    stdout_abort.abort();
+                    stdout_abort.0.abort();
                     String::new()
                 }
             };
@@ -439,13 +447,13 @@ pub async fn run_managed_process_streaming(
                 Ok(Ok(s)) => s,
                 Ok(Err(_)) => String::new(),
                 Err(_) => {
-                    stderr_abort.abort();
+                    stderr_abort.0.abort();
                     String::new()
                 }
             };
             // Ensure no orphan reader tasks can keep invoking `on_chunk` after returning.
-            stdout_abort.abort();
-            stderr_abort.abort();
+            stdout_abort.0.abort();
+            stderr_abort.0.abort();
             Ok(ManagedProcessResult {
                 exit_code: None,
                 stdout,
@@ -474,7 +482,7 @@ pub async fn run_managed_process_streaming(
                 Ok(Ok(s)) => s,
                 Ok(Err(_)) => String::new(),
                 Err(_) => {
-                    stdout_abort.abort();
+                    stdout_abort.0.abort();
                     String::new()
                 }
             };
@@ -482,12 +490,12 @@ pub async fn run_managed_process_streaming(
                 Ok(Ok(s)) => s,
                 Ok(Err(_)) => String::new(),
                 Err(_) => {
-                    stderr_abort.abort();
+                    stderr_abort.0.abort();
                     String::new()
                 }
             };
-            stdout_abort.abort();
-            stderr_abort.abort();
+            stdout_abort.0.abort();
+            stderr_abort.0.abort();
             Ok(ManagedProcessResult {
                 exit_code: None,
                 stdout,

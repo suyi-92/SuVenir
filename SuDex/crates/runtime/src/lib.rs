@@ -2,20 +2,34 @@ pub mod attachments;
 pub mod codex_import;
 pub mod context;
 pub mod credentials;
+pub mod extensions;
 pub mod history;
+pub mod mcp;
 pub mod providers;
 pub mod shared_providers;
+pub mod skills;
 pub mod sse;
 pub mod tools;
 
 use crate::attachments::{AttachmentStore, MAX_ATTACHMENTS_PER_TURN};
-use crate::codex_import::{default_codex_dir, parse_codex_config_dir};
+use crate::codex_import::{
+    default_codex_dir, parse_codex_config_dir, parse_codex_mcp_servers_from_dir,
+};
 use crate::context::{
     compile_provider_request_full, compute_portable_history_hash, estimate_context_usage,
     filter_pure_failed_turn_items, StoredContinuation, ADAPTER_VERSION,
 };
 use crate::credentials::{resolve_request_url, validate_endpoint, SecretStore};
+use crate::extensions::{
+    is_builtin_preset_id, merged_prompt_presets, resolve_active_prompt_preset, ExtensionsTracker,
+    McpServerRecord, MAX_PROMPT_PRESET_CHARS,
+};
 use crate::history::HistoryStore;
+use crate::mcp::{
+    describe_mcp_target_sanitized, mcp_tool_requires_approval, normalize_mcp_input_schema,
+    qualify_mcp_tool_name, sanitize_mcp_server_id, server_config_fingerprint,
+    validate_mcp_server_record, McpManager,
+};
 use crate::providers::{
     fetch_models_from_endpoint, probe_endpoint, stream_provider_response_with_reasoning,
     CompletedToolCall, StreamTermination,
@@ -23,23 +37,31 @@ use crate::providers::{
 use crate::shared_providers::{
     providers_differ_from_defaults, SharedProvidersTracker, SharedReadError,
 };
-use crate::tools::{
-    ExecutionPermit, NoopToolProvider, OutputChunkSink, ToolCallRequest, ToolProvider,
+use crate::skills::{
+    read_enabled_skill_file, scan_skills_and_rules, validate_enabled_skill_path,
+    ScannedSkillsBundle,
 };
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
+use crate::tools::{
+    ExecutionPermit, NoopToolProvider, OutputChunkSink, PreparedAction, ToolCallRequest,
+    ToolExecutionOutput, ToolProvider, ToolSpec,
+};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sudex_protocol::{
     ActionState, ApprovalChoice, ApprovalMode, CompactThreadInput, CompactThreadResult,
     ConversationItem, CreateThreadInput, FetchModelsResult, FetchProviderModelsInput,
-    HistoryOverview, HistorySearchResult, ImportCodexConfigResult, ModelSelection, NoticeTone,
-    OperationState, ProviderProfile, ProviderTestResult, ReasoningEffort, RespondApprovalInput,
-    RuntimeEvent, RuntimeEventPayload, SaveProviderInput, SelectModelInput, SelectModelResult,
-    SetWorkspaceInput, StartTurnInput, StartTurnOutcome, TestProviderDraftInput, ThreadSnapshot,
-    ThreadSummary, TurnRecord, TurnStatus, UndoActionInput, UpdateThreadSettingsInput,
-    WorkspaceInfo,
+    HistoryOverview, HistorySearchResult, ImportCodexConfigResult, ImportCodexMcpResult,
+    McpApprovalPolicy, McpServerProfile, McpServerTestResult, McpToolInfo, McpTransportKind,
+    ModelSelection, NoticeTone, OperationState, PromptPreset, PromptsOverview, ProviderProfile,
+    ProviderTestResult, ReasoningEffort, RespondApprovalInput, RuntimeEvent, RuntimeEventPayload,
+    SaveMcpServerInput, SavePromptPresetInput, SaveProviderInput, SelectModelInput,
+    SelectModelResult, SetWorkspaceInput, SkillEntry, SkillsOverview, StartTurnInput,
+    StartTurnOutcome, TestProviderDraftInput, ThreadSnapshot, ThreadSummary, TurnRecord,
+    TurnStatus, UndoActionInput, UpdateThreadSettingsInput, WorkspaceInfo,
 };
 use tokio::sync::{broadcast, oneshot, watch, Notify};
 
@@ -195,6 +217,7 @@ impl RuntimeCoordState {
         latest_seq: u64,
         tools: &dyn ToolProvider,
         secrets: &dyn SecretStore,
+        system_instructions: Option<&str>,
     ) -> Result<Option<ThreadSnapshot>, String> {
         let Some(mut snapshot) = self.store.load_snapshot(thread_id, latest_seq)? else {
             return Ok(None);
@@ -246,7 +269,7 @@ impl RuntimeCoordState {
                 }
             }
         }
-        self.populate_snapshot_metadata(&mut snapshot, tools, secrets);
+        self.populate_snapshot_metadata(&mut snapshot, tools, secrets, system_instructions);
         Ok(Some(snapshot))
     }
 
@@ -255,6 +278,7 @@ impl RuntimeCoordState {
         snapshot: &mut ThreadSnapshot,
         tools: &dyn ToolProvider,
         secrets: &dyn SecretStore,
+        system_instructions: Option<&str>,
     ) {
         // Strip stale in-memory undo tokens from the returned snapshot without mutating SQLite
         // so restarted sessions or evicted FIFO tokens never surface a dead "Undo" button.
@@ -284,7 +308,6 @@ impl RuntimeCoordState {
         let cutoff_seq = row_opt.as_ref().and_then(|r| r.compaction_cutoff_seq);
         let summary = row_opt.as_ref().and_then(|r| r.compaction_summary.as_deref());
         let turn_contexts = self.store.list_turn_contexts(&snapshot.id).ok();
-        let sys_instructions = tools.system_instructions();
 
         let active_items: Vec<ConversationItem> =
             if let Ok(items_with_seq) = self.store.list_items_with_seq(&snapshot.id) {
@@ -299,7 +322,7 @@ impl RuntimeCoordState {
             };
 
         snapshot.context_usage = Some(estimate_context_usage(
-            sys_instructions.as_deref(),
+            system_instructions,
             summary,
             &active_items,
             turn_contexts.as_ref(),
@@ -308,8 +331,18 @@ impl RuntimeCoordState {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct SuDexRuntimeConfig {
+    pub shared_providers_path: Option<PathBuf>,
+    pub extensions_path: Option<PathBuf>,
+    pub global_skill_roots: Option<Vec<(PathBuf, String)>>,
+}
+
 pub struct SuDexRuntime {
     state: Mutex<RuntimeCoordState>,
+    extensions: Mutex<ExtensionsTracker>,
+    global_skill_roots: Vec<(PathBuf, String)>,
+    mcp: McpManager,
     secrets: Arc<dyn SecretStore>,
     tools: Arc<dyn ToolProvider>,
     attachments: Arc<AttachmentStore>,
@@ -337,15 +370,39 @@ impl SuDexRuntime {
         secrets: Arc<dyn SecretStore>,
         tools: Arc<dyn ToolProvider>,
     ) -> Result<Arc<Self>, String> {
+        Self::open_with_config(
+            db_path,
+            SuDexRuntimeConfig {
+                shared_providers_path: shared_providers_path.map(Path::to_path_buf),
+                extensions_path: None,
+                global_skill_roots: None,
+            },
+            secrets,
+            tools,
+        )
+    }
+
+    pub fn open_with_config(
+        db_path: &Path,
+        config: SuDexRuntimeConfig,
+        secrets: Arc<dyn SecretStore>,
+        tools: Arc<dyn ToolProvider>,
+    ) -> Result<Arc<Self>, String> {
         let store = HistoryStore::open(db_path, secrets.as_ref(), now_millis())?;
         let attachments_dir = db_path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."))
             .join("attachments");
+        let extensions = match config.extensions_path {
+            Some(path) => ExtensionsTracker::on_disk(path),
+            None => ExtensionsTracker::in_memory(),
+        };
         Self::from_store(
             store,
-            shared_providers_path.map(|p| SharedProvidersTracker::new(p.to_path_buf())),
+            config.shared_providers_path.map(SharedProvidersTracker::new),
+            extensions,
+            config.global_skill_roots.unwrap_or_default(),
             secrets,
             tools,
             Arc::new(AttachmentStore::disk(attachments_dir)),
@@ -356,11 +413,25 @@ impl SuDexRuntime {
         secrets: Arc<dyn SecretStore>,
         tools: Option<Arc<dyn ToolProvider>>,
     ) -> Result<Arc<Self>, String> {
+        Self::open_in_memory_with_config(SuDexRuntimeConfig::default(), secrets, tools)
+    }
+
+    pub fn open_in_memory_with_config(
+        config: SuDexRuntimeConfig,
+        secrets: Arc<dyn SecretStore>,
+        tools: Option<Arc<dyn ToolProvider>>,
+    ) -> Result<Arc<Self>, String> {
         let tool_impl = tools.unwrap_or_else(|| Arc::new(NoopToolProvider));
         let store = HistoryStore::open_in_memory(secrets.as_ref(), now_millis())?;
+        let extensions = match config.extensions_path {
+            Some(path) => ExtensionsTracker::on_disk(path),
+            None => ExtensionsTracker::in_memory(),
+        };
         Self::from_store(
             store,
-            None,
+            config.shared_providers_path.map(SharedProvidersTracker::new),
+            extensions,
+            config.global_skill_roots.unwrap_or_default(),
             secrets,
             tool_impl,
             Arc::new(AttachmentStore::memory()),
@@ -370,6 +441,8 @@ impl SuDexRuntime {
     fn from_store(
         store: HistoryStore,
         shared_providers: Option<SharedProvidersTracker>,
+        extensions: ExtensionsTracker,
+        global_skill_roots: Vec<(PathBuf, String)>,
         secrets: Arc<dyn SecretStore>,
         tools: Arc<dyn ToolProvider>,
         attachments: Arc<AttachmentStore>,
@@ -409,6 +482,9 @@ impl SuDexRuntime {
 
         Ok(Arc::new(Self {
             state: Mutex::new(coord),
+            extensions: Mutex::new(extensions),
+            global_skill_roots,
+            mcp: McpManager::new(),
             secrets,
             tools,
             attachments,
@@ -1110,6 +1186,7 @@ impl SuDexRuntime {
     }
 
     pub fn create_thread(&self, input: CreateThreadInput) -> Result<ThreadSnapshot, String> {
+        let sys_instructions = self.compose_system_instructions();
         let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
         guard.sync_providers_from_shared(self.secrets.as_ref())?;
         let providers = guard.store.list_providers(self.secrets.as_ref())?;
@@ -1185,6 +1262,7 @@ impl SuDexRuntime {
             &mut snapshot,
             self.tools.as_ref(),
             self.secrets.as_ref(),
+            sys_instructions.as_deref(),
         );
         drop(guard);
         hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
@@ -1201,6 +1279,7 @@ impl SuDexRuntime {
         &self,
         input: UpdateThreadSettingsInput,
     ) -> Result<ThreadSnapshot, String> {
+        let sys_instructions = self.compose_system_instructions();
         let (summary, mut snapshot) = {
             let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
             let row = guard
@@ -1229,6 +1308,7 @@ impl SuDexRuntime {
                     self.current_seq(),
                     self.tools.as_ref(),
                     self.secrets.as_ref(),
+                    sys_instructions.as_deref(),
                 )?
                 .ok_or_else(|| "读取更新后会话快照失败".to_string())?;
             (summary, snapshot)
@@ -1244,6 +1324,7 @@ impl SuDexRuntime {
     }
 
     pub fn open_thread(&self, thread_id: &str) -> Result<ThreadSnapshot, String> {
+        let sys_instructions = self.compose_system_instructions();
         let mut snapshot = {
             let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
             guard
@@ -1252,6 +1333,7 @@ impl SuDexRuntime {
                     self.current_seq(),
                     self.tools.as_ref(),
                     self.secrets.as_ref(),
+                    sys_instructions.as_deref(),
                 )?
                 .ok_or_else(|| format!("未找到对话：{thread_id}"))?
         };
@@ -1274,6 +1356,7 @@ impl SuDexRuntime {
     }
 
     pub fn select_model(&self, input: SelectModelInput) -> Result<SelectModelResult, String> {
+        let sys_instructions = self.compose_system_instructions();
         let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
         guard.sync_providers_from_shared(self.secrets.as_ref())?;
         if guard.busy_threads.contains(&input.thread_id) {
@@ -1336,6 +1419,7 @@ impl SuDexRuntime {
                     self.current_seq(),
                     self.tools.as_ref(),
                     self.secrets.as_ref(),
+                    sys_instructions.as_deref(),
                 )?
                 .ok_or_else(|| "读取会话快照失败".to_string())?;
             drop(guard);
@@ -1373,6 +1457,7 @@ impl SuDexRuntime {
                 &mut snapshot,
                 self.tools.as_ref(),
                 self.secrets.as_ref(),
+                sys_instructions.as_deref(),
             );
             drop(guard);
             hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
@@ -1427,6 +1512,7 @@ impl SuDexRuntime {
             &mut snapshot,
             self.tools.as_ref(),
             self.secrets.as_ref(),
+            sys_instructions.as_deref(),
         );
         drop(guard);
         hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
@@ -1504,6 +1590,7 @@ impl SuDexRuntime {
         let live_text = Arc::new(Mutex::new(String::new()));
         let live_reasoning = Arc::new(Mutex::new(String::new()));
         let live_action_output: Arc<Mutex<Option<(String, String)>>> = Arc::new(Mutex::new(None));
+        let sys_instructions = self.compose_system_instructions();
 
         // Atomic single-lock critical section covering:
         // 1) idempotency lookup -> 2) active-turn exclusion -> 3) destination consent ->
@@ -1515,7 +1602,7 @@ impl SuDexRuntime {
             reasoning_effort,
             approval_mode,
             turn_record,
-            user_item_for_emit,
+            mut user_item_for_emit,
             assistant_item,
             assistant_item_id,
             switch_event_item,
@@ -1535,6 +1622,7 @@ impl SuDexRuntime {
                         self.current_seq(),
                         self.tools.as_ref(),
                         self.secrets.as_ref(),
+                        sys_instructions.as_deref(),
                     )?
                     .ok_or_else(|| format!("未找到对话：{}", input.thread_id))?;
                 drop(guard);
@@ -1721,8 +1809,7 @@ impl SuDexRuntime {
             };
             guard.store.upsert_item(&row.id, &user_item_for_db)?;
 
-            let mut user_item_for_emit = user_item_for_db;
-            hydrate_item_attachments(&mut user_item_for_emit, self.attachments.as_ref());
+            let user_item_for_emit = user_item_for_db;
 
             let assistant_item_id = self.next_id("item");
             let assistant_item = ConversationItem::AssistantMessage {
@@ -1750,6 +1837,7 @@ impl SuDexRuntime {
                 &mut snapshot,
                 self.tools.as_ref(),
                 self.secrets.as_ref(),
+                sys_instructions.as_deref(),
             );
 
             // 5. Register running turn inside the SAME critical section
@@ -1782,6 +1870,8 @@ impl SuDexRuntime {
                 snapshot,
             )
         };
+        // P3-2: Hydrate single emitted UserMessage image previews outside `self.state` lock
+        hydrate_item_attachments(&mut user_item_for_emit, self.attachments.as_ref());
         hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
 
         if let Some(sw) = switch_event_item {
@@ -1839,6 +1929,7 @@ impl SuDexRuntime {
     }
 
     pub fn interrupt_turn(&self, thread_id: &str) -> Result<ThreadSnapshot, String> {
+        let sys_instructions = self.compose_system_instructions();
         let mut snapshot = {
             let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
             if let Some(active) = guard.running_turns.get(thread_id) {
@@ -1850,6 +1941,7 @@ impl SuDexRuntime {
                     self.current_seq(),
                     self.tools.as_ref(),
                     self.secrets.as_ref(),
+                    sys_instructions.as_deref(),
                 )?
                 .ok_or_else(|| format!("未找到对话：{thread_id}"))?
         };
@@ -1932,6 +2024,7 @@ impl SuDexRuntime {
     }
 
     pub fn respond_approval(&self, input: RespondApprovalInput) -> Result<ThreadSnapshot, String> {
+        let sys_instructions = self.compose_system_instructions();
         let (gate, updated_approval_opt, mut snapshot) = {
             let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
             let Some(active) = guard.running_turns.get_mut(&input.thread_id) else {
@@ -2000,6 +2093,7 @@ impl SuDexRuntime {
                     self.current_seq(),
                     self.tools.as_ref(),
                     self.secrets.as_ref(),
+                    sys_instructions.as_deref(),
                 )?
                 .ok_or_else(|| format!("未找到对话：{}", input.thread_id))?;
             (gate, updated_approval_opt, snapshot)
@@ -2067,6 +2161,7 @@ impl SuDexRuntime {
             &input.thread_id,
             "当前对话正在运行或等待审批，请先等待完成或点击停止后再压缩上下文",
         )?;
+        let sys_instructions = self.compose_system_instructions();
 
         let prep = {
             let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
@@ -2181,6 +2276,7 @@ impl SuDexRuntime {
                     &mut current_snap,
                     self.tools.as_ref(),
                     self.secrets.as_ref(),
+                    sys_instructions.as_deref(),
                 );
                 CompactPrep::Noop(current_snap)
             } else {
@@ -2344,6 +2440,7 @@ impl SuDexRuntime {
                 &mut preview_snap,
                 self.tools.as_ref(),
                 self.secrets.as_ref(),
+                sys_instructions.as_deref(),
             );
             let new_pct = preview_snap
                 .context_usage
@@ -2386,6 +2483,7 @@ impl SuDexRuntime {
                 &mut final_snap,
                 self.tools.as_ref(),
                 self.secrets.as_ref(),
+                sys_instructions.as_deref(),
             );
             (notice_item, summary, final_snap, note_text)
         };
@@ -2442,6 +2540,7 @@ impl SuDexRuntime {
         };
 
         let undo_res = self.tools.undo_file_edit(&token)?;
+        let sys_instructions = self.compose_system_instructions();
 
         let (updated_action, notice_item, summary, mut snapshot) = {
             let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
@@ -2498,6 +2597,7 @@ impl SuDexRuntime {
                 &mut snapshot,
                 self.tools.as_ref(),
                 self.secrets.as_ref(),
+                sys_instructions.as_deref(),
             );
             (item, notice_item, summary, snapshot)
         };
@@ -2666,8 +2766,8 @@ impl SuDexRuntime {
                 }
             }
 
-            let tool_specs = self.tools.tools();
-            let sys_instructions = self.tools.system_instructions();
+            let (sys_instructions, tool_specs, round_skills, round_mcp_map, round_mcp_servers) =
+                self.compose_system_instructions_and_tools();
             let attachments_ref = Arc::clone(&self.attachments);
             let attachment_loader = move |att_id: &str| -> Option<(String, String)> {
                 let ext = att_id.rsplit('.').next()?;
@@ -2833,7 +2933,8 @@ impl SuDexRuntime {
                             break 'turn_loop;
                         }
 
-                        // Execute completed, well-formed tool calls sequentially through three-phase ToolProvider
+                        // Execute completed, well-formed tool calls sequentially through unified dispatch:
+                        // built-in `skill_read` -> external `mcp__*` (strict approval redline) -> host ToolProvider
                         let total_tool_calls = res.tool_calls;
                         for (tc_idx, tc) in total_tool_calls.iter().cloned().enumerate() {
                             let remaining_after_this = &total_tool_calls[tc_idx + 1..];
@@ -2847,7 +2948,39 @@ impl SuDexRuntime {
                                 arguments: tc.arguments.clone(),
                             };
 
-                            match self.tools.prepare(&req).await {
+                            enum ToolDispatchRoute {
+                                BuiltinSkillRead,
+                                ExternalMcp {
+                                    server: McpServerRecord,
+                                    tool: McpToolInfo,
+                                },
+                                HostProvider,
+                            }
+
+                            let (dispatch_route, prep_result) = if tc.name == "skill_read" {
+                                let prep = prepare_builtin_skill_read(&round_skills, &req);
+                                (ToolDispatchRoute::BuiltinSkillRead, prep)
+                            } else if tc.name.starts_with("mcp__") {
+                                match resolve_round_mcp_tool(
+                                    &round_mcp_map,
+                                    &round_mcp_servers,
+                                    &tc.name,
+                                ) {
+                                    Ok((server, tool)) => {
+                                        let prep =
+                                            prepare_external_mcp_call(&server, &tool, &args_json_str);
+                                        (
+                                            ToolDispatchRoute::ExternalMcp { server, tool },
+                                            Ok(prep),
+                                        )
+                                    }
+                                    Err(err) => (ToolDispatchRoute::HostProvider, Err(err)),
+                                }
+                            } else {
+                                (ToolDispatchRoute::HostProvider, self.tools.prepare(&req).await)
+                            };
+
+                            match prep_result {
                                 Ok(prepared) => {
                                     let action_item_id = self.next_id("item");
                                     let op_id = self.next_id("op");
@@ -2871,8 +3004,11 @@ impl SuDexRuntime {
                                         })
                                         .unwrap_or(false);
 
+                                    // SECURITY REDLINE: `ApprovalMode::WorkspaceAuto` MUST NEVER
+                                    // auto-approve any external MCP tool call!
                                     let auto_approved_by_mode =
-                                        approval_mode == ApprovalMode::WorkspaceAuto
+                                        matches!(dispatch_route, ToolDispatchRoute::HostProvider)
+                                            && approval_mode == ApprovalMode::WorkspaceAuto
                                             && ws_root.is_some()
                                             && self.tools.supports_workspace_auto(&req, &prepared);
 
@@ -3228,15 +3364,127 @@ impl SuDexRuntime {
                                     };
 
                                     let permit = ExecutionPermit::mint(&turn_id, &tc.call_id);
-                                    let exec_res = self
-                                        .tools
-                                        .execute_streaming(
-                                            &req,
-                                            permit,
-                                            &mut cancel_rx,
-                                            Some(chunk_sink),
-                                        )
-                                        .await;
+                                    let exec_res = match dispatch_route {
+                                        ToolDispatchRoute::BuiltinSkillRead => {
+                                            let latest_disabled: HashSet<String> = self
+                                                .extensions
+                                                .lock()
+                                                .ok()
+                                                .map(|mut ext| {
+                                                    ext.sync_from_disk_graceful();
+                                                    ext.data
+                                                        .disabled_skill_ids
+                                                        .iter()
+                                                        .cloned()
+                                                        .collect()
+                                                })
+                                                .unwrap_or_default();
+                                            let live_skills: Vec<SkillEntry> = round_skills
+                                                .iter()
+                                                .map(|s| {
+                                                    let mut copy = s.clone();
+                                                    copy.enabled = !latest_disabled.contains(&s.id);
+                                                    copy
+                                                })
+                                                .collect();
+                                            execute_builtin_skill_read(&live_skills, &req)
+                                        }
+                                        ToolDispatchRoute::ExternalMcp {
+                                            ref server,
+                                            ref tool,
+                                        } => {
+                                            // SECURITY REDLINE: Always re-verify the live MCP Server config
+                                            // right before execution (after approval wait / session-grant lookup)
+                                            // so disabled, deleted, or modified servers NEVER execute or respawn.
+                                            let expected_fp = server_config_fingerprint(server);
+                                            let live_check: Result<McpServerRecord, String> =
+                                                match self.extensions.lock() {
+                                                    Err(_) => Err("扩展配置存储锁异常".to_string()),
+                                                    Ok(mut ext) => {
+                                                        ext.sync_from_disk_graceful();
+                                                        match ext
+                                                            .data
+                                                            .mcp_servers
+                                                            .iter()
+                                                            .find(|s| s.id == server.id)
+                                                        {
+                                                            None => Err(format!(
+                                                                "外部 MCP Server「{}」已被删除，拒绝执行旧审批请求",
+                                                                server.name
+                                                            )),
+                                                            Some(latest) if !latest.enabled => {
+                                                                Err(format!(
+                                                                    "外部 MCP Server「{}」已被禁用，拒绝执行",
+                                                                    latest.name
+                                                                ))
+                                                            }
+                                                            Some(latest)
+                                                                if latest
+                                                                    .disabled_tools
+                                                                    .iter()
+                                                                    .any(|t| t == &tool.name) =>
+                                                            {
+                                                                Err(format!(
+                                                                    "外部 MCP 工具 `{}` 已被禁用，拒绝执行",
+                                                                    tool.name
+                                                                ))
+                                                            }
+                                                            Some(latest)
+                                                                if server_config_fingerprint(
+                                                                    latest,
+                                                                ) != expected_fp =>
+                                                            {
+                                                                Err(format!(
+                                                                    "外部 MCP Server「{}」配置已在审批期间变更，拒绝执行旧快照",
+                                                                    latest.name
+                                                                ))
+                                                            }
+                                                            Some(latest) => Ok(latest.clone()),
+                                                        }
+                                                    }
+                                                };
+
+                                            match live_check {
+                                                Ok(live_server) => self
+                                                    .mcp
+                                                    .call_tool(
+                                                        &live_server,
+                                                        &tool.name,
+                                                        &tc.arguments,
+                                                        self.secrets.as_ref(),
+                                                        &self.http,
+                                                        &self.http_loopback,
+                                                        &mut cancel_rx,
+                                                    )
+                                                    .await
+                                                    .map(|out| ToolExecutionOutput {
+                                                        operation_id: None,
+                                                        state: out.state,
+                                                        output_text: out.output_text,
+                                                        detail: out.detail,
+                                                        diff_preview: None,
+                                                        exit_code: None,
+                                                        artifact_ref: Some(
+                                                            qualify_mcp_tool_name(
+                                                                &live_server.id,
+                                                                &tool.name,
+                                                            ),
+                                                        ),
+                                                    }),
+                                                Err(err) => Err(err),
+                                            }
+                                        }
+                                        ToolDispatchRoute::HostProvider => {
+                                            self.tools
+                                                .execute_streaming(
+                                                    &req,
+                                                    permit,
+                                                    &mut cancel_rx,
+                                                    Some(chunk_sink),
+                                                )
+                                                .await
+                                        }
+                                    };
 
                                     // Mark throttle closed BEFORE clearing live_action_output so late chunks
                                     // from a timed-out/exiting child can never pollute terminal Action state.
@@ -3795,6 +4043,910 @@ impl SuDexRuntime {
         for item in emitted {
             self.emit_event(thread_id, RuntimeEventPayload::ItemUpserted { item });
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Battle 3: Skills, System Prompt Presets, and External MCP Client APIs
+    // -----------------------------------------------------------------------
+
+    fn current_workspace_path(&self) -> Option<PathBuf> {
+        self.tools
+            .workspace_info()
+            .root_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    }
+
+    fn scan_skills_bundle(&self, disabled_skill_ids: &[String]) -> ScannedSkillsBundle {
+        let ws_path = self.current_workspace_path();
+        scan_skills_and_rules(ws_path.as_deref(), &self.global_skill_roots, disabled_skill_ids)
+    }
+
+    pub fn list_skills(&self) -> Result<SkillsOverview, String> {
+        let disabled_ids = {
+            let mut ext = self
+                .extensions
+                .lock()
+                .map_err(|_| "扩展配置存储锁异常".to_string())?;
+            ext.sync_from_disk_graceful();
+            ext.data.disabled_skill_ids.clone()
+        };
+        Ok(self.scan_skills_bundle(&disabled_ids).overview)
+    }
+
+    /// Clears all session-scoped MCP approvals (`mcp:<server_id>:*`) across active threads.
+    /// LOCK ORDER INVARIANT: MUST ONLY be called AFTER `self.extensions` lock has been released.
+    fn clear_mcp_thread_approvals(&self, server_id: &str) {
+        let prefix = format!("mcp:{server_id}:");
+        if let Ok(mut guard) = self.state.lock() {
+            guard
+                .thread_approvals
+                .retain(|(_, _, cat)| !cat.starts_with(&prefix));
+        }
+    }
+
+    pub fn set_skill_enabled(&self, skill_id: &str, enabled: bool) -> Result<SkillsOverview, String> {
+        let clean_id = skill_id.trim();
+        if clean_id.is_empty() {
+            return Err("Skill 标识不能为空".into());
+        }
+        let disabled_ids = {
+            let mut ext = self
+                .extensions
+                .lock()
+                .map_err(|_| "扩展配置存储锁异常".to_string())?;
+            ext.update_and_persist(|data| {
+                if enabled {
+                    data.disabled_skill_ids.retain(|id| id != clean_id);
+                } else if !data.disabled_skill_ids.iter().any(|id| id == clean_id) {
+                    data.disabled_skill_ids.push(clean_id.to_string());
+                }
+                Ok(data.disabled_skill_ids.clone())
+            })?
+        };
+        Ok(self.scan_skills_bundle(&disabled_ids).overview)
+    }
+
+    pub fn list_prompts(&self) -> Result<PromptsOverview, String> {
+        let (presets, active_preset_id, disabled_ids) = {
+            let mut ext = self
+                .extensions
+                .lock()
+                .map_err(|_| "扩展配置存储锁异常".to_string())?;
+            ext.sync_from_disk_graceful();
+            let presets = merged_prompt_presets(&ext.data.prompt_presets);
+            let active = resolve_active_prompt_preset(&ext.data).map(|p| p.id);
+            (presets, active, ext.data.disabled_skill_ids.clone())
+        };
+        let bundle = self.scan_skills_bundle(&disabled_ids);
+        Ok(PromptsOverview {
+            presets,
+            active_preset_id,
+            project_rules: bundle.overview.project_rules,
+        })
+    }
+
+    pub fn save_prompt_preset(&self, input: SavePromptPresetInput) -> Result<PromptsOverview, String> {
+        let name = input.name.trim();
+        if name.is_empty() {
+            return Err("系统提示词预设名称不能为空".into());
+        }
+        if name.chars().count() > 80 {
+            return Err("系统提示词预设名称不能超过 80 个字符".into());
+        }
+        let content = input.content.trim();
+        if content.is_empty() {
+            return Err("系统提示词正文内容不能为空".into());
+        }
+        if content.chars().count() > MAX_PROMPT_PRESET_CHARS {
+            return Err(format!(
+                "系统提示词正文超出上限（最多 {MAX_PROMPT_PRESET_CHARS} 个字符）"
+            ));
+        }
+        let description: String = input.description.trim().chars().take(200).collect();
+
+        let (presets, active_preset_id, disabled_ids) = {
+            let mut ext = self
+                .extensions
+                .lock()
+                .map_err(|_| "扩展配置存储锁异常".to_string())?;
+            ext.update_and_persist(|data| {
+                let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(existing_id) => {
+                        if is_builtin_preset_id(existing_id) {
+                            return Err("内置系统提示词预设为只读，请另建自定义预设".into());
+                        }
+                        existing_id.to_string()
+                    }
+                    None => self.next_id("prompt"),
+                };
+
+                let record = PromptPreset {
+                    id: id.clone(),
+                    name: name.to_string(),
+                    description: description.clone(),
+                    content: content.to_string(),
+                    is_builtin: false,
+                };
+                if let Some(slot) = data.prompt_presets.iter_mut().find(|p| p.id == id) {
+                    *slot = record;
+                } else {
+                    data.prompt_presets.push(record);
+                }
+
+                let presets = merged_prompt_presets(&data.prompt_presets);
+                let active = resolve_active_prompt_preset(data).map(|p| p.id);
+                Ok((presets, active, data.disabled_skill_ids.clone()))
+            })?
+        };
+        let bundle = self.scan_skills_bundle(&disabled_ids);
+        Ok(PromptsOverview {
+            presets,
+            active_preset_id,
+            project_rules: bundle.overview.project_rules,
+        })
+    }
+
+    pub fn delete_prompt_preset(&self, preset_id: &str) -> Result<PromptsOverview, String> {
+        let clean_id = preset_id.trim();
+        if clean_id.is_empty() {
+            return Err("预设标识不能为空".into());
+        }
+        if is_builtin_preset_id(clean_id) {
+            return Err("内置系统提示词预设不允许删除".into());
+        }
+        let (presets, active_preset_id, disabled_ids) = {
+            let mut ext = self
+                .extensions
+                .lock()
+                .map_err(|_| "扩展配置存储锁异常".to_string())?;
+            ext.update_and_persist(|data| {
+                let before_len = data.prompt_presets.len();
+                data.prompt_presets.retain(|p| p.id != clean_id);
+                if data.prompt_presets.len() == before_len {
+                    return Err(format!("未找到指定的自定义提示词预设：{clean_id}"));
+                }
+                if data.active_prompt_preset_id.as_deref() == Some(clean_id) {
+                    data.active_prompt_preset_id = None;
+                }
+                let presets = merged_prompt_presets(&data.prompt_presets);
+                let active = resolve_active_prompt_preset(data).map(|p| p.id);
+                Ok((presets, active, data.disabled_skill_ids.clone()))
+            })?
+        };
+        let bundle = self.scan_skills_bundle(&disabled_ids);
+        Ok(PromptsOverview {
+            presets,
+            active_preset_id,
+            project_rules: bundle.overview.project_rules,
+        })
+    }
+
+    pub fn set_active_prompt_preset(
+        &self,
+        preset_id: Option<String>,
+    ) -> Result<PromptsOverview, String> {
+        let cleaned = preset_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let (presets, active_preset_id, disabled_ids) = {
+            let mut ext = self
+                .extensions
+                .lock()
+                .map_err(|_| "扩展配置存储锁异常".to_string())?;
+            ext.update_and_persist(|data| {
+                let all = merged_prompt_presets(&data.prompt_presets);
+                if let Some(ref target_id) = cleaned {
+                    if !all.iter().any(|p| p.id == *target_id) {
+                        return Err(format!("未找到指定的系统提示词预设：{target_id}"));
+                    }
+                }
+                data.active_prompt_preset_id = cleaned.clone();
+                let active = resolve_active_prompt_preset(data).map(|p| p.id);
+                Ok((all, active, data.disabled_skill_ids.clone()))
+            })?
+        };
+        let bundle = self.scan_skills_bundle(&disabled_ids);
+        Ok(PromptsOverview {
+            presets,
+            active_preset_id,
+            project_rules: bundle.overview.project_rules,
+        })
+    }
+
+    pub fn list_mcp_servers(&self) -> Result<Vec<McpServerProfile>, String> {
+        let mut ext = self
+            .extensions
+            .lock()
+            .map_err(|_| "扩展配置存储锁异常".to_string())?;
+        ext.sync_from_disk_graceful();
+        Ok(ext
+            .data
+            .mcp_servers
+            .iter()
+            .map(|rec| rec.to_profile(self.secrets.as_ref()))
+            .collect())
+    }
+
+    pub fn save_mcp_server(&self, input: SaveMcpServerInput) -> Result<McpServerProfile, String> {
+        let name = input.name.trim();
+        if name.is_empty() {
+            return Err("MCP Server 名称不能为空".into());
+        }
+        let mut clean_env = BTreeMap::new();
+        for (k, v) in input.env {
+            let kt = k.trim();
+            if kt.is_empty() {
+                continue;
+            }
+            clean_env.insert(kt.to_string(), v);
+        }
+        let clean_args: Vec<String> = input
+            .args
+            .into_iter()
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty())
+            .collect();
+        let clean_disabled: Vec<String> = {
+            let mut seen = HashSet::new();
+            let mut out = Vec::new();
+            for item in input.disabled_tools {
+                let t = item.trim();
+                if !t.is_empty() && seen.insert(t.to_string()) {
+                    out.push(t.to_string());
+                }
+            }
+            out
+        };
+
+        let (command, endpoint) = match input.transport {
+            McpTransportKind::Stdio => (
+                input
+                    .command
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+                None,
+            ),
+            McpTransportKind::StreamableHttp => {
+                let raw_ep = input
+                    .endpoint
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "Streamable HTTP MCP Server 必须填写服务地址".to_string())?;
+                let validated = validate_endpoint(raw_ep)?;
+                (None, Some(validated.normalized))
+            }
+        };
+
+        let submitted_token = input
+            .auth_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        enum SecretMutation {
+            None,
+            Set(String),
+            Delete,
+        }
+
+        let (candidate, secret_mutation, disconnect_id, clear_approvals_id) = {
+            let mut ext = self
+                .extensions
+                .lock()
+                .map_err(|_| "扩展配置存储锁异常".to_string())?;
+            ext.update_and_persist(|data| {
+                let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(existing_id) => {
+                        if data.mcp_servers.iter().any(|s| s.id == existing_id) {
+                            existing_id.to_string()
+                        } else {
+                            sanitize_mcp_server_id(existing_id)
+                        }
+                    }
+                    None => {
+                        let base = sanitize_mcp_server_id(name);
+                        if !data.mcp_servers.iter().any(|s| s.id == base) {
+                            base
+                        } else {
+                            sanitize_mcp_server_id(&self.next_id("mcp"))
+                        }
+                    }
+                };
+
+                let existing = data.mcp_servers.iter().find(|s| s.id == id).cloned();
+                let mut candidate = McpServerRecord {
+                    id: id.clone(),
+                    name: name.to_string(),
+                    transport: input.transport,
+                    enabled: input.enabled,
+                    command: command.clone(),
+                    args: clean_args.clone(),
+                    env: clean_env.clone(),
+                    endpoint: endpoint.clone(),
+                    approval_policy: input.approval_policy,
+                    disabled_tools: clean_disabled.clone(),
+                    cached_tools: Vec::new(),
+                    last_checked_at: None,
+                    last_error: None,
+                };
+                validate_mcp_server_record(&candidate)?;
+
+                let fp_changed = existing.as_ref().is_some_and(|prev| {
+                    server_config_fingerprint(prev) != server_config_fingerprint(&candidate)
+                });
+                if let Some(ref prev) = existing {
+                    if !fp_changed {
+                        candidate.cached_tools = prev
+                            .cached_tools
+                            .iter()
+                            .map(|t| {
+                                let mut copy = t.clone();
+                                copy.qualified_name = qualify_mcp_tool_name(&id, &copy.name);
+                                copy
+                            })
+                            .collect();
+                        candidate.last_checked_at = prev.last_checked_at;
+                        candidate.last_error = prev.last_error.clone();
+                    }
+                }
+
+                let switched_to_stdio = candidate.transport == McpTransportKind::Stdio;
+                let endpoint_changed = existing
+                    .as_ref()
+                    .is_some_and(|prev| prev.endpoint != candidate.endpoint);
+
+                let secret_mutation = if switched_to_stdio || input.clear_auth_token {
+                    SecretMutation::Delete
+                } else if let Some(ref tok) = submitted_token {
+                    SecretMutation::Set(tok.clone())
+                } else if endpoint_changed {
+                    // Endpoint changed without submitting a new token -> clear old site's secret
+                    SecretMutation::Delete
+                } else {
+                    SecretMutation::None
+                };
+
+                if let Some(slot) = data.mcp_servers.iter_mut().find(|s| s.id == id) {
+                    *slot = candidate.clone();
+                } else {
+                    data.mcp_servers.push(candidate.clone());
+                }
+
+                let should_disconnect = existing.as_ref().is_some_and(|_prev| {
+                    !candidate.enabled
+                        || fp_changed
+                        || input.clear_auth_token
+                        || submitted_token.is_some()
+                        || switched_to_stdio
+                        || endpoint_changed
+                });
+                let should_clear_approvals = existing.as_ref().is_some_and(|prev| {
+                    fp_changed
+                        || prev.approval_policy != candidate.approval_policy
+                        || prev.enabled != candidate.enabled
+                        || !candidate.enabled
+                });
+                Ok((
+                    candidate,
+                    secret_mutation,
+                    should_disconnect.then_some(id.clone()),
+                    should_clear_approvals.then_some(id),
+                ))
+            })?
+        };
+
+        // Update OS credential vault AFTER transactional config persistence & lock release
+        match secret_mutation {
+            SecretMutation::None => {}
+            SecretMutation::Set(tok) => self.secrets.set_mcp_secret(&candidate.id, &tok)?,
+            SecretMutation::Delete => self.secrets.delete_mcp_secret(&candidate.id)?,
+        }
+        // Clear session approvals AFTER `self.extensions` lock is released (strict lock order!)
+        if let Some(sid) = clear_approvals_id {
+            self.clear_mcp_thread_approvals(&sid);
+        }
+        if let Some(sid) = disconnect_id {
+            self.mcp.disconnect_server(&sid);
+        }
+        Ok(candidate.to_profile(self.secrets.as_ref()))
+    }
+
+    pub fn delete_mcp_server(&self, server_id: &str) -> Result<(), String> {
+        let clean_id = server_id.trim();
+        if clean_id.is_empty() {
+            return Err("MCP Server 标识不能为空".into());
+        }
+        // 1. Transactionally remove from config and persist first
+        {
+            let mut ext = self
+                .extensions
+                .lock()
+                .map_err(|_| "扩展配置存储锁异常".to_string())?;
+            ext.update_and_persist(|data| {
+                let before = data.mcp_servers.len();
+                data.mcp_servers.retain(|s| s.id != clean_id);
+                if data.mcp_servers.len() == before {
+                    return Err(format!("未找到指定的 MCP Server：{clean_id}"));
+                }
+                Ok(())
+            })?;
+        }
+        // 2. Release `extensions` lock -> clear session approvals -> disconnect/kill processes -> clear secret
+        self.clear_mcp_thread_approvals(clean_id);
+        self.mcp.disconnect_server(clean_id);
+        self.secrets.delete_mcp_secret(clean_id)?;
+        Ok(())
+    }
+
+    pub async fn test_mcp_server(&self, server_id: &str) -> Result<McpServerTestResult, String> {
+        let clean_id = server_id.trim();
+        let record = {
+            let mut ext = self
+                .extensions
+                .lock()
+                .map_err(|_| "扩展配置存储锁异常".to_string())?;
+            ext.sync_from_disk_graceful();
+            ext.data
+                .mcp_servers
+                .iter()
+                .find(|s| s.id == clean_id)
+                .cloned()
+                .ok_or_else(|| format!("未找到指定的 MCP Server：{clean_id}"))?
+        };
+        let probed_fp = server_config_fingerprint(&record);
+
+        let mut res = self
+            .mcp
+            .test_and_list_tools(&record, self.secrets.as_ref(), &self.http, &self.http_loopback)
+            .await;
+        let checked_at = now_millis();
+        res.checked_at = Some(checked_at);
+
+        if let Ok(mut ext) = self.extensions.lock() {
+            let _ = ext.update_and_persist(|data| {
+                if let Some(slot) = data.mcp_servers.iter_mut().find(|s| s.id == clean_id) {
+                    // Only write back probe results if the server config fingerprint has not changed
+                    if server_config_fingerprint(slot) == probed_fp {
+                        slot.last_checked_at = Some(checked_at);
+                        if res.ok {
+                            slot.cached_tools = res.tools.clone();
+                            slot.last_error = None;
+                        } else {
+                            slot.last_error = Some(res.message.clone());
+                        }
+                    }
+                }
+                Ok(())
+            });
+        }
+        Ok(res)
+    }
+
+    pub fn import_codex_mcp(&self) -> Result<ImportCodexMcpResult, String> {
+        let dir = default_codex_dir()
+            .ok_or_else(|| "无法定位当前用户主目录以读取 ~/.codex/config.toml".to_string())?;
+        self.import_codex_mcp_from_dir(&dir)
+    }
+
+    pub fn import_codex_mcp_from_dir(&self, codex_dir: &Path) -> Result<ImportCodexMcpResult, String> {
+        let parsed = parse_codex_mcp_servers_from_dir(codex_dir)?;
+
+        let (imported_ids, imported_names, secrets_to_clear) = {
+            let mut ext = self
+                .extensions
+                .lock()
+                .map_err(|_| "扩展配置存储锁异常".to_string())?;
+            ext.update_and_persist(|data| {
+                let mut ids = Vec::new();
+                let mut names = Vec::new();
+                let mut clear_secrets = Vec::new();
+
+                for item in &parsed.servers {
+                    // SECURITY REDLINE: All MCP servers imported from `~/.codex/config.toml`
+                    // MUST default to `enabled: false` and `AlwaysAsk` so nothing runs before review.
+                    let record = McpServerRecord {
+                        id: item.sudex_id.clone(),
+                        name: item.name.clone(),
+                        transport: item.transport,
+                        enabled: false,
+                        command: item.command.clone(),
+                        args: item.args.clone(),
+                        env: BTreeMap::new(),
+                        endpoint: item.endpoint.clone(),
+                        approval_policy: McpApprovalPolicy::AlwaysAsk,
+                        disabled_tools: Vec::new(),
+                        cached_tools: Vec::new(),
+                        last_checked_at: None,
+                        last_error: None,
+                    };
+                    if let Some(slot) = data.mcp_servers.iter_mut().find(|s| s.id == record.id) {
+                        if record.transport == McpTransportKind::Stdio
+                            || slot.endpoint != record.endpoint
+                        {
+                            clear_secrets.push(record.id.clone());
+                        }
+                        *slot = record;
+                    } else {
+                        data.mcp_servers.push(record);
+                    }
+                    ids.push(item.sudex_id.clone());
+                    names.push(item.name.clone());
+                }
+                Ok((ids, names, clear_secrets))
+            })?
+        };
+
+        for sid in &imported_ids {
+            self.clear_mcp_thread_approvals(sid);
+            self.mcp.disconnect_server(sid);
+        }
+        for sid in &secrets_to_clear {
+            let _ = self.secrets.delete_mcp_secret(sid);
+        }
+
+        let count = imported_ids.len();
+        let skip_note = if parsed.skipped_notices.is_empty() {
+            String::new()
+        } else {
+            format!("；{}", parsed.skipped_notices.join("；"))
+        };
+        let message = format!(
+            "已只读导入 {count} 个 Codex MCP Server（全部默认禁用，请核对配置后手动开启）：{}{skip_note}",
+            imported_names.join("、")
+        );
+
+        Ok(ImportCodexMcpResult {
+            imported_count: count,
+            imported_server_ids: imported_ids,
+            imported_server_names: imported_names,
+            skipped_notices: parsed.skipped_notices,
+            message,
+        })
+    }
+
+    pub fn shutdown_mcp_servers(&self) {
+        self.mcp.shutdown_all();
+    }
+
+    pub fn compose_system_instructions(&self) -> Option<String> {
+        self.compose_system_instructions_and_tools().0
+    }
+
+    fn compose_system_instructions_and_tools(
+        &self,
+    ) -> (
+        Option<String>,
+        Vec<ToolSpec>,
+        Vec<SkillEntry>,
+        HashMap<String, (McpServerRecord, McpToolInfo)>,
+        Vec<McpServerRecord>,
+    ) {
+        let (disabled_skill_ids, active_preset, enabled_mcp_servers) = {
+            if let Ok(mut ext) = self.extensions.lock() {
+                ext.sync_from_disk_graceful();
+                let preset = resolve_active_prompt_preset(&ext.data);
+                let servers: Vec<McpServerRecord> = ext
+                    .data
+                    .mcp_servers
+                    .iter()
+                    .filter(|s| s.enabled)
+                    .cloned()
+                    .collect();
+                (ext.data.disabled_skill_ids.clone(), preset, servers)
+            } else {
+                (Vec::new(), None, Vec::new())
+            }
+        };
+
+        let bundle = self.scan_skills_bundle(&disabled_skill_ids);
+        let enabled_skills: Vec<SkillEntry> = bundle
+            .overview
+            .skills
+            .iter()
+            .filter(|s| s.enabled)
+            .cloned()
+            .collect();
+
+        let mut sections: Vec<String> = Vec::new();
+
+        // 1. Host ToolProvider system instructions
+        if let Some(host_sys) = self
+            .tools
+            .system_instructions()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            sections.push(host_sys);
+        }
+
+        // 2. Active PromptPreset content (if selected)
+        if let Some(preset) = active_preset {
+            let body = preset.content.trim();
+            if !body.is_empty() {
+                sections.push(format!("[系统提示词预设：{}]\n{body}", preset.name));
+            }
+        }
+
+        // 3. Workspace AGENTS.md / CLAUDE.md project rules (bounded 16 KiB each)
+        for rule in &bundle.rules {
+            sections.push(format!(
+                "[项目规则文件：{} ({})]\n{}",
+                rule.info.filename, rule.info.path, rule.content
+            ));
+        }
+
+        // 4. Compact enabled Skills index (NEVER dump full SKILL.md bodies into system prompt!)
+        if !enabled_skills.is_empty() {
+            let mut lines = vec![
+                "[已启用 Skills 索引（按需加载）]".to_string(),
+                "当任务命中以下任一 Skill 场景时，请先调用内置只读工具 `skill_read` 读取对应 `SKILL.md` 完整指引，再严格遵循执行：".to_string(),
+            ];
+            for sk in &enabled_skills {
+                let desc = if sk.description.trim().is_empty() {
+                    "按需读取以查看详细规范".to_string()
+                } else {
+                    sk.description.trim().chars().take(180).collect()
+                };
+                lines.push(format!("- {} (id={}): {desc}", sk.name, sk.id));
+            }
+            sections.push(lines.join("\n"));
+        }
+
+        // Assemble tool specs: host tools + built-in `skill_read` (only if >= 1 skill enabled) + enabled MCP tools
+        let mut tool_specs = self.tools.tools();
+        if !enabled_skills.is_empty() && !tool_specs.iter().any(|t| t.name == "skill_read") {
+            tool_specs.push(ToolSpec {
+                name: "skill_read".into(),
+                description: "按需读取当前已启用 Skill 目录内的 SKILL.md 或参考文件（只读免审批，单文件上限 32 KiB）。".into(),
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "skill_id": {
+                            "type": "string",
+                            "description": "已启用 Skill 的唯一标识 id（例如 project:sukit-ui）"
+                        },
+                        "relative_path": {
+                            "type": "string",
+                            "description": "Skill 目录内相对文件路径，默认 SKILL.md"
+                        }
+                    },
+                    "required": ["skill_id"]
+                }),
+            });
+        }
+
+        let mut mcp_summary_lines: Vec<String> = Vec::new();
+        let mut seen_tool_names: HashSet<String> =
+            tool_specs.iter().map(|t| t.name.clone()).collect();
+        let mut round_mcp_map: HashMap<String, (McpServerRecord, McpToolInfo)> = HashMap::new();
+        for server in &enabled_mcp_servers {
+            let disabled_set: HashSet<&str> =
+                server.disabled_tools.iter().map(String::as_str).collect();
+            let mut active_count = 0usize;
+            for tool in &server.cached_tools {
+                if disabled_set.contains(tool.name.as_str()) {
+                    continue;
+                }
+                // Always recompute qualified name & normalize input schema at runtime; never blindly trust disk JSON
+                let qname = qualify_mcp_tool_name(&server.id, &tool.name);
+                if !seen_tool_names.insert(qname.clone()) {
+                    continue;
+                }
+                let normalized_schema = normalize_mcp_input_schema(Some(&tool.input_schema));
+                let mut runtime_tool = tool.clone();
+                runtime_tool.qualified_name = qname.clone();
+                runtime_tool.input_schema = normalized_schema.clone();
+                round_mcp_map.insert(qname.clone(), (server.clone(), runtime_tool));
+
+                active_count += 1;
+                let desc = if tool.description.trim().is_empty() {
+                    format!("外部 MCP Server「{}」工具 {}", server.name, tool.name)
+                } else {
+                    format!("[MCP: {}] {}", server.name, tool.description.trim())
+                };
+                tool_specs.push(ToolSpec {
+                    name: qname,
+                    description: desc,
+                    input_schema: normalized_schema,
+                });
+            }
+            if active_count > 0 {
+                mcp_summary_lines.push(format!(
+                    "- {} (id={}, {}, {} 个可用工具)",
+                    server.name,
+                    server.id,
+                    describe_mcp_target_sanitized(server),
+                    active_count
+                ));
+            }
+        }
+
+        // 5. Enabled external MCP tools note
+        if !mcp_summary_lines.is_empty() {
+            let mut block = vec![
+                "[已启用外部 MCP 工具]".to_string(),
+                "外部 MCP 工具统一使用 `mcp__<server_id>__<tool_name>` 命名空间，调用受用户内联审批策略保护，不会在 WorkspaceAuto 下自动绕过确认：".to_string(),
+            ];
+            block.extend(mcp_summary_lines);
+            sections.push(block.join("\n"));
+        }
+
+        let composed = if sections.is_empty() {
+            None
+        } else {
+            Some(sections.join("\n\n"))
+        };
+        (
+            composed,
+            tool_specs,
+            bundle.overview.skills,
+            round_mcp_map,
+            enabled_mcp_servers,
+        )
+    }
+}
+
+fn prepare_builtin_skill_read(
+    skills: &[SkillEntry],
+    call: &ToolCallRequest,
+) -> Result<PreparedAction, String> {
+    let skill_id = call
+        .arguments
+        .get("skill_id")
+        .or_else(|| call.arguments.get("skillId"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "skill_read 缺少必填参数 skill_id".to_string())?;
+    let rel = call
+        .arguments
+        .get("relative_path")
+        .or_else(|| call.arguments.get("relativePath"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("SKILL.md");
+
+    // Pre-validate enabled state and path boundary cleanly during prepare phase WITHOUT reading file body
+    let (skill_name, norm_rel, _) = validate_enabled_skill_path(skills, skill_id, Some(rel))?;
+
+    Ok(PreparedAction {
+        verb: "读取 Skill".into(),
+        target_label: format!("{skill_name} / {norm_rel}"),
+        detail: Some(format!("id: {skill_id}")),
+        requires_approval: false,
+        approval_category: None,
+        approval_title: None,
+        approval_steps: Vec::new(),
+        plan_digest: None,
+        diff_preview: None,
+    })
+}
+
+fn execute_builtin_skill_read(
+    skills: &[SkillEntry],
+    call: &ToolCallRequest,
+) -> Result<ToolExecutionOutput, String> {
+    let skill_id = call
+        .arguments
+        .get("skill_id")
+        .or_else(|| call.arguments.get("skillId"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "skill_read 缺少必填参数 skill_id".to_string())?;
+    let rel = call
+        .arguments
+        .get("relative_path")
+        .or_else(|| call.arguments.get("relativePath"))
+        .and_then(serde_json::Value::as_str);
+
+    let (skill_name, norm_rel, content) = read_enabled_skill_file(skills, skill_id, rel)?;
+    Ok(ToolExecutionOutput {
+        operation_id: None,
+        state: OperationState::Succeeded,
+        output_text: content,
+        detail: Some(format!("已读取 Skill「{skill_name}」的 {norm_rel}")),
+        diff_preview: None,
+        exit_code: Some(0),
+        artifact_ref: Some(format!("{skill_id}/{norm_rel}")),
+    })
+}
+
+fn resolve_round_mcp_tool(
+    round_map: &HashMap<String, (McpServerRecord, McpToolInfo)>,
+    enabled_servers: &[McpServerRecord],
+    qualified_name: &str,
+) -> Result<(McpServerRecord, McpToolInfo), String> {
+    if let Some((server, tool)) = round_map.get(qualified_name) {
+        return Ok((server.clone(), tool.clone()));
+    }
+    for server in enabled_servers {
+        if !server.enabled {
+            continue;
+        }
+        let disabled_set: HashSet<&str> =
+            server.disabled_tools.iter().map(String::as_str).collect();
+        for tool in &server.cached_tools {
+            if qualify_mcp_tool_name(&server.id, &tool.name) == qualified_name
+                && disabled_set.contains(tool.name.as_str())
+            {
+                return Err(format!(
+                    "外部 MCP 工具 `{}` 已被用户禁用，无法调用",
+                    tool.name
+                ));
+            }
+        }
+    }
+    Err(format!(
+        "未找到已启用的外部 MCP 工具：{qualified_name}（请确认对应 Server 已开启并已拉取工具列表）"
+    ))
+}
+
+fn prepare_external_mcp_call(
+    server: &McpServerRecord,
+    tool: &McpToolInfo,
+    args_json_str: &str,
+) -> PreparedAction {
+    let requires_approval = mcp_tool_requires_approval(server, tool);
+    let target_desc = describe_mcp_target_sanitized(server);
+    let hint_note = if tool.destructive_hint {
+        "安全注解：服务端声明该工具可能产生破坏性变更，必须人工确认"
+    } else if tool.read_only_hint {
+        "安全注解：服务端声明为只读工具"
+    } else {
+        "安全注解：未声明只读属性，按审慎确认策略执行"
+    };
+
+    let pretty_args = serde_json::from_str::<serde_json::Value>(args_json_str)
+        .ok()
+        .and_then(|v| serde_json::to_string_pretty(&v).ok())
+        .unwrap_or_else(|| args_json_str.to_string());
+    let clipped_args: String = pretty_args.chars().take(1200).collect();
+    let cfg_fp = server_config_fingerprint(server);
+    let runtime_qname = qualify_mcp_tool_name(&server.id, &tool.name);
+
+    let mut hasher = Sha256::new();
+    hasher.update(server.id.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(tool.name.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(cfg_fp.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(args_json_str.as_bytes());
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+
+    PreparedAction {
+        verb: format!("MCP · {}", server.name),
+        target_label: tool.name.clone(),
+        detail: Some(target_desc.clone()),
+        requires_approval,
+        approval_category: Some(format!("mcp:{}:{}:{}", server.id, cfg_fp, tool.name)),
+        approval_title: Some(format!(
+            "确认调用外部 MCP 工具 {} / {}",
+            server.name, tool.name
+        )),
+        approval_steps: vec![
+            format!("外部 MCP 服务：{} ({target_desc})", server.name),
+            format!("调用工具：{}（命名空间 {}）", tool.name, runtime_qname),
+            hint_note.to_string(),
+        ],
+        plan_digest: Some(digest),
+        diff_preview: Some(format!(
+            "# MCP {} ({})\n# 工具: {}\n{}",
+            server.name, target_desc, tool.name, clipped_args
+        )),
     }
 }
 
@@ -6676,5 +7828,1170 @@ mod tests {
         assert!(saved_after.verified_at.is_none());
 
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn battle3_skills_prompt_presets_and_skill_read_end_to_end() {
+        let ws = tempfile::TempDir::new().unwrap();
+        let ext_dir = tempfile::TempDir::new().unwrap();
+        let ext_path = ext_dir.path().join("extensions-v1.json");
+
+        // Create workspace AGENTS.md and one project skill
+        std::fs::write(ws.path().join("AGENTS.md"), "# 仓库规范\n严禁泄漏密钥。").unwrap();
+        let skill_dir = ws.path().join(".agents/skills/mesh-check");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: mesh-check\ndescription: 网格质量检查工作流\n---\nSECRET_SKILL_BODY_ONLY_VIA_TOOL",
+        )
+        .unwrap();
+
+        struct FixedWorkspaceToolProvider(PathBuf);
+        impl ToolProvider for FixedWorkspaceToolProvider {
+            fn tools(&self) -> Vec<ToolSpec> {
+                Vec::new()
+            }
+            fn workspace_info(&self) -> WorkspaceInfo {
+                WorkspaceInfo {
+                    root_path: Some(self.0.to_string_lossy().to_string()),
+                    display_name: Some("ws".into()),
+                    ..Default::default()
+                }
+            }
+            fn prepare<'a>(
+                &'a self,
+                call: &'a ToolCallRequest,
+            ) -> crate::tools::BoxToolFuture<'a, PreparedAction> {
+                let n = call.name.clone();
+                Box::pin(async move { Err(format!("unexpected host tool {n}")) })
+            }
+            fn execute<'a>(
+                &'a self,
+                call: &'a ToolCallRequest,
+                _permit: ExecutionPermit,
+                _cancel_rx: &'a mut watch::Receiver<bool>,
+            ) -> crate::tools::BoxToolFuture<'a, ToolExecutionOutput> {
+                let n = call.name.clone();
+                Box::pin(async move { Err(format!("unexpected host tool {n}")) })
+            }
+            fn query<'a>(
+                &'a self,
+                _op: &'a str,
+            ) -> crate::tools::BoxToolFuture<'a, OperationState> {
+                Box::pin(async { Ok(OperationState::Unknown) })
+            }
+            fn cancel<'a>(&'a self, _op: &'a str) -> crate::tools::BoxToolFuture<'a, ()> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let secrets = Arc::new(MemorySecretStore::new());
+        let rt = SuDexRuntime::open_in_memory_with_config(
+            SuDexRuntimeConfig {
+                shared_providers_path: None,
+                extensions_path: Some(ext_path.clone()),
+                global_skill_roots: Some(Vec::new()),
+            },
+            secrets,
+            Some(Arc::new(FixedWorkspaceToolProvider(ws.path().to_path_buf()))),
+        )
+        .unwrap();
+
+        // Prompt presets CRUD & builtin deletion guard
+        let prompts0 = rt.list_prompts().unwrap();
+        assert_eq!(prompts0.presets.len(), 3);
+        assert!(rt.delete_prompt_preset("builtin-default").is_err());
+
+        let prompts1 = rt
+            .save_prompt_preset(SavePromptPresetInput {
+                id: None,
+                name: "网格诊断专家".into(),
+                description: "专注网格拓扑".into(),
+                content: "请优先检查非流形边与法向翻转。".into(),
+            })
+            .unwrap();
+        let custom_id = prompts1
+            .presets
+            .iter()
+            .find(|p| !p.is_builtin)
+            .unwrap()
+            .id
+            .clone();
+        let prompts2 = rt
+            .set_active_prompt_preset(Some(custom_id.clone()))
+            .unwrap();
+        assert_eq!(prompts2.active_preset_id.as_deref(), Some(custom_id.as_str()));
+
+        // Verify composed system prompt includes preset, AGENTS.md, compact skill index,
+        // and NEVER dumps full SKILL.md body directly!
+        let composed = rt.compose_system_instructions().unwrap();
+        assert!(composed.contains("请优先检查非流形边与法向翻转"));
+        assert!(composed.contains("严禁泄漏密钥"));
+        assert!(composed.contains("project:mesh-check"));
+        assert!(!composed.contains("SECRET_SKILL_BODY_ONLY_VIA_TOOL"));
+
+        // Mock OpenAI Responses server: round 1 invokes `skill_read`, round 2 receives tool output and finishes
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured_bodies: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let cap_ref = Arc::clone(&captured_bodies);
+
+        let server = tokio::spawn(async move {
+            for round in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let header_end;
+                loop {
+                    let n = stream.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        header_end = 0;
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = pos + 4;
+                        break;
+                    }
+                }
+                let hdr = String::from_utf8_lossy(&raw[..header_end]);
+                let cl: usize = hdr
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            v.trim().parse().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                while raw.len() < header_end + cl {
+                    let n = stream.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                let body: serde_json::Value =
+                    serde_json::from_slice(&raw[header_end..header_end + cl]).unwrap();
+                cap_ref.lock().unwrap().push(body);
+
+                let sse = if round == 0 {
+                    concat!(
+                        "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_sk_1\",\"name\":\"skill_read\",\"arguments\":\"\"}}\n\n",
+                        "data: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"fc_1\",\"delta\":\"{\\\"skill_id\\\":\\\"project:mesh-check\\\"}\"}\n\n",
+                        "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_sk_1\",\"name\":\"skill_read\",\"arguments\":\"{\\\"skill_id\\\":\\\"project:mesh-check\\\"}\"}}\n\n",
+                        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\"}}\n\n"
+                    )
+                } else {
+                    concat!(
+                        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"已按需读取 Skill 规范\"}\n\n",
+                        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\"}}\n\n"
+                    )
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                stream.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let prov = rt
+            .save_provider(SaveProviderInput {
+                id: Some("local-skill-test".into()),
+                name: "Local Test".into(),
+                protocol: WireProtocol::OpenAiResponses,
+                endpoint: format!("http://{addr}/v1"),
+                api_key: None,
+                clear_api_key: false,
+                models: vec![sudex_protocol::ModelOption {
+                    id: "gpt-5.4".into(),
+                    label: "GPT-5.4".into(),
+                }],
+                default_model: "gpt-5.4".into(),
+                capabilities: None,
+            })
+            .unwrap();
+
+        let th = rt
+            .create_thread(CreateThreadInput {
+                provider_id: Some(prov.id.clone()),
+                model_id: Some("gpt-5.4".into()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let StartTurnOutcome::Started { turn, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: th.id.clone(),
+                client_command_id: "cmd-skill-read".into(),
+                text: "请先读取 mesh-check skill".into(),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!("expected Started");
+        };
+        let done = rt.wait_for_turn(&turn.id).await.unwrap();
+        assert_eq!(done.status, TurnStatus::Completed);
+        server.await.unwrap();
+
+        let bodies = captured_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        // Round 1 exposed `skill_read` tool
+        let tools_arr = bodies[0]["tools"].as_array().unwrap();
+        assert!(tools_arr.iter().any(|t| t["name"] == "skill_read"));
+        // Round 2 received `SECRET_SKILL_BODY_ONLY_VIA_TOOL` via function_call_output
+        let round2_str = bodies[1].to_string();
+        assert!(round2_str.contains("SECRET_SKILL_BODY_ONLY_VIA_TOOL"));
+
+        // Disabling skill removes `skill_read` from exposed tools
+        rt.set_skill_enabled("project:mesh-check", false).unwrap();
+        let (_, specs_after_disable, _, _, _) = rt.compose_system_instructions_and_tools();
+        assert!(!specs_after_disable.iter().any(|t| t.name == "skill_read"));
+
+        // Cleanup custom prompt preset
+        let prompts3 = rt.delete_prompt_preset(&custom_id).unwrap();
+        assert!(prompts3.active_preset_id.is_none());
+        assert_eq!(prompts3.presets.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn battle3_mcp_enforces_approval_even_in_workspace_auto_filters_disabled_tools_and_codex_import_defaults_disabled() {
+        let ext_dir = tempfile::TempDir::new().unwrap();
+        let ext_path = ext_dir.path().join("extensions-v1.json");
+        let codex_dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            codex_dir.path().join("config.toml"),
+            "[mcp_servers.imported_srv]\ncommand = \"node\"\nargs = [\"-v\"]\n",
+        )
+        .unwrap();
+
+        // Local loopback Streamable HTTP mock MCP server
+        let mcp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mcp_addr = mcp_listener.local_addr().unwrap();
+        let mcp_call_count = Arc::new(AtomicU64::new(0));
+        let mcp_calls_ref = Arc::clone(&mcp_call_count);
+
+        let mcp_server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = mcp_listener.accept().await else {
+                    break;
+                };
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let header_end;
+                loop {
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        header_end = None;
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        break;
+                    }
+                }
+                let Some(h_end) = header_end else {
+                    continue;
+                };
+                let hdr = String::from_utf8_lossy(&raw[..h_end]);
+                let cl: usize = hdr
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            v.trim().parse().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                while raw.len() < h_end + cl {
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                let body: serde_json::Value =
+                    serde_json::from_slice(&raw[h_end..h_end + cl]).unwrap_or(serde_json::Value::Null);
+                let method = body["method"].as_str().unwrap_or("");
+                let id = body["id"].clone();
+
+                let payload = match method {
+                    "initialize" => serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": "2025-03-26", "serverInfo": { "name": "GateMcp", "version": "1.0" } }
+                    }),
+                    "notifications/initialized" => {
+                        let resp = "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        continue;
+                    }
+                    "tools/list" => serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [
+                                {
+                                    "name": "ping_ro",
+                                    "description": "Read-only ping",
+                                    "inputSchema": { "type": "object", "properties": {} },
+                                    "annotations": { "readOnlyHint": true, "destructiveHint": false }
+                                },
+                                {
+                                    "name": "hidden_tool",
+                                    "description": "Will be disabled by user",
+                                    "inputSchema": { "type": "object", "properties": {} }
+                                }
+                            ]
+                        }
+                    }),
+                    "tools/call" => {
+                        mcp_calls_ref.fetch_add(1, Ordering::SeqCst);
+                        serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "content": [{ "type": "text", "text": "MCP_PONG_OK" }], "isError": false }
+                        })
+                    }
+                    _ => serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                };
+                let body_s = serde_json::to_string(&payload).unwrap();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: gate-sid\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body_s.len(),
+                    body_s
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let secrets = Arc::new(MemorySecretStore::new());
+        let rt = SuDexRuntime::open_in_memory_with_config(
+            SuDexRuntimeConfig {
+                shared_providers_path: None,
+                extensions_path: Some(ext_path.clone()),
+                global_skill_roots: Some(Vec::new()),
+            },
+            Arc::clone(&secrets) as Arc<dyn SecretStore>,
+            None,
+        )
+        .unwrap();
+
+        // 1. Codex MCP import MUST default to enabled: false
+        let codex_mcp = rt.import_codex_mcp_from_dir(codex_dir.path()).unwrap();
+        assert_eq!(codex_mcp.imported_count, 1);
+        let list_after_import = rt.list_mcp_servers().unwrap();
+        let imp = list_after_import
+            .iter()
+            .find(|s| s.id == codex_mcp.imported_server_ids[0])
+            .unwrap();
+        assert!(!imp.enabled, "imported Codex MCP server must default to disabled");
+        assert_eq!(imp.approval_policy, McpApprovalPolicy::AlwaysAsk);
+
+        // 2. Save enabled HTTP MCP server with secret token + disable `hidden_tool`
+        let saved = rt
+            .save_mcp_server(SaveMcpServerInput {
+                id: Some("gate-http".into()),
+                name: "Gate HTTP".into(),
+                transport: McpTransportKind::StreamableHttp,
+                enabled: true,
+                command: None,
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                endpoint: Some(format!("http://{mcp_addr}/mcp")),
+                auth_token: Some("mcp-vault-only-secret".into()),
+                clear_auth_token: false,
+                approval_policy: McpApprovalPolicy::AlwaysAsk,
+                disabled_tools: vec!["hidden_tool".into()],
+            })
+            .unwrap();
+        assert!(saved.has_auth_token);
+        let raw_ext = std::fs::read_to_string(&ext_path).unwrap();
+        assert!(!raw_ext.contains("mcp-vault-only-secret"));
+
+        let tested = rt.test_mcp_server("gate-http").await.unwrap();
+        assert!(tested.ok);
+        assert_eq!(tested.tools.len(), 2);
+
+        // Verify disabled tool `hidden_tool` is excluded from model tool list
+        let (_, specs, _, _, _) = rt.compose_system_instructions_and_tools();
+        assert!(specs.iter().any(|t| t.name == "mcp__gate-http__ping_ro"));
+        assert!(!specs.iter().any(|t| t.name == "mcp__gate-http__hidden_tool"));
+
+        // 3. Mock LLM calling `mcp__gate-http__ping_ro` inside a thread with `ApprovalMode::WorkspaceAuto`!
+        //    MUST STILL prompt Approval card because `WorkspaceAuto` NEVER auto-approves MCP tools!
+        let llm_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let llm_addr = llm_listener.local_addr().unwrap();
+        let llm_server = tokio::spawn(async move {
+            for round in 0..2 {
+                let (mut stream, _) = llm_listener.accept().await.unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let header_end;
+                loop {
+                    let n = stream.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        header_end = 0;
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = pos + 4;
+                        break;
+                    }
+                }
+                let hdr = String::from_utf8_lossy(&raw[..header_end]);
+                let cl: usize = hdr
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            v.trim().parse().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                while raw.len() < header_end + cl {
+                    let n = stream.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                let sse = if round == 0 {
+                    concat!(
+                        "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_m1\",\"call_id\":\"call_mcp_1\",\"name\":\"mcp__gate-http__ping_ro\",\"arguments\":\"{}\"}}\n\n",
+                        "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_m1\",\"call_id\":\"call_mcp_1\",\"name\":\"mcp__gate-http__ping_ro\",\"arguments\":\"{}\"}}\n\n",
+                        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_m1\"}}\n\n"
+                    )
+                } else {
+                    concat!(
+                        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"MCP 调用完成\"}\n\n",
+                        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_m2\"}}\n\n"
+                    )
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                stream.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let prov = rt
+            .save_provider(SaveProviderInput {
+                id: Some("local-mcp-llm".into()),
+                name: "Local LLM".into(),
+                protocol: WireProtocol::OpenAiResponses,
+                endpoint: format!("http://{llm_addr}/v1"),
+                api_key: None,
+                clear_api_key: false,
+                models: vec![sudex_protocol::ModelOption {
+                    id: "gpt-5.4".into(),
+                    label: "GPT-5.4".into(),
+                }],
+                default_model: "gpt-5.4".into(),
+                capabilities: None,
+            })
+            .unwrap();
+
+        let th = rt
+            .create_thread(CreateThreadInput {
+                provider_id: Some(prov.id.clone()),
+                model_id: Some("gpt-5.4".into()),
+                approval_mode: Some(ApprovalMode::WorkspaceAuto),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let mut ev_rx = rt.subscribe();
+        let StartTurnOutcome::Started { turn, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: th.id.clone(),
+                client_command_id: "cmd-mcp-approval".into(),
+                text: "调用外部 MCP ping".into(),
+                approval_mode: Some(ApprovalMode::WorkspaceAuto),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!("expected Started");
+        };
+
+        // Must pause on Approval item even though thread is in WorkspaceAuto!
+        let (approval_id, plan_digest) = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(ev) = ev_rx.recv().await {
+                    if let RuntimeEventPayload::ItemUpserted {
+                        item:
+                            ConversationItem::Approval {
+                                approval_id,
+                                plan_digest,
+                                decision: None,
+                                ..
+                            },
+                    } = ev.payload
+                    {
+                        return (approval_id, plan_digest);
+                    }
+                }
+            }
+        })
+        .await
+        .expect("WorkspaceAuto must NOT bypass external MCP approval");
+
+        assert_eq!(
+            mcp_call_count.load(Ordering::SeqCst),
+            0,
+            "MCP server must not be invoked before approval"
+        );
+
+        rt.respond_approval(RespondApprovalInput {
+            thread_id: th.id.clone(),
+            approval_id,
+            decision: ApprovalChoice::ApproveOnce,
+            expected_plan_digest: Some(plan_digest),
+        })
+        .unwrap();
+
+        let done = rt.wait_for_turn(&turn.id).await.unwrap();
+        assert_eq!(done.status, TurnStatus::Completed);
+        assert_eq!(mcp_call_count.load(Ordering::SeqCst), 1);
+
+        let snap = rt.open_thread(&th.id).unwrap();
+        assert!(snap.items.iter().any(|it| matches!(
+            it,
+            ConversationItem::Action {
+                output_text: Some(out),
+                state: ActionState::Succeeded,
+                ..
+            } if out.contains("MCP_PONG_OK")
+        )));
+
+        llm_server.await.unwrap();
+        mcp_server.abort();
+        rt.shutdown_mcp_servers();
+    }
+
+    #[tokio::test]
+    async fn battle3_mcp_session_approval_invalidates_on_config_change_and_pending_approval_rejects_disabled_server_and_clears_stale_secrets() {
+        let ext_dir = tempfile::TempDir::new().unwrap();
+        let ext_path = ext_dir.path().join("extensions-v1.json");
+
+        // Helper to spawn a simple local loopback HTTP MCP mock server
+        async fn spawn_simple_mcp_mock(
+            label: &'static str,
+            call_counter: Arc<AtomicU64>,
+        ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Ok((mut stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    let header_end;
+                    loop {
+                        let n = stream.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            header_end = None;
+                            break;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            break;
+                        }
+                    }
+                    let Some(h_end) = header_end else {
+                        continue;
+                    };
+                    let hdr = String::from_utf8_lossy(&raw[..h_end]);
+                    let cl: usize = hdr
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                v.trim().parse().ok()
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(0);
+                    while raw.len() < h_end + cl {
+                        let n = stream.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                    }
+                    let body: serde_json::Value = serde_json::from_slice(&raw[h_end..h_end + cl])
+                        .unwrap_or(serde_json::Value::Null);
+                    let method = body["method"].as_str().unwrap_or("");
+                    let id = body["id"].clone();
+                    if method == "notifications/initialized" {
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                        continue;
+                    }
+                    let payload = match method {
+                        "initialize" => serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "protocolVersion": "2025-03-26", "serverInfo": { "name": label, "version": "1.0" } }
+                        }),
+                        "tools/list" => serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "tools": [{
+                                    "name": "do_op",
+                                    "description": "Op tool",
+                                    "inputSchema": { "type": "object", "properties": {} }
+                                }]
+                            }
+                        }),
+                        "tools/call" => {
+                            call_counter.fetch_add(1, Ordering::SeqCst);
+                            serde_json::json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "content": [{ "type": "text", "text": format!("CALLED:{label}") }], "isError": false }
+                            })
+                        }
+                        _ => serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                    };
+                    let body_s = serde_json::to_string(&payload).unwrap();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body_s.len(),
+                        body_s
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                }
+            });
+            (addr, handle)
+        }
+
+        let calls_a = Arc::new(AtomicU64::new(0));
+        let calls_b = Arc::new(AtomicU64::new(0));
+        let (addr_a, srv_a) = spawn_simple_mcp_mock("A", Arc::clone(&calls_a)).await;
+        let (addr_b, srv_b) = spawn_simple_mcp_mock("B", Arc::clone(&calls_b)).await;
+
+        // Mock LLM that serves 3 turns (2 rounds each = 6 requests):
+        // every turn round 0 calls `mcp__dyn-srv__do_op`, round 1 returns final text.
+        let llm_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let llm_addr = llm_listener.local_addr().unwrap();
+        let llm_server = tokio::spawn(async move {
+            for req_idx in 0..6 {
+                let (mut stream, _) = llm_listener.accept().await.unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let header_end;
+                loop {
+                    let n = stream.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        header_end = 0;
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = pos + 4;
+                        break;
+                    }
+                }
+                let hdr = String::from_utf8_lossy(&raw[..header_end]);
+                let cl: usize = hdr
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            v.trim().parse().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                while raw.len() < header_end + cl {
+                    let n = stream.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                let sse = if req_idx % 2 == 0 {
+                    format!(
+                        "data: {{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{{\"type\":\"function_call\",\"id\":\"fc_{req_idx}\",\"call_id\":\"call_{req_idx}\",\"name\":\"mcp__dyn-srv__do_op\",\"arguments\":\"{{}}\"}}}}\n\n\
+                         data: {{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{{\"type\":\"function_call\",\"id\":\"fc_{req_idx}\",\"call_id\":\"call_{req_idx}\",\"name\":\"mcp__dyn-srv__do_op\",\"arguments\":\"{{}}\"}}}}\n\n\
+                         data: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"r_{req_idx}\"}}}}\n\n"
+                    )
+                } else {
+                    format!(
+                        "data: {{\"type\":\"response.output_text.delta\",\"delta\":\"done-{req_idx}\"}}\n\n\
+                         data: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"r_{req_idx}\"}}}}\n\n"
+                    )
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                stream.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let secrets = Arc::new(MemorySecretStore::new());
+        let rt = SuDexRuntime::open_in_memory_with_config(
+            SuDexRuntimeConfig {
+                shared_providers_path: None,
+                extensions_path: Some(ext_path),
+                global_skill_roots: Some(Vec::new()),
+            },
+            Arc::clone(&secrets) as Arc<dyn SecretStore>,
+            None,
+        )
+        .unwrap();
+
+        let prov = rt
+            .save_provider(SaveProviderInput {
+                id: Some("llm-fp".into()),
+                name: "LLM FP".into(),
+                protocol: WireProtocol::OpenAiResponses,
+                endpoint: format!("http://{llm_addr}/v1"),
+                api_key: None,
+                clear_api_key: false,
+                models: vec![sudex_protocol::ModelOption {
+                    id: "gpt-5.4".into(),
+                    label: "GPT-5.4".into(),
+                }],
+                default_model: "gpt-5.4".into(),
+                capabilities: None,
+            })
+            .unwrap();
+
+        // Save server pointing to A with a Bearer token
+        let saved_a = rt
+            .save_mcp_server(SaveMcpServerInput {
+                id: Some("dyn-srv".into()),
+                name: "Dyn MCP".into(),
+                transport: McpTransportKind::StreamableHttp,
+                enabled: true,
+                command: None,
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                endpoint: Some(format!("http://{addr_a}/mcp")),
+                auth_token: Some("site-a-token".into()),
+                clear_auth_token: false,
+                approval_policy: McpApprovalPolicy::AlwaysAsk,
+                disabled_tools: Vec::new(),
+            })
+            .unwrap();
+        assert!(saved_a.has_auth_token);
+        assert!(rt.test_mcp_server("dyn-srv").await.unwrap().ok);
+
+        let th = rt
+            .create_thread(CreateThreadInput {
+                provider_id: Some(prov.id.clone()),
+                model_id: Some("gpt-5.4".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut ev_rx = rt.subscribe();
+
+        // Turn 1: grant `ApproveForThread` for server pointing at A
+        let StartTurnOutcome::Started { turn: t1, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: th.id.clone(),
+                client_command_id: "cmd-fp-1".into(),
+                text: "turn 1".into(),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!("expected Started");
+        };
+        let (app1_id, app1_dig) = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(ev) = ev_rx.recv().await {
+                    if let RuntimeEventPayload::ItemUpserted {
+                        item:
+                            ConversationItem::Approval {
+                                approval_id,
+                                plan_digest,
+                                decision: None,
+                                ..
+                            },
+                    } = ev.payload
+                    {
+                        return (approval_id, plan_digest);
+                    }
+                }
+            }
+        })
+        .await
+        .expect("Turn 1 must prompt approval");
+        rt.respond_approval(RespondApprovalInput {
+            thread_id: th.id.clone(),
+            approval_id: app1_id,
+            decision: ApprovalChoice::ApproveForThread,
+            expected_plan_digest: Some(app1_dig),
+        })
+        .unwrap();
+        assert_eq!(rt.wait_for_turn(&t1.id).await.unwrap().status, TurnStatus::Completed);
+        assert_eq!(calls_a.load(Ordering::SeqCst), 1);
+
+        // Change endpoint from A -> B without submitting a new token:
+        // 1) Old site A Bearer token MUST be cleared (P2-3)
+        // 2) Old `ApproveForThread` grant MUST be invalidated (P1-1a)
+        let saved_b = rt
+            .save_mcp_server(SaveMcpServerInput {
+                id: Some("dyn-srv".into()),
+                name: "Dyn MCP".into(),
+                transport: McpTransportKind::StreamableHttp,
+                enabled: true,
+                command: None,
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                endpoint: Some(format!("http://{addr_b}/mcp")),
+                auth_token: None,
+                clear_auth_token: false,
+                approval_policy: McpApprovalPolicy::AlwaysAsk,
+                disabled_tools: Vec::new(),
+            })
+            .unwrap();
+        assert!(
+            !saved_b.has_auth_token,
+            "changing endpoint without new token must clear old site Bearer token"
+        );
+        assert!(rt.test_mcp_server("dyn-srv").await.unwrap().ok);
+
+        // Turn 2: MUST prompt approval again despite prior ApproveForThread on A!
+        let StartTurnOutcome::Started { turn: t2, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: th.id.clone(),
+                client_command_id: "cmd-fp-2".into(),
+                text: "turn 2".into(),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!("expected Started");
+        };
+        let (app2_id, app2_dig) = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(ev) = ev_rx.recv().await {
+                    if let RuntimeEventPayload::ItemUpserted {
+                        item:
+                            ConversationItem::Approval {
+                                approval_id,
+                                plan_digest,
+                                decision: None,
+                                ..
+                            },
+                    } = ev.payload
+                    {
+                        return (approval_id, plan_digest);
+                    }
+                }
+            }
+        })
+        .await
+        .expect("Turn 2 must re-prompt approval after endpoint changed");
+        assert_eq!(calls_b.load(Ordering::SeqCst), 0);
+
+        // P1-1(b): Disable server WHILE Approval is pending, then approve -> MUST refuse & NOT invoke B!
+        rt.save_mcp_server(SaveMcpServerInput {
+            id: Some("dyn-srv".into()),
+            name: "Dyn MCP".into(),
+            transport: McpTransportKind::StreamableHttp,
+            enabled: false,
+            command: None,
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            endpoint: Some(format!("http://{addr_b}/mcp")),
+            auth_token: None,
+            clear_auth_token: false,
+            approval_policy: McpApprovalPolicy::AlwaysAsk,
+            disabled_tools: Vec::new(),
+        })
+        .unwrap();
+
+        rt.respond_approval(RespondApprovalInput {
+            thread_id: th.id.clone(),
+            approval_id: app2_id,
+            decision: ApprovalChoice::ApproveOnce,
+            expected_plan_digest: Some(app2_dig),
+        })
+        .unwrap();
+        assert_eq!(rt.wait_for_turn(&t2.id).await.unwrap().status, TurnStatus::Completed);
+        assert_eq!(
+            calls_b.load(Ordering::SeqCst),
+            0,
+            "disabled server must NOT execute after pending approval is accepted"
+        );
+        let snap2 = rt.open_thread(&th.id).unwrap();
+        assert!(snap2.items.iter().any(|it| matches!(
+            it,
+            ConversationItem::Action {
+                state: ActionState::Failed,
+                detail: Some(d),
+                ..
+            } if d.contains("已被禁用")
+        )));
+
+        // Re-enable briefly and test deletion during pending approval as well
+        rt.save_mcp_server(SaveMcpServerInput {
+            id: Some("dyn-srv".into()),
+            name: "Dyn MCP".into(),
+            transport: McpTransportKind::StreamableHttp,
+            enabled: true,
+            command: None,
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            endpoint: Some(format!("http://{addr_b}/mcp")),
+            auth_token: None,
+            clear_auth_token: false,
+            approval_policy: McpApprovalPolicy::AlwaysAsk,
+            disabled_tools: Vec::new(),
+        })
+        .unwrap();
+        let StartTurnOutcome::Started { turn: t3, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: th.id.clone(),
+                client_command_id: "cmd-fp-3".into(),
+                text: "turn 3".into(),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!("expected Started");
+        };
+        let (app3_id, app3_dig) = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(ev) = ev_rx.recv().await {
+                    if let RuntimeEventPayload::ItemUpserted {
+                        item:
+                            ConversationItem::Approval {
+                                approval_id,
+                                plan_digest,
+                                decision: None,
+                                ..
+                            },
+                    } = ev.payload
+                    {
+                        return (approval_id, plan_digest);
+                    }
+                }
+            }
+        })
+        .await
+        .expect("Turn 3 must prompt approval");
+
+        // Delete server while Approval is pending!
+        rt.delete_mcp_server("dyn-srv").unwrap();
+        rt.respond_approval(RespondApprovalInput {
+            thread_id: th.id.clone(),
+            approval_id: app3_id,
+            decision: ApprovalChoice::ApproveOnce,
+            expected_plan_digest: Some(app3_dig),
+        })
+        .unwrap();
+        assert_eq!(rt.wait_for_turn(&t3.id).await.unwrap().status, TurnStatus::Completed);
+        assert_eq!(
+            calls_b.load(Ordering::SeqCst),
+            0,
+            "deleted server must NOT execute after pending approval is accepted"
+        );
+        let snap3 = rt.open_thread(&th.id).unwrap();
+        assert!(snap3.items.iter().any(|it| matches!(
+            it,
+            ConversationItem::Action {
+                state: ActionState::Failed,
+                detail: Some(d),
+                ..
+            } if d.contains("已被删除")
+        )));
+
+        llm_server.await.unwrap();
+        srv_a.abort();
+        srv_b.abort();
+        rt.shutdown_mcp_servers();
+    }
+
+    #[tokio::test]
+    async fn battle3_test_mcp_server_skips_stale_cache_writeback_when_config_changes_mid_probe() {
+        let ext_dir = tempfile::TempDir::new().unwrap();
+        let ext_path = ext_dir.path().join("extensions-v1.json");
+
+        // Slow mock MCP server that signals when `initialize` arrives and waits before replying
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_slow = listener.local_addr().unwrap();
+        let probe_started = Arc::new(tokio::sync::Notify::new());
+        let probe_release = Arc::new(tokio::sync::Notify::new());
+        let started_ref = Arc::clone(&probe_started);
+        let release_ref = Arc::clone(&probe_release);
+
+        let slow_srv = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let header_end;
+                loop {
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        header_end = None;
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        break;
+                    }
+                }
+                let Some(h_end) = header_end else {
+                    continue;
+                };
+                let hdr = String::from_utf8_lossy(&raw[..h_end]);
+                let cl: usize = hdr
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            v.trim().parse().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                while raw.len() < h_end + cl {
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                let body: serde_json::Value = serde_json::from_slice(&raw[h_end..h_end + cl])
+                    .unwrap_or(serde_json::Value::Null);
+                let method = body["method"].as_str().unwrap_or("");
+                let id = body["id"].clone();
+                if method == "initialize" {
+                    started_ref.notify_one();
+                    release_ref.notified().await;
+                }
+                if method == "notifications/initialized" {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                    continue;
+                }
+                let payload = match method {
+                    "initialize" => serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": "2025-03-26", "serverInfo": { "name": "OldSlow", "version": "1.0" } }
+                    }),
+                    "tools/list" => serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "tools": [{ "name": "stale_tool", "description": "from old endpoint", "inputSchema": { "type": "object", "properties": {} } }] }
+                    }),
+                    _ => serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                };
+                let body_s = serde_json::to_string(&payload).unwrap();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body_s.len(),
+                    body_s
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let secrets = Arc::new(MemorySecretStore::new());
+        let rt = SuDexRuntime::open_in_memory_with_config(
+            SuDexRuntimeConfig {
+                shared_providers_path: None,
+                extensions_path: Some(ext_path),
+                global_skill_roots: Some(Vec::new()),
+            },
+            Arc::clone(&secrets) as Arc<dyn SecretStore>,
+            None,
+        )
+        .unwrap();
+
+        rt.save_mcp_server(SaveMcpServerInput {
+            id: Some("race-mcp".into()),
+            name: "Race MCP".into(),
+            transport: McpTransportKind::StreamableHttp,
+            enabled: true,
+            command: None,
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            endpoint: Some(format!("http://{addr_slow}/mcp")),
+            auth_token: None,
+            clear_auth_token: false,
+            approval_policy: McpApprovalPolicy::AlwaysAsk,
+            disabled_tools: Vec::new(),
+        })
+        .unwrap();
+
+        let rt_for_probe = Arc::clone(&rt);
+        let probe_handle = tokio::spawn(async move { rt_for_probe.test_mcp_server("race-mcp").await });
+
+        // Wait until the slow probe is actively in flight, then change the server's endpoint!
+        probe_started.notified().await;
+        rt.save_mcp_server(SaveMcpServerInput {
+            id: Some("race-mcp".into()),
+            name: "Race MCP".into(),
+            transport: McpTransportKind::StreamableHttp,
+            enabled: true,
+            command: None,
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            endpoint: Some("https://new-endpoint.example.com/mcp".into()),
+            auth_token: None,
+            clear_auth_token: false,
+            approval_policy: McpApprovalPolicy::AlwaysAsk,
+            disabled_tools: Vec::new(),
+        })
+        .unwrap();
+
+        // Release the old probe to finish
+        probe_release.notify_one();
+        let probe_res = probe_handle.await.unwrap().unwrap();
+        assert!(probe_res.ok);
+        assert_eq!(probe_res.tools.len(), 1);
+
+        // Verify the stale `stale_tool` cache from `addr_slow` was NOT written onto the updated server record!
+        let list = rt.list_mcp_servers().unwrap();
+        let current = list.iter().find(|s| s.id == "race-mcp").unwrap();
+        assert_eq!(
+            current.endpoint.as_deref(),
+            Some("https://new-endpoint.example.com/mcp")
+        );
+        assert!(
+            current.cached_tools.is_empty(),
+            "stale probe result must NOT overwrite updated server config's cached_tools"
+        );
+        assert!(current.last_checked_at.is_none());
+
+        slow_srv.abort();
+        rt.shutdown_mcp_servers();
     }
 }

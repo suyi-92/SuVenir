@@ -1,0 +1,156 @@
+import { expect, test, type Page } from '@playwright/test';
+
+async function assertZeroOverflow(page: Page) {
+  const metrics = await page.evaluate(() => {
+    const doc = document.documentElement;
+    const shell = document.querySelector<HTMLElement>('.sudex-app-shell');
+    const panel = document.querySelector<HTMLElement>('.sudex-panel');
+    const settingsBody = document.querySelector<HTMLElement>('.sudex-settings-body');
+    const transcript = document.querySelector<HTMLElement>('[data-testid="sudex-transcript"]');
+    return {
+      docOverflow: doc.scrollWidth - doc.clientWidth,
+      shellOverflow: shell ? shell.scrollWidth - shell.clientWidth : 0,
+      panelOverflow: panel ? panel.scrollWidth - panel.clientWidth : 0,
+      settingsOverflow: settingsBody ? settingsBody.scrollWidth - settingsBody.clientWidth : 0,
+      transcriptOverflow: transcript ? transcript.scrollWidth - transcript.clientWidth : 0,
+    };
+  });
+
+  expect(metrics.docOverflow).toBeLessThanOrEqual(0);
+  expect(metrics.shellOverflow).toBeLessThanOrEqual(0);
+  expect(metrics.panelOverflow).toBeLessThanOrEqual(0);
+  expect(metrics.settingsOverflow).toBeLessThanOrEqual(0);
+  expect(metrics.transcriptOverflow).toBeLessThanOrEqual(0);
+}
+
+test('Battle 3 wide mode: 4-tab settings (Models/Skills/Prompts/MCP), per-tool disable, Codex MCP import disabled by default, and mandatory MCP approval under WorkspaceAuto', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/?streamDelay=15&workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuDex');
+
+  // Open Settings and verify 4 tabs
+  await page.getByTestId('sudex-settings-btn').click();
+  const settingsTabs = page.getByTestId('sudex-settings-tabs');
+  await expect(settingsTabs).toBeVisible();
+  await expect(settingsTabs.getByRole('button', { name: /模型与 API/ })).toBeVisible();
+  await expect(settingsTabs.getByRole('button', { name: /Skills/ })).toBeVisible();
+  await expect(settingsTabs.getByRole('button', { name: /提示词/ })).toBeVisible();
+  await expect(settingsTabs.getByRole('button', { name: /MCP 工具/ })).toBeVisible();
+  await assertZeroOverflow(page);
+
+  // 1. Skills tab: project rules badge + toggle skill on/off + refresh scan
+  await settingsTabs.getByRole('button', { name: /Skills/ }).click();
+  await expect(page.getByTestId('sudex-skills-tab-panel')).toBeVisible();
+  await expect(page.getByTestId('sudex-project-rules-bar')).toContainText('AGENTS.md');
+
+  const meshSkillRow = page.getByTestId('sudex-skill-row-project:mesh-check');
+  await expect(meshSkillRow).toBeVisible();
+  const meshToggle = meshSkillRow.getByRole('switch');
+  await expect(meshToggle).toBeChecked();
+  await meshToggle.click();
+  await expect(meshToggle).not.toBeChecked();
+
+  await page.getByTestId('sudex-skills-refresh-btn').click();
+  await expect(meshToggle).not.toBeChecked();
+  await assertZeroOverflow(page);
+
+  // 2. Prompts tab: builtin presets read-only + create custom preset + activate + clear + delete
+  await settingsTabs.getByRole('button', { name: /提示词/ }).click();
+  await expect(page.getByTestId('sudex-prompts-tab-panel')).toBeVisible();
+  await expect(page.getByTestId('sudex-prompt-row-builtin-default')).toBeVisible();
+  await expect(page.getByTestId('sudex-prompt-delete-builtin-default')).toHaveCount(0);
+
+  await page.getByTestId('sudex-prompt-name-input').fill('网格内核专审');
+  await page.getByTestId('sudex-prompt-desc-input').fill('核查半边拓扑与数值精度');
+  await page.getByTestId('sudex-prompt-content-input').fill('请优先排查浮点精度退化与并发竞态。');
+  await page.getByTestId('sudex-prompt-save-btn').click();
+
+  await expect(page.getByText('网格内核专审')).toBeVisible();
+  const customRow = page.locator('.sudex-ext-card', { hasText: '网格内核专审' });
+  await customRow.getByRole('button', { name: '启用' }).click();
+  await expect(customRow).toContainText('使用中');
+
+  await page.getByTestId('sudex-prompt-clear-active-btn').click();
+  await expect(page.getByText('未附加预设')).toBeVisible();
+  await assertZeroOverflow(page);
+
+  // 3. MCP tab: import from Codex (defaults disabled), create & test Streamable HTTP server, disable individual tool
+  await settingsTabs.getByRole('button', { name: /MCP 工具/ }).click();
+  await expect(page.getByTestId('sudex-mcp-tab-panel')).toBeVisible();
+
+  await page.getByTestId('sudex-mcp-import-codex-btn').click();
+  const codexImportedRow = page.getByTestId('sudex-mcp-server-row-codex-github-docs');
+  await expect(codexImportedRow).toBeVisible();
+  await expect(codexImportedRow).toContainText('已禁用');
+  await expect(page.getByTestId('sudex-mcp-feedback')).toContainText('默认禁用');
+
+  // Switch back to seeded HTTP server, test & fetch tools, then uncheck purge_cache to disable it
+  await page
+    .getByTestId('sudex-mcp-server-row-docs-http')
+    .getByRole('button', { name: /配置|编辑中/ })
+    .click();
+  await page.getByTestId('sudex-mcp-test-btn').click();
+  await expect(page.getByTestId('sudex-mcp-feedback')).toContainText('连接成功');
+  await expect(page.getByTestId('sudex-mcp-tools-list')).toBeVisible();
+
+  // Verify toggling a tool checkbox does NOT clobber unsaved edits in other form fields
+  const mcpNameInput = page.getByTestId('sudex-mcp-name-input');
+  await mcpNameInput.fill('未保存的草稿名称');
+  const purgeToolCheckbox = page
+    .getByTestId('sudex-mcp-tool-purge_cache')
+    .getByRole('checkbox');
+  await expect(purgeToolCheckbox).toBeChecked();
+  await purgeToolCheckbox.click();
+  await expect(purgeToolCheckbox).not.toBeChecked();
+  await expect(mcpNameInput).toHaveValue('未保存的草稿名称');
+  await assertZeroOverflow(page);
+
+  // Return to chat, switch to WorkspaceAuto, trigger [mcp] -> MUST STILL prompt inline approval card!
+  await page.getByTestId('sudex-back-to-chat').click();
+  await page.getByTestId('sudex-new-thread-btn').click();
+  await page.getByTestId('sudex-approval-mode-selector').click();
+  await page.getByRole('menuitem', { name: '工作区改文件自动批准（命令仍确认）' }).click();
+
+  const composer = page.getByTestId('sudex-composer-input');
+  await composer.fill('[mcp] 检索工程规范');
+  await composer.press('Enter');
+
+  const approvalCard = page.getByTestId('sudex-approval-card');
+  await expect(approvalCard).toBeVisible();
+  await expect(approvalCard).toContainText('确认调用外部 MCP 工具');
+  await expect(approvalCard).toContainText('mcp__docs-http__search_docs');
+
+  await page.getByTestId('sudex-approve-once-btn').click();
+  await expect(page.getByTestId('sudex-approval-card')).toHaveCount(0);
+  await expect(page.locator('.sudex-item-assistant').last()).toContainText('mcp__docs-http__search_docs');
+  await assertZeroOverflow(page);
+});
+
+test('Battle 3 360x760 narrow sidebar mode: 4-tab settings navigation and dark theme with zero horizontal overflow', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 760 });
+  await page.goto('/?mode=sidebar&streamDelay=15&workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuDex');
+
+  await page.getByTestId('sudex-settings-btn').click();
+  const settingsTabs = page.getByTestId('sudex-settings-tabs');
+  await expect(settingsTabs).toBeVisible();
+  await assertZeroOverflow(page);
+
+  await settingsTabs.getByRole('button', { name: /Skills/ }).click();
+  await expect(page.getByTestId('sudex-skills-tab-panel')).toBeVisible();
+  await assertZeroOverflow(page);
+
+  await settingsTabs.getByRole('button', { name: /提示词/ }).click();
+  await expect(page.getByTestId('sudex-prompts-tab-panel')).toBeVisible();
+  await assertZeroOverflow(page);
+
+  await settingsTabs.getByRole('button', { name: /MCP 工具/ }).click();
+  await expect(page.getByTestId('sudex-mcp-tab-panel')).toBeVisible();
+  await assertZeroOverflow(page);
+
+  // Switch dark theme in 360px MCP settings view
+  await page.locator('header.sudex-app-topbar button').last().click();
+  await assertZeroOverflow(page);
+});

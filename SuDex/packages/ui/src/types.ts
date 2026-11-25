@@ -443,6 +443,118 @@ export interface HistorySearchResult {
   hits: HistorySearchHit[];
 }
 
+export type SkillScope = 'project' | 'global';
+
+export interface SkillEntry {
+  id: string;
+  name: string;
+  description: string;
+  scope: SkillScope;
+  sourceLabel: string;
+  rootDir: string;
+  skillFilePath: string;
+  enabled: boolean;
+}
+
+export interface ProjectRuleInfo {
+  filename: string;
+  path: string;
+  charCount: number;
+}
+
+export interface SkillsOverview {
+  skills: SkillEntry[];
+  projectRules: ProjectRuleInfo[];
+  workspaceRoot: string | null;
+}
+
+export interface PromptPreset {
+  id: string;
+  name: string;
+  description: string;
+  content: string;
+  isBuiltin: boolean;
+}
+
+export interface SavePromptPresetInput {
+  id?: string | null;
+  name: string;
+  description: string;
+  content: string;
+}
+
+export interface PromptsOverview {
+  presets: PromptPreset[];
+  activePresetId: string | null;
+  projectRules: ProjectRuleInfo[];
+}
+
+export type McpTransportKind = 'stdio' | 'streamableHttp';
+
+export type McpApprovalPolicy = 'alwaysAsk' | 'readOnlyHintAuto';
+
+export interface McpToolInfo {
+  name: string;
+  qualifiedName: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  disabled: boolean;
+}
+
+export interface McpServerProfile {
+  id: string;
+  name: string;
+  transport: McpTransportKind;
+  enabled: boolean;
+  command: string | null;
+  args: string[];
+  envKeys: string[];
+  env?: Record<string, string>;
+  endpoint: string | null;
+  hasAuthToken: boolean;
+  isLocalLoopback: boolean;
+  approvalPolicy: McpApprovalPolicy;
+  disabledTools: string[];
+  cachedTools: McpToolInfo[];
+  lastCheckedAt: number | null;
+  lastError: string | null;
+}
+
+export interface SaveMcpServerInput {
+  id?: string | null;
+  name: string;
+  transport: McpTransportKind;
+  enabled: boolean;
+  command?: string | null;
+  args: string[];
+  env: Record<string, string>;
+  endpoint?: string | null;
+  authToken?: string | null;
+  clearAuthToken?: boolean;
+  approvalPolicy: McpApprovalPolicy;
+  disabledTools: string[];
+}
+
+export interface McpServerTestResult {
+  ok: boolean;
+  serverId: string;
+  latencyMs: number;
+  message: string;
+  serverInfo: string | null;
+  tools: McpToolInfo[];
+  checkedAt: number | null;
+}
+
+export interface ImportCodexMcpResult {
+  importedCount: number;
+  importedServerIds: string[];
+  importedServerNames: string[];
+  skippedNotices: string[];
+  message: string;
+}
+
 export interface SubscribeOptions {
   afterSeq?: number;
   threadId?: string;
@@ -476,5 +588,16 @@ export interface SuDexClient {
   testProviderDraft?(input: TestProviderDraftInput): Promise<ProviderTestResult>;
   fetchProviderModels?(input: FetchProviderModelsInput): Promise<FetchModelsResult>;
   importCodexConfig?(): Promise<ImportCodexConfigResult>;
+  listSkills?(): Promise<SkillsOverview>;
+  setSkillEnabled?(skillId: string, enabled: boolean): Promise<SkillsOverview>;
+  listPrompts?(): Promise<PromptsOverview>;
+  savePromptPreset?(input: SavePromptPresetInput): Promise<PromptsOverview>;
+  deletePromptPreset?(presetId: string): Promise<PromptsOverview>;
+  setActivePromptPreset?(presetId: string | null): Promise<PromptsOverview>;
+  listMcpServers?(): Promise<McpServerProfile[]>;
+  saveMcpServer?(input: SaveMcpServerInput): Promise<McpServerProfile>;
+  deleteMcpServer?(serverId: string): Promise<void>;
+  testMcpServer?(serverId: string): Promise<McpServerTestResult>;
+  importCodexMcp?(): Promise<ImportCodexMcpResult>;
   subscribe(options: SubscribeOptions): () => void;
 }

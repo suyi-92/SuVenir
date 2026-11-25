@@ -12,14 +12,21 @@ import {
   type HistorySearchResult,
   type ImageAttachmentInput,
   type ImportCodexConfigResult,
+  type ImportCodexMcpResult,
+  type McpServerProfile,
+  type McpServerTestResult,
+  type PromptsOverview,
   type ProviderProfile,
   type ProviderTestResult,
   type RespondApprovalInput,
   type RuntimeEvent,
+  type SaveMcpServerInput,
+  type SavePromptPresetInput,
   type SaveProviderInput,
   type SelectModelInput,
   type SelectModelResult,
   type SetWorkspaceInput,
+  type SkillsOverview,
   type StartTurnInput,
   type StartTurnOutcome,
   type SubscribeOptions,
@@ -120,6 +127,39 @@ export function createTauriSuDexClient(): SuDexClient {
     },
     importCodexConfig() {
       return invoke<ImportCodexConfigResult>('sudex_import_codex_config');
+    },
+    listSkills() {
+      return invoke<SkillsOverview>('sudex_list_skills');
+    },
+    setSkillEnabled(skillId: string, enabled: boolean) {
+      return invoke<SkillsOverview>('sudex_set_skill_enabled', { skillId, enabled });
+    },
+    listPrompts() {
+      return invoke<PromptsOverview>('sudex_list_prompts');
+    },
+    savePromptPreset(input: SavePromptPresetInput) {
+      return invoke<PromptsOverview>('sudex_save_prompt_preset', { input });
+    },
+    deletePromptPreset(presetId: string) {
+      return invoke<PromptsOverview>('sudex_delete_prompt_preset', { presetId });
+    },
+    setActivePromptPreset(presetId: string | null) {
+      return invoke<PromptsOverview>('sudex_set_active_prompt_preset', { presetId });
+    },
+    listMcpServers() {
+      return invoke<McpServerProfile[]>('sudex_list_mcp_servers');
+    },
+    saveMcpServer(input: SaveMcpServerInput) {
+      return invoke<McpServerProfile>('sudex_save_mcp_server', { input });
+    },
+    deleteMcpServer(serverId: string) {
+      return invoke<void>('sudex_delete_mcp_server', { serverId });
+    },
+    testMcpServer(serverId: string) {
+      return invoke<McpServerTestResult>('sudex_test_mcp_server', { serverId });
+    },
+    importCodexMcp() {
+      return invoke<ImportCodexMcpResult>('sudex_import_codex_mcp');
     },
     subscribe(options: SubscribeOptions) {
       let disposed = false;
