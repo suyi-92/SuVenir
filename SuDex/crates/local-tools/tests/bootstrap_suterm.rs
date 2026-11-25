@@ -733,6 +733,7 @@ async fn test_sudex_bootstraps_suterm_component_with_sukit_gate_self_healing_and
             context_label: Some("@SuTerm".into()),
             reasoning_effort: None,
             approval_mode: None,
+            ..Default::default()
         })
         .unwrap()
     else {
@@ -769,6 +770,7 @@ async fn test_sudex_bootstraps_suterm_component_with_sukit_gate_self_healing_and
             context_label: Some("@SuTerm".into()),
             reasoning_effort: None,
             approval_mode: None,
+            ..Default::default()
         })
         .unwrap()
     else {
@@ -1063,6 +1065,7 @@ async fn test_security_boundaries_toctou_rejection_and_process_tree_interrupt() 
             context_label: None,
             reasoning_effort: None,
             approval_mode: None,
+            ..Default::default()
         })
         .unwrap()
     else {
@@ -1113,6 +1116,7 @@ async fn test_security_boundaries_toctou_rejection_and_process_tree_interrupt() 
             context_label: None,
             reasoning_effort: None,
             approval_mode: None,
+            ..Default::default()
         })
         .unwrap()
     else {
@@ -1158,6 +1162,7 @@ async fn test_security_boundaries_toctou_rejection_and_process_tree_interrupt() 
             context_label: None,
             reasoning_effort: None,
             approval_mode: None,
+            ..Default::default()
         })
         .unwrap()
     else {
@@ -1481,6 +1486,7 @@ async fn test_round1_review_regressions_bom_unc_cwd_and_workspace_toctou() {
             context_label: None,
             reasoning_effort: None,
             approval_mode: None,
+            ..Default::default()
         })
         .unwrap()
     else {
@@ -1545,6 +1551,7 @@ async fn test_round1_review_regressions_bom_unc_cwd_and_workspace_toctou() {
             context_label: None,
             reasoning_effort: None,
             approval_mode: None,
+            ..Default::default()
         })
         .unwrap()
     else {
@@ -1753,6 +1760,7 @@ async fn workspace_auto_mode_executes_safe_edit_without_prompt_but_still_hard_bl
             context_label: None,
             reasoning_effort: None,
             approval_mode: Some(sudex_protocol::ApprovalMode::WorkspaceAuto),
+            ..Default::default()
         })
         .unwrap()
     else {
@@ -1805,6 +1813,7 @@ async fn workspace_auto_mode_executes_safe_edit_without_prompt_but_still_hard_bl
             context_label: None,
             reasoning_effort: None,
             approval_mode: Some(sudex_protocol::ApprovalMode::WorkspaceAuto),
+            ..Default::default()
         })
         .unwrap()
     else {

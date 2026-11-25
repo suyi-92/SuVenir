@@ -1,7 +1,15 @@
 import { resolveEndpointPreview } from './endpointPreview.ts';
+import {
+  formatWorkspaceShortLabel,
+  normalizeWorkspaceDisplayPath,
+  normalizeWorkspaceKey,
+} from './workspacePath.ts';
 import type {
   ApprovalChoice,
   ApprovalMode,
+  CompactThreadInput,
+  CompactThreadResult,
+  ContextUsage,
   ConversationItem,
   CreateThreadInput,
   FetchModelsResult,
@@ -10,6 +18,8 @@ import type {
   HistoryOverview,
   HistorySearchHit,
   HistorySearchResult,
+  ImageAttachmentInput,
+  ImageAttachmentMeta,
   ImportCodexConfigResult,
   ModelOption,
   ModelSelection,
@@ -31,6 +41,7 @@ import type {
   ThreadSnapshot,
   ThreadSummary,
   TurnRecord,
+  UndoActionInput,
   UpdateThreadSettingsInput,
   WorkspaceInfo,
 } from './types.ts';
@@ -39,18 +50,37 @@ export interface MockClientOptions {
   chunkDelayMs?: number;
   seedSampleHistory?: boolean;
   initialWorkspacePath?: string | null;
+  seedMissingWorkspace?: boolean;
 }
+
+const SAMPLE_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+const MOCK_WORKSPACE_FILES: readonly string[] = [
+  'src/App.tsx',
+  'src/SessionLatencyHint.tsx',
+  'packages/ui/src/SuDexPanel.tsx',
+  'packages/ui/src/types.ts',
+  'packages/ui/src/styles.css',
+  'crates/runtime/src/lib.rs',
+  'crates/runtime/src/context.rs',
+  'crates/local-tools/src/process.rs',
+  'README.md',
+];
 
 interface InternalThread {
   id: string;
   title: string;
   scopeLabel: string | null;
+  workspaceRoot: string | null;
   activeProviderId: string;
   activeModelId: string;
   pendingModelSwitch: ModelSelection | null;
   hasLocalHistory: boolean;
   reasoningEffort: ReasoningEffort;
   approvalMode: ApprovalMode;
+  compactionSummary: string | null;
+  compactionCutoffIndex: number;
   turns: TurnRecord[];
   items: ConversationItem[];
   updatedAt: number;
@@ -231,16 +261,17 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
   let recentWorkspaces: string[] = [];
 
   function recordRecentWorkspace(rawPath: string) {
-    const cleaned = rawPath.trim();
-    if (!cleaned) return;
+    const cleaned = normalizeWorkspaceDisplayPath(rawPath);
+    const cleanedKey = normalizeWorkspaceKey(cleaned);
+    if (!cleaned || !cleanedKey) return;
     recentWorkspaces = [
       cleaned,
-      ...recentWorkspaces.filter((p) => p.toLowerCase() !== cleaned.toLowerCase()),
+      ...recentWorkspaces.filter((p) => normalizeWorkspaceKey(p) !== cleanedKey),
     ].slice(0, 8);
   }
 
   function buildMockWorkspaceInfo(rawPath: string | null | undefined): WorkspaceInfo {
-    const cleaned = rawPath?.trim() ?? '';
+    const cleaned = normalizeWorkspaceDisplayPath(rawPath);
     if (!cleaned) {
       return {
         rootPath: null,
@@ -252,8 +283,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       };
     }
     recordRecentWorkspace(cleaned);
-    const parts = cleaned.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean);
-    const displayName = parts[parts.length - 1] ?? cleaned;
+    const displayName = formatWorkspaceShortLabel(cleaned);
     return {
       rootPath: cleaned,
       displayName,
@@ -276,12 +306,15 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       id: 'thread-seed-cert',
       title: '网关 TLS 证书续期与 443 端口排查',
       scopeLabel: 'SuTerm · prod-gateway',
+      workspaceRoot: null,
       activeProviderId: 'anthropic',
       activeModelId: 'claude-sonnet-4-5',
       pendingModelSwitch: null,
       hasLocalHistory: false,
       reasoningEffort: 'auto',
       approvalMode: 'confirmWrites',
+      compactionSummary: null,
+      compactionCutoffIndex: 0,
       updatedAt: earlierToday,
       turns: [
         {
@@ -343,12 +376,15 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       id: 'thread-seed-lock',
       title: '异步运行时互斥锁顺序审查',
       scopeLabel: 'SuDex · crates/runtime',
+      workspaceRoot: 'D:\\SuMeshing\\SuVenir\\SuDex',
       activeProviderId: 'openai',
       activeModelId: 'gpt-5.4',
       pendingModelSwitch: null,
       hasLocalHistory: false,
       reasoningEffort: 'auto',
       approvalMode: 'confirmWrites',
+      compactionSummary: null,
+      compactionCutoffIndex: 0,
       updatedAt: yesterday,
       turns: [
         {
@@ -385,6 +421,59 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         },
       ],
     });
+
+    if (options.seedMissingWorkspace) {
+      const twoDaysAgo = nowBase - 48 * 60 * 60 * 1000;
+      threads.set('thread-seed-missing', {
+        id: 'thread-seed-missing',
+        title: '旧项目归档会话（目录已移除）',
+        scopeLabel: '@ArchivedRepo',
+        workspaceRoot: 'D:\\__nonexistent__\\ArchivedRepo',
+        activeProviderId: 'openai',
+        activeModelId: 'gpt-5.4',
+        pendingModelSwitch: null,
+        hasLocalHistory: false,
+        reasoningEffort: 'auto',
+        approvalMode: 'confirmWrites',
+        compactionSummary: null,
+        compactionCutoffIndex: 0,
+        updatedAt: twoDaysAgo,
+        turns: [
+          {
+            id: 'turn-seed-missing',
+            threadId: 'thread-seed-missing',
+            clientCommandId: 'seed-cmd-missing',
+            providerId: 'openai',
+            modelId: 'gpt-5.4',
+            status: 'completed',
+            error: null,
+            startedAt: twoDaysAgo - 3_000,
+            finishedAt: twoDaysAgo,
+          },
+        ],
+        items: [
+          {
+            kind: 'userMessage',
+            id: 'item-seed-missing-u1',
+            turnId: 'turn-seed-missing',
+            text: '回顾旧项目的打包脚本边界。',
+            contextLabel: '@ArchivedRepo',
+            createdAt: twoDaysAgo - 2_000,
+          },
+          {
+            kind: 'assistantMessage',
+            id: 'item-seed-missing-a1',
+            turnId: 'turn-seed-missing',
+            text: '原项目目录已归档，本会话历史内容仍可在本地只读查阅。',
+            providerId: 'openai',
+            modelId: 'gpt-5.4',
+            streaming: false,
+            interrupted: false,
+            createdAt: twoDaysAgo,
+          },
+        ],
+      });
+    }
   }
 
   function nextId(prefix: string): string {
@@ -412,11 +501,64 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
     return ev;
   }
 
+  function estimateMockTokens(str: string): number {
+    if (!str) return 0;
+    let ascii = 0;
+    let nonAscii = 0;
+    for (const ch of str) {
+      if (ch.charCodeAt(0) < 128) ascii += 1;
+      else nonAscii += 1;
+    }
+    return Math.max(1, Math.ceil(ascii / 4 + nonAscii / 1.5));
+  }
+
+  function computeMockContextUsage(t: InternalThread): ContextUsage {
+    const prov = providers.find((p) => p.id === t.activeProviderId);
+    const contextWindow = Math.max(1024, prov?.capabilities.contextWindow ?? 128_000);
+    let tokens = 48; // base system prompt
+    if (t.compactionSummary) {
+      tokens += estimateMockTokens(t.compactionSummary) + 24;
+    }
+    const activeItems = t.items.slice(t.compactionCutoffIndex);
+    let activeMessageCount = 0;
+    for (const it of activeItems) {
+      if (it.kind === 'userMessage') {
+        activeMessageCount += 1;
+        tokens += estimateMockTokens(it.text) + 6;
+        for (const rf of it.referencedFiles ?? []) {
+          tokens += estimateMockTokens(rf) + 120;
+        }
+        for (const att of it.attachments ?? []) {
+          tokens += 1024 + estimateMockTokens(att.name);
+        }
+      } else if (it.kind === 'assistantMessage' && it.text.trim()) {
+        activeMessageCount += 1;
+        tokens += estimateMockTokens(it.text) + 6;
+      } else if (it.kind === 'action') {
+        activeMessageCount += 1;
+        tokens +=
+          estimateMockTokens(`${it.verb} ${it.targetLabel}`) +
+          estimateMockTokens(it.detail ?? '') +
+          estimateMockTokens(it.outputText ?? '') +
+          8;
+      }
+    }
+    const usagePercent = Math.min(100, Math.max(0, Math.round((tokens / contextWindow) * 100)));
+    return {
+      estimatedTokens: tokens,
+      contextWindow,
+      usagePercent,
+      activeMessageCount,
+      hasCompactionSummary: Boolean(t.compactionSummary),
+    };
+  }
+
   function toSummary(t: InternalThread): ThreadSummary {
     return {
       id: t.id,
       title: t.title,
       scopeLabel: t.scopeLabel,
+      workspaceRoot: t.workspaceRoot,
       activeProviderId: t.activeProviderId,
       activeModelId: t.activeModelId,
       pendingModelSwitch: t.pendingModelSwitch ? { ...t.pendingModelSwitch } : null,
@@ -433,6 +575,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       id: t.id,
       title: t.title,
       scopeLabel: t.scopeLabel,
+      workspaceRoot: t.workspaceRoot,
       activeProviderId: t.activeProviderId,
       activeModelId: t.activeModelId,
       pendingModelSwitch: t.pendingModelSwitch ? { ...t.pendingModelSwitch } : null,
@@ -443,6 +586,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       updatedAt: t.updatedAt,
       reasoningEffort: t.reasoningEffort,
       approvalMode: t.approvalMode,
+      contextUsage: computeMockContextUsage(t),
     };
   }
 
@@ -515,6 +659,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
             itemId: null,
             snippet: t.title,
             scopeLabel: t.scopeLabel,
+            workspaceRoot: t.workspaceRoot,
             updatedAt: t.updatedAt,
           })),
         };
@@ -540,6 +685,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
               itemId: item.id,
               snippet: buildSnippet(body, trimmed),
               scopeLabel: t.scopeLabel,
+              workspaceRoot: t.workspaceRoot,
               updatedAt: t.updatedAt,
             });
             matchedItem = true;
@@ -552,6 +698,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
             itemId: null,
             snippet: buildSnippet(t.title, trimmed),
             scopeLabel: t.scopeLabel,
+            workspaceRoot: t.workspaceRoot,
             updatedAt: t.updatedAt,
           });
         }
@@ -573,16 +720,23 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         chosenProvider.models.find((m) => m.id === input.modelId)?.id ??
         chosenProvider.defaultModel;
       const now = Date.now();
+      const resolvedWorkspaceRoot =
+        input.workspaceRoot !== undefined
+          ? normalizeWorkspaceDisplayPath(input.workspaceRoot) || null
+          : workspaceInfo.rootPath;
       const thread: InternalThread = {
         id: nextId('thread'),
         title: input.title?.trim() || '新对话',
         scopeLabel: input.scopeLabel ?? null,
+        workspaceRoot: resolvedWorkspaceRoot,
         activeProviderId: chosenProvider.id,
         activeModelId: chosenModel,
         pendingModelSwitch: null,
         hasLocalHistory: false,
         reasoningEffort: input.reasoningEffort ?? 'auto',
         approvalMode: input.approvalMode ?? 'confirmWrites',
+        compactionSummary: null,
+        compactionCutoffIndex: 0,
         turns: [],
         items: [],
         updatedAt: now,
@@ -693,7 +847,30 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       const t = threads.get(input.threadId);
       if (!t) throw new Error(`未找到会话：${input.threadId}`);
       const text = input.text.trim();
-      if (!text) throw new Error('发送内容不能为空');
+      const rawAttachments = input.attachments ?? [];
+      if (!text && rawAttachments.length === 0) throw new Error('发送内容不能为空');
+      if (rawAttachments.length > 4) throw new Error('单轮最多附加 4 张图片');
+      const referencedFiles = (input.referencedFiles ?? [])
+        .map((p) => p.trim())
+        .filter(Boolean)
+        .slice(0, 6);
+      const allowedMimes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+      const savedAttachments: ImageAttachmentMeta[] = rawAttachments.map((att, idx) => {
+        const mime = att.mimeType.trim().toLowerCase();
+        if (!allowedMimes.has(mime)) {
+          throw new Error(`不支持的图片格式：${att.mimeType}`);
+        }
+        const rawB64 = att.base64Data.includes(';base64,')
+          ? att.base64Data.split(';base64,')[1] ?? ''
+          : att.base64Data;
+        return {
+          id: `mock-img-${Date.now()}-${idx}`,
+          name: att.name || `image-${idx + 1}.png`,
+          mimeType: mime,
+          byteLen: Math.floor((rawB64.length * 3) / 4),
+          previewDataUrl: `data:${mime};base64,${rawB64}`,
+        };
+      });
 
       const existing = t.turns.find((tr) => tr.clientCommandId === input.clientCommandId);
       if (existing) {
@@ -740,7 +917,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
 
       const now = Date.now();
       if (t.items.length === 0 && t.title === '新对话') {
-        const firstLine = text.split('\n')[0].trim();
+        const firstLine = (text || `图片 · ${savedAttachments[0]?.name ?? '附件'}`).split('\n')[0].trim();
         t.title = firstLine.length > 26 ? `${firstLine.slice(0, 26)}…` : firstLine;
       }
       if (provider.isLocalLoopback) {
@@ -766,6 +943,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         turnId: turn.id,
         text,
         contextLabel: input.contextLabel ?? null,
+        referencedFiles,
+        attachments: savedAttachments,
         createdAt: now,
       };
       const assistantId = nextId('item');
@@ -814,6 +993,135 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           emit(t.id, { type: 'itemUpserted', item: swItem });
         }
       };
+
+      const isCmdStreamPrompt = text.includes('[cmd-stream]');
+      if (isCmdStreamPrompt) {
+        const cmdActionId = nextId('item');
+        const cmdDeltas = [
+          '[1/3] 正在编译 sudex-runtime...\n',
+          '[2/3] 运行流式输出中文校验：你好世界 ✓\n',
+          '[3/3] 全部 42 项检查通过 (0.8s)\n',
+        ];
+        let stepIdx = 0;
+
+        const runCmdStep = () => {
+          if (cancelled) return;
+          if (stepIdx === 0) {
+            const asst = t.items.find(
+              (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
+                it.kind === 'assistantMessage' && it.id === assistantId,
+            );
+            if (asst) {
+              asst.streaming = false;
+              emit(t.id, { type: 'itemUpserted', item: structuredClone(asst) });
+            }
+            const cmdAct: ConversationItem = {
+              kind: 'action',
+              id: cmdActionId,
+              turnId: turn.id,
+              toolCallId: nextId('call'),
+              toolName: 'command_run',
+              argumentsJson: '{"command":"cargo test --workspace"}',
+              verb: '运行命令',
+              targetLabel: 'cargo test --workspace',
+              detail: '目录: . · 超时: 60s',
+              outputText: '',
+              diffPreview: '# cwd: .\n$ cargo test --workspace',
+              exitCode: null,
+              state: 'running',
+              operationId: nextId('op'),
+              artifactRef: null,
+              createdAt: Date.now(),
+            };
+            t.items.push(cmdAct);
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(cmdAct) });
+          }
+
+          if (stepIdx < cmdDeltas.length) {
+            const delta = cmdDeltas[stepIdx]!;
+            stepIdx += 1;
+            const act = t.items.find(
+              (it): it is Extract<ConversationItem, { kind: 'action' }> =>
+                it.kind === 'action' && it.id === cmdActionId,
+            );
+            if (act) {
+              act.outputText = `${act.outputText ?? ''}${delta}`;
+              emit(t.id, {
+                type: 'actionOutputDelta',
+                turnId: turn.id,
+                itemId: cmdActionId,
+                delta,
+                outputText: act.outputText,
+              });
+            }
+            timerId = setTimeout(runCmdStep, Math.max(40, chunkDelayMs * 3));
+          } else {
+            const act = t.items.find(
+              (it): it is Extract<ConversationItem, { kind: 'action' }> =>
+                it.kind === 'action' && it.id === cmdActionId,
+            );
+            if (act) {
+              act.state = 'succeeded';
+              act.exitCode = 0;
+              act.detail = '退出码 0';
+              act.outputText = `exit_code: 0\n${cmdDeltas.join('')}`;
+              emit(t.id, { type: 'itemUpserted', item: structuredClone(act) });
+            }
+            const doneMsg: ConversationItem = {
+              kind: 'assistantMessage',
+              id: nextId('item'),
+              turnId: turn.id,
+              text: '命令实时流式执行完成，退出码 `0`。',
+              providerId: provider.id,
+              modelId: t.activeModelId,
+              streaming: false,
+              interrupted: false,
+              createdAt: Date.now(),
+            };
+            t.items.push(doneMsg);
+            turn.status = 'completed';
+            turn.finishedAt = Date.now();
+            t.updatedAt = turn.finishedAt;
+            runningTimers.delete(t.id);
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(doneMsg) });
+            emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+            finalizePendingSwitch();
+            emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+          }
+        };
+
+        runningTimers.set(t.id, {
+          turnId: turn.id,
+          cancel: () => {
+            cancelled = true;
+            if (timerId !== null) clearTimeout(timerId);
+            const act = t.items.find(
+              (it): it is Extract<ConversationItem, { kind: 'action' }> =>
+                it.kind === 'action' && it.id === cmdActionId,
+            );
+            if (act && act.state === 'running') {
+              act.state = 'cancelled';
+              act.detail = '用户已停止，子进程树已终止';
+              emit(t.id, { type: 'itemUpserted', item: structuredClone(act) });
+            }
+            turn.status = 'cancelled';
+            turn.error = '用户已停止生成';
+            turn.finishedAt = Date.now();
+            t.updatedAt = turn.finishedAt;
+            runningTimers.delete(t.id);
+            emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+            finalizePendingSwitch();
+            emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+          },
+        });
+
+        timerId = setTimeout(runCmdStep, Math.max(15, chunkDelayMs));
+        return {
+          status: 'started',
+          turn: { ...turn },
+          snapshot: toSnapshot(t),
+        };
+      }
 
       const isCodingBootstrapPrompt =
         text.includes('[coding]') ||
@@ -905,6 +1213,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
               2,
             );
             editAct.exitCode = 0;
+            editAct.undoToken = nextId('undo');
+            editAct.undone = false;
             emit(t.id, { type: 'itemUpserted', item: structuredClone(editAct) });
           }
 
@@ -1338,6 +1648,126 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
 
     async pickWorkspaceFolder(): Promise<string | null> {
       return 'D:\\SuMeshing\\SuVenir\\SuTerm';
+    },
+
+    async listWorkspaceFiles(query: string, limit = 20): Promise<string[]> {
+      const needle = query.trim().toLowerCase();
+      const maxOut = Math.min(30, Math.max(1, limit));
+      const matched = MOCK_WORKSPACE_FILES.filter((p) =>
+        needle ? p.toLowerCase().includes(needle) : true,
+      );
+      matched.sort((a, b) => {
+        const aName = a.split('/').pop()?.toLowerCase() ?? a;
+        const bName = b.split('/').pop()?.toLowerCase() ?? b;
+        const aRank = needle && aName.startsWith(needle) ? 0 : needle && aName.includes(needle) ? 1 : 2;
+        const bRank = needle && bName.startsWith(needle) ? 0 : needle && bName.includes(needle) ? 1 : 2;
+        return aRank - bRank || a.localeCompare(b);
+      });
+      return matched.slice(0, maxOut);
+    },
+
+    async pickImageFiles(): Promise<ImageAttachmentInput[]> {
+      return [
+        {
+          name: 'screenshot-demo.png',
+          mimeType: 'image/png',
+          base64Data: SAMPLE_PNG_BASE64,
+        },
+      ];
+    },
+
+    async compactThread(input: CompactThreadInput): Promise<CompactThreadResult> {
+      const t = threads.get(input.threadId);
+      if (!t) throw new Error(`未找到会话：${input.threadId}`);
+      if (runningTimers.has(t.id)) {
+        throw new Error('当前对话正在运行或等待审批，请先等待完成或点击停止后再压缩上下文');
+      }
+      const activeSlice = t.items.slice(t.compactionCutoffIndex);
+      const factItems = activeSlice.filter(
+        (it) => it.kind === 'userMessage' || it.kind === 'assistantMessage' || it.kind === 'action',
+      );
+      if (factItems.length < 2) {
+        return {
+          snapshot: toSnapshot(t),
+          compactedCount: 0,
+          usedModelSummary: false,
+          note: '当前上下文已足够精简，无需压缩',
+        };
+      }
+      const lastUserIdx = [...t.items]
+        .map((it, i) => ({ it, i }))
+        .filter(({ it, i }) => i >= t.compactionCutoffIndex && it.kind === 'userMessage');
+      const newCutoff =
+        lastUserIdx.length >= 2 ? lastUserIdx[lastUserIdx.length - 1]!.i : t.items.length;
+      const compactedCount = t.items
+        .slice(t.compactionCutoffIndex, newCutoff)
+        .filter(
+          (it) =>
+            it.kind === 'userMessage' || it.kind === 'assistantMessage' || it.kind === 'action',
+        ).length;
+      if (compactedCount === 0) {
+        return {
+          snapshot: toSnapshot(t),
+          compactedCount: 0,
+          usedModelSummary: false,
+          note: '当前上下文已足够精简，无需压缩',
+        };
+      }
+      const focusPart = input.focusNote?.trim() ? `（重点：${input.focusNote.trim()}）` : '';
+      t.compactionCutoffIndex = newCutoff;
+      t.compactionSummary = `已压缩此前 ${compactedCount} 条对话事实${focusPart}，历史记录完整保留在本地。`;
+      const usageAfter = computeMockContextUsage(t);
+      const note = `已压缩此前 ${compactedCount} 条消息（本地结构化摘要），上下文占比降至 ${usageAfter.usagePercent}%`;
+      const notice: ConversationItem = {
+        kind: 'systemNotice',
+        id: nextId('item'),
+        turnId: null,
+        tone: 'info',
+        text: note,
+        createdAt: Date.now(),
+      };
+      t.items.push(notice);
+      t.updatedAt = notice.createdAt;
+      emit(t.id, { type: 'itemUpserted', item: structuredClone(notice) });
+      emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+      return {
+        snapshot: toSnapshot(t),
+        compactedCount,
+        usedModelSummary: false,
+        note,
+      };
+    },
+
+    async undoActionEdit(input: UndoActionInput): Promise<ThreadSnapshot> {
+      const t = threads.get(input.threadId);
+      if (!t) throw new Error(`未找到会话：${input.threadId}`);
+      if (runningTimers.has(t.id)) {
+        throw new Error('当前对话正在运行或等待审批，请等待完成或停止后再撤销文件修改');
+      }
+      const target = t.items.find(
+        (it): it is Extract<ConversationItem, { kind: 'action' }> =>
+          it.kind === 'action' && it.id === input.itemId,
+      );
+      if (!target || target.state !== 'succeeded' || !target.undoToken || target.undone) {
+        throw new Error('该操作不可撤销或已被撤销');
+      }
+      target.undone = true;
+      target.undoToken = null;
+      target.detail = target.detail ? `${target.detail} · 已撤销` : '已撤销';
+      const notice: ConversationItem = {
+        kind: 'systemNotice',
+        id: nextId('item'),
+        turnId: null,
+        tone: 'info',
+        text: `已撤销对 \`${target.targetLabel}\` 的修改（已恢复至原内容）`,
+        createdAt: Date.now(),
+      };
+      t.items.push(notice);
+      t.updatedAt = notice.createdAt;
+      emit(t.id, { type: 'itemUpserted', item: structuredClone(target) });
+      emit(t.id, { type: 'itemUpserted', item: structuredClone(notice) });
+      emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+      return toSnapshot(t);
     },
 
     async listProviders(): Promise<ProviderProfile[]> {

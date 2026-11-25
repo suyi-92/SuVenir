@@ -1,11 +1,15 @@
 use std::sync::Arc;
 use sudex_local_tools::LocalCodingToolProvider;
 use sudex_protocol::{
-    CreateThreadInput, FetchModelsResult, FetchProviderModelsInput, HistoryOverview,
-    HistorySearchResult, ImportCodexConfigResult, ProviderProfile, ProviderTestResult,
-    RespondApprovalInput, RuntimeEvent, SaveProviderInput, SelectModelInput, SelectModelResult,
-    SetWorkspaceInput, StartTurnInput, StartTurnOutcome, TestProviderDraftInput, ThreadSnapshot,
-    ThreadSummary, UpdateThreadSettingsInput, WorkspaceInfo,
+    CompactThreadInput, CompactThreadResult, CreateThreadInput, FetchModelsResult,
+    FetchProviderModelsInput, HistoryOverview, HistorySearchResult, ImageAttachmentInput,
+    ImportCodexConfigResult, ProviderProfile, ProviderTestResult, RespondApprovalInput,
+    RuntimeEvent, SaveProviderInput, SelectModelInput, SelectModelResult, SetWorkspaceInput,
+    StartTurnInput, StartTurnOutcome, TestProviderDraftInput, ThreadSnapshot, ThreadSummary,
+    UndoActionInput, UpdateThreadSettingsInput, WorkspaceInfo,
+};
+use sudex_runtime::attachments::{
+    validate_and_encode_image_bytes, MAX_ATTACHMENTS_PER_TURN, MAX_IMAGE_ATTACHMENT_BYTES,
 };
 use sudex_runtime::credentials::SecretStore;
 use sudex_runtime::SuDexRuntime;
@@ -195,6 +199,72 @@ async fn sudex_pick_workspace_folder(
 }
 
 #[tauri::command]
+async fn sudex_compact_thread(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: CompactThreadInput,
+) -> Result<CompactThreadResult, String> {
+    runtime.compact_thread(input).await
+}
+
+#[tauri::command]
+fn sudex_list_workspace_files(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<String>, String> {
+    runtime.list_workspace_files(&query, limit.unwrap_or(20))
+}
+
+#[tauri::command]
+async fn sudex_pick_image_files(
+    window: tauri::WebviewWindow,
+) -> Result<Vec<ImageAttachmentInput>, String> {
+    let picker = rfd::FileDialog::new()
+        .set_parent(&window)
+        .set_title("选择图片附件")
+        .add_filter("图片", &["png", "jpg", "jpeg", "webp", "gif"]);
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(paths) = picker.pick_files() else {
+            return Ok(Vec::new());
+        };
+        if paths.len() > MAX_ATTACHMENTS_PER_TURN {
+            return Err(format!(
+                "单次最多选择 {MAX_ATTACHMENTS_PER_TURN} 张图片，请重新选择"
+            ));
+        }
+        let mut results = Vec::with_capacity(paths.len());
+        for path in paths {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("image.png")
+                .to_string();
+            let meta = std::fs::metadata(&path)
+                .map_err(|e| format!("读取图片元数据失败（{name}）：{e}"))?;
+            if meta.len() > MAX_IMAGE_ATTACHMENT_BYTES as u64 {
+                return Err(format!(
+                    "图片「{name}」超过 4 MiB 安全上限，已跳过上传"
+                ));
+            }
+            let bytes = std::fs::read(&path)
+                .map_err(|e| format!("读取图片文件失败（{name}）：{e}"))?;
+            results.push(validate_and_encode_image_bytes(name, &bytes)?);
+        }
+        Ok(results)
+    })
+    .await
+    .map_err(|e| format!("打开系统图片选择对话框失败：{e}"))?
+}
+
+#[tauri::command]
+fn sudex_undo_action_edit(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: UndoActionInput,
+) -> Result<ThreadSnapshot, String> {
+    runtime.undo_action_edit(input)
+}
+
+#[tauri::command]
 fn sudex_events_after(
     runtime: State<'_, Arc<SuDexRuntime>>,
     thread_id: Option<String>,
@@ -263,6 +333,10 @@ pub fn run() {
             sudex_import_codex_config,
             sudex_update_thread_settings,
             sudex_pick_workspace_folder,
+            sudex_compact_thread,
+            sudex_list_workspace_files,
+            sudex_pick_image_files,
+            sudex_undo_action_edit,
             sudex_events_after,
         ])
         .run(tauri::generate_context!())

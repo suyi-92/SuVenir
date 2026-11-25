@@ -160,17 +160,17 @@ fn check_sensitive_segments(full_path: &Path, rel_posix: &str, mode: AccessMode)
             return Err("安全拦截：禁止直接修改 .git 内部元数据目录".into());
         }
 
-        // Forbid mutating .env* credential files
+        // Forbid mutating .env* credential files (.env, .env.local, .envrc, .env_local, .env-prod, etc.)
         if let Some(last) = all_segments.last() {
-            if last == ".env" || last.starts_with(".env.") {
-                return Err("安全拦截：禁止直接修改 .env 敏感环境变量凭据文件".into());
+            if last.starts_with(".env") {
+                return Err("安全拦截：禁止直接修改 .env* 敏感环境变量凭据文件".into());
             }
         }
     } else {
-        // Also protect .env secret files from accidental read exposure
+        // Also protect .env* secret files from accidental read exposure (keep .env.example readable)
         if let Some(last) = all_segments.last() {
-            if (last == ".env" || last.starts_with(".env.")) && last != ".env.example" {
-                return Err("安全拦截：禁止读取 .env 敏感凭据文件".into());
+            if last.starts_with(".env") && last != ".env.example" {
+                return Err("安全拦截：禁止读取 .env* 敏感凭据文件".into());
             }
         }
     }

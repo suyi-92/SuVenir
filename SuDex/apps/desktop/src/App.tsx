@@ -3,6 +3,7 @@ import {
   Badge,
   Button,
   Divider,
+  IconButton,
   Inline,
   Notice,
   Popover,
@@ -12,10 +13,14 @@ import {
   ThemeProvider,
   ThemeToggle,
   ToastProvider,
+  Tooltip,
   TooltipProvider,
   useToast,
 } from '@sukit/core';
 import {
+  formatWorkspaceShortLabel,
+  normalizeWorkspaceDisplayPath,
+  normalizeWorkspaceKey,
   SuDexPanel,
   type SuDexClient,
   type ThreadSummary,
@@ -34,9 +39,14 @@ const EMPTY_WORKSPACE: WorkspaceInfo = {
   recentWorkspaces: [],
 };
 
-function formatWorkspaceShortLabel(rawPath: string): string {
-  const parts = rawPath.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] ?? rawPath;
+interface WorkspaceThreadGroup {
+  key: string;
+  label: string;
+  rootPath: string | null;
+  isGeneral: boolean;
+  isActiveWorkspace: boolean;
+  latestUpdatedAt: number;
+  threads: ThreadSummary[];
 }
 
 function DesktopShell({ client }: { client: SuDexClient }) {
@@ -57,6 +67,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   const [savingWs, setSavingWs] = React.useState(false);
   const [pickingWs, setPickingWs] = React.useState(false);
   const suppressTriggerFocusRef = React.useRef(false);
+  const selectSeqRef = React.useRef(0);
 
   const releaseWorkspacePopoverFocus = React.useCallback(() => {
     suppressTriggerFocusRef.current = true;
@@ -166,10 +177,78 @@ function DesktopShell({ client }: { client: SuDexClient }) {
 
   const scopeLabel = workspace.displayName ? `@${workspace.displayName}` : '@工作区';
   const recentWorkspaces = workspace.recentWorkspaces ?? [];
+  const activeWorkspaceKey = React.useMemo(
+    () => normalizeWorkspaceKey(workspace.rootPath),
+    [workspace.rootPath],
+  );
+
+  const railGroups = React.useMemo<WorkspaceThreadGroup[]>(() => {
+    const map = new Map<string, WorkspaceThreadGroup>();
+
+      if (workspace.rootPath && activeWorkspaceKey) {
+      const normalizedActiveRoot = normalizeWorkspaceDisplayPath(workspace.rootPath);
+      map.set(activeWorkspaceKey, {
+        key: activeWorkspaceKey,
+        label: workspace.displayName || formatWorkspaceShortLabel(normalizedActiveRoot),
+        rootPath: normalizedActiveRoot,
+        isGeneral: false,
+        isActiveWorkspace: true,
+        latestUpdatedAt: 0,
+        threads: [],
+      });
+    }
+
+    for (const th of threads) {
+      const wsKey = normalizeWorkspaceKey(th.workspaceRoot);
+      const groupKey = wsKey ?? '__general__';
+      const existing = map.get(groupKey);
+      if (existing) {
+        existing.threads.push(th);
+        if (th.updatedAt > existing.latestUpdatedAt) {
+          existing.latestUpdatedAt = th.updatedAt;
+        }
+      } else {
+        const isGeneral = wsKey === null;
+        const rootPath = isGeneral
+          ? null
+          : normalizeWorkspaceDisplayPath(th.workspaceRoot) || null;
+        map.set(groupKey, {
+          key: groupKey,
+          label: rootPath ? formatWorkspaceShortLabel(rootPath) : '通用对话',
+          rootPath,
+          isGeneral,
+          isActiveWorkspace: Boolean(wsKey && activeWorkspaceKey && wsKey === activeWorkspaceKey),
+          latestUpdatedAt: th.updatedAt,
+          threads: [th],
+        });
+      }
+    }
+
+    const groups = [...map.values()];
+    for (const g of groups) {
+      g.threads.sort((a, b) => b.updatedAt - a.updatedAt);
+    }
+    groups.sort((a, b) => {
+      if (a.isActiveWorkspace !== b.isActiveWorkspace) {
+        return a.isActiveWorkspace ? -1 : 1;
+      }
+      if (a.latestUpdatedAt !== b.latestUpdatedAt) {
+        return b.latestUpdatedAt - a.latestUpdatedAt;
+      }
+      if (a.isGeneral !== b.isGeneral) {
+        return a.isGeneral ? 1 : -1;
+      }
+      return a.label.localeCompare(b.label);
+    });
+    return groups;
+  }, [activeWorkspaceKey, threads, workspace.displayName, workspace.rootPath]);
 
   const handleRailNewThread = React.useCallback(async () => {
     try {
-      const created = await client.createThread({ scopeLabel });
+      const created = await client.createThread({
+        scopeLabel,
+        workspaceRoot: workspace.rootPath ?? null,
+      });
       setActiveThreadId(created.id);
       await refreshThreads();
     } catch (err) {
@@ -178,7 +257,107 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         { tone: 'neutral' },
       );
     }
-  }, [client, refreshThreads, scopeLabel, toast]);
+  }, [client, refreshThreads, scopeLabel, toast, workspace.rootPath]);
+
+  const handleGroupNewThread = React.useCallback(
+    async (groupRootPath: string | null) => {
+      try {
+        let effectiveRoot = groupRootPath ? normalizeWorkspaceDisplayPath(groupRootPath) : null;
+        const targetKey = normalizeWorkspaceKey(effectiveRoot);
+        if (effectiveRoot && targetKey !== activeWorkspaceKey && client.setWorkspace) {
+          try {
+            const next = await client.setWorkspace({ rootPath: effectiveRoot });
+            setWorkspace(next);
+            setWsDraftPath(next.rootPath ?? '');
+            effectiveRoot = next.rootPath
+              ? normalizeWorkspaceDisplayPath(next.rootPath)
+              : effectiveRoot;
+          } catch (err) {
+            toast(
+              `无法切换至工作区目录：${err instanceof Error ? err.message : String(err)}`,
+              { tone: 'neutral' },
+            );
+            return;
+          }
+        }
+        const targetScope = effectiveRoot
+          ? `@${formatWorkspaceShortLabel(effectiveRoot)}`
+          : '@工作区';
+        const created = await client.createThread({
+          scopeLabel: targetScope,
+          workspaceRoot: effectiveRoot ?? '',
+        });
+        setActiveThreadId(created.id);
+        await refreshThreads();
+      } catch (err) {
+        toast(
+          `新建对话失败：${err instanceof Error ? err.message : String(err)}`,
+          { tone: 'neutral' },
+        );
+      }
+    },
+    [activeWorkspaceKey, client, refreshThreads, toast],
+  );
+
+  const syncWorkspaceForThread = React.useCallback(
+    async (threadWorkspaceRoot: string | null | undefined, reqSeq: number) => {
+      const targetRoot = normalizeWorkspaceDisplayPath(threadWorkspaceRoot) || null;
+      const targetKey = normalizeWorkspaceKey(targetRoot);
+      if (!targetRoot || !targetKey || targetKey === activeWorkspaceKey || !client.setWorkspace) {
+        return;
+      }
+      const hasRunning = threads.some((item) => Boolean(item.runningTurnId));
+      if (hasRunning) {
+        toast('当前有运行中对话，已保持原工作区并以只读方式浏览该会话', {
+          tone: 'neutral',
+        });
+        return;
+      }
+      try {
+        const next = await client.setWorkspace({ rootPath: targetRoot });
+        if (selectSeqRef.current !== reqSeq) return;
+        setWorkspace(next);
+        setWsDraftPath(next.rootPath ?? '');
+        toast(
+          `已自动切换工作区至 ${next.displayName ?? formatWorkspaceShortLabel(targetRoot)}`,
+          { tone: 'positive' },
+        );
+      } catch (err) {
+        if (selectSeqRef.current !== reqSeq) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isBusyErr =
+          msg.includes('运行') ||
+          msg.includes('审批') ||
+          msg.includes('压缩') ||
+          msg.includes('撤销');
+        toast(
+          isBusyErr
+            ? `${msg}，已保持原工作区并以只读方式打开该会话`
+            : `目录不可用，已以只读方式打开历史会话（${msg}）`,
+          { tone: 'neutral' },
+        );
+      }
+    },
+    [activeWorkspaceKey, client, threads, toast],
+  );
+
+  const handleSelectRailThread = React.useCallback(
+    async (th: ThreadSummary) => {
+      const reqSeq = ++selectSeqRef.current;
+      await syncWorkspaceForThread(th.workspaceRoot, reqSeq);
+      if (selectSeqRef.current !== reqSeq) return;
+      setActiveThreadId(th.id);
+    },
+    [syncWorkspaceForThread],
+  );
+
+  const handleSelectThreadWorkspaceFromPanel = React.useCallback(
+    async (wsRoot: string | null) => {
+      const reqSeq = ++selectSeqRef.current;
+      await syncWorkspaceForThread(wsRoot, reqSeq);
+    },
+    [syncWorkspaceForThread],
+  );
 
   return (
     <div className="sudex-app-shell" data-layout-mode={layoutMode}>
@@ -320,7 +499,8 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                         >
                           {recentWorkspaces.map((recentPath, idx) => {
                             const isCurrent =
-                              workspace.rootPath?.toLowerCase() === recentPath.toLowerCase();
+                              activeWorkspaceKey !== null &&
+                              activeWorkspaceKey === normalizeWorkspaceKey(recentPath);
                             return (
                               <div key={recentPath} className="sudex-recent-ws-item">
                                 <Button
@@ -367,26 +547,79 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                 新建对话
               </Button>
             </div>
-            <div className="sudex-rail-list ui-scroll-area">
-              {threads.map((th) => {
-                const isActive = th.id === activeThreadId;
-                return (
-                  <div
-                    key={th.id}
-                    className="sudex-rail-item"
-                    data-active={isActive ? 'true' : undefined}
-                  >
-                    <Button
-                      variant={isActive ? 'secondary' : 'ghost'}
-                      size="sm"
-                      fullWidth
-                      onClick={() => setActiveThreadId(th.id)}
+            <div className="sudex-rail-list ui-scroll-area" data-testid="sudex-rail-list">
+              {railGroups.map((group) => (
+                <section
+                  key={group.key}
+                  className="sudex-rail-group"
+                  data-active-workspace={group.isActiveWorkspace ? 'true' : undefined}
+                  data-workspace-label={group.label}
+                  data-testid={
+                    group.isGeneral ? 'sudex-rail-group-general' : 'sudex-rail-group-project'
+                  }
+                >
+                  <div className="sudex-rail-group-header">
+                    <Tooltip
+                      content={group.rootPath ?? '未绑定工作区的通用对话'}
+                      side="right"
                     >
-                      {th.title}
-                    </Button>
+                      <span
+                        className="sudex-rail-group-title"
+                        title={group.rootPath ?? '通用对话'}
+                      >
+                        {group.label}
+                      </span>
+                    </Tooltip>
+                    {group.isActiveWorkspace ? <Badge tone="accent">当前</Badge> : null}
+                    <Tooltip
+                      content={
+                        group.rootPath ? `在 ${group.label} 中新建对话` : '新建通用对话'
+                      }
+                    >
+                      <IconButton
+                        icon="plus"
+                        size="sm"
+                        variant="ghost"
+                        label={
+                          group.rootPath ? `在 ${group.label} 中新建对话` : '新建通用对话'
+                        }
+                        onClick={() => void handleGroupNewThread(group.rootPath)}
+                        data-testid={`sudex-rail-group-new-${group.isGeneral ? 'general' : group.label}`}
+                      />
+                    </Tooltip>
                   </div>
-                );
-              })}
+                  <div className="sudex-rail-group-items">
+                    {group.threads.length === 0 ? (
+                      <div className="sudex-rail-empty">
+                        <Text size="small" tone="muted">
+                          暂无会话
+                        </Text>
+                      </div>
+                    ) : (
+                      group.threads.map((th) => {
+                        const isActive = th.id === activeThreadId;
+                        return (
+                          <div
+                            key={th.id}
+                            className="sudex-rail-item"
+                            data-active={isActive ? 'true' : undefined}
+                          >
+                            <Button
+                              variant={isActive ? 'secondary' : 'ghost'}
+                              size="sm"
+                              fullWidth
+                              onClick={() => void handleSelectRailThread(th)}
+                              data-testid={`sudex-rail-thread-${th.id}`}
+                            >
+                              {th.title}
+                            </Button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </section>
+              ))}
             </div>
           </aside>
 
@@ -396,8 +629,10 @@ function DesktopShell({ client }: { client: SuDexClient }) {
               presentation="workspace"
               activeThreadId={activeThreadId}
               onActiveThreadChange={setActiveThreadId}
+              onSelectThreadWorkspace={handleSelectThreadWorkspaceFromPanel}
               onThreadsChanged={handleThreadsChanged}
               defaultScopeLabel={scopeLabel}
+              defaultWorkspaceRoot={workspace.rootPath}
             />
           </div>
         </main>
@@ -414,8 +649,10 @@ function DesktopShell({ client }: { client: SuDexClient }) {
               presentation="sidebar"
               activeThreadId={activeThreadId}
               onActiveThreadChange={setActiveThreadId}
+              onSelectThreadWorkspace={handleSelectThreadWorkspaceFromPanel}
               onThreadsChanged={handleThreadsChanged}
               defaultScopeLabel={workspace.displayName ? `@${workspace.displayName}` : '@SuTerm'}
+              defaultWorkspaceRoot={workspace.rootPath}
             />
           </div>
         </main>

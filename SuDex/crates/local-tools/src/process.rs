@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -7,6 +8,7 @@ use tokio::sync::watch;
 
 pub const CREATE_NO_WINDOW_FLAG: u32 = 0x0800_0000;
 pub const MAX_SUBPROCESS_OUTPUT_BYTES: usize = 64 * 1024;
+pub type ProcessChunkCallback = Arc<dyn Fn(&str) + Send + Sync>;
 
 #[derive(Debug, Clone)]
 pub struct ManagedProcessResult {
@@ -141,13 +143,79 @@ async fn async_fallback_taskkill(pid: u32) {
     let _ = tokio::time::timeout(Duration::from_millis(800), cmd.status()).await;
 }
 
-async fn read_bounded_stream<R: tokio::io::AsyncRead + Unpin>(
+fn drain_valid_utf8_prefix(pending: &mut Vec<u8>) -> String {
+    let mut out = String::new();
+    while !pending.is_empty() {
+        match std::str::from_utf8(pending) {
+            Ok(valid) => {
+                out.push_str(valid);
+                pending.clear();
+                break;
+            }
+            Err(err) => {
+                let valid_len = err.valid_up_to();
+                if valid_len > 0 {
+                    if let Ok(valid_prefix) = std::str::from_utf8(&pending[..valid_len]) {
+                        out.push_str(valid_prefix);
+                    }
+                }
+                if let Some(invalid_len) = err.error_len() {
+                    out.push('\u{FFFD}');
+                    pending.drain(..(valid_len + invalid_len));
+                } else {
+                    // Incomplete multi-byte UTF-8 sequence at chunk tail: keep bytes for next read
+                    if valid_len > 0 {
+                        pending.drain(..valid_len);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn format_stream_delta(chunk: &str, is_stderr: bool, at_line_start: &mut bool) -> String {
+    if !is_stderr {
+        return chunk.to_string();
+    }
+    let mut formatted = String::with_capacity(chunk.len() + 16);
+    for ch in chunk.chars() {
+        if *at_line_start {
+            formatted.push_str("[stderr] ");
+            *at_line_start = false;
+        }
+        formatted.push(ch);
+        if ch == '\n' {
+            *at_line_start = true;
+        }
+    }
+    formatted
+}
+
+async fn read_bounded_stream_streaming<R: tokio::io::AsyncRead + Unpin>(
     mut reader: R,
     max_bytes: usize,
+    is_stderr: bool,
+    on_chunk: Option<ProcessChunkCallback>,
+    emit_lock: Arc<Mutex<()>>,
 ) -> String {
     let mut collected = Vec::with_capacity(4096);
+    let mut pending_utf8: Vec<u8> = Vec::with_capacity(16);
     let mut chunk = [0u8; 4096];
     let mut truncated = false;
+    let mut emitted_truncation_notice = false;
+    let mut at_line_start = true;
+
+    let emit_text = |text: &str| {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(ref cb) = on_chunk {
+            let _guard = emit_lock.lock();
+            cb(text);
+        }
+    };
 
     loop {
         match reader.read(&mut chunk).await {
@@ -156,16 +224,43 @@ async fn read_bounded_stream<R: tokio::io::AsyncRead + Unpin>(
                 if collected.len() < max_bytes {
                     let remain = max_bytes - collected.len();
                     let take = n.min(remain);
-                    collected.extend_from_slice(&chunk[..take]);
+                    let slice = &chunk[..take];
+                    collected.extend_from_slice(slice);
+                    pending_utf8.extend_from_slice(slice);
+
+                    let decoded = drain_valid_utf8_prefix(&mut pending_utf8);
+                    if !decoded.is_empty() {
+                        let outbound = format_stream_delta(&decoded, is_stderr, &mut at_line_start);
+                        emit_text(&outbound);
+                    }
+
                     if take < n {
                         truncated = true;
                     }
                 } else {
                     truncated = true;
                 }
+
+                if truncated && !emitted_truncation_notice {
+                    emitted_truncation_notice = true;
+                    if !pending_utf8.is_empty() {
+                        let tail = String::from_utf8_lossy(&pending_utf8).into_owned();
+                        pending_utf8.clear();
+                        let outbound = format_stream_delta(&tail, is_stderr, &mut at_line_start);
+                        emit_text(&outbound);
+                    }
+                    emit_text("\n...[输出超过 64 KiB 上限，后续字节已截断]");
+                }
             }
             Err(_) => break,
         }
+    }
+
+    if !pending_utf8.is_empty() {
+        let tail = String::from_utf8_lossy(&pending_utf8).into_owned();
+        pending_utf8.clear();
+        let outbound = format_stream_delta(&tail, is_stderr, &mut at_line_start);
+        emit_text(&outbound);
     }
 
     let mut text = String::from_utf8_lossy(&collected).into_owned();
@@ -189,6 +284,17 @@ pub async fn run_managed_process(
     cwd: &Path,
     timeout: Duration,
     cancel_rx: &mut watch::Receiver<bool>,
+) -> Result<ManagedProcessResult, String> {
+    run_managed_process_streaming(program, args, cwd, timeout, cancel_rx, None).await
+}
+
+pub async fn run_managed_process_streaming(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    timeout: Duration,
+    cancel_rx: &mut watch::Receiver<bool>,
+    on_chunk: Option<ProcessChunkCallback>,
 ) -> Result<ManagedProcessResult, String> {
     if *cancel_rx.borrow() {
         return Ok(ManagedProcessResult {
@@ -222,19 +328,44 @@ pub async fn run_managed_process(
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
+    let emit_lock = Arc::new(Mutex::new(()));
 
+    let stdout_cb = on_chunk.clone();
+    let stdout_lock = Arc::clone(&emit_lock);
     let stdout_task = tokio::spawn(async move {
         match stdout_pipe {
-            Some(s) => read_bounded_stream(s, MAX_SUBPROCESS_OUTPUT_BYTES).await,
+            Some(s) => {
+                read_bounded_stream_streaming(
+                    s,
+                    MAX_SUBPROCESS_OUTPUT_BYTES,
+                    false,
+                    stdout_cb,
+                    stdout_lock,
+                )
+                .await
+            }
             None => String::new(),
         }
     });
+    let stdout_abort = stdout_task.abort_handle();
+    let stderr_cb = on_chunk;
+    let stderr_lock = emit_lock;
     let stderr_task = tokio::spawn(async move {
         match stderr_pipe {
-            Some(s) => read_bounded_stream(s, MAX_SUBPROCESS_OUTPUT_BYTES).await,
+            Some(s) => {
+                read_bounded_stream_streaming(
+                    s,
+                    MAX_SUBPROCESS_OUTPUT_BYTES,
+                    true,
+                    stderr_cb,
+                    stderr_lock,
+                )
+                .await
+            }
             None => String::new(),
         }
     });
+    let stderr_abort = stderr_task.abort_handle();
 
     enum Outcome {
         Exited(Result<std::process::ExitStatus, std::io::Error>),
@@ -256,16 +387,22 @@ pub async fn run_managed_process(
                 g.close_handle();
             }
             let status = status_res.map_err(|e| format!("等待子进程退出失败：{e}"))?;
-            let stdout = tokio::time::timeout(Duration::from_millis(600), stdout_task)
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .unwrap_or_default();
-            let stderr = tokio::time::timeout(Duration::from_millis(600), stderr_task)
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .unwrap_or_default();
+            let stdout = match tokio::time::timeout(Duration::from_millis(600), stdout_task).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(_)) => String::new(),
+                Err(_) => {
+                    stdout_abort.abort();
+                    String::new()
+                }
+            };
+            let stderr = match tokio::time::timeout(Duration::from_millis(600), stderr_task).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(_)) => String::new(),
+                Err(_) => {
+                    stderr_abort.abort();
+                    String::new()
+                }
+            };
             Ok(ManagedProcessResult {
                 exit_code: status.code(),
                 stdout,
@@ -290,16 +427,25 @@ pub async fn run_managed_process(
             if let Some(ref mut g) = job_guard {
                 g.close_handle();
             }
-            let stdout = tokio::time::timeout(Duration::from_millis(250), stdout_task)
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .unwrap_or_default();
-            let stderr = tokio::time::timeout(Duration::from_millis(250), stderr_task)
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .unwrap_or_default();
+            let stdout = match tokio::time::timeout(Duration::from_millis(250), stdout_task).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(_)) => String::new(),
+                Err(_) => {
+                    stdout_abort.abort();
+                    String::new()
+                }
+            };
+            let stderr = match tokio::time::timeout(Duration::from_millis(250), stderr_task).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(_)) => String::new(),
+                Err(_) => {
+                    stderr_abort.abort();
+                    String::new()
+                }
+            };
+            // Ensure no orphan reader tasks can keep invoking `on_chunk` after returning.
+            stdout_abort.abort();
+            stderr_abort.abort();
             Ok(ManagedProcessResult {
                 exit_code: None,
                 stdout,
@@ -324,16 +470,24 @@ pub async fn run_managed_process(
             if let Some(ref mut g) = job_guard {
                 g.close_handle();
             }
-            let stdout = tokio::time::timeout(Duration::from_millis(200), stdout_task)
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .unwrap_or_default();
-            let stderr = tokio::time::timeout(Duration::from_millis(200), stderr_task)
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .unwrap_or_default();
+            let stdout = match tokio::time::timeout(Duration::from_millis(200), stdout_task).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(_)) => String::new(),
+                Err(_) => {
+                    stdout_abort.abort();
+                    String::new()
+                }
+            };
+            let stderr = match tokio::time::timeout(Duration::from_millis(200), stderr_task).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(_)) => String::new(),
+                Err(_) => {
+                    stderr_abort.abort();
+                    String::new()
+                }
+            };
+            stdout_abort.abort();
+            stderr_abort.abort();
             Ok(ManagedProcessResult {
                 exit_code: None,
                 stdout,

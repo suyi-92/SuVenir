@@ -4,12 +4,139 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use sudex_protocol::{
-    ActionState, ConversationItem, ProviderProfile, ReasoningEffort, TurnRecord, TurnStatus,
-    WireProtocol,
+    ActionState, ContextUsage, ConversationItem, ProviderProfile, ReasoningEffort, TurnRecord,
+    TurnStatus, WireProtocol,
 };
 
 pub const ADAPTER_VERSION: &str = "sudex-adapter-v1";
 pub const DEFAULT_RESPONSES_INSTRUCTIONS: &str = "你是 SuDex，安静、准确、务实的桌面智能助手。";
+const ESTIMATED_TOKENS_PER_IMAGE: u32 = 1024;
+
+pub type AttachmentLoader<'a> = dyn Fn(&str) -> Option<(String, String)> + 'a;
+
+#[derive(Debug, Clone)]
+struct CompiledImage {
+    mime_type: String,
+    base64_data: String,
+}
+
+/// Hybrid token estimator: ASCII ~4 chars/token, non-ASCII/CJK ~1.5 chars/token.
+pub fn estimate_text_tokens(text: &str) -> u32 {
+    if text.is_empty() {
+        return 0;
+    }
+    let mut ascii_chars = 0usize;
+    let mut non_ascii_chars = 0usize;
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            ascii_chars += 1;
+        } else {
+            non_ascii_chars += 1;
+        }
+    }
+    let est = (ascii_chars as f64 / 4.0) + (non_ascii_chars as f64 / 1.5);
+    est.ceil().max(1.0) as u32
+}
+
+pub fn estimate_context_usage(
+    system_instructions: Option<&str>,
+    compaction_summary: Option<&str>,
+    active_items: &[ConversationItem],
+    turn_contexts: Option<&HashMap<String, String>>,
+    context_window: u32,
+) -> ContextUsage {
+    let mut total_tokens: u64 = 0;
+    if let Some(sys) = system_instructions.map(str::trim).filter(|s| !s.is_empty()) {
+        total_tokens += u64::from(estimate_text_tokens(sys));
+    }
+    let clean_summary = compaction_summary
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(sum) = clean_summary {
+        total_tokens += u64::from(estimate_text_tokens(sum)) + 24;
+    }
+
+    let mut active_message_count: u32 = 0;
+    let mut counted_turn_ctx: HashSet<&str> = HashSet::new();
+
+    for item in active_items {
+        match item {
+            ConversationItem::UserMessage {
+                turn_id,
+                text,
+                context_label,
+                referenced_files,
+                attachments,
+                ..
+            } => {
+                active_message_count = active_message_count.saturating_add(1);
+                total_tokens += u64::from(estimate_text_tokens(text)) + 6;
+                if let Some(lbl) = context_label.as_deref() {
+                    total_tokens += u64::from(estimate_text_tokens(lbl));
+                }
+                for rf in referenced_files {
+                    total_tokens += u64::from(estimate_text_tokens(rf)) + 2;
+                }
+                if counted_turn_ctx.insert(turn_id.as_str()) {
+                    if let Some(ctx_body) =
+                        turn_contexts.and_then(|m| m.get(turn_id.as_str()))
+                    {
+                        total_tokens += u64::from(estimate_text_tokens(ctx_body));
+                    }
+                }
+                for att in attachments {
+                    total_tokens += u64::from(ESTIMATED_TOKENS_PER_IMAGE);
+                    total_tokens += u64::from(estimate_text_tokens(&att.name));
+                }
+            }
+            ConversationItem::AssistantMessage { text, .. } => {
+                if !text.trim().is_empty() {
+                    active_message_count = active_message_count.saturating_add(1);
+                    total_tokens += u64::from(estimate_text_tokens(text)) + 6;
+                }
+            }
+            ConversationItem::Action {
+                verb,
+                target_label,
+                detail,
+                output_text,
+                arguments_json,
+                ..
+            } => {
+                active_message_count = active_message_count.saturating_add(1);
+                total_tokens += u64::from(estimate_text_tokens(verb))
+                    + u64::from(estimate_text_tokens(target_label))
+                    + 8;
+                if let Some(args) = arguments_json.as_deref() {
+                    total_tokens += u64::from(estimate_text_tokens(args));
+                }
+                if let Some(d) = detail.as_deref() {
+                    total_tokens += u64::from(estimate_text_tokens(d));
+                }
+                if let Some(out) = output_text.as_deref() {
+                    total_tokens += u64::from(estimate_text_tokens(out));
+                }
+            }
+            ConversationItem::Approval { .. }
+            | ConversationItem::ModelSwitch { .. }
+            | ConversationItem::SystemNotice { .. } => {}
+        }
+    }
+
+    let window = context_window.max(1024);
+    let estimated_tokens = total_tokens.min(u64::from(u32::MAX)) as u32;
+    let pct = ((estimated_tokens as f64 / window as f64) * 100.0)
+        .round()
+        .clamp(0.0, 100.0) as u8;
+
+    ContextUsage {
+        estimated_tokens,
+        context_window: window,
+        usage_percent: pct,
+        active_message_count,
+        has_compaction_summary: clean_summary.is_some(),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -132,6 +259,8 @@ pub fn compute_portable_history_hash(items: &[ConversationItem]) -> String {
                 id,
                 text,
                 context_label,
+                referenced_files,
+                attachments,
                 ..
             } => {
                 hasher.update(b"U:");
@@ -139,6 +268,16 @@ pub fn compute_portable_history_hash(items: &[ConversationItem]) -> String {
                 hasher.update(b":");
                 if let Some(ctx) = context_label {
                     hasher.update(ctx.as_bytes());
+                }
+                hasher.update(b":");
+                for rf in referenced_files {
+                    hasher.update(rf.as_bytes());
+                    hasher.update(b",");
+                }
+                hasher.update(b":");
+                for att in attachments {
+                    hasher.update(att.id.as_bytes());
+                    hasher.update(b",");
                 }
                 hasher.update(b":");
                 hasher.update(text.as_bytes());
@@ -170,6 +309,7 @@ pub fn compute_portable_history_hash(items: &[ConversationItem]) -> String {
                 detail,
                 output_text,
                 state,
+                undone,
                 ..
             } => {
                 hasher.update(b"T:");
@@ -190,6 +330,7 @@ pub fn compute_portable_history_hash(items: &[ConversationItem]) -> String {
                 }
                 hasher.update(b":");
                 hasher.update(format!("{state:?}").as_bytes());
+                hasher.update(if *undone { b":undone" } else { b":active" });
                 hasher.update(b"\n");
             }
             ConversationItem::Approval { .. }
@@ -206,12 +347,31 @@ fn format_user_text(
     context_label: Option<&str>,
     context_attachment: Option<&str>,
 ) -> String {
-    match context_label.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(ctx) => match context_attachment.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(att) => format!("[上下文: {ctx}]\n{att}\n\n{text}"),
-            None => format!("[上下文: {ctx}]\n{text}"),
-        },
-        None => text.to_string(),
+    let ctx = context_label.map(str::trim).filter(|s| !s.is_empty());
+    let att = context_attachment.map(str::trim).filter(|s| !s.is_empty());
+    match (ctx, att) {
+        (Some(c), Some(a)) => {
+            if text.trim().is_empty() {
+                format!("[上下文: {c}]\n{a}")
+            } else {
+                format!("[上下文: {c}]\n{a}\n\n{text}")
+            }
+        }
+        (Some(c), None) => {
+            if text.trim().is_empty() {
+                format!("[上下文: {c}]")
+            } else {
+                format!("[上下文: {c}]\n{text}")
+            }
+        }
+        (None, Some(a)) => {
+            if text.trim().is_empty() {
+                a.to_string()
+            } else {
+                format!("{a}\n\n{text}")
+            }
+        }
+        (None, None) => text.to_string(),
     }
 }
 
@@ -221,16 +381,22 @@ fn format_portable_action_summary(
     detail: Option<&str>,
     output_text: Option<&str>,
     state: ActionState,
+    undone: bool,
 ) -> String {
+    let undone_suffix = if undone {
+        "（该次文件修改已被用户撤销）"
+    } else {
+        ""
+    };
     let chosen = detail
         .filter(|s| !s.trim().is_empty())
         .or_else(|| output_text.filter(|s| !s.trim().is_empty()));
     match chosen {
         Some(d) => {
             let clipped: String = d.chars().take(480).collect();
-            format!("[动作 {state:?}] {verb} {target_label}: {clipped}")
+            format!("[动作 {state:?}] {verb} {target_label}{undone_suffix}: {clipped}")
         }
-        None => format!("[动作 {state:?}] {verb} {target_label}"),
+        None => format!("[动作 {state:?}] {verb} {target_label}{undone_suffix}"),
     }
 }
 
@@ -246,7 +412,10 @@ struct NativeToolAction<'a> {
 
 #[derive(Debug, Clone)]
 enum LogicalStep<'a> {
-    UserText(String),
+    User {
+        text: String,
+        images: Vec<CompiledImage>,
+    },
     AssistantPlain {
         item_id: Option<&'a str>,
         text: String,
@@ -277,6 +446,7 @@ fn try_extract_native_action<'a>(
         detail,
         output_text,
         state,
+        undone,
         ..
     } = item
     else {
@@ -302,7 +472,7 @@ fn try_extract_native_action<'a>(
         return None;
     }
 
-    let result_text = output_text
+    let mut result_text = output_text
         .as_deref()
         .filter(|s| !s.is_empty())
         .or_else(|| detail.as_deref().filter(|s| !s.is_empty()))
@@ -313,6 +483,9 @@ fn try_extract_native_action<'a>(
             }
             _ => format!("{verb} {target_label}: {state:?}"),
         });
+    if *undone {
+        result_text.push_str("\n[注意：该次文件修改随后已被用户手动撤销，文件内容已恢复修改前状态]");
+    }
 
     Some((
         turn_id.as_str(),
@@ -332,6 +505,8 @@ fn build_logical_steps<'a>(
     items: &[&'a ConversationItem],
     active_segment_turn_ids: Option<&HashSet<String>>,
     turn_contexts: Option<&HashMap<String, String>>,
+    compaction_summary: Option<&str>,
+    attachment_loader: Option<&AttachmentLoader<'_>>,
     has_tools_defined: bool,
     strip_leading_non_user: bool,
 ) -> Vec<LogicalStep<'a>> {
@@ -348,6 +523,15 @@ fn build_logical_steps<'a>(
     };
 
     let mut steps = Vec::new();
+    if let Some(summary) = compaction_summary.map(str::trim).filter(|s| !s.is_empty()) {
+        steps.push(LogicalStep::User {
+            text: format!(
+                "[此前对话摘要（已压缩历史事实）]\n{summary}\n\n[以下是未压缩的近期对话]"
+            ),
+            images: Vec::new(),
+        });
+    }
+
     let mut idx = 0;
 
     while idx < items.len() {
@@ -356,12 +540,44 @@ fn build_logical_steps<'a>(
                 turn_id,
                 text,
                 context_label,
+                attachments,
                 ..
             } => {
                 let attachment = turn_contexts.and_then(|m| m.get(turn_id.as_str()).map(String::as_str));
-                let formatted = format_user_text(text, context_label.as_deref(), attachment);
-                if !formatted.trim().is_empty() {
-                    steps.push(LogicalStep::UserText(formatted));
+                let mut formatted = format_user_text(text, context_label.as_deref(), attachment);
+                let mut images = Vec::new();
+                let mut placeholders = Vec::new();
+                for att in attachments {
+                    match attachment_loader {
+                        Some(loader) => {
+                            if let Some((mime_type, base64_data)) = loader(&att.id) {
+                                images.push(CompiledImage {
+                                    mime_type,
+                                    base64_data,
+                                });
+                            } else {
+                                placeholders.push(format!("[图片附件已缺失: {}]", att.name));
+                            }
+                        }
+                        None => {
+                            placeholders.push(format!("[附图片: {}]", att.name));
+                        }
+                    }
+                }
+                if !placeholders.is_empty() {
+                    let joined = placeholders.join(" ");
+                    if formatted.trim().is_empty() {
+                        formatted = joined;
+                    } else {
+                        formatted.push('\n');
+                        formatted.push_str(&joined);
+                    }
+                }
+                if !formatted.trim().is_empty() || !images.is_empty() {
+                    steps.push(LogicalStep::User {
+                        text: formatted,
+                        images,
+                    });
                 }
                 idx += 1;
             }
@@ -418,6 +634,7 @@ fn build_logical_steps<'a>(
                 detail,
                 output_text,
                 state,
+                undone,
                 ..
             } => {
                 let in_seg = is_idx_in_active_segment(idx, turn_id);
@@ -466,6 +683,7 @@ fn build_logical_steps<'a>(
                         detail.as_deref(),
                         output_text.as_deref(),
                         *state,
+                        *undone,
                     );
                     steps.push(LogicalStep::AssistantPlain {
                         item_id: None,
@@ -485,7 +703,7 @@ fn build_logical_steps<'a>(
     if strip_leading_non_user {
         while steps
             .first()
-            .map(|s| !matches!(s, LogicalStep::UserText(_)))
+            .map(|s| !matches!(s, LogicalStep::User { .. }))
             .unwrap_or(false)
         {
             steps.remove(0);
@@ -589,6 +807,39 @@ pub fn compile_provider_request_with_options(
     turn_contexts: Option<&HashMap<String, String>>,
     reasoning_effort: ReasoningEffort,
 ) -> CompiledProviderRequest {
+    compile_provider_request_full(
+        provider,
+        model_id,
+        active_segment_id,
+        prior_items,
+        current_turn_items,
+        continuations,
+        tools,
+        active_segment_turn_ids,
+        system_instructions,
+        turn_contexts,
+        reasoning_effort,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compile_provider_request_full(
+    provider: &ProviderProfile,
+    model_id: &str,
+    active_segment_id: &str,
+    prior_items: &[ConversationItem],
+    current_turn_items: &[ConversationItem],
+    continuations: &[StoredContinuation],
+    tools: &[ToolSpec],
+    active_segment_turn_ids: Option<&HashSet<String>>,
+    system_instructions: Option<&str>,
+    turn_contexts: Option<&HashMap<String, String>>,
+    reasoning_effort: ReasoningEffort,
+    compaction_summary: Option<&str>,
+    attachment_loader: Option<&AttachmentLoader<'_>>,
+) -> CompiledProviderRequest {
     let prior_hash = compute_portable_history_hash(prior_items);
     let matching_latest = continuations.last().filter(|cont| {
         cont.segment_id == active_segment_id
@@ -628,6 +879,8 @@ pub fn compile_provider_request_with_options(
             clean_system,
             turn_contexts,
             reasoning_effort,
+            compaction_summary,
+            attachment_loader,
         ),
         WireProtocol::AnthropicMessages => compile_anthropic_messages(
             provider,
@@ -641,6 +894,8 @@ pub fn compile_provider_request_with_options(
             active_segment_turn_ids,
             clean_system,
             turn_contexts,
+            compaction_summary,
+            attachment_loader,
         ),
         WireProtocol::OpenAiChatCompletions => compile_chat_completions(
             provider,
@@ -654,6 +909,8 @@ pub fn compile_provider_request_with_options(
             active_segment_turn_ids,
             clean_system,
             turn_contexts,
+            compaction_summary,
+            attachment_loader,
         ),
     }
 }
@@ -692,6 +949,46 @@ fn push_responses_typed_message(
     }));
 }
 
+fn push_responses_user_step(input: &mut Vec<Value>, text: &str, images: &[CompiledImage]) {
+    if images.is_empty() {
+        if !text.trim().is_empty() {
+            push_responses_typed_message(input, "user", "input_text", text);
+        }
+        return;
+    }
+
+    let mut parts: Vec<Value> = Vec::with_capacity(images.len() + 1);
+    if !text.trim().is_empty() {
+        parts.push(json!({
+            "type": "input_text",
+            "text": text,
+        }));
+    }
+    for img in images {
+        parts.push(json!({
+            "type": "input_image",
+            "image_url": format!("data:{};base64,{}", img.mime_type, img.base64_data),
+        }));
+    }
+
+    if let Some(last) = input.last_mut() {
+        if last.get("type").and_then(Value::as_str) == Some("message")
+            && last.get("role").and_then(Value::as_str) == Some("user")
+        {
+            if let Some(arr) = last.get_mut("content").and_then(Value::as_array_mut) {
+                arr.append(&mut parts);
+                return;
+            }
+        }
+    }
+
+    input.push(json!({
+        "type": "message",
+        "role": "user",
+        "content": parts,
+    }));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compile_openai_responses(
     provider: &ProviderProfile,
@@ -706,6 +1003,8 @@ fn compile_openai_responses(
     system_instructions: Option<&str>,
     turn_contexts: Option<&HashMap<String, String>>,
     reasoning_effort: ReasoningEffort,
+    compaction_summary: Option<&str>,
+    attachment_loader: Option<&AttachmentLoader<'_>>,
 ) -> CompiledProviderRequest {
     // Stateless Codex-compatible Responses mode (`store: false`):
     // Always compile full portable context without relying on fragile server-side `previous_response_id`.
@@ -747,6 +1046,8 @@ fn compile_openai_responses(
         &item_refs,
         active_segment_turn_ids,
         turn_contexts,
+        compaction_summary,
+        attachment_loader,
         !tools.is_empty(),
         true,
     );
@@ -755,8 +1056,8 @@ fn compile_openai_responses(
     let mut reused = false;
     for step in steps {
         match step {
-            LogicalStep::UserText(txt) => {
-                push_responses_typed_message(&mut input, "user", "input_text", &txt);
+            LogicalStep::User { text, images } => {
+                push_responses_user_step(&mut input, &text, &images);
             }
             LogicalStep::AssistantPlain { item_id, text } => {
                 if let Some(id) = item_id {
@@ -858,6 +1159,8 @@ fn compile_anthropic_messages(
     active_segment_turn_ids: Option<&HashSet<String>>,
     system_instructions: Option<&str>,
     turn_contexts: Option<&HashMap<String, String>>,
+    compaction_summary: Option<&str>,
+    attachment_loader: Option<&AttachmentLoader<'_>>,
 ) -> CompiledProviderRequest {
     let mut thinking_by_item: HashMap<&str, &[AnthropicThinkingBlock]> = HashMap::new();
     if segment_chain_valid {
@@ -883,6 +1186,8 @@ fn compile_anthropic_messages(
         &item_refs,
         active_segment_turn_ids,
         turn_contexts,
+        compaction_summary,
+        attachment_loader,
         !tools.is_empty(),
         true,
     );
@@ -892,12 +1197,24 @@ fn compile_anthropic_messages(
 
     for step in steps {
         match step {
-            LogicalStep::UserText(txt) => {
-                push_anthropic_block(
-                    &mut merged_messages,
-                    "user",
-                    vec![json!({ "type": "text", "text": txt })],
-                );
+            LogicalStep::User { text, images } => {
+                let mut blocks: Vec<Value> = Vec::with_capacity(images.len() + 1);
+                if !text.trim().is_empty() {
+                    blocks.push(json!({ "type": "text", "text": text }));
+                }
+                for img in images {
+                    blocks.push(json!({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": img.mime_type,
+                            "data": img.base64_data,
+                        }
+                    }));
+                }
+                if !blocks.is_empty() {
+                    push_anthropic_block(&mut merged_messages, "user", blocks);
+                }
             }
             LogicalStep::AssistantPlain { item_id, text } => {
                 let mut blocks = Vec::new();
@@ -1047,6 +1364,8 @@ fn compile_chat_completions(
     active_segment_turn_ids: Option<&HashSet<String>>,
     system_instructions: Option<&str>,
     turn_contexts: Option<&HashMap<String, String>>,
+    compaction_summary: Option<&str>,
+    attachment_loader: Option<&AttachmentLoader<'_>>,
 ) -> CompiledProviderRequest {
     let mut reasoning_by_item: HashMap<&str, &str> = HashMap::new();
     if segment_chain_valid {
@@ -1076,6 +1395,8 @@ fn compile_chat_completions(
         &item_refs,
         active_segment_turn_ids,
         turn_contexts,
+        compaction_summary,
+        attachment_loader,
         !tools.is_empty(),
         true,
     );
@@ -1091,19 +1412,63 @@ fn compile_chat_completions(
 
     for step in steps {
         match step {
-            LogicalStep::UserText(txt) => {
-                if let Some(last) = messages.last_mut() {
-                    if last.get("role").and_then(Value::as_str) == Some("user") {
-                        if let Some(prev_txt) = last.get("content").and_then(Value::as_str) {
-                            last["content"] = json!(format!("{prev_txt}\n\n{txt}"));
-                            continue;
+            LogicalStep::User { text, images } => {
+                if images.is_empty() {
+                    if let Some(last) = messages.last_mut() {
+                        if last.get("role").and_then(Value::as_str) == Some("user") {
+                            if let Some(prev_txt) = last.get("content").and_then(Value::as_str) {
+                                last["content"] = json!(format!("{prev_txt}\n\n{text}"));
+                                continue;
+                            } else if let Some(arr) =
+                                last.get_mut("content").and_then(Value::as_array_mut)
+                            {
+                                if !text.trim().is_empty() {
+                                    arr.push(json!({ "type": "text", "text": text }));
+                                }
+                                continue;
+                            }
                         }
                     }
+                    messages.push(json!({
+                        "role": "user",
+                        "content": text,
+                    }));
+                } else {
+                    let mut parts: Vec<Value> = Vec::with_capacity(images.len() + 1);
+                    if !text.trim().is_empty() {
+                        parts.push(json!({ "type": "text", "text": text }));
+                    }
+                    for img in images {
+                        parts.push(json!({
+                            "type": "image_url",
+                            "image_url": {
+                                "url": format!("data:{};base64,{}", img.mime_type, img.base64_data),
+                            }
+                        }));
+                    }
+                    if let Some(last) = messages.last_mut() {
+                        if last.get("role").and_then(Value::as_str) == Some("user") {
+                            if let Some(prev_txt) = last.get("content").and_then(Value::as_str) {
+                                let mut combined = Vec::with_capacity(parts.len() + 1);
+                                if !prev_txt.trim().is_empty() {
+                                    combined.push(json!({ "type": "text", "text": prev_txt }));
+                                }
+                                combined.append(&mut parts);
+                                last["content"] = json!(combined);
+                                continue;
+                            } else if let Some(arr) =
+                                last.get_mut("content").and_then(Value::as_array_mut)
+                            {
+                                arr.append(&mut parts);
+                                continue;
+                            }
+                        }
+                    }
+                    messages.push(json!({
+                        "role": "user",
+                        "content": parts,
+                    }));
                 }
-                messages.push(json!({
-                    "role": "user",
-                    "content": txt,
-                }));
             }
             LogicalStep::AssistantPlain { text, .. } => {
                 if text.trim().is_empty() {
@@ -1263,6 +1628,8 @@ mod tests {
                 turn_id: "t1".into(),
                 text: "第一问".into(),
                 context_label: None,
+                referenced_files: Vec::new(),
+                attachments: Vec::new(),
                 created_at: 2,
             },
             ConversationItem::AssistantMessage {
@@ -1281,6 +1648,8 @@ mod tests {
                 turn_id: "t2".into(),
                 text: "补充第二问".into(),
                 context_label: None,
+                referenced_files: Vec::new(),
+                attachments: Vec::new(),
                 created_at: 4,
             },
             ConversationItem::AssistantMessage {
@@ -1310,6 +1679,8 @@ mod tests {
                 state: ActionState::Succeeded,
                 operation_id: None,
                 artifact_ref: None,
+                undo_token: None,
+                undone: false,
                 created_at: 6,
             },
         ];
@@ -1319,6 +1690,8 @@ mod tests {
             turn_id: "t3".into(),
             text: "继续总结".into(),
             context_label: None,
+            referenced_files: Vec::new(),
+            attachments: Vec::new(),
             created_at: 7,
         }];
 
@@ -1354,6 +1727,8 @@ mod tests {
                 turn_id: "turn-1".into(),
                 text: "读取两个文件".into(),
                 context_label: None,
+                referenced_files: Vec::new(),
+                attachments: Vec::new(),
                 created_at: 1,
             },
             ConversationItem::AssistantMessage {
@@ -1383,6 +1758,8 @@ mod tests {
                 state: ActionState::Succeeded,
                 operation_id: None,
                 artifact_ref: None,
+                undo_token: None,
+                undone: false,
                 created_at: 3,
             },
             ConversationItem::Action {
@@ -1401,6 +1778,8 @@ mod tests {
                 state: ActionState::Failed,
                 operation_id: None,
                 artifact_ref: None,
+                undo_token: None,
+                undone: false,
                 created_at: 4,
             },
         ];
@@ -1501,6 +1880,8 @@ mod tests {
             turn_id: "turn-2".into(),
             text: "现在总结".into(),
             context_label: None,
+            referenced_files: Vec::new(),
+            attachments: Vec::new(),
             created_at: 6,
         }];
         let mut seg2_turns = HashSet::new();
@@ -1538,6 +1919,8 @@ mod tests {
                 turn_id: "turn-p1".into(),
                 text: "同时修改两个组件".into(),
                 context_label: None,
+                referenced_files: Vec::new(),
+                attachments: Vec::new(),
                 created_at: 1,
             },
             ConversationItem::AssistantMessage {
@@ -1567,6 +1950,8 @@ mod tests {
                 state: ActionState::Succeeded,
                 operation_id: Some("op-1".into()),
                 artifact_ref: None,
+                undo_token: None,
+                undone: false,
                 created_at: 3,
             },
             ConversationItem::Approval {
@@ -1598,6 +1983,8 @@ mod tests {
                 state: ActionState::Succeeded,
                 operation_id: Some("op-2".into()),
                 artifact_ref: None,
+                undo_token: None,
+                undone: false,
                 created_at: 5,
             },
             ConversationItem::Approval {
@@ -1749,6 +2136,8 @@ mod tests {
                 turn_id: "turn-async".into(),
                 text: "批量传输三个文件".into(),
                 context_label: None,
+                referenced_files: Vec::new(),
+                attachments: Vec::new(),
                 created_at: 1,
             },
             ConversationItem::AssistantMessage {
@@ -1778,6 +2167,8 @@ mod tests {
                 state: ActionState::Queued,
                 operation_id: Some("op-q".into()),
                 artifact_ref: None,
+                undo_token: None,
+                undone: false,
                 created_at: 3,
             },
             ConversationItem::Action {
@@ -1796,6 +2187,8 @@ mod tests {
                 state: ActionState::Unknown,
                 operation_id: Some("op-u".into()),
                 artifact_ref: None,
+                undo_token: None,
+                undone: false,
                 created_at: 4,
             },
             ConversationItem::Action {
@@ -1814,6 +2207,8 @@ mod tests {
                 state: ActionState::Running,
                 operation_id: Some("op-r".into()),
                 artifact_ref: None,
+                undo_token: None,
+                undone: false,
                 created_at: 5,
             },
         ];
@@ -1946,6 +2341,8 @@ mod tests {
                 turn_id: "t1".into(),
                 text: "第一问".into(),
                 context_label: None,
+                referenced_files: Vec::new(),
+                attachments: Vec::new(),
                 created_at: 1,
             },
             ConversationItem::AssistantMessage {
@@ -1965,6 +2362,8 @@ mod tests {
             turn_id: "t2".into(),
             text: "第二问".into(),
             context_label: None,
+            referenced_files: Vec::new(),
+            attachments: Vec::new(),
             created_at: 3,
         }];
 
@@ -2087,6 +2486,8 @@ mod tests {
                 turn_id: "t-fail-pure".into(),
                 text: "纯失败提问".into(),
                 context_label: None,
+                referenced_files: Vec::new(),
+                attachments: Vec::new(),
                 created_at: 1,
             },
             ConversationItem::AssistantMessage {
@@ -2105,6 +2506,8 @@ mod tests {
                 turn_id: "t-fail-partial".into(),
                 text: "半途失败提问".into(),
                 context_label: None,
+                referenced_files: Vec::new(),
+                attachments: Vec::new(),
                 created_at: 3,
             },
             ConversationItem::AssistantMessage {
@@ -2123,6 +2526,8 @@ mod tests {
                 turn_id: "t-ok".into(),
                 text: "重试成功提问".into(),
                 context_label: None,
+                referenced_files: Vec::new(),
+                attachments: Vec::new(),
                 created_at: 5,
             },
         ];
@@ -2130,5 +2535,158 @@ mod tests {
         let filtered = filter_pure_failed_turn_items(&items, &turns);
         let ids: Vec<&str> = filtered.iter().map(|i| i.id()).collect();
         assert_eq!(ids, vec!["u2", "a2", "u3"]);
+    }
+
+    #[test]
+    fn multimodal_image_attachments_compile_for_all_three_protocols_and_preserve_plain_text() {
+        use sudex_protocol::ImageAttachmentMeta;
+
+        let loader = |id: &str| -> Option<(String, String)> {
+            if id == "img-1.png" {
+                Some(("image/png".into(), "iVBORw0KGgo=".into()))
+            } else {
+                None
+            }
+        };
+
+        let items = vec![ConversationItem::UserMessage {
+            id: "u-img".into(),
+            turn_id: "t-img".into(),
+            text: "请帮我分析这张截图中的报错".into(),
+            context_label: None,
+            referenced_files: vec!["src/App.tsx".into()],
+            attachments: vec![ImageAttachmentMeta {
+                id: "img-1.png".into(),
+                name: "error.png".into(),
+                mime_type: "image/png".into(),
+                byte_len: 128,
+                preview_data_url: None,
+            }],
+            created_at: 10,
+        }];
+        let mut turn_ctxs = HashMap::new();
+        turn_ctxs.insert(
+            "t-img".to_string(),
+            "[引用文件: src/App.tsx]\nexport function App() {}".to_string(),
+        );
+
+        let base_provider = ProviderProfile {
+            id: "p1".into(),
+            name: "P1".into(),
+            protocol: WireProtocol::OpenAiResponses,
+            endpoint: "https://api.openai.com/v1".into(),
+            has_api_key: true,
+            is_local_loopback: false,
+            models: Vec::new(),
+            default_model: "gpt-5.4".into(),
+            external_consent_granted: true,
+            verified_at: None,
+            capabilities: ModelCapabilities::default(),
+        };
+
+        // 1) OpenAI Responses -> input_text + input_image + compaction summary
+        let resp_req = compile_provider_request_full(
+            &base_provider,
+            "gpt-5.4",
+            "seg-1",
+            &[],
+            &items,
+            &[],
+            &[],
+            None,
+            None,
+            Some(&turn_ctxs),
+            ReasoningEffort::Auto,
+            Some("此前已完成架构梳理"),
+            Some(&loader),
+        );
+        let resp_input = resp_req.body["input"].as_array().unwrap();
+        let resp_content = resp_input[0]["content"].as_array().unwrap();
+        assert!(resp_content.iter().any(|c| {
+            c["type"] == "input_text"
+                && c["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("此前对话摘要（已压缩历史事实）")
+        }));
+        assert!(resp_content.iter().any(|c| {
+            c["type"] == "input_text"
+                && c["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("[引用文件: src/App.tsx]")
+        }));
+        assert!(resp_content.iter().any(|c| {
+            c["type"] == "input_image" && c["image_url"] == "data:image/png;base64,iVBORw0KGgo="
+        }));
+
+        // 2) OpenAI Chat Completions -> array content with text + image_url
+        let chat_provider = ProviderProfile {
+            protocol: WireProtocol::OpenAiChatCompletions,
+            ..base_provider.clone()
+        };
+        let chat_req = compile_provider_request_full(
+            &chat_provider,
+            "gpt-4o",
+            "seg-1",
+            &[],
+            &items,
+            &[],
+            &[],
+            None,
+            None,
+            Some(&turn_ctxs),
+            ReasoningEffort::Auto,
+            None,
+            Some(&loader),
+        );
+        let chat_content = chat_req.body["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(chat_content[0]["type"], "text");
+        assert_eq!(chat_content[1]["type"], "image_url");
+        assert_eq!(
+            chat_content[1]["image_url"]["url"],
+            "data:image/png;base64,iVBORw0KGgo="
+        );
+
+        // 3) Anthropic Messages -> text + image (base64 source)
+        let claude_provider = ProviderProfile {
+            protocol: WireProtocol::AnthropicMessages,
+            ..base_provider
+        };
+        let claude_req = compile_provider_request_full(
+            &claude_provider,
+            "claude-sonnet-4-5",
+            "seg-1",
+            &[],
+            &items,
+            &[],
+            &[],
+            None,
+            None,
+            Some(&turn_ctxs),
+            ReasoningEffort::Auto,
+            None,
+            Some(&loader),
+        );
+        let claude_content = claude_req.body["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(claude_content[0]["type"], "text");
+        assert_eq!(claude_content[1]["type"], "image");
+        assert_eq!(claude_content[1]["source"]["type"], "base64");
+        assert_eq!(claude_content[1]["source"]["media_type"], "image/png");
+        assert_eq!(claude_content[1]["source"]["data"], "iVBORw0KGgo=");
+
+        // 4) Context usage estimator counts CJK/ASCII, summary, and image overhead
+        let usage = estimate_context_usage(
+            Some("system prompt"),
+            Some("压缩摘要内容"),
+            &items,
+            Some(&turn_ctxs),
+            10_000,
+        );
+        assert!(usage.estimated_tokens > 1000);
+        assert_eq!(usage.context_window, 10_000);
+        assert!(usage.usage_percent >= 10);
+        assert_eq!(usage.active_message_count, 1);
+        assert!(usage.has_compaction_summary);
     }
 }

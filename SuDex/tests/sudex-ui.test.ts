@@ -8,6 +8,11 @@ import { shouldSubmitComposerKey, isImeComposing } from '../packages/ui/src/ime.
 import { createReplayEventSequencer } from '../packages/ui/src/eventSequencer.ts';
 import { parseInlineTokens, parseMarkdownBlocks } from '../packages/ui/src/markdownParser.ts';
 import { createInMemorySuDexClient } from '../packages/ui/src/mockClient.ts';
+import {
+  formatWorkspaceShortLabel,
+  normalizeWorkspaceDisplayPath,
+  normalizeWorkspaceKey,
+} from '../packages/ui/src/workspacePath.ts';
 import type { RuntimeEvent } from '../packages/ui/src/types.ts';
 
 test('Chinese IME composition blocks Enter submission until compositionend', () => {
@@ -459,4 +464,156 @@ test('InMemorySuDexClient supports draft probe, model fetch, codex import, reaso
   });
   await doneReasoning;
   assert.equal(sawReasoningDelta, true);
+});
+
+test('InMemorySuDexClient supports workspaceRoot inheritance, streaming command deltas, @file listing, /compact, and safe undo', async () => {
+  const client = createInMemorySuDexClient({
+    chunkDelayMs: 10,
+    seedSampleHistory: true,
+    initialWorkspacePath: 'D:\\SuMeshing\\SuVenir\\SuTerm',
+  });
+
+  // 1) Workspace-bound thread creation inherits active workspaceRoot
+  const th = await client.createThread({ scopeLabel: '@SuTerm' });
+  assert.equal(th.workspaceRoot, 'D:\\SuMeshing\\SuVenir\\SuTerm');
+  assert.ok(th.contextUsage && th.contextUsage.contextWindow > 0);
+
+  // 2) Workspace file autocomplete listing
+  const files = await client.listWorkspaceFiles!('SuDexPanel', 10);
+  assert.equal(files[0], 'packages/ui/src/SuDexPanel.tsx');
+
+  // 3) Image file picker returns valid PNG attachment
+  const pickedImgs = await client.pickImageFiles!();
+  assert.equal(pickedImgs.length, 1);
+  assert.equal(pickedImgs[0]!.mimeType, 'image/png');
+
+  // 4) Streaming command output emits multiple ActionOutputDelta frames before completion
+  const deltas: string[] = [];
+  const waitCmdDone = new Promise<void>((resolve) => {
+    const unsub = client.subscribe({
+      threadId: th.id,
+      onEvent: (ev) => {
+        if (ev.payload.type === 'actionOutputDelta') {
+          deltas.push(ev.payload.delta);
+        }
+        if (ev.payload.type === 'turnUpdated' && ev.payload.turn.status === 'completed') {
+          unsub();
+          resolve();
+        }
+      },
+    });
+  });
+
+  await client.startTurn({
+    threadId: th.id,
+    clientCommandId: 'cmd-stream-test',
+    text: '[cmd-stream] 运行流式测试命令',
+    referencedFiles: ['packages/ui/src/SuDexPanel.tsx'],
+    attachments: pickedImgs,
+  });
+  await waitCmdDone;
+  assert.ok(deltas.length >= 2, `expected >= 2 actionOutputDelta chunks, got ${deltas.length}`);
+
+  // 5) Lossless compaction reduces active context while preserving every item in history
+  const beforeCompact = await client.openThread(th.id);
+  const itemsCountBefore = beforeCompact.items.length;
+  const compactRes = await client.compactThread!({
+    threadId: th.id,
+    focusNote: '保留流式测试结果',
+  });
+  assert.ok(compactRes.compactedCount >= 2);
+  assert.equal(compactRes.snapshot.contextUsage?.hasCompactionSummary, true);
+  assert.ok(
+    compactRes.snapshot.items.length > itemsCountBefore,
+    'compaction must never delete existing items and appends SystemNotice',
+  );
+
+  // 6) Coding edit issues undoToken -> undoActionEdit marks action undone=true and blocks repeat undo
+  const waitApproval = new Promise<{ approvalId: string; planDigest: string }>((resolve) => {
+    const unsub = client.subscribe({
+      threadId: th.id,
+      onEvent: (ev) => {
+        if (
+          ev.payload.type === 'itemUpserted' &&
+          ev.payload.item.kind === 'approval' &&
+          ev.payload.item.decision === null
+        ) {
+          unsub();
+          resolve({
+            approvalId: ev.payload.item.approvalId,
+            planDigest: ev.payload.item.planDigest,
+          });
+        }
+      },
+    });
+  });
+  const waitCodingDone = new Promise<void>((resolve) => {
+    const unsub = client.subscribe({
+      threadId: th.id,
+      onEvent: (ev) => {
+        if (
+          ev.payload.type === 'turnUpdated' &&
+          ev.payload.turn.clientCommandId === 'cmd-undo-demo' &&
+          ev.payload.turn.status === 'completed'
+        ) {
+          unsub();
+          resolve();
+        }
+      },
+    });
+  });
+
+  await client.startTurn({
+    threadId: th.id,
+    clientCommandId: 'cmd-undo-demo',
+    text: '[coding] 修改 SessionLatencyHint 并验证一键撤销',
+  });
+  const app = await waitApproval;
+  await client.respondApproval({
+    threadId: th.id,
+    approvalId: app.approvalId,
+    decision: 'approveOnce',
+    expectedPlanDigest: app.planDigest,
+  });
+  await waitCodingDone;
+
+  const afterEdit = await client.openThread(th.id);
+  const editAction = afterEdit.items.find(
+    (it) => it.kind === 'action' && Boolean(it.undoToken) && !it.undone,
+  );
+  assert.ok(editAction && editAction.kind === 'action');
+
+  const afterUndo = await client.undoActionEdit!({
+    threadId: th.id,
+    itemId: editAction.id,
+  });
+  const undoneAction = afterUndo.items.find((it) => it.id === editAction.id);
+  assert.ok(undoneAction && undoneAction.kind === 'action');
+  assert.equal(undoneAction.undone, true);
+  assert.equal(undoneAction.undoToken, null);
+  await assert.rejects(() =>
+    client.undoActionEdit!({ threadId: th.id, itemId: editAction.id }),
+  );
+});
+
+test('workspacePath normalization unifies Windows verbatim, slash, trailing slash, and case variants', () => {
+  assert.equal(normalizeWorkspaceDisplayPath('\\\\?\\D:\\Repo\\'), 'D:\\Repo');
+  assert.equal(normalizeWorkspaceDisplayPath('D:/Repo/'), 'D:\\Repo');
+  assert.equal(normalizeWorkspaceDisplayPath('D:\\Repo\\\\'), 'D:\\Repo');
+  assert.equal(normalizeWorkspaceDisplayPath('\\\\?\\D:\\'), 'D:\\');
+  assert.equal(normalizeWorkspaceDisplayPath('D:/'), 'D:\\');
+  assert.equal(
+    normalizeWorkspaceDisplayPath('\\\\?\\UNC\\filesrv\\share\\proj\\'),
+    '\\\\filesrv\\share\\proj',
+  );
+  assert.equal(
+    normalizeWorkspaceDisplayPath('//filesrv/share//proj/'),
+    '\\\\filesrv\\share\\proj',
+  );
+
+  assert.equal(normalizeWorkspaceKey('\\\\?\\D:\\Repo\\'), 'd:\\repo');
+  assert.equal(normalizeWorkspaceKey('D:/Repo/'), 'd:\\repo');
+  assert.equal(normalizeWorkspaceKey('d:\\repo'), 'd:\\repo');
+  assert.equal(formatWorkspaceShortLabel('\\\\?\\D:\\Repo\\'), 'Repo');
+  assert.equal(formatWorkspaceShortLabel('\\\\?\\D:\\'), 'D:\\');
 });

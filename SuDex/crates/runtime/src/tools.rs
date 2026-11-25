@@ -1,8 +1,18 @@
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use sudex_protocol::{OperationState, WorkspaceInfo};
 use tokio::sync::watch;
+
+pub type OutputChunkSink = Arc<dyn Fn(&str) + Send + Sync>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoEditResult {
+    pub file_path: String,
+    pub detail: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,6 +112,14 @@ pub trait ToolProvider: Send + Sync {
         None
     }
 
+    fn list_workspace_files(&self, _query: &str, _limit: usize) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    fn resolve_referenced_file(&self, _rel_path: &str) -> Result<(String, String), String> {
+        Err("当前工具提供方不支持引用本地工作区文件".into())
+    }
+
     /// Returns true ONLY when this tool provider explicitly certifies that the
     /// already-prepared action is eligible for `ApprovalMode::WorkspaceAuto`
     /// automatic approval (for example, workspace-scoped `file_edit` after path,
@@ -124,6 +142,31 @@ pub trait ToolProvider: Send + Sync {
         permit: ExecutionPermit,
         cancel_rx: &'a mut watch::Receiver<bool>,
     ) -> BoxToolFuture<'a, ToolExecutionOutput>;
+
+    fn execute_streaming<'a>(
+        &'a self,
+        call: &'a ToolCallRequest,
+        permit: ExecutionPermit,
+        cancel_rx: &'a mut watch::Receiver<bool>,
+        _on_output_chunk: Option<OutputChunkSink>,
+    ) -> BoxToolFuture<'a, ToolExecutionOutput> {
+        self.execute(call, permit, cancel_rx)
+    }
+
+    /// Optional hook allowing workspace coding providers to hand back a safe undo
+    /// token for a just-succeeded `file_edit` call without altering the
+    /// `ToolExecutionOutput` struct layout shared with external hosts (e.g. SuTerm).
+    fn take_edit_undo_token(&self, _turn_id: &str, _tool_call_id: &str) -> Option<String> {
+        None
+    }
+
+    fn has_undo_token(&self, _undo_token: &str) -> bool {
+        false
+    }
+
+    fn undo_file_edit(&self, _undo_token: &str) -> Result<UndoEditResult, String> {
+        Err("当前工具提供方不支持撤销文件修改".into())
+    }
 
     fn query<'a>(&'a self, operation_id: &'a str) -> BoxToolFuture<'a, OperationState>;
 

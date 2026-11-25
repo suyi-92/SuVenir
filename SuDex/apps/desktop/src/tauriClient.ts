@@ -3,11 +3,14 @@ import { listen } from '@tauri-apps/api/event';
 import {
   createInMemorySuDexClient,
   createReplayEventSequencer,
+  type CompactThreadInput,
+  type CompactThreadResult,
   type CreateThreadInput,
   type FetchModelsResult,
   type FetchProviderModelsInput,
   type HistoryOverview,
   type HistorySearchResult,
+  type ImageAttachmentInput,
   type ImportCodexConfigResult,
   type ProviderProfile,
   type ProviderTestResult,
@@ -24,6 +27,7 @@ import {
   type TestProviderDraftInput,
   type ThreadSnapshot,
   type ThreadSummary,
+  type UndoActionInput,
   type UpdateThreadSettingsInput,
   type WorkspaceInfo,
 } from '@sudex/ui';
@@ -72,6 +76,18 @@ export function createTauriSuDexClient(): SuDexClient {
     },
     pickWorkspaceFolder() {
       return invoke<string | null>('sudex_pick_workspace_folder');
+    },
+    listWorkspaceFiles(query: string, limit = 20) {
+      return invoke<string[]>('sudex_list_workspace_files', { query, limit });
+    },
+    pickImageFiles() {
+      return invoke<ImageAttachmentInput[]>('sudex_pick_image_files');
+    },
+    compactThread(input: CompactThreadInput) {
+      return invoke<CompactThreadResult>('sudex_compact_thread', { input });
+    },
+    undoActionEdit(input: UndoActionInput) {
+      return invoke<ThreadSnapshot>('sudex_undo_action_edit', { input });
     },
     selectModel(input: SelectModelInput) {
       return invoke<SelectModelResult>('sudex_select_model', { input });
@@ -157,9 +173,11 @@ export function createDefaultDesktopClient(): SuDexClient {
   const rawDelay = Number(params.get('streamDelay'));
   const chunkDelayMs = Number.isFinite(rawDelay) && rawDelay >= 5 ? rawDelay : 35;
   const initialWorkspacePath = params.get('workspace');
+  const seedMissingWorkspace = params.get('seedMissingWorkspace') === '1';
   return createInMemorySuDexClient({
     chunkDelayMs,
     seedSampleHistory: true,
     initialWorkspacePath,
+    seedMissingWorkspace,
   });
 }

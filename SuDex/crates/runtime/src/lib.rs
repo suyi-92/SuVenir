@@ -1,3 +1,4 @@
+pub mod attachments;
 pub mod codex_import;
 pub mod context;
 pub mod credentials;
@@ -7,9 +8,10 @@ pub mod shared_providers;
 pub mod sse;
 pub mod tools;
 
+use crate::attachments::{AttachmentStore, MAX_ATTACHMENTS_PER_TURN};
 use crate::codex_import::{default_codex_dir, parse_codex_config_dir};
 use crate::context::{
-    compile_provider_request_with_options, compute_portable_history_hash,
+    compile_provider_request_full, compute_portable_history_hash, estimate_context_usage,
     filter_pure_failed_turn_items, StoredContinuation, ADAPTER_VERSION,
 };
 use crate::credentials::{resolve_request_url, validate_endpoint, SecretStore};
@@ -18,27 +20,36 @@ use crate::providers::{
     fetch_models_from_endpoint, probe_endpoint, stream_provider_response_with_reasoning,
     CompletedToolCall, StreamTermination,
 };
-use crate::shared_providers::{providers_differ_from_defaults, SharedProvidersTracker};
-use crate::tools::{ExecutionPermit, NoopToolProvider, ToolCallRequest, ToolProvider};
+use crate::shared_providers::{
+    providers_differ_from_defaults, SharedProvidersTracker, SharedReadError,
+};
+use crate::tools::{
+    ExecutionPermit, NoopToolProvider, OutputChunkSink, ToolCallRequest, ToolProvider,
+};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sudex_protocol::{
-    ActionState, ApprovalChoice, ApprovalMode, ConversationItem, CreateThreadInput,
-    FetchModelsResult, FetchProviderModelsInput, HistoryOverview, HistorySearchResult,
-    ImportCodexConfigResult, ModelSelection, NoticeTone, OperationState, ProviderProfile,
-    ProviderTestResult, ReasoningEffort, RespondApprovalInput, RuntimeEvent, RuntimeEventPayload,
-    SaveProviderInput, SelectModelInput, SelectModelResult, SetWorkspaceInput, StartTurnInput,
-    StartTurnOutcome, TestProviderDraftInput, ThreadSnapshot, ThreadSummary, TurnRecord,
-    TurnStatus, UpdateThreadSettingsInput, WorkspaceInfo,
+    ActionState, ApprovalChoice, ApprovalMode, CompactThreadInput, CompactThreadResult,
+    ConversationItem, CreateThreadInput, FetchModelsResult, FetchProviderModelsInput,
+    HistoryOverview, HistorySearchResult, ImportCodexConfigResult, ModelSelection, NoticeTone,
+    OperationState, ProviderProfile, ProviderTestResult, ReasoningEffort, RespondApprovalInput,
+    RuntimeEvent, RuntimeEventPayload, SaveProviderInput, SelectModelInput, SelectModelResult,
+    SetWorkspaceInput, StartTurnInput, StartTurnOutcome, TestProviderDraftInput, ThreadSnapshot,
+    ThreadSummary, TurnRecord, TurnStatus, UndoActionInput, UpdateThreadSettingsInput,
+    WorkspaceInfo,
 };
 use tokio::sync::{broadcast, oneshot, watch, Notify};
 
 const EVENT_RING_CAPACITY: usize = 2048;
 pub const MAX_TOOL_ROUNDS: usize = 16;
 const MAX_ACTION_OUTPUT_TEXT_BYTES: usize = 32 * 1024;
+const MAX_REFERENCED_FILES_PER_TURN: usize = 6;
+const ACTION_DELTA_THROTTLE_MS: u64 = 50;
+const ACTION_DELTA_THROTTLE_BYTES: usize = 1024;
+const COMPACTION_MODEL_TIMEOUT_SECS: u64 = 20;
 
 struct PendingApprovalGate {
     approval_item_id: String,
@@ -56,6 +67,7 @@ struct ActiveTurnState {
     cancel_tx: watch::Sender<bool>,
     live_text: Arc<Mutex<String>>,
     live_reasoning: Arc<Mutex<String>>,
+    live_action_output: Arc<Mutex<Option<(String, String)>>>,
     pending_approval: Option<PendingApprovalGate>,
 }
 
@@ -67,8 +79,23 @@ struct RuntimeCoordState {
     store: HistoryStore,
     shared_providers: Option<SharedProvidersTracker>,
     running_turns: HashMap<String, ActiveTurnState>,
+    /// Threads currently executing exclusive maintenance (`compact_thread` or `undo_action_edit`)
+    busy_threads: HashSet<String>,
     /// `(thread_id, workspace_root, approval_category)` session-level grants
     thread_approvals: HashSet<(String, Option<String>, String)>,
+}
+
+struct ThreadBusyGuard<'a> {
+    state: &'a Mutex<RuntimeCoordState>,
+    thread_id: String,
+}
+
+impl<'a> Drop for ThreadBusyGuard<'a> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.busy_threads.remove(&self.thread_id);
+        }
+    }
 }
 
 impl RuntimeCoordState {
@@ -83,10 +110,15 @@ impl RuntimeCoordState {
         let records = match tracker.read_if_changed() {
             Ok(Some(recs)) => recs,
             Ok(None) => return Ok(()),
-            Err(_) => {
+            Err(SharedReadError::Corrupt(_)) => {
                 // Corrupt JSON, unsupported version, or empty providers: quarantine aside
                 // and degrade gracefully to local SQLite providers without blocking reads/saves.
                 let _ = tracker.quarantine_corrupt_file();
+                return Ok(());
+            }
+            Err(SharedReadError::TransientIoOrLock(_)) => {
+                // Transient lock timeout or OS file contention: skip this sync pass and keep
+                // existing local SQLite/in-memory providers WITHOUT quarantining the valid file.
                 return Ok(());
             }
         };
@@ -134,8 +166,11 @@ impl RuntimeCoordState {
                     }
                 }
                 Ok(None) => {}
-                Err(_) => {
+                Err(SharedReadError::Corrupt(_)) => {
                     let _ = tracker.quarantine_corrupt_file();
+                }
+                Err(SharedReadError::TransientIoOrLock(_)) => {
+                    // Never quarantine intact shared config on transient lock/I/O contention.
                 }
             }
         } else {
@@ -158,6 +193,8 @@ impl RuntimeCoordState {
         &self,
         thread_id: &str,
         latest_seq: u64,
+        tools: &dyn ToolProvider,
+        secrets: &dyn SecretStore,
     ) -> Result<Option<ThreadSnapshot>, String> {
         let Some(mut snapshot) = self.store.load_snapshot(thread_id, latest_seq)? else {
             return Ok(None);
@@ -189,8 +226,85 @@ impl RuntimeCoordState {
                     }
                 }
             }
+            if let Ok(live_act_guard) = active.live_action_output.lock() {
+                if let Some((ref act_id, ref live_out)) = *live_act_guard {
+                    if !live_out.is_empty() {
+                        for item in &mut snapshot.items {
+                            if let ConversationItem::Action {
+                                id,
+                                output_text,
+                                state,
+                                ..
+                            } = item
+                            {
+                                if id == act_id && *state == ActionState::Running {
+                                    *output_text = Some(live_out.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
+        self.populate_snapshot_metadata(&mut snapshot, tools, secrets);
         Ok(Some(snapshot))
+    }
+
+    fn populate_snapshot_metadata(
+        &self,
+        snapshot: &mut ThreadSnapshot,
+        tools: &dyn ToolProvider,
+        secrets: &dyn SecretStore,
+    ) {
+        // Strip stale in-memory undo tokens from the returned snapshot without mutating SQLite
+        // so restarted sessions or evicted FIFO tokens never surface a dead "Undo" button.
+        for item in &mut snapshot.items {
+            if let ConversationItem::Action {
+                undo_token, undone, ..
+            } = item
+            {
+                if *undone
+                    || undo_token
+                        .as_deref()
+                        .is_some_and(|tok| !tools.has_undo_token(tok))
+                {
+                    *undo_token = None;
+                }
+            }
+        }
+
+        let context_window = self
+            .store
+            .get_provider(&snapshot.active_provider_id, secrets)
+            .ok()
+            .flatten()
+            .and_then(|p| p.capabilities.context_window)
+            .unwrap_or(128_000);
+        let row_opt = self.store.get_thread_row(&snapshot.id).ok().flatten();
+        let cutoff_seq = row_opt.as_ref().and_then(|r| r.compaction_cutoff_seq);
+        let summary = row_opt.as_ref().and_then(|r| r.compaction_summary.as_deref());
+        let turn_contexts = self.store.list_turn_contexts(&snapshot.id).ok();
+        let sys_instructions = tools.system_instructions();
+
+        let active_items: Vec<ConversationItem> =
+            if let Ok(items_with_seq) = self.store.list_items_with_seq(&snapshot.id) {
+                let raw_active: Vec<ConversationItem> = items_with_seq
+                    .into_iter()
+                    .filter(|(seq, _)| cutoff_seq.map(|c| *seq > c).unwrap_or(true))
+                    .map(|(_, item)| item)
+                    .collect();
+                filter_pure_failed_turn_items(&raw_active, &snapshot.turns)
+            } else {
+                filter_pure_failed_turn_items(&snapshot.items, &snapshot.turns)
+            };
+
+        snapshot.context_usage = Some(estimate_context_usage(
+            sys_instructions.as_deref(),
+            summary,
+            &active_items,
+            turn_contexts.as_ref(),
+            context_window,
+        ));
     }
 }
 
@@ -198,6 +312,7 @@ pub struct SuDexRuntime {
     state: Mutex<RuntimeCoordState>,
     secrets: Arc<dyn SecretStore>,
     tools: Arc<dyn ToolProvider>,
+    attachments: Arc<AttachmentStore>,
     http: reqwest::Client,
     http_loopback: reqwest::Client,
     seq_counter: AtomicU64,
@@ -223,11 +338,17 @@ impl SuDexRuntime {
         tools: Arc<dyn ToolProvider>,
     ) -> Result<Arc<Self>, String> {
         let store = HistoryStore::open(db_path, secrets.as_ref(), now_millis())?;
+        let attachments_dir = db_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .join("attachments");
         Self::from_store(
             store,
             shared_providers_path.map(|p| SharedProvidersTracker::new(p.to_path_buf())),
             secrets,
             tools,
+            Arc::new(AttachmentStore::disk(attachments_dir)),
         )
     }
 
@@ -237,7 +358,13 @@ impl SuDexRuntime {
     ) -> Result<Arc<Self>, String> {
         let tool_impl = tools.unwrap_or_else(|| Arc::new(NoopToolProvider));
         let store = HistoryStore::open_in_memory(secrets.as_ref(), now_millis())?;
-        Self::from_store(store, None, secrets, tool_impl)
+        Self::from_store(
+            store,
+            None,
+            secrets,
+            tool_impl,
+            Arc::new(AttachmentStore::memory()),
+        )
     }
 
     fn from_store(
@@ -245,6 +372,7 @@ impl SuDexRuntime {
         shared_providers: Option<SharedProvidersTracker>,
         secrets: Arc<dyn SecretStore>,
         tools: Arc<dyn ToolProvider>,
+        attachments: Arc<AttachmentStore>,
     ) -> Result<Arc<Self>, String> {
         if let Ok(Some(saved_ws)) = store.get_metadata("workspace_root") {
             let trimmed = saved_ws.trim();
@@ -274,6 +402,7 @@ impl SuDexRuntime {
             store,
             shared_providers,
             running_turns: HashMap::new(),
+            busy_threads: HashSet::new(),
             thread_approvals: HashSet::new(),
         };
         coord.init_shared_providers(secrets.as_ref())?;
@@ -282,6 +411,7 @@ impl SuDexRuntime {
             state: Mutex::new(coord),
             secrets,
             tools,
+            attachments,
             http,
             http_loopback,
             seq_counter: AtomicU64::new(0),
@@ -309,10 +439,20 @@ impl SuDexRuntime {
 
     pub fn get_workspace(&self) -> WorkspaceInfo {
         let mut info = self.tools.workspace_info();
+        if let Some(ref root) = info.root_path {
+            let norm = history::normalize_workspace_path_display(root);
+            if !norm.is_empty() {
+                info.root_path = Some(norm);
+            }
+        }
         if let Ok(guard) = self.state.lock() {
             info.recent_workspaces = guard.store.list_recent_workspaces();
         }
         info
+    }
+
+    pub fn list_workspace_files(&self, query: &str, limit: usize) -> Result<Vec<String>, String> {
+        self.tools.list_workspace_files(query, limit)
     }
 
     pub fn set_workspace(&self, input: SetWorkspaceInput) -> Result<WorkspaceInfo, String> {
@@ -334,7 +474,18 @@ impl SuDexRuntime {
                         .into(),
                 );
             }
+            if !guard.busy_threads.is_empty() {
+                return Err(
+                    "当前有会话正在执行上下文压缩或撤销修改，请等待完成后再切换工作区".into(),
+                );
+            }
             let mut updated = self.tools.set_workspace(cleaned)?;
+            if let Some(ref root) = updated.root_path {
+                let norm = history::normalize_workspace_path_display(root);
+                if !norm.is_empty() {
+                    updated.root_path = Some(norm);
+                }
+            }
             let now_ms = now_millis();
             let _ = guard
                 .store
@@ -989,6 +1140,22 @@ impl SuDexRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("新对话");
+        let workspace_root = match input.workspace_root.as_deref() {
+            Some(raw) => {
+                let norm = history::normalize_workspace_path_display(raw);
+                if norm.is_empty() {
+                    None
+                } else {
+                    Some(norm)
+                }
+            }
+            None => self
+                .tools
+                .workspace_info()
+                .root_path
+                .map(|p| history::normalize_workspace_path_display(&p))
+                .filter(|p| !p.is_empty()),
+        };
         let reasoning_effort = input.reasoning_effort.unwrap_or_default();
         let approval_mode = input.approval_mode.unwrap_or_default();
         let now_ms = now_millis();
@@ -997,6 +1164,7 @@ impl SuDexRuntime {
             &thread_id,
             title,
             input.scope_label.as_deref(),
+            workspace_root.as_deref(),
             &chosen_provider.id,
             &chosen_model,
             &segment_id,
@@ -1013,7 +1181,13 @@ impl SuDexRuntime {
             .store
             .load_snapshot(&thread_id, seq)?
             .ok_or_else(|| "创建会话后加载快照失败".to_string())?;
+        guard.populate_snapshot_metadata(
+            &mut snapshot,
+            self.tools.as_ref(),
+            self.secrets.as_ref(),
+        );
         drop(guard);
+        hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
 
         let ev = self.emit_event(
             &thread_id,
@@ -1050,10 +1224,16 @@ impl SuDexRuntime {
                 .get_thread_summary(&input.thread_id, running_turn_id)?
                 .ok_or_else(|| "读取更新后会话摘要失败".to_string())?;
             let snapshot = guard
-                .load_snapshot_with_live_overlay(&input.thread_id, self.current_seq())?
+                .load_snapshot_with_live_overlay(
+                    &input.thread_id,
+                    self.current_seq(),
+                    self.tools.as_ref(),
+                    self.secrets.as_ref(),
+                )?
                 .ok_or_else(|| "读取更新后会话快照失败".to_string())?;
             (summary, snapshot)
         };
+        hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
 
         let ev = self.emit_event(
             &input.thread_id,
@@ -1064,14 +1244,26 @@ impl SuDexRuntime {
     }
 
     pub fn open_thread(&self, thread_id: &str) -> Result<ThreadSnapshot, String> {
-        let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
-        guard
-            .load_snapshot_with_live_overlay(thread_id, self.current_seq())?
-            .ok_or_else(|| format!("未找到对话：{thread_id}"))
+        let mut snapshot = {
+            let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            guard
+                .load_snapshot_with_live_overlay(
+                    thread_id,
+                    self.current_seq(),
+                    self.tools.as_ref(),
+                    self.secrets.as_ref(),
+                )?
+                .ok_or_else(|| format!("未找到对话：{thread_id}"))?
+        };
+        hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
+        Ok(snapshot)
     }
 
     pub fn delete_thread(&self, thread_id: &str) -> Result<(), String> {
         let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+        if guard.busy_threads.contains(thread_id) {
+            return Err("当前会话正在执行上下文压缩或撤销修改，请完成后再删除".into());
+        }
         if let Some(active) = guard.running_turns.get(thread_id) {
             let _ = active.cancel_tx.send(true);
         }
@@ -1084,6 +1276,9 @@ impl SuDexRuntime {
     pub fn select_model(&self, input: SelectModelInput) -> Result<SelectModelResult, String> {
         let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
         guard.sync_providers_from_shared(self.secrets.as_ref())?;
+        if guard.busy_threads.contains(&input.thread_id) {
+            return Err("当前会话正在执行上下文压缩或撤销修改，请完成后再切换模型".into());
+        }
         let running_turn_id = guard
             .running_turns
             .get(&input.thread_id)
@@ -1136,9 +1331,15 @@ impl SuDexRuntime {
                 .get_thread_summary(&input.thread_id, running_turn_id)?
                 .ok_or_else(|| "读取更新摘要失败".to_string())?;
             let mut snapshot = guard
-                .load_snapshot_with_live_overlay(&input.thread_id, self.current_seq())?
+                .load_snapshot_with_live_overlay(
+                    &input.thread_id,
+                    self.current_seq(),
+                    self.tools.as_ref(),
+                    self.secrets.as_ref(),
+                )?
                 .ok_or_else(|| "读取会话快照失败".to_string())?;
             drop(guard);
+            hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
 
             let ev = self.emit_event(
                 &input.thread_id,
@@ -1164,10 +1365,17 @@ impl SuDexRuntime {
                     now_ms,
                 )?;
             }
-            let snapshot = guard
+            let mut snapshot = guard
                 .store
                 .load_snapshot(&input.thread_id, self.current_seq())?
                 .ok_or_else(|| "读取会话快照失败".to_string())?;
+            guard.populate_snapshot_metadata(
+                &mut snapshot,
+                self.tools.as_ref(),
+                self.secrets.as_ref(),
+            );
+            drop(guard);
+            hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
             return Ok(SelectModelResult {
                 applied_immediately: true,
                 note: "保持当前模型".into(),
@@ -1215,7 +1423,13 @@ impl SuDexRuntime {
             .store
             .load_snapshot(&input.thread_id, self.current_seq())?
             .ok_or_else(|| "读取会话快照失败".to_string())?;
+        guard.populate_snapshot_metadata(
+            &mut snapshot,
+            self.tools.as_ref(),
+            self.secrets.as_ref(),
+        );
         drop(guard);
+        hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
 
         if let Some(item) = switch_item_opt {
             self.emit_event(&input.thread_id, RuntimeEventPayload::ItemUpserted { item });
@@ -1238,17 +1452,58 @@ impl SuDexRuntime {
         input: StartTurnInput,
     ) -> Result<StartTurnOutcome, String> {
         let prompt_text = input.text.trim();
-        if prompt_text.is_empty() {
+        if prompt_text.is_empty() && input.attachments.is_empty() {
             return Err("发送内容不能为空".into());
         }
         let cmd_id = input.client_command_id.trim();
         if cmd_id.is_empty() {
             return Err("缺少幂等命令标识 clientCommandId".into());
         }
+        if input.attachments.len() > MAX_ATTACHMENTS_PER_TURN {
+            return Err(format!(
+                "单轮最多附加 {MAX_ATTACHMENTS_PER_TURN} 张图片，请移除多余图片后再发送"
+            ));
+        }
+
+        // Clean, deduplicate, and bound @referenced_files before acquiring the state lock
+        let mut clean_refs: Vec<String> = Vec::new();
+        let mut seen_refs: HashSet<String> = HashSet::new();
+        for raw_ref in &input.referenced_files {
+            let trimmed = raw_ref.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if seen_refs.insert(trimmed.to_string()) {
+                clean_refs.push(trimmed.to_string());
+            }
+        }
+        if clean_refs.len() > MAX_REFERENCED_FILES_PER_TURN {
+            return Err(format!(
+                "单轮最多只能引用 {MAX_REFERENCED_FILES_PER_TURN} 个工作区文件"
+            ));
+        }
+
+        let mut resolved_ref_paths: Vec<String> = Vec::with_capacity(clean_refs.len());
+        let mut ref_context_blocks: Vec<String> = Vec::with_capacity(clean_refs.len());
+        for rel in &clean_refs {
+            let (norm_rel, excerpt) = self.tools.resolve_referenced_file(rel)?;
+            if !resolved_ref_paths.contains(&norm_rel) {
+                resolved_ref_paths.push(norm_rel.clone());
+                ref_context_blocks.push(format!("[引用文件: {norm_rel}]\n{excerpt}"));
+            }
+        }
+
+        // Validate & persist image attachments outside the SQLite lock (zero base64 inside SQLite!)
+        let mut saved_attachments = Vec::with_capacity(input.attachments.len());
+        for att_in in &input.attachments {
+            let meta = self.attachments.save_image(att_in)?;
+            saved_attachments.push(meta);
+        }
 
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let live_text = Arc::new(Mutex::new(String::new()));
         let live_reasoning = Arc::new(Mutex::new(String::new()));
+        let live_action_output: Arc<Mutex<Option<(String, String)>>> = Arc::new(Mutex::new(None));
 
         // Atomic single-lock critical section covering:
         // 1) idempotency lookup -> 2) active-turn exclusion -> 3) destination consent ->
@@ -1260,7 +1515,7 @@ impl SuDexRuntime {
             reasoning_effort,
             approval_mode,
             turn_record,
-            user_item,
+            user_item_for_emit,
             assistant_item,
             assistant_item_id,
             switch_event_item,
@@ -1274,18 +1529,28 @@ impl SuDexRuntime {
             if let Some(existing_turn) =
                 guard.store.find_turn_by_command_id(&input.thread_id, cmd_id)?
             {
-                let snapshot = guard
-                    .load_snapshot_with_live_overlay(&input.thread_id, self.current_seq())?
+                let mut snapshot = guard
+                    .load_snapshot_with_live_overlay(
+                        &input.thread_id,
+                        self.current_seq(),
+                        self.tools.as_ref(),
+                        self.secrets.as_ref(),
+                    )?
                     .ok_or_else(|| format!("未找到对话：{}", input.thread_id))?;
+                drop(guard);
+                hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
                 return Ok(StartTurnOutcome::Deduplicated {
                     turn: existing_turn,
                     snapshot,
                 });
             }
 
-            // 2. Exclusive active-turn check
+            // 2. Exclusive active-turn & maintenance check
             if guard.running_turns.contains_key(&input.thread_id) {
                 return Err("当前对话正在生成中，请先等待完成或点击停止".into());
+            }
+            if guard.busy_threads.contains(&input.thread_id) {
+                return Err("当前会话正在执行上下文压缩或撤销修改，请完成后再发送新消息".into());
             }
 
             // 3. Validate thread, consume any pending model switch, and check destination consent
@@ -1386,7 +1651,13 @@ impl SuDexRuntime {
                 .any(|it| matches!(it, ConversationItem::UserMessage { .. }));
 
             if !had_user_msg && (row.title == "新对话" || row.title.trim().is_empty()) {
-                let derived = derive_thread_title(prompt_text);
+                let derived = if !prompt_text.is_empty() {
+                    derive_thread_title(prompt_text)
+                } else if let Some(first_img) = saved_attachments.first() {
+                    derive_thread_title(&format!("图片 · {}", first_img.name))
+                } else {
+                    "新对话".to_string()
+                };
                 guard.store.update_thread_title(&row.id, &derived, now_ms)?;
             }
 
@@ -1423,24 +1694,35 @@ impl SuDexRuntime {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
+            let mut turn_context_sections: Vec<String> = Vec::new();
             if let Some(ref ctx_lbl) = clean_context_label {
                 if let Some(resolved_ctx) = self.tools.resolve_turn_context(ctx_lbl) {
                     if !resolved_ctx.trim().is_empty() {
-                        guard
-                            .store
-                            .upsert_turn_context(&row.id, &turn_id, &resolved_ctx)?;
+                        turn_context_sections.push(resolved_ctx);
                     }
                 }
             }
+            turn_context_sections.extend(ref_context_blocks);
+            if !turn_context_sections.is_empty() {
+                let merged_ctx = turn_context_sections.join("\n\n");
+                guard
+                    .store
+                    .upsert_turn_context(&row.id, &turn_id, &merged_ctx)?;
+            }
 
-            let user_item = ConversationItem::UserMessage {
+            let user_item_for_db = ConversationItem::UserMessage {
                 id: self.next_id("item"),
                 turn_id: turn_id.clone(),
                 text: prompt_text.to_string(),
                 context_label: clean_context_label,
+                referenced_files: resolved_ref_paths,
+                attachments: saved_attachments,
                 created_at: now_ms,
             };
-            guard.store.upsert_item(&row.id, &user_item)?;
+            guard.store.upsert_item(&row.id, &user_item_for_db)?;
+
+            let mut user_item_for_emit = user_item_for_db;
+            hydrate_item_attachments(&mut user_item_for_emit, self.attachments.as_ref());
 
             let assistant_item_id = self.next_id("item");
             let assistant_item = ConversationItem::AssistantMessage {
@@ -1460,10 +1742,15 @@ impl SuDexRuntime {
                 .store
                 .get_thread_summary(&row.id, Some(turn_id.clone()))?
                 .ok_or_else(|| "读取更新后会话摘要失败".to_string())?;
-            let snapshot = guard
+            let mut snapshot = guard
                 .store
                 .load_snapshot(&row.id, self.current_seq())?
                 .ok_or_else(|| "读取更新后会话快照失败".to_string())?;
+            guard.populate_snapshot_metadata(
+                &mut snapshot,
+                self.tools.as_ref(),
+                self.secrets.as_ref(),
+            );
 
             // 5. Register running turn inside the SAME critical section
             guard.running_turns.insert(
@@ -1475,6 +1762,7 @@ impl SuDexRuntime {
                     cancel_tx,
                     live_text: Arc::clone(&live_text),
                     live_reasoning: Arc::clone(&live_reasoning),
+                    live_action_output: Arc::clone(&live_action_output),
                     pending_approval: None,
                 },
             );
@@ -1486,7 +1774,7 @@ impl SuDexRuntime {
                 row.reasoning_effort,
                 row.approval_mode,
                 turn_record,
-                user_item,
+                user_item_for_emit,
                 assistant_item,
                 assistant_item_id,
                 switch_event_item,
@@ -1494,6 +1782,7 @@ impl SuDexRuntime {
                 snapshot,
             )
         };
+        hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
 
         if let Some(sw) = switch_event_item {
             self.emit_event(&input.thread_id, RuntimeEventPayload::ItemUpserted { item: sw });
@@ -1506,7 +1795,9 @@ impl SuDexRuntime {
         );
         self.emit_event(
             &input.thread_id,
-            RuntimeEventPayload::ItemUpserted { item: user_item },
+            RuntimeEventPayload::ItemUpserted {
+                item: user_item_for_emit,
+            },
         );
         self.emit_event(
             &input.thread_id,
@@ -1536,6 +1827,7 @@ impl SuDexRuntime {
                 cancel_rx,
                 live_text,
                 live_reasoning,
+                live_action_output,
             )
             .await;
         });
@@ -1547,13 +1839,22 @@ impl SuDexRuntime {
     }
 
     pub fn interrupt_turn(&self, thread_id: &str) -> Result<ThreadSnapshot, String> {
-        let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
-        if let Some(active) = guard.running_turns.get(thread_id) {
-            let _ = active.cancel_tx.send(true);
-        }
-        guard
-            .load_snapshot_with_live_overlay(thread_id, self.current_seq())?
-            .ok_or_else(|| format!("未找到对话：{thread_id}"))
+        let mut snapshot = {
+            let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            if let Some(active) = guard.running_turns.get(thread_id) {
+                let _ = active.cancel_tx.send(true);
+            }
+            guard
+                .load_snapshot_with_live_overlay(
+                    thread_id,
+                    self.current_seq(),
+                    self.tools.as_ref(),
+                    self.secrets.as_ref(),
+                )?
+                .ok_or_else(|| format!("未找到对话：{thread_id}"))?
+        };
+        hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
+        Ok(snapshot)
     }
 
     pub fn interrupt_all_running_turns(&self) {
@@ -1694,10 +1995,16 @@ impl SuDexRuntime {
             }
 
             let snapshot = guard
-                .load_snapshot_with_live_overlay(&input.thread_id, self.current_seq())?
+                .load_snapshot_with_live_overlay(
+                    &input.thread_id,
+                    self.current_seq(),
+                    self.tools.as_ref(),
+                    self.secrets.as_ref(),
+                )?
                 .ok_or_else(|| format!("未找到对话：{}", input.thread_id))?;
             (gate, updated_approval_opt, snapshot)
         };
+        hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
 
         if let Some(updated_approval) = updated_approval_opt {
             let ev = self.emit_event(
@@ -1709,6 +2016,509 @@ impl SuDexRuntime {
             snapshot.latest_seq = ev.seq;
         }
         let _ = gate.tx.send(input.decision);
+        Ok(snapshot)
+    }
+
+    fn acquire_thread_busy_guard<'a>(
+        &'a self,
+        thread_id: &str,
+        running_err: &str,
+    ) -> Result<ThreadBusyGuard<'a>, String> {
+        let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+        if guard.running_turns.contains_key(thread_id) {
+            return Err(running_err.to_string());
+        }
+        if !guard.busy_threads.insert(thread_id.to_string()) {
+            return Err("当前会话正在执行上下文压缩或撤销修改，请勿重复操作".into());
+        }
+        drop(guard);
+        Ok(ThreadBusyGuard {
+            state: &self.state,
+            thread_id: thread_id.to_string(),
+        })
+    }
+
+    pub async fn compact_thread(
+        &self,
+        input: CompactThreadInput,
+    ) -> Result<CompactThreadResult, String> {
+        let focus_note = input
+            .focus_note
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        enum CompactPrep {
+            Noop(ThreadSnapshot),
+            Ready {
+                row: history::ThreadRow,
+                provider_opt: Option<ProviderProfile>,
+                api_key: Option<zeroize::Zeroizing<String>>,
+                to_compact_items: Vec<ConversationItem>,
+                cutoff_seq: i64,
+                compacted_count: u32,
+                turn_contexts: HashMap<String, String>,
+            },
+        }
+
+        // Acquire per-thread exclusive busy guard (RAII Drop releases on any early return or panic)
+        let _busy_guard = self.acquire_thread_busy_guard(
+            &input.thread_id,
+            "当前对话正在运行或等待审批，请先等待完成或点击停止后再压缩上下文",
+        )?;
+
+        let prep = {
+            let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            guard.sync_providers_from_shared(self.secrets.as_ref())?;
+            if guard.running_turns.contains_key(&input.thread_id) {
+                return Err("当前对话正在运行或等待审批，请先等待完成或点击停止后再压缩上下文".into());
+            }
+            let row = guard
+                .store
+                .get_thread_row(&input.thread_id)?
+                .ok_or_else(|| format!("未找到会话：{}", input.thread_id))?;
+            let providers = guard.store.list_providers(self.secrets.as_ref())?;
+            // Never fall back to an unrelated provider with the old active_model_id;
+            // if the bound provider was deleted/missing, fall back cleanly to local summary.
+            let provider_opt = providers
+                .iter()
+                .find(|p| p.id == row.active_provider_id)
+                .cloned();
+            let api_key = provider_opt
+                .as_ref()
+                .and_then(|p| self.secrets.get_api_key(&p.id).ok().flatten());
+            let snap = guard
+                .store
+                .load_snapshot(&input.thread_id, self.current_seq())?
+                .ok_or_else(|| format!("未找到会话：{}", input.thread_id))?;
+            let items_with_seq = guard.store.list_items_with_seq(&input.thread_id)?;
+            let turn_contexts = guard.store.list_turn_contexts(&input.thread_id)?;
+
+            let prev_cutoff = row.compaction_cutoff_seq.unwrap_or(0);
+            let active_seq_items: Vec<(i64, ConversationItem)> = items_with_seq
+                .into_iter()
+                .filter(|(seq, item)| {
+                    *seq > prev_cutoff
+                        && matches!(
+                            item,
+                            ConversationItem::UserMessage { .. }
+                                | ConversationItem::AssistantMessage { .. }
+                                | ConversationItem::Action { .. }
+                        )
+                })
+                .collect();
+
+            // Exclude pure failed turns from compaction accounting
+            let filtered_ids: HashSet<String> = filter_pure_failed_turn_items(
+                &active_seq_items
+                    .iter()
+                    .map(|(_, it)| it.clone())
+                    .collect::<Vec<_>>(),
+                &snap.turns,
+            )
+            .into_iter()
+            .map(|it| it.id().to_string())
+            .collect();
+
+            let eligible: Vec<(i64, ConversationItem)> = active_seq_items
+                .into_iter()
+                .filter(|(_, it)| filtered_ids.contains(it.id()))
+                .collect();
+
+            // Retain the latest user turn tail when multiple turns exist;
+            // if only 1 turn exists with enough material, allow compacting all of it unless already minimal.
+            let last_user_turn_id = eligible.iter().rev().find_map(|(_, it)| match it {
+                ConversationItem::UserMessage { turn_id, .. } => Some(turn_id.clone()),
+                _ => None,
+            });
+            let distinct_user_turns: HashSet<&str> = eligible
+                .iter()
+                .filter_map(|(_, it)| match it {
+                    ConversationItem::UserMessage { turn_id, .. } => Some(turn_id.as_str()),
+                    _ => None,
+                })
+                .collect();
+
+            let compact_slice: Vec<(i64, ConversationItem)> = if distinct_user_turns.len() >= 2 {
+                if let Some(ref tail_tid) = last_user_turn_id {
+                    let first_tail_idx = eligible
+                        .iter()
+                        .position(|(_, it)| it.turn_id() == Some(tail_tid.as_str()))
+                        .unwrap_or(eligible.len());
+                    eligible[..first_tail_idx].to_vec()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                // Single turn: compact only if there are >= 3 items or >= 320 chars of text
+                let total_chars: usize = eligible
+                    .iter()
+                    .map(|(_, it)| match it {
+                        ConversationItem::UserMessage { text, .. } => text.chars().count(),
+                        ConversationItem::AssistantMessage { text, .. } => text.chars().count(),
+                        ConversationItem::Action {
+                            detail,
+                            output_text,
+                            ..
+                        } => {
+                            detail.as_deref().map_or(0, |s| s.chars().count())
+                                + output_text.as_deref().map_or(0, |s| s.chars().count())
+                        }
+                        _ => 0,
+                    })
+                    .sum();
+                if eligible.len() >= 3 || (eligible.len() >= 2 && total_chars >= 320) {
+                    eligible
+                } else {
+                    Vec::new()
+                }
+            };
+
+            if compact_slice.is_empty() {
+                let mut current_snap = snap;
+                guard.populate_snapshot_metadata(
+                    &mut current_snap,
+                    self.tools.as_ref(),
+                    self.secrets.as_ref(),
+                );
+                CompactPrep::Noop(current_snap)
+            } else {
+                let cutoff_seq = compact_slice.last().map(|(seq, _)| *seq).unwrap_or(prev_cutoff);
+                let compacted_count = compact_slice.len() as u32;
+                let to_compact_items: Vec<ConversationItem> =
+                    compact_slice.into_iter().map(|(_, it)| it).collect();
+                CompactPrep::Ready {
+                    row,
+                    provider_opt,
+                    api_key,
+                    to_compact_items,
+                    cutoff_seq,
+                    compacted_count,
+                    turn_contexts,
+                }
+            }
+        };
+
+        let (row, provider_opt, api_key, to_compact_items, cutoff_seq, compacted_count, turn_contexts) =
+            match prep {
+                CompactPrep::Noop(mut current_snap) => {
+                    hydrate_snapshot_attachments(&mut current_snap, self.attachments.as_ref());
+                    return Ok(CompactThreadResult {
+                        snapshot: current_snap,
+                        compacted_count: 0,
+                        used_model_summary: false,
+                        note: "当前上下文已足够精简，无需压缩".into(),
+                    });
+                }
+                CompactPrep::Ready {
+                    row,
+                    provider_opt,
+                    api_key,
+                    to_compact_items,
+                    cutoff_seq,
+                    compacted_count,
+                    turn_contexts,
+                } => (
+                    row,
+                    provider_opt,
+                    api_key,
+                    to_compact_items,
+                    cutoff_seq,
+                    compacted_count,
+                    turn_contexts,
+                ),
+            };
+
+        let fallback_summary = build_deterministic_compaction_summary(
+            row.compaction_summary.as_deref(),
+            &to_compact_items,
+            focus_note.as_deref(),
+        );
+
+        let mut used_model_summary = false;
+        let mut blocked_by_external_consent = false;
+        let final_summary = if let Some(ref provider) = provider_opt {
+            // Mandatory outbound redline: NEVER send local-model history to an unconsented public provider!
+            let consent_ok = provider.is_local_loopback
+                || !row.has_local_history
+                || provider.external_consent_granted;
+            if !consent_ok {
+                blocked_by_external_consent = true;
+                fallback_summary
+            } else if provider.is_local_loopback || api_key.is_some() {
+                let mut prompt_text = String::from(
+                    "请将以上历史对话压缩为简洁、客观的中文工作交接摘要，严格基于事实且绝不捏造，包含以下 4 个部分：\n\
+                     1. 目标\n\
+                     2. 已完成事项与关键文件路径\n\
+                     3. 重要决策与结论\n\
+                     4. 剩余待办事项\n\
+                     请直接输出结构化摘要正文，控制在 800 字以内。",
+                );
+                if let Some(ref focus) = focus_note {
+                    prompt_text.push_str(&format!("\n重点关注：{focus}"));
+                }
+                let summary_prompt_item = ConversationItem::UserMessage {
+                    id: self.next_id("compact-prompt"),
+                    turn_id: self.next_id("compact-turn"),
+                    text: prompt_text,
+                    context_label: None,
+                    referenced_files: Vec::new(),
+                    attachments: Vec::new(),
+                    created_at: now_millis(),
+                };
+                let compact_sys = "你是负责上下文无损压缩的工程记录员。仅基于给定历史事实提炼工作摘要，不得编造文件或结论，不调用任何工具。";
+                let compiled = compile_provider_request_full(
+                    provider,
+                    &row.active_model_id,
+                    &self.next_id("compact-seg"),
+                    &to_compact_items,
+                    &[summary_prompt_item],
+                    &[],
+                    &[],
+                    None,
+                    Some(compact_sys),
+                    Some(&turn_contexts),
+                    ReasoningEffort::Auto,
+                    row.compaction_summary.as_deref(),
+                    None,
+                );
+                let (_cancel_tx, mut cancel_rx) = watch::channel(false);
+                match tokio::time::timeout(
+                    Duration::from_secs(COMPACTION_MODEL_TIMEOUT_SECS),
+                    stream_provider_response_with_reasoning(
+                        self.http_for(provider),
+                        provider,
+                        api_key.as_deref().map(String::as_str),
+                        &compiled.body,
+                        &mut cancel_rx,
+                        |_| {},
+                        |_| {},
+                    ),
+                )
+                .await
+                {
+                    Ok(Ok(res))
+                        if res.termination == StreamTermination::Completed
+                            && !res.full_text.trim().is_empty() =>
+                    {
+                        used_model_summary = true;
+                        res.full_text.trim().chars().take(2400).collect()
+                    }
+                    _ => fallback_summary,
+                }
+            } else {
+                fallback_summary
+            }
+        } else {
+            fallback_summary
+        };
+
+        let (notice_item, summary, mut snapshot, note_text) = {
+            let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            if guard.running_turns.contains_key(&input.thread_id) {
+                return Err("压缩期间对话已开始新轮次，已取消本次压缩以避免冲突".into());
+            }
+            let latest_row = guard
+                .store
+                .get_thread_row(&input.thread_id)?
+                .ok_or_else(|| "压缩期间会话已被删除，已中止写入".to_string())?;
+            if latest_row.compaction_cutoff_seq != row.compaction_cutoff_seq {
+                return Err("压缩期间上下文状态已发生变化，已中止覆盖写入".into());
+            }
+            let now_ms = now_millis();
+            let new_segment_id = self.next_id("seg");
+            guard.store.update_thread_compaction(
+                &input.thread_id,
+                &final_summary,
+                cutoff_seq,
+                &new_segment_id,
+                now_ms,
+            )?;
+
+            let mut preview_snap = guard
+                .store
+                .load_snapshot(&input.thread_id, self.current_seq())?
+                .ok_or_else(|| "压缩后读取会话快照失败".to_string())?;
+            guard.populate_snapshot_metadata(
+                &mut preview_snap,
+                self.tools.as_ref(),
+                self.secrets.as_ref(),
+            );
+            let new_pct = preview_snap
+                .context_usage
+                .as_ref()
+                .map(|u| u.usage_percent)
+                .unwrap_or(0);
+            let note_text = if blocked_by_external_consent {
+                format!(
+                    "因会话包含本地模型历史且目标公网服务商尚未获外发授权，已仅在本地生成结构化摘要（已压缩此前 {compacted_count} 条消息，上下文占比降至 {new_pct}%）"
+                )
+            } else {
+                let mode_label = if used_model_summary {
+                    "模型摘要"
+                } else {
+                    "本地结构化摘要"
+                };
+                format!(
+                    "已压缩此前 {compacted_count} 条消息（{mode_label}），上下文占比降至 {new_pct}%"
+                )
+            };
+
+            let notice_item = ConversationItem::SystemNotice {
+                id: self.next_id("item"),
+                turn_id: None,
+                tone: NoticeTone::Info,
+                text: note_text.clone(),
+                created_at: now_ms + 1,
+            };
+            guard.store.upsert_item(&input.thread_id, &notice_item)?;
+
+            let summary = guard
+                .store
+                .get_thread_summary(&input.thread_id, None)?
+                .ok_or_else(|| "压缩后读取会话摘要失败".to_string())?;
+            let mut final_snap = guard
+                .store
+                .load_snapshot(&input.thread_id, self.current_seq())?
+                .ok_or_else(|| "压缩后读取最终会话快照失败".to_string())?;
+            guard.populate_snapshot_metadata(
+                &mut final_snap,
+                self.tools.as_ref(),
+                self.secrets.as_ref(),
+            );
+            (notice_item, summary, final_snap, note_text)
+        };
+        drop(_busy_guard);
+        hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
+
+        self.emit_event(
+            &input.thread_id,
+            RuntimeEventPayload::ItemUpserted { item: notice_item },
+        );
+        let ev = self.emit_event(
+            &input.thread_id,
+            RuntimeEventPayload::ThreadSummaryUpdated { summary },
+        );
+        snapshot.latest_seq = ev.seq;
+
+        Ok(CompactThreadResult {
+            snapshot,
+            compacted_count,
+            used_model_summary,
+            note: note_text,
+        })
+    }
+
+    pub fn undo_action_edit(&self, input: UndoActionInput) -> Result<ThreadSnapshot, String> {
+        let _busy_guard = self.acquire_thread_busy_guard(
+            &input.thread_id,
+            "当前对话正在运行或等待审批，请等待完成或停止后再撤销文件修改",
+        )?;
+
+        let token = {
+            let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let item = guard
+                .store
+                .get_item_for_thread(&input.thread_id, &input.item_id)?
+                .ok_or_else(|| "未找到指定的操作记录".to_string())?;
+            match item {
+                ConversationItem::Action {
+                    state,
+                    undone,
+                    undo_token,
+                    ..
+                } => {
+                    if undone {
+                        return Err("该次文件修改已经被撤销，无需重复操作".into());
+                    }
+                    if state != ActionState::Succeeded {
+                        return Err("仅支持撤销已成功完成的文件修改操作".into());
+                    }
+                    undo_token.ok_or_else(|| "该操作不包含可撤销的快照令牌".to_string())?
+                }
+                _ => return Err("指定条目不是可撤销的文件修改操作".into()),
+            }
+        };
+
+        let undo_res = self.tools.undo_file_edit(&token)?;
+
+        let (updated_action, notice_item, summary, mut snapshot) = {
+            let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            if guard.running_turns.contains_key(&input.thread_id) {
+                return Err("撤销期间对话已启动新轮次，状态已变化".into());
+            }
+            let mut item = guard
+                .store
+                .get_item_for_thread(&input.thread_id, &input.item_id)?
+                .ok_or_else(|| "读取待更新的操作记录失败".to_string())?;
+            if let ConversationItem::Action {
+                ref mut undone,
+                ref mut undo_token,
+                ref mut detail,
+                ..
+            } = item
+            {
+                if *undone {
+                    return Err("该次文件修改已经被撤销，无需重复操作".into());
+                }
+                *undone = true;
+                *undo_token = None;
+                *detail = Some(match detail.take() {
+                    Some(prev) if !prev.trim().is_empty() => format!("{prev} · 已撤销"),
+                    _ => "已撤销".to_string(),
+                });
+            } else {
+                return Err("指定条目不是可撤销的文件修改操作".into());
+            }
+            let now_ms = now_millis();
+            guard.store.upsert_item(&input.thread_id, &item)?;
+
+            let notice_item = ConversationItem::SystemNotice {
+                id: self.next_id("item"),
+                turn_id: None,
+                tone: NoticeTone::Info,
+                text: format!(
+                    "已撤销对 `{}` 的修改（{}）",
+                    undo_res.file_path, undo_res.detail
+                ),
+                created_at: now_ms,
+            };
+            guard.store.upsert_item(&input.thread_id, &notice_item)?;
+
+            let summary = guard
+                .store
+                .get_thread_summary(&input.thread_id, None)?
+                .ok_or_else(|| "撤销后读取会话摘要失败".to_string())?;
+            let mut snapshot = guard
+                .store
+                .load_snapshot(&input.thread_id, self.current_seq())?
+                .ok_or_else(|| "撤销后读取会话快照失败".to_string())?;
+            guard.populate_snapshot_metadata(
+                &mut snapshot,
+                self.tools.as_ref(),
+                self.secrets.as_ref(),
+            );
+            (item, notice_item, summary, snapshot)
+        };
+        drop(_busy_guard);
+        hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
+
+        self.emit_event(
+            &input.thread_id,
+            RuntimeEventPayload::ItemUpserted {
+                item: updated_action,
+            },
+        );
+        self.emit_event(
+            &input.thread_id,
+            RuntimeEventPayload::ItemUpserted { item: notice_item },
+        );
+        let ev = self.emit_event(
+            &input.thread_id,
+            RuntimeEventPayload::ThreadSummaryUpdated { summary },
+        );
+        snapshot.latest_seq = ev.seq;
         Ok(snapshot)
     }
 
@@ -1746,6 +2556,7 @@ impl SuDexRuntime {
         mut cancel_rx: watch::Receiver<bool>,
         live_text: Arc<Mutex<String>>,
         live_reasoning: Arc<Mutex<String>>,
+        live_action_output: Arc<Mutex<Option<(String, String)>>>,
     ) {
         let mut had_any_local_tool_calls = false;
 
@@ -1792,10 +2603,18 @@ impl SuDexRuntime {
                     Ok(g) => g,
                     Err(_) => break 'turn_loop,
                 };
+                let row = match guard.store.get_thread_row(&thread_id) {
+                    Ok(Some(r)) => r,
+                    _ => break 'turn_loop,
+                };
                 let snap = match guard.store.load_snapshot(&thread_id, self.current_seq()) {
                     Ok(Some(s)) => s,
                     _ => break 'turn_loop,
                 };
+                let items_with_seq = guard
+                    .store
+                    .list_items_with_seq(&thread_id)
+                    .unwrap_or_default();
                 let continuations = guard.store.list_continuations(&thread_id).unwrap_or_default();
                 let seg_turns = guard
                     .store
@@ -1804,7 +2623,9 @@ impl SuDexRuntime {
                 let turn_contexts = guard.store.list_turn_contexts(&thread_id).unwrap_or_default();
                 let api_key = self.secrets.get_api_key(&provider.id).ok().flatten();
                 (
-                    snap.items,
+                    row.compaction_summary,
+                    row.compaction_cutoff_seq,
+                    items_with_seq,
                     snap.turns,
                     continuations,
                     seg_turns,
@@ -1813,8 +2634,22 @@ impl SuDexRuntime {
                 )
             };
 
-            let (all_items, all_turns, continuations, seg_turns, turn_contexts, api_key) = prep;
-            let filtered_items = filter_pure_failed_turn_items(&all_items, &all_turns);
+            let (
+                compaction_summary,
+                compaction_cutoff_seq,
+                items_with_seq,
+                all_turns,
+                continuations,
+                seg_turns,
+                turn_contexts,
+                api_key,
+            ) = prep;
+            let active_items: Vec<ConversationItem> = items_with_seq
+                .into_iter()
+                .filter(|(seq, _)| compaction_cutoff_seq.map(|c| *seq > c).unwrap_or(true))
+                .map(|(_, item)| item)
+                .collect();
+            let filtered_items = filter_pure_failed_turn_items(&active_items, &all_turns);
             let mut prior_items = Vec::new();
             let mut current_turn_items = Vec::new();
             let mut assistant_created_at = now_millis();
@@ -1833,7 +2668,20 @@ impl SuDexRuntime {
 
             let tool_specs = self.tools.tools();
             let sys_instructions = self.tools.system_instructions();
-            let compiled = compile_provider_request_with_options(
+            let attachments_ref = Arc::clone(&self.attachments);
+            let attachment_loader = move |att_id: &str| -> Option<(String, String)> {
+                let ext = att_id.rsplit('.').next()?;
+                let mime = match ext {
+                    "png" => "image/png",
+                    "jpg" | "jpeg" => "image/jpeg",
+                    "webp" => "image/webp",
+                    "gif" => "image/gif",
+                    _ => return None,
+                };
+                let b64 = attachments_ref.load_base64(att_id)?;
+                Some((mime.to_string(), b64))
+            };
+            let compiled = compile_provider_request_full(
                 &provider,
                 &model_id,
                 &segment_id,
@@ -1845,6 +2693,8 @@ impl SuDexRuntime {
                 sys_instructions.as_deref(),
                 Some(&turn_contexts),
                 reasoning_effort,
+                compaction_summary.as_deref(),
+                Some(&attachment_loader),
             );
 
             let delta_item_id = step_assistant_id.clone();
@@ -2059,6 +2909,8 @@ impl SuDexRuntime {
                                             state: ActionState::AwaitingApproval,
                                             operation_id: Some(op_id.clone()),
                                             artifact_ref: None,
+                                            undo_token: None,
+                                            undone: false,
                                             created_at: action_created_at,
                                         };
                                         let approval_item = ConversationItem::Approval {
@@ -2142,6 +2994,8 @@ impl SuDexRuntime {
                                                     state: ActionState::Cancelled,
                                                     operation_id: Some(op_id),
                                                     artifact_ref: None,
+                                                    undo_token: None,
+                                                    undone: false,
                                                     created_at: action_created_at,
                                                 };
                                                 if let Ok(mut guard) = self.state.lock() {
@@ -2221,6 +3075,8 @@ impl SuDexRuntime {
                                                     state: ActionState::Cancelled,
                                                     operation_id: Some(op_id),
                                                     artifact_ref: None,
+                                                    undo_token: None,
+                                                    undone: false,
                                                     created_at: action_created_at,
                                                 };
                                                 if let Ok(mut guard) = self.state.lock() {
@@ -2259,6 +3115,8 @@ impl SuDexRuntime {
                                         state: ActionState::Running,
                                         operation_id: Some(op_id.clone()),
                                         artifact_ref: None,
+                                        undo_token: None,
+                                        undone: false,
                                         created_at: action_created_at,
                                     };
                                     if let Ok(mut guard) = self.state.lock() {
@@ -2280,9 +3138,134 @@ impl SuDexRuntime {
                                         },
                                     );
 
+                                    if let Ok(mut live_slot) = live_action_output.lock() {
+                                        *live_slot = Some((action_item_id.clone(), String::new()));
+                                    }
+
+                                    struct ActionStreamThrottle {
+                                        accumulated: String,
+                                        pending_delta: String,
+                                        last_emit: Option<Instant>,
+                                        capped: bool,
+                                        closed: bool,
+                                    }
+                                    let throttle = Arc::new(Mutex::new(ActionStreamThrottle {
+                                        accumulated: String::new(),
+                                        pending_delta: String::new(),
+                                        last_emit: None,
+                                        capped: false,
+                                        closed: false,
+                                    }));
+                                    let chunk_sink: OutputChunkSink = {
+                                        let rt_for_sink = Arc::clone(&self);
+                                        let thread_for_sink = thread_id.clone();
+                                        let turn_for_sink = turn_id.clone();
+                                        let item_for_sink = action_item_id.clone();
+                                        let live_slot_ref = Arc::clone(&live_action_output);
+                                        let throttle_ref = Arc::clone(&throttle);
+                                        Arc::new(move |chunk: &str| {
+                                            if chunk.is_empty() {
+                                                return;
+                                            }
+                                            let emit_payload = {
+                                                let Ok(mut st) = throttle_ref.lock() else {
+                                                    return;
+                                                };
+                                                if st.closed || st.capped {
+                                                    return;
+                                                }
+                                                let appended = append_bounded_utf8_in_place(
+                                                    &mut st.accumulated,
+                                                    chunk,
+                                                    MAX_ACTION_OUTPUT_TEXT_BYTES,
+                                                );
+                                                if !appended.is_empty() {
+                                                    st.pending_delta.push_str(appended);
+                                                }
+                                                if appended.len() < chunk.len() {
+                                                    st.capped = true;
+                                                    let marker = "\n...[工具输出已截断]";
+                                                    st.accumulated.push_str(marker);
+                                                    st.pending_delta.push_str(marker);
+                                                }
+                                                if let Ok(mut live_slot) = live_slot_ref.lock() {
+                                                    *live_slot = Some((
+                                                        item_for_sink.clone(),
+                                                        st.accumulated.clone(),
+                                                    ));
+                                                }
+                                                let should_emit = st.last_emit.is_none()
+                                                    || st.capped
+                                                    || st.pending_delta.len()
+                                                        >= ACTION_DELTA_THROTTLE_BYTES
+                                                    || st.last_emit.is_some_and(|t| {
+                                                        t.elapsed()
+                                                            >= Duration::from_millis(
+                                                                ACTION_DELTA_THROTTLE_MS,
+                                                            )
+                                                    });
+                                                if should_emit && !st.pending_delta.is_empty() {
+                                                    let delta = std::mem::take(&mut st.pending_delta);
+                                                    let output_text = st.accumulated.clone();
+                                                    st.last_emit = Some(Instant::now());
+                                                    Some((delta, output_text))
+                                                } else {
+                                                    None
+                                                }
+                                            };
+                                            if let Some((delta, output_text)) = emit_payload {
+                                                rt_for_sink.emit_event(
+                                                    &thread_for_sink,
+                                                    RuntimeEventPayload::ActionOutputDelta {
+                                                        turn_id: turn_for_sink.clone(),
+                                                        item_id: item_for_sink.clone(),
+                                                        delta,
+                                                        output_text,
+                                                    },
+                                                );
+                                            }
+                                        })
+                                    };
+
                                     let permit = ExecutionPermit::mint(&turn_id, &tc.call_id);
-                                    let exec_res =
-                                        self.tools.execute(&req, permit, &mut cancel_rx).await;
+                                    let exec_res = self
+                                        .tools
+                                        .execute_streaming(
+                                            &req,
+                                            permit,
+                                            &mut cancel_rx,
+                                            Some(chunk_sink),
+                                        )
+                                        .await;
+
+                                    // Mark throttle closed BEFORE clearing live_action_output so late chunks
+                                    // from a timed-out/exiting child can never pollute terminal Action state.
+                                    let final_flush = if let Ok(mut st) = throttle.lock() {
+                                        st.closed = true;
+                                        if !st.pending_delta.is_empty() {
+                                            let delta = std::mem::take(&mut st.pending_delta);
+                                            let output_text = st.accumulated.clone();
+                                            Some((delta, output_text))
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    if let Some((delta, output_text)) = final_flush {
+                                        self.emit_event(
+                                            &thread_id,
+                                            RuntimeEventPayload::ActionOutputDelta {
+                                                turn_id: turn_id.clone(),
+                                                item_id: action_item_id.clone(),
+                                                delta,
+                                                output_text,
+                                            },
+                                        );
+                                    }
+                                    if let Ok(mut live_slot) = live_action_output.lock() {
+                                        *live_slot = None;
+                                    }
 
                                     let turn_was_cancelled = *cancel_rx.borrow();
                                     let (
@@ -2294,6 +3277,7 @@ impl SuDexRuntime {
                                         diff_out,
                                         exit_out,
                                         artifact_out,
+                                        undo_token_out,
                                     ) = match exec_res {
                                         Ok(out) => {
                                             let had_host_op = out
@@ -2345,6 +3329,15 @@ impl SuDexRuntime {
                                                     clipped_out.chars().take(160).collect();
                                                 (!preview.trim().is_empty()).then_some(preview)
                                             });
+                                            let undo_tok = if a_state == ActionState::Succeeded {
+                                                self.tools
+                                                    .take_edit_undo_token(&turn_id, &tc.call_id)
+                                            } else {
+                                                let _ = self
+                                                    .tools
+                                                    .take_edit_undo_token(&turn_id, &tc.call_id);
+                                                None
+                                            };
                                             (
                                                 chosen_op_id,
                                                 a_state,
@@ -2354,9 +3347,13 @@ impl SuDexRuntime {
                                                 out.diff_preview.or(prepared.diff_preview),
                                                 out.exit_code,
                                                 out.artifact_ref,
+                                                undo_tok,
                                             )
                                         }
                                         Err(err) => {
+                                            let _ = self
+                                                .tools
+                                                .take_edit_undo_token(&turn_id, &tc.call_id);
                                             if turn_was_cancelled {
                                                 (
                                                     op_id.clone(),
@@ -2365,6 +3362,7 @@ impl SuDexRuntime {
                                                     Some("用户已停止，执行已中断".into()),
                                                     Some("用户已停止，执行已中断".into()),
                                                     prepared.diff_preview,
+                                                    None,
                                                     None,
                                                     None,
                                                 )
@@ -2380,6 +3378,7 @@ impl SuDexRuntime {
                                                     )),
                                                     Some(err),
                                                     prepared.diff_preview,
+                                                    None,
                                                     None,
                                                     None,
                                                 )
@@ -2403,6 +3402,8 @@ impl SuDexRuntime {
                                         state: final_state,
                                         operation_id: Some(effective_op_id.clone()),
                                         artifact_ref: artifact_out,
+                                        undo_token: undo_token_out,
+                                        undone: false,
                                         created_at: action_created_at,
                                     };
                                     if let Ok(mut guard) = self.state.lock() {
@@ -2485,6 +3486,8 @@ impl SuDexRuntime {
                                         state: ActionState::Failed,
                                         operation_id: None,
                                         artifact_ref: None,
+                                        undo_token: None,
+                                        undone: false,
                                         created_at: now_millis(),
                                     };
                                     if let Ok(mut guard) = self.state.lock() {
@@ -2780,6 +3783,8 @@ impl SuDexRuntime {
                 state: ActionState::Cancelled,
                 operation_id: None,
                 artifact_ref: None,
+                undo_token: None,
+                undone: false,
                 created_at: now_millis(),
             };
             if let Ok(mut guard) = self.state.lock() {
@@ -2846,6 +3851,153 @@ fn truncate_tool_output_utf8(raw: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     format!("{}\n...[工具输出已截断]", &raw[..end])
+}
+
+fn append_bounded_utf8_in_place<'a>(
+    target: &mut String,
+    chunk: &'a str,
+    max_bytes: usize,
+) -> &'a str {
+    let remain = max_bytes.saturating_sub(target.len());
+    if remain == 0 {
+        return "";
+    }
+    let slice = if chunk.len() <= remain {
+        chunk
+    } else {
+        let mut end = remain;
+        while end > 0 && !chunk.is_char_boundary(end) {
+            end -= 1;
+        }
+        &chunk[..end]
+    };
+    target.push_str(slice);
+    slice
+}
+
+fn hydrate_item_attachments(item: &mut ConversationItem, store: &AttachmentStore) {
+    if let ConversationItem::UserMessage { attachments, .. } = item {
+        for att in attachments {
+            if att.preview_data_url.is_none() {
+                att.preview_data_url = store.load_data_url(&att.id, &att.mime_type);
+            }
+        }
+    }
+}
+
+fn hydrate_snapshot_attachments(snapshot: &mut ThreadSnapshot, store: &AttachmentStore) {
+    for item in &mut snapshot.items {
+        hydrate_item_attachments(item, store);
+    }
+}
+
+fn build_deterministic_compaction_summary(
+    prev_summary: Option<&str>,
+    items: &[ConversationItem],
+    focus_note: Option<&str>,
+) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(prev) = prev_summary.map(str::trim).filter(|s| !s.is_empty()) {
+        let clipped: String = prev.chars().take(600).collect();
+        lines.push(format!("### 历史摘要继承\n{clipped}"));
+    }
+
+    let mut goals: Vec<String> = Vec::new();
+    let mut actions: Vec<String> = Vec::new();
+    let mut conclusions: Vec<String> = Vec::new();
+
+    for item in items {
+        match item {
+            ConversationItem::UserMessage {
+                text,
+                referenced_files,
+                attachments,
+                ..
+            } => {
+                let brief: String = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(140)
+                    .collect();
+                let mut entry = brief;
+                if !referenced_files.is_empty() {
+                    entry.push_str(&format!("（引用文件：{}）", referenced_files.join(", ")));
+                }
+                if !attachments.is_empty() {
+                    entry.push_str(&format!("（附图片 {} 张）", attachments.len()));
+                }
+                if !entry.trim().is_empty() && goals.len() < 6 {
+                    goals.push(format!("- {entry}"));
+                }
+            }
+            ConversationItem::Action {
+                verb,
+                target_label,
+                state,
+                detail,
+                undone,
+                ..
+            } => {
+                if actions.len() < 10 {
+                    let state_str = if *undone {
+                        "已撤销".to_string()
+                    } else {
+                        format!("{state:?}")
+                    };
+                    let extra = detail
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| format!("：{}", s.chars().take(80).collect::<String>()))
+                        .unwrap_or_default();
+                    actions.push(format!("- [{state_str}] {verb} `{target_label}`{extra}"));
+                }
+            }
+            ConversationItem::AssistantMessage { text, .. } => {
+                let cleaned: String = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(180)
+                    .collect();
+                if !cleaned.is_empty() {
+                    conclusions.push(format!("- {cleaned}"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !goals.is_empty() {
+        lines.push(format!("### 目标与提问\n{}", goals.join("\n")));
+    }
+    if !actions.is_empty() {
+        lines.push(format!("### 已执行操作与关键文件\n{}", actions.join("\n")));
+    }
+    if !conclusions.is_empty() {
+        let tail_start = conclusions.len().saturating_sub(4);
+        lines.push(format!(
+            "### 关键结论\n{}",
+            conclusions[tail_start..].join("\n")
+        ));
+    }
+    if let Some(focus) = focus_note.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("### 后续关注重点\n- {focus}"));
+    }
+
+    let joined = lines.join("\n\n");
+    if joined.trim().is_empty() {
+        "此前已进行若干轮对话与排查。".to_string()
+    } else {
+        joined.chars().take(2400).collect()
+    }
 }
 
 #[cfg(test)]
@@ -3077,6 +4229,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {
@@ -3246,6 +4399,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {
@@ -3274,6 +4428,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {
@@ -3300,6 +4455,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {
@@ -3326,6 +4482,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {
@@ -3479,6 +4636,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {
@@ -3499,6 +4657,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {
@@ -3570,6 +4729,7 @@ mod tests {
                     "th-1",
                     "崩溃恢复测试",
                     None,
+                    None,
                     "ollama",
                     "qwen2.5-coder:14b",
                     "seg-1",
@@ -3629,6 +4789,8 @@ mod tests {
                         state: ActionState::Running,
                         operation_id: Some("op-1".into()),
                         artifact_ref: None,
+                        undo_token: None,
+                        undone: false,
                         created_at: 1_020,
                     },
                 )
@@ -3725,6 +4887,7 @@ mod tests {
                 "th-a",
                 "网关证书与端口排查",
                 Some("SuTerm"),
+                None,
                 "openai",
                 "gpt-5.4",
                 "seg-a",
@@ -3741,6 +4904,8 @@ mod tests {
                     turn_id: "t-1".into(),
                     text: "帮我检查反向代理配置以及 443 端口的 TLS 证书有效期".into(),
                     context_label: None,
+                    referenced_files: Vec::new(),
+                    attachments: Vec::new(),
                     created_at: 10_010,
                 },
             )
@@ -3888,6 +5053,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {
@@ -3915,6 +5081,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap();
 
@@ -4008,6 +5175,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {
@@ -4023,6 +5191,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {
@@ -4116,6 +5285,7 @@ mod tests {
                     context_label: None,
                     reasoning_effort: None,
                     approval_mode: None,
+                    ..Default::default()
                 })
             }),
             tokio::task::spawn_blocking(move || {
@@ -4127,6 +5297,7 @@ mod tests {
                     context_label: None,
                     reasoning_effort: None,
                     approval_mode: None,
+                    ..Default::default()
                 })
             }),
         );
@@ -4168,6 +5339,7 @@ mod tests {
                     context_label: None,
                     reasoning_effort: None,
                     approval_mode: None,
+                    ..Default::default()
                 })
             }),
             tokio::task::spawn_blocking(move || {
@@ -4179,6 +5351,7 @@ mod tests {
                     context_label: None,
                     reasoning_effort: None,
                     approval_mode: None,
+                    ..Default::default()
                 })
             }),
         );
@@ -4300,6 +5473,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {
@@ -4316,6 +5490,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {
@@ -4430,6 +5605,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {
@@ -4459,6 +5635,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {
@@ -4632,6 +5809,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {
@@ -4715,6 +5893,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {
@@ -4792,6 +5971,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {
@@ -4866,6 +6046,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: Some(ReasoningEffort::Xhigh),
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {
@@ -5284,6 +6465,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {
@@ -5434,6 +6616,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {
@@ -5451,6 +6634,7 @@ mod tests {
                 context_label: None,
                 reasoning_effort: None,
                 approval_mode: None,
+                ..Default::default()
             })
             .unwrap()
         else {

@@ -7,7 +7,7 @@ use crate::diff::generate_unified_diff;
 use crate::path_guard::{
     check_command_cwd_safety, resolve_workspace_path, strip_verbatim_prefix, AccessMode,
 };
-use crate::process::run_managed_process;
+use crate::process::run_managed_process_streaming;
 use crate::sukit::{
     build_sukit_context_output, execute_sukit_check, locate_sukit_checker, locate_sukit_skill,
 };
@@ -16,12 +16,13 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sudex_protocol::{OperationState, WorkspaceInfo};
 use sudex_runtime::tools::{
-    BoxToolFuture, ExecutionPermit, PreparedAction, ToolCallRequest, ToolExecutionOutput,
-    ToolProvider, ToolSpec,
+    BoxToolFuture, ExecutionPermit, OutputChunkSink, PreparedAction, ToolCallRequest,
+    ToolExecutionOutput, ToolProvider, ToolSpec, UndoEditResult,
 };
 use tokio::sync::watch;
 
@@ -31,6 +32,9 @@ const MAX_SEARCH_FILE_BYTES: u64 = 512 * 1024;
 const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_READ_LINES: usize = 400;
 const MAX_STAGED_EDITS_CACHE: usize = 128;
+const MAX_UNDO_RECORDS: usize = 64;
+const MAX_REFERENCED_FILE_EXCERPT_BYTES: usize = 16 * 1024;
+const MAX_FILE_INDEX_SCAN: usize = 2500;
 
 const SKIPPED_HEAVY_DIRS: &[&str] = &[
     ".git",
@@ -64,10 +68,22 @@ struct StagedFileEdit {
     existed_at_prepare: bool,
     old_sha256: String,
     new_sha256: String,
+    old_bytes: Vec<u8>,
     final_bytes: Vec<u8>,
     unified_diff: String,
     added_lines: usize,
     removed_lines: usize,
+}
+
+#[derive(Debug, Clone)]
+struct UndoFileEditRecord {
+    prepared_workspace_root: PathBuf,
+    full_path: PathBuf,
+    rel_posix: String,
+    existed_before: bool,
+    old_sha256: String,
+    new_sha256: String,
+    old_bytes: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +99,10 @@ pub struct LocalCodingToolProvider {
     staged_edits: Mutex<(VecDeque<(String, String)>, HashMap<(String, String), StagedFileEdit>)>,
     staged_commands:
         Mutex<(VecDeque<(String, String)>, HashMap<(String, String), StagedCommandRun>)>,
+    undo_records: Mutex<(VecDeque<String>, HashMap<String, UndoFileEditRecord>)>,
+    call_undo_tokens: Mutex<(VecDeque<(String, String)>, HashMap<(String, String), String>)>,
+    undo_exec_lock: Mutex<()>,
+    undo_seq: AtomicU64,
 }
 
 impl Default for LocalCodingToolProvider {
@@ -97,6 +117,10 @@ impl LocalCodingToolProvider {
             workspace_root: RwLock::new(None),
             staged_edits: Mutex::new((VecDeque::new(), HashMap::new())),
             staged_commands: Mutex::new((VecDeque::new(), HashMap::new())),
+            undo_records: Mutex::new((VecDeque::new(), HashMap::new())),
+            call_undo_tokens: Mutex::new((VecDeque::new(), HashMap::new())),
+            undo_exec_lock: Mutex::new(()),
+            undo_seq: AtomicU64::new(1),
         };
         if let Some(ws) = initial_workspace {
             let _ = provider.set_workspace_path(Some(ws));
@@ -185,6 +209,45 @@ impl LocalCodingToolProvider {
         map.remove(key)
     }
 
+    fn record_undo_entry(
+        &self,
+        call_key: (String, String),
+        entry: UndoFileEditRecord,
+    ) -> String {
+        let seq = self.undo_seq.fetch_add(1, Ordering::Relaxed);
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let token = format!("undo-{ts}-{seq}");
+
+        if let Ok(mut guard) = self.undo_records.lock() {
+            let (order, map) = &mut *guard;
+            if order.len() >= MAX_UNDO_RECORDS {
+                if let Some(oldest) = order.pop_front() {
+                    map.remove(&oldest);
+                }
+            }
+            order.push_back(token.clone());
+            map.insert(token.clone(), entry);
+        }
+
+        if let Ok(mut guard) = self.call_undo_tokens.lock() {
+            let (order, map) = &mut *guard;
+            if !map.contains_key(&call_key) {
+                if order.len() >= MAX_UNDO_RECORDS {
+                    if let Some(oldest) = order.pop_front() {
+                        map.remove(&oldest);
+                    }
+                }
+                order.push_back(call_key.clone());
+            }
+            map.insert(call_key, token.clone());
+        }
+
+        token
+    }
+
     fn prepare_file_edit(
         &self,
         root: &Path,
@@ -224,109 +287,112 @@ impl LocalCodingToolProvider {
         }
 
         let existed = resolved.full_path.exists();
-        let (old_text_for_diff, old_sha256, new_text_for_diff, final_text_with_bom) = if existed {
-            if !resolved.full_path.is_file() {
-                return Err(format!("目标路径不是普通文件：{}", resolved.rel_posix));
-            }
-            let raw_bytes = std::fs::read(&resolved.full_path)
-                .map_err(|e| format!("读取目标文件失败 ({})：{e}", resolved.rel_posix))?;
-            if is_probably_binary(&raw_bytes) {
-                return Err(format!("安全拒绝：目标文件为二进制文件 ({})", resolved.rel_posix));
-            }
-            let disk_text = std::str::from_utf8(&raw_bytes)
-                .map_err(|_| format!("目标文件不是有效 UTF-8 文本 ({})", resolved.rel_posix))?;
-            let actual_sha = sha256_hex(&raw_bytes);
+        let (old_text_for_diff, old_sha256, old_bytes, new_text_for_diff, final_text_with_bom) =
+            if existed {
+                if !resolved.full_path.is_file() {
+                    return Err(format!("目标路径不是普通文件：{}", resolved.rel_posix));
+                }
+                let raw_bytes = std::fs::read(&resolved.full_path)
+                    .map_err(|e| format!("读取目标文件失败 ({})：{e}", resolved.rel_posix))?;
+                if is_probably_binary(&raw_bytes) {
+                    return Err(format!("安全拒绝：目标文件为二进制文件 ({})", resolved.rel_posix));
+                }
+                let disk_text = std::str::from_utf8(&raw_bytes)
+                    .map_err(|_| format!("目标文件不是有效 UTF-8 文本 ({})", resolved.rel_posix))?;
+                let actual_sha = sha256_hex(&raw_bytes);
 
-            let Some(exp) = expected_sha256 else {
-                return Err(format!(
-                    "修改已存在文件必须提供 expected_sha256（当前文件真实 sha256 为 {actual_sha}，请先调用 file_read）"
-                ));
-            };
-            if !exp.eq_ignore_ascii_case(&actual_sha) {
-                return Err(format!(
-                    "乐观锁冲突：expected_sha256 ({exp}) 与磁盘当前最新 sha256 ({actual_sha}) 不一致，文件可能已被修改，请先重新调用 file_read 获取最新内容"
-                ));
-            }
-
-            // Preserve leading UTF-8 BOM (`\u{FEFF}`) transparently while matching clean lines
-            let (has_bom, clean_disk_text) = match disk_text.strip_prefix('\u{FEFF}') {
-                Some(stripped) => (true, stripped),
-                None => (false, disk_text),
-            };
-            let uses_crlf = clean_disk_text.contains("\r\n");
-            let mut working = clean_disk_text.replace("\r\n", "\n");
-
-            for (idx, edit) in edits.iter().enumerate() {
-                let raw_old = edit.old_text.strip_prefix('\u{FEFF}').unwrap_or(&edit.old_text);
-                let raw_new = edit.new_text.strip_prefix('\u{FEFF}').unwrap_or(&edit.new_text);
-                if raw_old.is_empty() {
+                let Some(exp) = expected_sha256 else {
                     return Err(format!(
-                        "第 {} 处编辑的 old_text 不能为空（修改现有文件需提供唯一定位上下文）",
-                        idx + 1
+                        "修改已存在文件必须提供 expected_sha256（当前文件真实 sha256 为 {actual_sha}，请先调用 file_read）"
+                    ));
+                };
+                if !exp.eq_ignore_ascii_case(&actual_sha) {
+                    return Err(format!(
+                        "乐观锁冲突：expected_sha256 ({exp}) 与磁盘当前最新 sha256 ({actual_sha}) 不一致，文件可能已被修改，请先重新调用 file_read 获取最新内容"
                     ));
                 }
-                let norm_old = raw_old.replace("\r\n", "\n");
-                let norm_new = raw_new.replace("\r\n", "\n");
-                let match_count = working.matches(&norm_old).count();
-                if match_count == 0 {
+
+                // Preserve leading UTF-8 BOM (`\u{FEFF}`) transparently while matching clean lines
+                let (has_bom, clean_disk_text) = match disk_text.strip_prefix('\u{FEFF}') {
+                    Some(stripped) => (true, stripped),
+                    None => (false, disk_text),
+                };
+                let uses_crlf = clean_disk_text.contains("\r\n");
+                let mut working = clean_disk_text.replace("\r\n", "\n");
+
+                for (idx, edit) in edits.iter().enumerate() {
+                    let raw_old = edit.old_text.strip_prefix('\u{FEFF}').unwrap_or(&edit.old_text);
+                    let raw_new = edit.new_text.strip_prefix('\u{FEFF}').unwrap_or(&edit.new_text);
+                    if raw_old.is_empty() {
+                        return Err(format!(
+                            "第 {} 处编辑的 old_text 不能为空（修改现有文件需提供唯一定位上下文）",
+                            idx + 1
+                        ));
+                    }
+                    let norm_old = raw_old.replace("\r\n", "\n");
+                    let norm_new = raw_new.replace("\r\n", "\n");
+                    let match_count = working.matches(&norm_old).count();
+                    if match_count == 0 {
+                        return Err(format!(
+                            "第 {} 处编辑的 old_text 在 {} 中未找到匹配（0 次命中），请先 file_read 核对精确源码缩进与内容",
+                            idx + 1,
+                            resolved.rel_posix
+                        ));
+                    }
+                    if match_count > 1 {
+                        return Err(format!(
+                            "第 {} 处编辑的 old_text 在 {} 中命中了 {} 处（非唯一），请增加前后上下文行以确保精确替换",
+                            idx + 1,
+                            resolved.rel_posix,
+                            match_count
+                        ));
+                    }
+                    working = working.replacen(&norm_old, &norm_new, 1);
+                }
+
+                let restored_clean = if uses_crlf {
+                    working.replace('\n', "\r\n")
+                } else {
+                    working
+                };
+                let restored_with_bom = if has_bom {
+                    format!("\u{FEFF}{restored_clean}")
+                } else {
+                    restored_clean.clone()
+                };
+                (
+                    clean_disk_text.to_string(),
+                    actual_sha,
+                    raw_bytes,
+                    restored_clean,
+                    restored_with_bom,
+                )
+            } else {
+                if !create_if_missing {
                     return Err(format!(
-                        "第 {} 处编辑的 old_text 在 {} 中未找到匹配（0 次命中），请先 file_read 核对精确源码缩进与内容",
-                        idx + 1,
+                        "目标文件不存在：{}（如需创建新文件请设置 create_if_missing: true）",
                         resolved.rel_posix
                     ));
                 }
-                if match_count > 1 {
-                    return Err(format!(
-                        "第 {} 处编辑的 old_text 在 {} 中命中了 {} 处（非唯一），请增加前后上下文行以确保精确替换",
-                        idx + 1,
-                        resolved.rel_posix,
-                        match_count
-                    ));
+                if edits.len() != 1 || !edits[0].old_text.is_empty() {
+                    return Err(
+                        "创建新文件时 edits 必须仅包含 1 条记录且 old_text 为空字符串 \"\"".into(),
+                    );
                 }
-                working = working.replacen(&norm_old, &norm_new, 1);
-            }
+                let norm_new = edits[0].new_text.replace("\r\n", "\n");
+                #[cfg(windows)]
+                let restored = norm_new.replace('\n', "\r\n");
+                #[cfg(not(windows))]
+                let restored = norm_new;
 
-            let restored_clean = if uses_crlf {
-                working.replace('\n', "\r\n")
-            } else {
-                working
+                (
+                    String::new(),
+                    "0000000000000000000000000000000000000000000000000000000000000000".to_string(),
+                    Vec::new(),
+                    restored.clone(),
+                    restored,
+                )
             };
-            let restored_with_bom = if has_bom {
-                format!("\u{FEFF}{restored_clean}")
-            } else {
-                restored_clean.clone()
-            };
-            (
-                clean_disk_text.to_string(),
-                actual_sha,
-                restored_clean,
-                restored_with_bom,
-            )
-        } else {
-            if !create_if_missing {
-                return Err(format!(
-                    "目标文件不存在：{}（如需创建新文件请设置 create_if_missing: true）",
-                    resolved.rel_posix
-                ));
-            }
-            if edits.len() != 1 || !edits[0].old_text.is_empty() {
-                return Err(
-                    "创建新文件时 edits 必须仅包含 1 条记录且 old_text 为空字符串 \"\"".into(),
-                );
-            }
-            let norm_new = edits[0].new_text.replace("\r\n", "\n");
-            #[cfg(windows)]
-            let restored = norm_new.replace('\n', "\r\n");
-            #[cfg(not(windows))]
-            let restored = norm_new;
-
-            (
-                String::new(),
-                "0000000000000000000000000000000000000000000000000000000000000000".to_string(),
-                restored.clone(),
-                restored,
-            )
-        };
 
         let final_bytes = final_text_with_bom.as_bytes().to_vec();
         let new_sha256 = sha256_hex(&final_bytes);
@@ -368,6 +434,7 @@ impl LocalCodingToolProvider {
             existed_at_prepare: existed,
             old_sha256,
             new_sha256,
+            old_bytes,
             final_bytes,
             unified_diff: diff_summary.unified_diff.clone(),
             added_lines: diff_summary.added_lines,
@@ -467,6 +534,19 @@ impl LocalCodingToolProvider {
             return Err("写入后 SHA-256 校验与预期新摘要不一致".into());
         }
 
+        let _undo_token = self.record_undo_entry(
+            (call.turn_id.clone(), call.tool_call_id.clone()),
+            UndoFileEditRecord {
+                prepared_workspace_root: staged.prepared_workspace_root,
+                full_path: rechecked.full_path,
+                rel_posix: staged.rel_posix.clone(),
+                existed_before: staged.existed_at_prepare,
+                old_sha256: staged.old_sha256.clone(),
+                new_sha256: disk_new_sha.clone(),
+                old_bytes: staged.old_bytes,
+            },
+        );
+
         let output_json = serde_json::to_string_pretty(&json!({
             "ok": true,
             "path": staged.rel_posix,
@@ -490,6 +570,287 @@ impl LocalCodingToolProvider {
             diff_preview: Some(staged.unified_diff),
             exit_code: Some(0),
             artifact_ref: Some(staged.rel_posix),
+        })
+    }
+
+    fn execute_inner<'a>(
+        &'a self,
+        call: &'a ToolCallRequest,
+        permit: ExecutionPermit,
+        cancel_rx: &'a mut watch::Receiver<bool>,
+        on_output_chunk: Option<OutputChunkSink>,
+    ) -> BoxToolFuture<'a, ToolExecutionOutput> {
+        Box::pin(async move {
+            if permit.turn_id() != call.turn_id || permit.tool_call_id() != call.tool_call_id {
+                return Err("安全拦截：ExecutionPermit 令牌无效".into());
+            }
+            let root = self.require_workspace_root()?;
+
+            match call.name.as_str() {
+                "workspace_list" => {
+                    let raw_path = call.arguments.get("path").and_then(Value::as_str);
+                    let max_depth = call
+                        .arguments
+                        .get("max_depth")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(2)
+                        .clamp(1, 3) as usize;
+                    let resolved =
+                        resolve_workspace_path(&root, raw_path, true, AccessMode::Read)?;
+                    let (listing, count) =
+                        execute_workspace_list(&root, &resolved.full_path, max_depth)?;
+                    Ok(ToolExecutionOutput {
+                        operation_id: None,
+                        state: OperationState::Succeeded,
+                        output_text: listing,
+                        detail: Some(format!("共列出 {count} 项（深度 <= {max_depth}）")),
+                        diff_preview: None,
+                        exit_code: Some(0),
+                        artifact_ref: Some(resolved.rel_posix),
+                    })
+                }
+                "workspace_search" => {
+                    let query = call
+                        .arguments
+                        .get("query")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| "搜索关键词不能为空".to_string())?;
+                    let raw_path = call.arguments.get("path").and_then(Value::as_str);
+                    let case_sensitive = call
+                        .arguments
+                        .get("case_sensitive")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let max_results = call
+                        .arguments
+                        .get("max_results")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(40)
+                        .clamp(1, 100) as usize;
+                    let extensions: Vec<String> = call
+                        .arguments
+                        .get("extensions")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+                                .filter(|s| !s.is_empty())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+
+                    let resolved =
+                        resolve_workspace_path(&root, raw_path, true, AccessMode::Read)?;
+                    let (output, scanned, hits) = execute_workspace_search(
+                        &root,
+                        &resolved.full_path,
+                        query,
+                        &extensions,
+                        case_sensitive,
+                        max_results,
+                    )?;
+                    Ok(ToolExecutionOutput {
+                        operation_id: None,
+                        state: OperationState::Succeeded,
+                        output_text: output,
+                        detail: Some(format!("扫描 {scanned} 个文本文件，命中 {hits} 处")),
+                        diff_preview: None,
+                        exit_code: Some(0),
+                        artifact_ref: None,
+                    })
+                }
+                "file_read" => {
+                    let raw_path = call.arguments.get("path").and_then(Value::as_str);
+                    let start_line = call
+                        .arguments
+                        .get("start_line")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(1)
+                        .max(1) as usize;
+                    let end_line = call
+                        .arguments
+                        .get("end_line")
+                        .and_then(Value::as_u64)
+                        .map(|n| n.max(1) as usize);
+
+                    let resolved =
+                        resolve_workspace_path(&root, raw_path, false, AccessMode::Read)?;
+                    let (output, total_lines, sha_prefix) = execute_file_read(
+                        &resolved.full_path,
+                        &resolved.rel_posix,
+                        start_line,
+                        end_line,
+                    )?;
+                    Ok(ToolExecutionOutput {
+                        operation_id: None,
+                        state: OperationState::Succeeded,
+                        output_text: output,
+                        detail: Some(format!("共 {total_lines} 行 · sha256 {sha_prefix}")),
+                        diff_preview: None,
+                        exit_code: Some(0),
+                        artifact_ref: Some(resolved.rel_posix),
+                    })
+                }
+                "sukit_context" => {
+                    let topic = call.arguments.get("topic").and_then(Value::as_str);
+                    let filter = call
+                        .arguments
+                        .get("component_filter")
+                        .and_then(Value::as_str);
+                    let content = build_sukit_context_output(&root, topic, filter)?;
+                    Ok(ToolExecutionOutput {
+                        operation_id: None,
+                        state: OperationState::Succeeded,
+                        output_text: content,
+                        detail: Some("已加载 @sukit/core 公开组件合同与所有权规范".into()),
+                        diff_preview: None,
+                        exit_code: Some(0),
+                        artifact_ref: None,
+                    })
+                }
+                "file_edit" => self.execute_file_edit(&root, call, &permit),
+                "sukit_check" => {
+                    let project_path = call.arguments.get("project_path").and_then(Value::as_str);
+                    let files: Vec<String> = call
+                        .arguments
+                        .get("files")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+
+                    let check_run =
+                        execute_sukit_check(&root, project_path, &files, cancel_rx).await?;
+                    Ok(ToolExecutionOutput {
+                        operation_id: None,
+                        state: OperationState::Succeeded,
+                        output_text: check_run.output_json,
+                        detail: Some(check_run.detail),
+                        diff_preview: None,
+                        exit_code: Some(check_run.exit_code),
+                        artifact_ref: Some(check_run.target_label),
+                    })
+                }
+                "command_run" => {
+                    let command = call
+                        .arguments
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| "命令不能为空".to_string())?;
+
+                    let raw_cwd = call.arguments.get("cwd").and_then(Value::as_str);
+                    let resolved_cwd =
+                        resolve_workspace_path(&root, raw_cwd, true, AccessMode::Read)?;
+                    check_command_cwd_safety(&resolved_cwd.full_path)?;
+                    validate_command_safety(command, &resolved_cwd.full_path, &root)?;
+
+                    let timeout_ms = call
+                        .arguments
+                        .get("timeout_ms")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(60_000)
+                        .clamp(1_000, 180_000);
+
+                    if let Some(staged_cmd) =
+                        self.take_staged_command(&(call.turn_id.clone(), call.tool_call_id.clone()))
+                    {
+                        if staged_cmd.prepared_workspace_root != root {
+                            return Err(
+                                "TOCTOU 工作区越界拦截：审批期间绑定的工作区根目录已切换，已拒绝执行命令"
+                                    .into(),
+                            );
+                        }
+                        if staged_cmd.resolved_cwd != resolved_cwd.full_path
+                            || staged_cmd.command != command
+                            || staged_cmd.timeout_ms != timeout_ms
+                        {
+                            return Err("TOCTOU 参数漂移拦截：待执行命令参数与准备阶段不一致".into());
+                        }
+                    }
+
+                    let wrapped_ps = format!(
+                        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n{command}"
+                    );
+                    let ps_args = vec![
+                        "-NoLogo".to_string(),
+                        "-NoProfile".to_string(),
+                        "-NonInteractive".to_string(),
+                        "-Command".to_string(),
+                        wrapped_ps,
+                    ];
+
+                    let proc_res = run_managed_process_streaming(
+                        "powershell.exe",
+                        &ps_args,
+                        &resolved_cwd.full_path,
+                        Duration::from_millis(timeout_ms),
+                        cancel_rx,
+                        on_output_chunk,
+                    )
+                    .await?;
+
+                    if proc_res.cancelled {
+                        return Ok(ToolExecutionOutput {
+                            operation_id: None,
+                            state: OperationState::Cancelled,
+                            output_text: "命令已被用户手动停止，受管子进程树已清理。".into(),
+                            detail: Some("用户已停止，子进程树已终止".into()),
+                            diff_preview: None,
+                            exit_code: None,
+                            artifact_ref: None,
+                        });
+                    }
+
+                    if proc_res.timed_out {
+                        let combined = format_process_streams(&proc_res.stdout, &proc_res.stderr);
+                        return Ok(ToolExecutionOutput {
+                            operation_id: None,
+                            state: OperationState::Failed,
+                            output_text: format!(
+                                "命令执行超时（> {} ms），已终止子进程树。\n{}",
+                                timeout_ms, combined
+                            ),
+                            detail: Some(format!("执行超时（> {}s）", timeout_ms / 1000)),
+                            diff_preview: None,
+                            exit_code: None,
+                            artifact_ref: None,
+                        });
+                    }
+
+                    let code = proc_res.exit_code.unwrap_or(-1);
+                    let combined = format_process_streams(&proc_res.stdout, &proc_res.stderr);
+                    let state = if code == 0 {
+                        OperationState::Succeeded
+                    } else {
+                        OperationState::Failed
+                    };
+                    let detail = if code == 0 {
+                        "退出码 0".to_string()
+                    } else {
+                        format!("退出码 {code}")
+                    };
+
+                    Ok(ToolExecutionOutput {
+                        operation_id: None,
+                        state,
+                        output_text: format!("exit_code: {code}\n{combined}"),
+                        detail: Some(detail),
+                        diff_preview: None,
+                        exit_code: Some(code),
+                        artifact_ref: None,
+                    })
+                }
+                other => Err(format!("未知工具名称：{other}")),
+            }
         })
     }
 }
@@ -619,6 +980,135 @@ impl ToolProvider for LocalCodingToolProvider {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
         self.set_workspace_path(mapped)
+    }
+
+    fn list_workspace_files(&self, query: &str, limit: usize) -> Result<Vec<String>, String> {
+        let Ok(root) = self.require_workspace_root() else {
+            return Ok(Vec::new());
+        };
+        let max_out = limit.clamp(1, 30);
+        let needle = query.trim().to_ascii_lowercase();
+        let mut candidates: Vec<(u8, String)> = Vec::new();
+        let mut scanned = 0usize;
+
+        fn walk_files(
+            ws_root: &Path,
+            dir: &Path,
+            depth: usize,
+            needle: &str,
+            scanned: &mut usize,
+            out: &mut Vec<(u8, String)>,
+        ) {
+            if depth > 8 || *scanned >= MAX_FILE_INDEX_SCAN {
+                return;
+            }
+            let Ok(rd) = std::fs::read_dir(dir) else {
+                return;
+            };
+            let mut entries: Vec<std::fs::DirEntry> = rd.filter_map(|e| e.ok()).collect();
+            entries.sort_by_key(|e| e.file_name().to_string_lossy().to_ascii_lowercase());
+
+            for entry in entries {
+                if *scanned >= MAX_FILE_INDEX_SCAN {
+                    return;
+                }
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if ft.is_symlink() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let path = entry.path();
+                if ft.is_dir() {
+                    if !should_skip_dir_name(&name)
+                        && !name.eq_ignore_ascii_case(".ssh")
+                        && !name.eq_ignore_ascii_case(".gnupg")
+                    {
+                        walk_files(ws_root, &path, depth + 1, needle, scanned, out);
+                    }
+                    continue;
+                }
+                if !ft.is_file() {
+                    continue;
+                }
+                *scanned += 1;
+                let Ok(rel) = resolve_workspace_path(
+                    ws_root,
+                    Some(&path.to_string_lossy()),
+                    false,
+                    AccessMode::Read,
+                ) else {
+                    continue;
+                };
+                if is_forbidden_reference_path(&rel.rel_posix) {
+                    continue;
+                }
+                let rel_lower = rel.rel_posix.to_ascii_lowercase();
+                let file_name_lower = rel_lower.rsplit('/').next().unwrap_or(&rel_lower);
+                if needle.is_empty() {
+                    out.push((0, rel.rel_posix));
+                } else if file_name_lower.starts_with(needle) {
+                    out.push((0, rel.rel_posix));
+                } else if file_name_lower.contains(needle) {
+                    out.push((1, rel.rel_posix));
+                } else if rel_lower.contains(needle) {
+                    out.push((2, rel.rel_posix));
+                }
+            }
+        }
+
+        walk_files(&root, &root, 0, &needle, &mut scanned, &mut candidates);
+        candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.len().cmp(&b.1.len())).then_with(|| a.1.cmp(&b.1)));
+        Ok(candidates
+            .into_iter()
+            .take(max_out)
+            .map(|(_, path)| path)
+            .collect())
+    }
+
+    fn resolve_referenced_file(&self, rel_path: &str) -> Result<(String, String), String> {
+        let root = self.require_workspace_root()?;
+        reject_lexical_symlinks_under_root(&root, rel_path)?;
+        let resolved = resolve_workspace_path(&root, Some(rel_path), false, AccessMode::Read)?;
+        if is_forbidden_reference_path(&resolved.rel_posix) {
+            return Err(format!(
+                "安全拦截：禁止通过 @文件 引用敏感或封存路径 ({})",
+                resolved.rel_posix
+            ));
+        }
+        let meta = std::fs::metadata(&resolved.full_path)
+            .map_err(|e| format!("无法读取引用文件元数据 ({})：{e}", resolved.rel_posix))?;
+        if !meta.is_file() {
+            return Err(format!("引用目标不是普通文件：{}", resolved.rel_posix));
+        }
+        if meta.len() > MAX_READ_FILE_BYTES {
+            return Err(format!(
+                "引用文件体积超出 2 MiB 安全读取上限：{}",
+                resolved.rel_posix
+            ));
+        }
+        let bytes = std::fs::read(&resolved.full_path)
+            .map_err(|e| format!("读取引用文件失败 ({})：{e}", resolved.rel_posix))?;
+        if is_probably_binary(&bytes) {
+            return Err(format!(
+                "安全拒绝：无法以文本引用二进制文件 ({})",
+                resolved.rel_posix
+            ));
+        }
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| format!("引用文件不是有效 UTF-8 文本 ({})", resolved.rel_posix))?;
+        let clean = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+        let excerpt = if clean.len() <= MAX_REFERENCED_FILE_EXCERPT_BYTES {
+            clean.to_string()
+        } else {
+            let mut end = MAX_REFERENCED_FILE_EXCERPT_BYTES;
+            while end > 0 && !clean.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!("{}\n...[文件超过 16 KiB 摘录上限，已截断]", &clean[..end])
+        };
+        Ok((resolved.rel_posix, excerpt))
     }
 
     fn supports_workspace_auto(
@@ -838,276 +1328,153 @@ impl ToolProvider for LocalCodingToolProvider {
         permit: ExecutionPermit,
         cancel_rx: &'a mut watch::Receiver<bool>,
     ) -> BoxToolFuture<'a, ToolExecutionOutput> {
-        Box::pin(async move {
-            if permit.turn_id() != call.turn_id || permit.tool_call_id() != call.tool_call_id {
-                return Err("安全拦截：ExecutionPermit 令牌无效".into());
-            }
-            let root = self.require_workspace_root()?;
+        self.execute_inner(call, permit, cancel_rx, None)
+    }
 
-            match call.name.as_str() {
-                "workspace_list" => {
-                    let raw_path = call.arguments.get("path").and_then(Value::as_str);
-                    let max_depth = call
-                        .arguments
-                        .get("max_depth")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(2)
-                        .clamp(1, 3) as usize;
-                    let resolved =
-                        resolve_workspace_path(&root, raw_path, true, AccessMode::Read)?;
-                    let (listing, count) =
-                        execute_workspace_list(&root, &resolved.full_path, max_depth)?;
-                    Ok(ToolExecutionOutput {
-                        operation_id: None,
-                        state: OperationState::Succeeded,
-                        output_text: listing,
-                        detail: Some(format!("共列出 {count} 项（深度 <= {max_depth}）")),
-                        diff_preview: None,
-                        exit_code: Some(0),
-                        artifact_ref: Some(resolved.rel_posix),
-                    })
-                }
-                "workspace_search" => {
-                    let query = call
-                        .arguments
-                        .get("query")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(|| "搜索关键词不能为空".to_string())?;
-                    let raw_path = call.arguments.get("path").and_then(Value::as_str);
-                    let case_sensitive = call
-                        .arguments
-                        .get("case_sensitive")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    let max_results = call
-                        .arguments
-                        .get("max_results")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(40)
-                        .clamp(1, 100) as usize;
-                    let extensions: Vec<String> = call
-                        .arguments
-                        .get("extensions")
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(Value::as_str)
-                                .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
-                                .filter(|s| !s.is_empty())
-                                .collect()
-                        })
-                        .unwrap_or_default();
+    fn execute_streaming<'a>(
+        &'a self,
+        call: &'a ToolCallRequest,
+        permit: ExecutionPermit,
+        cancel_rx: &'a mut watch::Receiver<bool>,
+        on_output_chunk: Option<OutputChunkSink>,
+    ) -> BoxToolFuture<'a, ToolExecutionOutput> {
+        self.execute_inner(call, permit, cancel_rx, on_output_chunk)
+    }
 
-                    let resolved =
-                        resolve_workspace_path(&root, raw_path, true, AccessMode::Read)?;
-                    let (output, scanned, hits) = execute_workspace_search(
-                        &root,
-                        &resolved.full_path,
-                        query,
-                        &extensions,
-                        case_sensitive,
-                        max_results,
-                    )?;
-                    Ok(ToolExecutionOutput {
-                        operation_id: None,
-                        state: OperationState::Succeeded,
-                        output_text: output,
-                        detail: Some(format!("扫描 {scanned} 个文本文件，命中 {hits} 处")),
-                        diff_preview: None,
-                        exit_code: Some(0),
-                        artifact_ref: None,
-                    })
-                }
-                "file_read" => {
-                    let raw_path = call.arguments.get("path").and_then(Value::as_str);
-                    let start_line = call
-                        .arguments
-                        .get("start_line")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(1)
-                        .max(1) as usize;
-                    let end_line = call
-                        .arguments
-                        .get("end_line")
-                        .and_then(Value::as_u64)
-                        .map(|n| n.max(1) as usize);
+    fn take_edit_undo_token(&self, turn_id: &str, tool_call_id: &str) -> Option<String> {
+        let mut guard = self.call_undo_tokens.lock().ok()?;
+        let key = (turn_id.to_string(), tool_call_id.to_string());
+        let (order, map) = &mut *guard;
+        order.retain(|k| k != &key);
+        map.remove(&key)
+    }
 
-                    let resolved =
-                        resolve_workspace_path(&root, raw_path, false, AccessMode::Read)?;
-                    let (output, total_lines, sha_prefix) = execute_file_read(
-                        &resolved.full_path,
-                        &resolved.rel_posix,
-                        start_line,
-                        end_line,
-                    )?;
-                    Ok(ToolExecutionOutput {
-                        operation_id: None,
-                        state: OperationState::Succeeded,
-                        output_text: output,
-                        detail: Some(format!("共 {total_lines} 行 · sha256 {sha_prefix}")),
-                        diff_preview: None,
-                        exit_code: Some(0),
-                        artifact_ref: Some(resolved.rel_posix),
-                    })
-                }
-                "sukit_context" => {
-                    let topic = call.arguments.get("topic").and_then(Value::as_str);
-                    let filter = call
-                        .arguments
-                        .get("component_filter")
-                        .and_then(Value::as_str);
-                    let content = build_sukit_context_output(&root, topic, filter)?;
-                    Ok(ToolExecutionOutput {
-                        operation_id: None,
-                        state: OperationState::Succeeded,
-                        output_text: content,
-                        detail: Some("已加载 @sukit/core 公开组件合同与所有权规范".into()),
-                        diff_preview: None,
-                        exit_code: Some(0),
-                        artifact_ref: None,
-                    })
-                }
-                "file_edit" => self.execute_file_edit(&root, call, &permit),
-                "sukit_check" => {
-                    let project_path = call.arguments.get("project_path").and_then(Value::as_str);
-                    let files: Vec<String> = call
-                        .arguments
-                        .get("files")
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_string)
-                                .collect()
-                        })
-                        .unwrap_or_default();
+    fn has_undo_token(&self, undo_token: &str) -> bool {
+        self.undo_records
+            .lock()
+            .map(|g| g.1.contains_key(undo_token))
+            .unwrap_or(false)
+    }
 
-                    let check_run =
-                        execute_sukit_check(&root, project_path, &files, cancel_rx).await?;
-                    Ok(ToolExecutionOutput {
-                        operation_id: None,
-                        state: OperationState::Succeeded,
-                        output_text: check_run.output_json,
-                        detail: Some(check_run.detail),
-                        diff_preview: None,
-                        exit_code: Some(check_run.exit_code),
-                        artifact_ref: Some(check_run.target_label),
-                    })
-                }
-                "command_run" => {
-                    let command = call
-                        .arguments
-                        .get("command")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(|| "命令不能为空".to_string())?;
+    fn undo_file_edit(&self, undo_token: &str) -> Result<UndoEditResult, String> {
+        let _exec_guard = self
+            .undo_exec_lock
+            .lock()
+            .map_err(|_| "撤销执行串行锁异常".to_string())?;
+        let current_root = self.require_workspace_root()?;
+        let record = {
+            let guard = self
+                .undo_records
+                .lock()
+                .map_err(|_| "撤销快照存储锁异常".to_string())?;
+            guard
+                .1
+                .get(undo_token)
+                .cloned()
+                .ok_or_else(|| {
+                    "未找到对应的撤销快照（可能已撤销、超出近期保留上限或应用已重启）".to_string()
+                })?
+        };
 
-                    let raw_cwd = call.arguments.get("cwd").and_then(Value::as_str);
-                    let resolved_cwd =
-                        resolve_workspace_path(&root, raw_cwd, true, AccessMode::Read)?;
-                    check_command_cwd_safety(&resolved_cwd.full_path)?;
-                    validate_command_safety(command, &resolved_cwd.full_path, &root)?;
+        if current_root != record.prepared_workspace_root {
+            return Err(
+                "安全拒绝撤销：当前绑定的工作区与执行修改时的工作区不一致，请切回原工作区后再试"
+                    .into(),
+            );
+        }
 
-                    let timeout_ms = call
-                        .arguments
-                        .get("timeout_ms")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(60_000)
-                        .clamp(1_000, 180_000);
+        let rechecked =
+            resolve_workspace_path(&current_root, Some(&record.rel_posix), false, AccessMode::Write)?;
+        if rechecked.full_path != record.full_path {
+            return Err(format!(
+                "安全拒绝撤销：目标文件真实物理路径已变化 ({})",
+                record.rel_posix
+            ));
+        }
+        if !rechecked.full_path.is_file() {
+            return Err(format!(
+                "安全拒绝撤销：文件 `{}` 已不存在，无法校验当前内容状态",
+                record.rel_posix
+            ));
+        }
 
-                    if let Some(staged_cmd) =
-                        self.take_staged_command(&(call.turn_id.clone(), call.tool_call_id.clone()))
-                    {
-                        if staged_cmd.prepared_workspace_root != root {
-                            return Err(
-                                "TOCTOU 工作区越界拦截：审批期间绑定的工作区根目录已切换，已拒绝执行命令"
-                                    .into(),
-                            );
-                        }
-                        if staged_cmd.resolved_cwd != resolved_cwd.full_path
-                            || staged_cmd.command != command
-                            || staged_cmd.timeout_ms != timeout_ms
-                        {
-                            return Err("TOCTOU 参数漂移拦截：待执行命令参数与准备阶段不一致".into());
+        let current_bytes = std::fs::read(&rechecked.full_path)
+            .map_err(|e| format!("撤销前读取文件失败 ({})：{e}", record.rel_posix))?;
+        let current_sha = sha256_hex(&current_bytes);
+        if current_sha != record.new_sha256 {
+            return Err(format!(
+                "安全拒绝撤销：文件 `{}` 已被你或后续操作修改（当前 sha256 {} 与该次修改结果 {} 不一致），为防覆盖最新改动已中止撤销",
+                record.rel_posix,
+                safe_char_prefix(&current_sha, 12),
+                safe_char_prefix(&record.new_sha256, 12)
+            ));
+        }
+
+        let detail = if record.existed_before {
+            let parent = rechecked
+                .full_path
+                .parent()
+                .ok_or_else(|| "无法解析目标文件父目录".to_string())?;
+            let tmp_name = format!(
+                ".sudex-undo-{}-{}.tmp",
+                std::process::id(),
+                self.undo_seq.fetch_add(1, Ordering::Relaxed)
+            );
+            let tmp_path = parent.join(tmp_name);
+            std::fs::write(&tmp_path, &record.old_bytes)
+                .map_err(|e| format!("写入撤销临时文件失败 ({})：{e}", record.rel_posix))?;
+
+            let mut renamed = false;
+            let mut last_err = None;
+            for attempt in 0..3 {
+                match std::fs::rename(&tmp_path, &rechecked.full_path) {
+                    Ok(()) => {
+                        renamed = true;
+                        break;
+                    }
+                    Err(err) => {
+                        last_err = Some(err);
+                        if attempt < 2 {
+                            std::thread::sleep(Duration::from_millis(15 * (attempt as u64 + 1)));
                         }
                     }
-
-                    let wrapped_ps = format!(
-                        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n{command}"
-                    );
-                    let ps_args = vec![
-                        "-NoLogo".to_string(),
-                        "-NoProfile".to_string(),
-                        "-NonInteractive".to_string(),
-                        "-Command".to_string(),
-                        wrapped_ps,
-                    ];
-
-                    let proc_res = run_managed_process(
-                        "powershell.exe",
-                        &ps_args,
-                        &resolved_cwd.full_path,
-                        Duration::from_millis(timeout_ms),
-                        cancel_rx,
-                    )
-                    .await?;
-
-                    if proc_res.cancelled {
-                        return Ok(ToolExecutionOutput {
-                            operation_id: None,
-                            state: OperationState::Cancelled,
-                            output_text: "命令已被用户手动停止，受管子进程树已清理。".into(),
-                            detail: Some("用户已停止，子进程树已终止".into()),
-                            diff_preview: None,
-                            exit_code: None,
-                            artifact_ref: None,
-                        });
-                    }
-
-                    if proc_res.timed_out {
-                        let combined = format_process_streams(&proc_res.stdout, &proc_res.stderr);
-                        return Ok(ToolExecutionOutput {
-                            operation_id: None,
-                            state: OperationState::Failed,
-                            output_text: format!(
-                                "命令执行超时（> {} ms），已终止子进程树。\n{}",
-                                timeout_ms, combined
-                            ),
-                            detail: Some(format!("执行超时（> {}s）", timeout_ms / 1000)),
-                            diff_preview: None,
-                            exit_code: None,
-                            artifact_ref: None,
-                        });
-                    }
-
-                    let code = proc_res.exit_code.unwrap_or(-1);
-                    let combined = format_process_streams(&proc_res.stdout, &proc_res.stderr);
-                    let state = if code == 0 {
-                        OperationState::Succeeded
-                    } else {
-                        OperationState::Failed
-                    };
-                    let detail = if code == 0 {
-                        "退出码 0".to_string()
-                    } else {
-                        format!("退出码 {code}")
-                    };
-
-                    Ok(ToolExecutionOutput {
-                        operation_id: None,
-                        state,
-                        output_text: format!("exit_code: {code}\n{combined}"),
-                        detail: Some(detail),
-                        diff_preview: None,
-                        exit_code: Some(code),
-                        artifact_ref: None,
-                    })
                 }
-                other => Err(format!("未知工具名称：{other}")),
             }
+            if !renamed {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(format!(
+                    "原子恢复原文件失败 ({})：{}",
+                    record.rel_posix,
+                    last_err
+                        .map(|e| e.to_string())
+                        .unwrap_or_else(|| "未知 I/O 错误".into())
+                ));
+            }
+
+            let verify_bytes = std::fs::read(&rechecked.full_path)
+                .map_err(|e| format!("撤销后校验文件失败 ({})：{e}", record.rel_posix))?;
+            if sha256_hex(&verify_bytes) != record.old_sha256 {
+                return Err("撤销写回后 SHA-256 与原始快照不一致".into());
+            }
+            format!(
+                "已恢复至原内容 sha256 {}",
+                safe_char_prefix(&record.old_sha256, 12)
+            )
+        } else {
+            std::fs::remove_file(&rechecked.full_path)
+                .map_err(|e| format!("删除新建文件失败 ({})：{e}", record.rel_posix))?;
+            "已删除本次新建的文件".to_string()
+        };
+
+        if let Ok(mut guard) = self.undo_records.lock() {
+            let (order, map) = &mut *guard;
+            order.retain(|t| t != undo_token);
+            map.remove(undo_token);
+        }
+
+        Ok(UndoEditResult {
+            file_path: record.rel_posix,
+            detail,
         })
     }
 
@@ -1118,6 +1485,75 @@ impl ToolProvider for LocalCodingToolProvider {
     fn cancel<'a>(&'a self, _operation_id: &'a str) -> BoxToolFuture<'a, ()> {
         Box::pin(async { Ok(()) })
     }
+}
+
+fn reject_lexical_symlinks_under_root(root_canonical: &Path, raw_rel: &str) -> Result<(), String> {
+    let trimmed = raw_rel.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Ok(());
+    }
+    let root_plain = PathBuf::from(strip_verbatim_prefix(root_canonical));
+    let candidate = Path::new(trimmed);
+    let joined = if candidate.is_absolute() {
+        PathBuf::from(strip_verbatim_prefix(candidate))
+    } else {
+        root_plain.join(candidate)
+    };
+    let mut norm_lex = PathBuf::new();
+    for comp in joined.components() {
+        match comp {
+            std::path::Component::Prefix(p) => norm_lex.push(p.as_os_str()),
+            std::path::Component::RootDir => norm_lex.push(comp.as_os_str()),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !norm_lex.pop() {
+                    return Ok(());
+                }
+            }
+            std::path::Component::Normal(seg) => norm_lex.push(seg),
+        }
+    }
+    if !path_guard::is_within_canonical_root(&norm_lex, &root_plain) {
+        return Ok(());
+    }
+    let root_comp_count = root_plain.components().count();
+    let mut cur = root_plain;
+    for comp in norm_lex.components().skip(root_comp_count) {
+        cur.push(comp.as_os_str());
+        if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "安全拦截：禁止通过符号链接或目录联接引用工作区文件 ({trimmed})"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_forbidden_reference_path(rel_posix: &str) -> bool {
+    let segs: Vec<String> = rel_posix
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    if segs
+        .iter()
+        .any(|s| s == ".git" || s == ".ssh" || s == ".gnupg")
+    {
+        return true;
+    }
+    for win in segs.windows(2) {
+        if win[0] == "target" && win[1] == "stable" {
+            return true;
+        }
+    }
+    if let Some(last) = segs.last() {
+        if last.starts_with(".env") {
+            return true;
+        }
+    }
+    false
 }
 
 fn build_workspace_info(root_opt: Option<&Path>) -> WorkspaceInfo {

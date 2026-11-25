@@ -147,6 +147,45 @@ export interface RespondApprovalInput {
   expectedPlanDigest?: string | null;
 }
 
+export interface ImageAttachmentInput {
+  name: string;
+  mimeType: string;
+  base64Data: string;
+}
+
+export interface ImageAttachmentMeta {
+  id: string;
+  name: string;
+  mimeType: string;
+  byteLen: number;
+  previewDataUrl?: string | null;
+}
+
+export interface ContextUsage {
+  estimatedTokens: number;
+  contextWindow: number;
+  usagePercent: number;
+  activeMessageCount: number;
+  hasCompactionSummary: boolean;
+}
+
+export interface CompactThreadInput {
+  threadId: string;
+  focusNote?: string | null;
+}
+
+export interface CompactThreadResult {
+  snapshot: ThreadSnapshot;
+  compactedCount: number;
+  usedModelSummary: boolean;
+  note: string;
+}
+
+export interface UndoActionInput {
+  threadId: string;
+  itemId: string;
+}
+
 export interface TurnRecord {
   id: string;
   threadId: string;
@@ -166,6 +205,8 @@ export type ConversationItem =
       turnId: string;
       text: string;
       contextLabel: string | null;
+      referencedFiles?: string[];
+      attachments?: ImageAttachmentMeta[];
       createdAt: number;
     }
   | {
@@ -197,6 +238,8 @@ export type ConversationItem =
       state: ActionState;
       operationId: string | null;
       artifactRef: string | null;
+      undoToken?: string | null;
+      undone?: boolean;
       createdAt: number;
     }
   | {
@@ -235,6 +278,7 @@ export interface ThreadSummary {
   id: string;
   title: string;
   scopeLabel: string | null;
+  workspaceRoot?: string | null;
   activeProviderId: string;
   activeModelId: string;
   pendingModelSwitch: ModelSelection | null;
@@ -249,6 +293,7 @@ export interface ThreadSnapshot {
   id: string;
   title: string;
   scopeLabel: string | null;
+  workspaceRoot?: string | null;
   activeProviderId: string;
   activeModelId: string;
   pendingModelSwitch: ModelSelection | null;
@@ -259,11 +304,13 @@ export interface ThreadSnapshot {
   updatedAt: number;
   reasoningEffort?: ReasoningEffort;
   approvalMode?: ApprovalMode;
+  contextUsage?: ContextUsage | null;
 }
 
 export interface CreateThreadInput {
   title?: string | null;
   scopeLabel?: string | null;
+  workspaceRoot?: string | null;
   providerId?: string | null;
   modelId?: string | null;
   reasoningEffort?: ReasoningEffort | null;
@@ -277,6 +324,8 @@ export interface StartTurnInput {
   contextLabel?: string | null;
   reasoningEffort?: ReasoningEffort | null;
   approvalMode?: ApprovalMode | null;
+  referencedFiles?: string[];
+  attachments?: ImageAttachmentInput[];
 }
 
 export type StartTurnOutcome =
@@ -328,6 +377,13 @@ export type RuntimeEventPayload =
       text: string;
     }
   | {
+      type: 'actionOutputDelta';
+      turnId: string;
+      itemId: string;
+      delta: string;
+      outputText: string;
+    }
+  | {
       type: 'itemUpserted';
       item: ConversationItem;
     }
@@ -377,6 +433,7 @@ export interface HistorySearchHit {
   itemId: string | null;
   snippet: string;
   scopeLabel: string | null;
+  workspaceRoot?: string | null;
   updatedAt: number;
 }
 
@@ -405,6 +462,10 @@ export interface SuDexClient {
   getWorkspace?(): Promise<WorkspaceInfo>;
   setWorkspace?(input: SetWorkspaceInput): Promise<WorkspaceInfo>;
   pickWorkspaceFolder?(): Promise<string | null>;
+  listWorkspaceFiles?(query: string, limit?: number): Promise<string[]>;
+  pickImageFiles?(): Promise<ImageAttachmentInput[]>;
+  compactThread?(input: CompactThreadInput): Promise<CompactThreadResult>;
+  undoActionEdit?(input: UndoActionInput): Promise<ThreadSnapshot>;
   selectModel(input: SelectModelInput): Promise<SelectModelResult>;
   updateThreadSettings?(input: UpdateThreadSettingsInput): Promise<ThreadSnapshot>;
   grantExternalDestination(providerId: string): Promise<ProviderProfile>;

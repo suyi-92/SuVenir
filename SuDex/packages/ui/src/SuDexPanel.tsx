@@ -26,6 +26,7 @@ import {
 import { resolveEndpointPreview, sanitizeUrlForDisplay } from './endpointPreview.ts';
 import { isImeComposing, shouldSubmitComposerKey } from './ime.ts';
 import { MarkdownContent } from './markdown.tsx';
+import { normalizeWorkspaceKey } from './workspacePath.ts';
 import type {
   ActionState,
   ApprovalChoice,
@@ -33,6 +34,8 @@ import type {
   ConversationItem,
   HistoryOverview,
   HistorySearchResult,
+  ImageAttachmentInput,
+  ImageAttachmentMeta,
   ModelOption,
   NoticeTone,
   ProviderProfile,
@@ -52,8 +55,11 @@ export interface SuDexPanelProps {
   allowApprovalModeToggle?: boolean;
   activeThreadId?: string | null;
   onActiveThreadChange?: (threadId: string) => void;
+  /** Optional host hook invoked when the user explicitly opens a thread from History view so desktop shells can sync workspace binding identically to rail clicks. */
+  onSelectThreadWorkspace?: (workspaceRoot: string | null) => void | Promise<void>;
   onThreadsChanged?: () => void;
   defaultScopeLabel?: string;
+  defaultWorkspaceRoot?: string | null;
   onContextChipChange?: (active: boolean) => void;
   onClose?: () => void;
 }
@@ -136,6 +142,86 @@ const PROVIDER_PRESETS: ReadonlyArray<ProviderPreset> = [
   },
 ];
 
+const ALLOWED_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+]);
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const MAX_IMAGES_PER_TURN = 4;
+const MAX_REFERENCED_FILES = 6;
+
+interface SlashCommandDef {
+  command: '/compact' | '/new' | '/clear';
+  description: string;
+}
+
+const SLASH_COMMANDS: ReadonlyArray<SlashCommandDef> = [
+  { command: '/compact', description: '压缩早期上下文并生成摘要（无损保留本地历史）' },
+  { command: '/new', description: '在当前工作区新建对话' },
+  { command: '/clear', description: '开始一段全新对话' },
+];
+
+interface PendingImageAttachment extends ImageAttachmentInput {
+  id: string;
+  previewDataUrl: string;
+}
+
+interface FailedTurnRetryInfo {
+  promptText: string;
+  contextLabel: string | null;
+  referencedFiles: string[];
+  attachments: ImageAttachmentInput[];
+  missingAttachmentsCount: number;
+  providerId: string;
+  canShowRetry: boolean;
+}
+
+function reconstructImageInputFromMeta(att: ImageAttachmentMeta): ImageAttachmentInput | null {
+  const url = att.previewDataUrl?.trim();
+  if (!url) return null;
+  const commaIdx = url.indexOf(',');
+  const base64Data = commaIdx >= 0 ? url.slice(commaIdx + 1).trim() : '';
+  if (!base64Data) return null;
+  return {
+    name: att.name,
+    mimeType: att.mimeType,
+    base64Data,
+  };
+}
+
+function formatProjectBadge(
+  workspaceRoot?: string | null,
+  scopeLabel?: string | null,
+): string {
+  const root = workspaceRoot?.trim();
+  if (root) {
+    const parts = root.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean);
+    return parts[parts.length - 1] ?? root;
+  }
+  const scope = scopeLabel?.trim();
+  if (scope) {
+    return scope;
+  }
+  return '通用对话';
+}
+
+function readBlobAsDataUrl(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('无法读取图片数据'));
+      }
+    };
+    reader.onerror = () => reject(new Error('读取剪贴板图片失败'));
+    reader.readAsDataURL(file);
+  });
+}
+
 function formatActionStateLabel(state: ActionState): string {
   switch (state) {
     case 'proposed':
@@ -191,8 +277,10 @@ export function SuDexPanel({
   allowApprovalModeToggle,
   activeThreadId: controlledThreadId,
   onActiveThreadChange,
+  onSelectThreadWorkspace,
   onThreadsChanged,
   defaultScopeLabel = '@工作区',
+  defaultWorkspaceRoot = null,
   onContextChipChange,
   onClose,
 }: SuDexPanelProps) {
@@ -201,11 +289,33 @@ export function SuDexPanel({
   const [providers, setProviders] = React.useState<ProviderProfile[]>([]);
   const [snapshot, setSnapshot] = React.useState<ThreadSnapshot | null>(null);
   const [draft, setDraft] = React.useState('');
+  const [referencedFiles, setReferencedFiles] = React.useState<string[]>([]);
+  const [pendingImages, setPendingImages] = React.useState<PendingImageAttachment[]>([]);
+  const [mentionItems, setMentionItems] = React.useState<string[]>([]);
+  const [mentionActiveIdx, setMentionActiveIdx] = React.useState(0);
+  const [mentionDismissed, setMentionDismissed] = React.useState(false);
+  const [slashActiveIdx, setSlashActiveIdx] = React.useState(0);
+  const [slashDismissed, setSlashDismissed] = React.useState(false);
+  const [compacting, setCompacting] = React.useState(false);
+  const [undoingItemId, setUndoingItemId] = React.useState<string | null>(null);
   const [contextChipActive, setContextChipActive] = React.useState<boolean>(
     Boolean(defaultScopeLabel),
   );
   const userDismissedContextRef = React.useRef(false);
   const prevScopeLabelRef = React.useRef(defaultScopeLabel);
+  const prevWorkspaceKeyRef = React.useRef<string | null>(
+    normalizeWorkspaceKey(defaultWorkspaceRoot),
+  );
+
+  React.useEffect(() => {
+    const nextWsKey = normalizeWorkspaceKey(defaultWorkspaceRoot);
+    if (prevWorkspaceKeyRef.current !== nextWsKey) {
+      prevWorkspaceKeyRef.current = nextWsKey;
+      setReferencedFiles([]);
+      setMentionItems([]);
+      setPendingImages([]);
+    }
+  }, [defaultWorkspaceRoot]);
 
   React.useEffect(() => {
     const prev = prevScopeLabelRef.current;
@@ -229,6 +339,8 @@ export function SuDexPanel({
     queuedText: string;
     queuedCommandId: string;
     queuedContext: string | null;
+    queuedReferencedFiles?: string[];
+    queuedAttachments?: ImageAttachmentInput[];
   } | null>(null);
 
   // Scroll & follow state
@@ -361,6 +473,7 @@ export function SuDexPanel({
         } else {
           const created = await client.createThread({
             scopeLabel: defaultScopeLabel || null,
+            workspaceRoot: defaultWorkspaceRoot ?? undefined,
           });
           if (cancelled) return;
           activeThreadIdRef.current = created.id;
@@ -397,6 +510,9 @@ export function SuDexPanel({
         latestSeqRef.current = Math.max(latestSeqRef.current, snap.latestSeq);
         setSnapshot(snap);
         setPendingConsent(null);
+        setReferencedFiles([]);
+        setMentionItems([]);
+        setPendingImages([]);
         setUserPausedFollow(false);
         userPausedRef.current = false;
         setView('chat');
@@ -484,6 +600,31 @@ export function SuDexPanel({
               }
             });
           }
+        } else if (payload.type === 'actionOutputDelta') {
+          setSnapshot((prev) => {
+            if (!prev || prev.id !== ev.threadId) return prev;
+            const nextItems = prev.items.map((item) => {
+              if (
+                item.kind === 'action' &&
+                item.id === payload.itemId &&
+                item.state === 'running'
+              ) {
+                return {
+                  ...item,
+                  outputText: payload.outputText,
+                };
+              }
+              return item;
+            });
+            return { ...prev, items: nextItems, latestSeq: ev.seq };
+          });
+          if (!userPausedRef.current) {
+            requestAnimationFrame(() => {
+              if (!userPausedRef.current) {
+                scrollToBottomImmediate();
+              }
+            });
+          }
         } else if (payload.type === 'itemUpserted') {
           setSnapshot((prev) => {
             if (!prev || prev.id !== ev.threadId) return prev;
@@ -511,12 +652,33 @@ export function SuDexPanel({
                 : [...prev.turns, payload.turn];
             return { ...prev, turns: nextTurns, latestSeq: ev.seq };
           });
+          if (payload.turn.status !== 'running') {
+            const tid = ev.threadId;
+            void client
+              .openThread(tid)
+              .then((fresh) => {
+                if (activeThreadIdRef.current === tid) {
+                  setSnapshot((prev) =>
+                    prev && prev.id === tid
+                      ? {
+                          ...prev,
+                          contextUsage: fresh.contextUsage,
+                          workspaceRoot: fresh.workspaceRoot,
+                          latestSeq: Math.max(prev.latestSeq, fresh.latestSeq),
+                        }
+                      : prev,
+                  );
+                }
+              })
+              .catch(() => {});
+          }
         } else if (payload.type === 'threadSummaryUpdated') {
           setSnapshot((prev) => {
             if (!prev || prev.id !== ev.threadId) return prev;
             return {
               ...prev,
               title: payload.summary.title,
+              workspaceRoot: payload.summary.workspaceRoot ?? prev.workspaceRoot,
               activeProviderId: payload.summary.activeProviderId,
               activeModelId: payload.summary.activeModelId,
               pendingModelSwitch: payload.summary.pendingModelSwitch,
@@ -644,6 +806,7 @@ export function SuDexPanel({
     try {
       const created = await client.createThread({
         scopeLabel: defaultScopeLabel || null,
+        workspaceRoot: defaultWorkspaceRoot ?? undefined,
         providerId: snapshot?.activeProviderId ?? null,
         modelId: snapshot?.activeModelId ?? null,
         reasoningEffort,
@@ -654,6 +817,9 @@ export function SuDexPanel({
       setSnapshot(created);
       setPendingConsent(null);
       setStatusBanner(null);
+      setReferencedFiles([]);
+      setPendingImages([]);
+      setMentionItems([]);
       setUserPausedFollow(false);
       userPausedRef.current = false;
       setView('chat');
@@ -669,12 +835,326 @@ export function SuDexPanel({
     approvalMode,
     client,
     defaultScopeLabel,
+    defaultWorkspaceRoot,
     onActiveThreadChange,
     onThreadsChanged,
     reasoningEffort,
     snapshot?.activeModelId,
     snapshot?.activeProviderId,
   ]);
+
+  const handleCompactThread = React.useCallback(
+    async (focusNote?: string | null) => {
+      if (compacting || !snapshot) return;
+      if (!client.compactThread) {
+        toast('当前宿主暂未启用上下文压缩', { tone: 'neutral' });
+        return;
+      }
+      if (isStreaming || isAwaitingApproval) {
+        toast('当前对话正在运行或等待审批，请完成后再压缩上下文', { tone: 'neutral' });
+        return;
+      }
+      const targetThreadId = snapshot.id;
+      setCompacting(true);
+      setStatusBanner(null);
+      try {
+        const res = await client.compactThread({
+          threadId: targetThreadId,
+          focusNote: focusNote?.trim() || null,
+        });
+        if (activeThreadIdRef.current === targetThreadId) {
+          latestSeqRef.current = Math.max(latestSeqRef.current, res.snapshot.latestSeq);
+          setSnapshot(res.snapshot);
+        }
+        onThreadsChangedRef.current?.();
+        toast(res.note, { tone: res.compactedCount > 0 ? 'positive' : 'neutral' });
+      } catch (err) {
+        if (activeThreadIdRef.current === targetThreadId) {
+          setStatusBanner({
+            tone: 'danger',
+            text: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } finally {
+        setCompacting(false);
+      }
+    },
+    [client, compacting, isAwaitingApproval, isStreaming, snapshot, toast],
+  );
+
+  const handleUndoAction = React.useCallback(
+    async (itemId: string) => {
+      if (!snapshot || !client.undoActionEdit) return;
+      if (isStreaming || isAwaitingApproval || compacting || undoingItemId) return;
+      const targetThreadId = snapshot.id;
+      setUndoingItemId(itemId);
+      setStatusBanner(null);
+      try {
+        const next = await client.undoActionEdit({
+          threadId: targetThreadId,
+          itemId,
+        });
+        if (activeThreadIdRef.current === targetThreadId) {
+          latestSeqRef.current = Math.max(latestSeqRef.current, next.latestSeq);
+          setSnapshot(next);
+        }
+        onThreadsChangedRef.current?.();
+        toast('已撤销该次文件修改', { tone: 'positive' });
+      } catch (err) {
+        if (activeThreadIdRef.current === targetThreadId) {
+          setStatusBanner({
+            tone: 'danger',
+            text: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } finally {
+        setUndoingItemId((cur) => (cur === itemId ? null : cur));
+      }
+    },
+    [client, compacting, isAwaitingApproval, isStreaming, snapshot, toast, undoingItemId],
+  );
+
+  const handlePickImages = React.useCallback(async () => {
+    if (!client.pickImageFiles) return;
+    if (pendingImages.length >= MAX_IMAGES_PER_TURN) {
+      toast(`单轮最多附加 ${MAX_IMAGES_PER_TURN} 张图片`, { tone: 'neutral' });
+      return;
+    }
+    try {
+      const picked = await client.pickImageFiles();
+      if (!picked || picked.length === 0) return;
+      const remaining = MAX_IMAGES_PER_TURN - pendingImages.length;
+      const accepted: PendingImageAttachment[] = [];
+      for (const item of picked.slice(0, remaining)) {
+        const mime = item.mimeType.trim().toLowerCase();
+        if (!ALLOWED_IMAGE_MIMES.has(mime)) {
+          toast(`不支持的图片格式：${item.mimeType}`, { tone: 'neutral' });
+          continue;
+        }
+        accepted.push({
+          ...item,
+          mimeType: mime,
+          id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          previewDataUrl: `data:${mime};base64,${item.base64Data}`,
+        });
+      }
+      if (picked.length > remaining) {
+        toast(`已达到单轮最多 ${MAX_IMAGES_PER_TURN} 张图片上限，超出部分已忽略`, {
+          tone: 'neutral',
+        });
+      }
+      if (accepted.length > 0) {
+        setPendingImages((prev) => [...prev, ...accepted].slice(0, MAX_IMAGES_PER_TURN));
+      }
+    } catch (err) {
+      setStatusBanner({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }, [client, pendingImages.length, toast]);
+
+  const handleComposerPaste = React.useCallback(
+    (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      const clipboard = e.clipboardData;
+      if (!clipboard) return;
+      const files: File[] = [];
+      if (clipboard.items && clipboard.items.length > 0) {
+        for (let i = 0; i < clipboard.items.length; i += 1) {
+          const item = clipboard.items[i]!;
+          if (item.kind === 'file' && item.type.startsWith('image/')) {
+            const file = item.getAsFile();
+            if (file) files.push(file);
+          }
+        }
+      } else if (clipboard.files && clipboard.files.length > 0) {
+        for (let i = 0; i < clipboard.files.length; i += 1) {
+          const file = clipboard.files[i]!;
+          if (file.type.startsWith('image/')) files.push(file);
+        }
+      }
+      if (files.length === 0) return;
+      e.preventDefault();
+
+      void (async () => {
+        const remaining = MAX_IMAGES_PER_TURN - pendingImages.length;
+        if (remaining <= 0) {
+          toast(`单轮最多附加 ${MAX_IMAGES_PER_TURN} 张图片`, { tone: 'neutral' });
+          return;
+        }
+        const added: PendingImageAttachment[] = [];
+        for (const file of files.slice(0, remaining)) {
+          const mime = file.type.trim().toLowerCase();
+          if (!ALLOWED_IMAGE_MIMES.has(mime)) {
+            toast(`不支持的图片格式：${mime || '未知'}（仅支持 PNG/JPEG/WebP/GIF）`, {
+              tone: 'neutral',
+            });
+            continue;
+          }
+          if (file.size <= 0 || file.size > MAX_IMAGE_BYTES) {
+            toast(`图片「${file.name || '剪贴板图片'}」超过 4 MiB 上限或为空`, {
+              tone: 'neutral',
+            });
+            continue;
+          }
+          try {
+            const dataUrl = await readBlobAsDataUrl(file);
+            const commaIdx = dataUrl.indexOf(',');
+            const base64Data = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+            const ext = mime === 'image/jpeg' ? 'jpg' : mime.split('/')[1] || 'png';
+            added.push({
+              id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              name: file.name || `clipboard-${Date.now()}.${ext}`,
+              mimeType: mime,
+              base64Data,
+              previewDataUrl: dataUrl,
+            });
+          } catch (err) {
+            toast(err instanceof Error ? err.message : '读取粘贴图片失败', {
+              tone: 'neutral',
+            });
+          }
+        }
+        if (files.length > remaining) {
+          toast(`已达到单轮最多 ${MAX_IMAGES_PER_TURN} 张图片上限`, { tone: 'neutral' });
+        }
+        if (added.length > 0) {
+          setPendingImages((prev) => [...prev, ...added].slice(0, MAX_IMAGES_PER_TURN));
+        }
+      })();
+    },
+    [pendingImages.length, toast],
+  );
+
+  // Slash command matching (single line starting with '/' before any space, aligned with no pending images)
+  const slashMatches = React.useMemo(() => {
+    if (
+      view !== 'chat' ||
+      slashDismissed ||
+      isStreaming ||
+      isAwaitingApproval ||
+      compacting ||
+      pendingImages.length > 0 ||
+      !draft.startsWith('/') ||
+      draft.includes('\n') ||
+      draft.includes(' ')
+    ) {
+      return [];
+    }
+    const needle = draft.toLowerCase();
+    return SLASH_COMMANDS.filter((c) => {
+      if (c.command === '/compact' && !client.compactThread) {
+        return false;
+      }
+      return c.command.startsWith(needle);
+    });
+  }, [
+    client.compactThread,
+    compacting,
+    draft,
+    isAwaitingApproval,
+    isStreaming,
+    pendingImages.length,
+    slashDismissed,
+    view,
+  ]);
+
+  const slashPopupOpen = slashMatches.length > 0;
+
+  React.useEffect(() => {
+    setSlashActiveIdx(0);
+  }, [draft]);
+
+  // @file mention matching
+  const mentionMatch = React.useMemo(() => {
+    if (
+      view !== 'chat' ||
+      !client.listWorkspaceFiles ||
+      mentionDismissed ||
+      slashPopupOpen ||
+      isStreaming ||
+      isAwaitingApproval ||
+      compacting
+    ) {
+      return null;
+    }
+    const match = /(?:^|\s)@([^\s@]*)$/.exec(draft);
+    if (!match) return null;
+    const tokenStart = match.index + (match[0].startsWith('@') ? 0 : 1);
+    return {
+      query: match[1] ?? '',
+      tokenStart,
+    };
+  }, [
+    client.listWorkspaceFiles,
+    compacting,
+    draft,
+    isAwaitingApproval,
+    isStreaming,
+    mentionDismissed,
+    slashPopupOpen,
+    view,
+  ]);
+
+  React.useEffect(() => {
+    if (!mentionMatch || !client.listWorkspaceFiles) {
+      setMentionItems([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void client
+        .listWorkspaceFiles!(mentionMatch.query, 12)
+        .then((files) => {
+          if (!cancelled) {
+            setMentionItems(files);
+            setMentionActiveIdx(0);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setMentionItems([]);
+          }
+        });
+    }, 55);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [client, mentionMatch?.query, Boolean(mentionMatch)]);
+
+  const mentionPopupOpen = Boolean(mentionMatch && mentionItems.length > 0);
+
+  const selectMentionFile = React.useCallback(
+    (relPath: string) => {
+      if (!referencedFiles.includes(relPath)) {
+        if (referencedFiles.length >= MAX_REFERENCED_FILES) {
+          toast(`单轮最多引用 ${MAX_REFERENCED_FILES} 个工作区文件`, { tone: 'neutral' });
+          return;
+        }
+        setReferencedFiles((prev) => [...prev, relPath]);
+      }
+      if (mentionMatch) {
+        setDraft((prev) => prev.slice(0, mentionMatch.tokenStart));
+      }
+      setMentionItems([]);
+      setMentionDismissed(false);
+    },
+    [mentionMatch, referencedFiles, toast],
+  );
+
+  const executeSlashCommand = React.useCallback(
+    async (command: '/compact' | '/new' | '/clear', argText?: string) => {
+      setDraft('');
+      setSlashDismissed(false);
+      if (command === '/compact') {
+        await handleCompactThread(argText ?? null);
+      } else {
+        await handleNewThread();
+      }
+    },
+    [handleCompactThread, handleNewThread],
+  );
 
   const submitPrompt = React.useCallback(
     async (
@@ -683,10 +1163,35 @@ export function SuDexPanel({
       options?: {
         clearDraft?: boolean;
         contextLabelOverride?: string | null;
+        referencedFilesOverride?: string[];
+        attachmentsOverride?: ImageAttachmentInput[];
+        skipSlashCheck?: boolean;
       },
     ) => {
       const trimmed = textToSend.trim();
-      if (!trimmed || !snapshot) return;
+      const refsToSend = options?.referencedFilesOverride ?? referencedFiles;
+      const attachmentsToSend: ImageAttachmentInput[] =
+        options?.attachmentsOverride ??
+        pendingImages.map(({ name, mimeType, base64Data }) => ({
+          name,
+          mimeType,
+          base64Data,
+        }));
+
+      if (!options?.skipSlashCheck && attachmentsToSend.length === 0 && trimmed.startsWith('/')) {
+        const lower = trimmed.toLowerCase();
+        if (lower === '/new' || lower === '/clear') {
+          await executeSlashCommand(lower);
+          return;
+        }
+        if (lower === '/compact' || lower.startsWith('/compact ')) {
+          const focusNote = trimmed.slice('/compact'.length).trim();
+          await executeSlashCommand('/compact', focusNote);
+          return;
+        }
+      }
+
+      if ((!trimmed && attachmentsToSend.length === 0) || !snapshot) return;
       const targetThreadId = snapshot.id;
       setStatusBanner(null);
 
@@ -709,6 +1214,8 @@ export function SuDexPanel({
           contextLabel,
           reasoningEffort,
           approvalMode,
+          referencedFiles: refsToSend.length > 0 ? refsToSend : undefined,
+          attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
         });
 
         onThreadsChangedRef.current?.();
@@ -724,6 +1231,8 @@ export function SuDexPanel({
             queuedText: trimmed,
             queuedCommandId: commandId,
             queuedContext: contextLabel,
+            queuedReferencedFiles: refsToSend,
+            queuedAttachments: attachmentsToSend,
           });
           return;
         }
@@ -731,6 +1240,9 @@ export function SuDexPanel({
         setPendingConsent(null);
         if (shouldClearDraft) {
           setDraft('');
+          setReferencedFiles([]);
+          setPendingImages([]);
+          setMentionItems([]);
         }
         setUserPausedFollow(false);
         userPausedRef.current = false;
@@ -755,7 +1267,10 @@ export function SuDexPanel({
       client,
       contextChipActive,
       defaultScopeLabel,
+      executeSlashCommand,
+      pendingImages,
       reasoningEffort,
+      referencedFiles,
       scrollToBottomImmediate,
       snapshot,
     ],
@@ -775,6 +1290,9 @@ export function SuDexPanel({
       await submitPrompt(queued.queuedText, queued.queuedCommandId, {
         clearDraft: true,
         contextLabelOverride: queued.queuedContext,
+        referencedFilesOverride: queued.queuedReferencedFiles,
+        attachmentsOverride: queued.queuedAttachments,
+        skipSlashCheck: true,
       });
     } catch (err) {
       setStatusBanner({
@@ -1001,15 +1519,7 @@ export function SuDexPanel({
   }, [snapshot]);
 
   const failedTurnRetryMap = React.useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        promptText: string;
-        contextLabel: string | null;
-        providerId: string;
-        canShowRetry: boolean;
-      }
-    >();
+    const map = new Map<string, FailedTurnRetryInfo>();
     if (!snapshot) return map;
     for (let idx = 0; idx < snapshot.turns.length; idx += 1) {
       const turn = snapshot.turns[idx]!;
@@ -1017,18 +1527,33 @@ export function SuDexPanel({
       const hasNewerNonFailedTurn = snapshot.turns
         .slice(idx + 1)
         .some((later) => later.status !== 'failed');
-      let lastPrompt: string | null = null;
-      let lastContextLabel: string | null = null;
+      let matchedUserMsg: Extract<ConversationItem, { kind: 'userMessage' }> | null = null;
       for (const it of snapshot.items) {
-        if (it.kind === 'userMessage' && it.turnId === turn.id && it.text.trim()) {
-          lastPrompt = it.text;
-          lastContextLabel = it.contextLabel ?? null;
+        if (
+          it.kind === 'userMessage' &&
+          it.turnId === turn.id &&
+          (it.text.trim().length > 0 || (it.attachments?.length ?? 0) > 0)
+        ) {
+          matchedUserMsg = it;
         }
       }
-      if (lastPrompt) {
+      if (matchedUserMsg) {
+        const recoveredAttachments: ImageAttachmentInput[] = [];
+        let missingAttachmentsCount = 0;
+        for (const att of matchedUserMsg.attachments ?? []) {
+          const rebuilt = reconstructImageInputFromMeta(att);
+          if (rebuilt) {
+            recoveredAttachments.push(rebuilt);
+          } else {
+            missingAttachmentsCount += 1;
+          }
+        }
         map.set(turn.id, {
-          promptText: lastPrompt,
-          contextLabel: lastContextLabel,
+          promptText: matchedUserMsg.text,
+          contextLabel: matchedUserMsg.contextLabel ?? null,
+          referencedFiles: matchedUserMsg.referencedFiles ?? [],
+          attachments: recoveredAttachments,
+          missingAttachmentsCount,
           providerId: turn.providerId,
           canShowRetry: !hasNewerNonFailedTurn,
         });
@@ -1054,14 +1579,29 @@ export function SuDexPanel({
   );
 
   const handleRetryFailedTurn = React.useCallback(
-    async (promptText: string, contextLabel: string | null) => {
-      if (isStreaming || isAwaitingApproval) return;
-      await submitPrompt(promptText, undefined, {
+    async (retryInfo: FailedTurnRetryInfo) => {
+      if (isStreaming || isAwaitingApproval || compacting) return;
+      if (retryInfo.missingAttachmentsCount > 0) {
+        if (!retryInfo.promptText.trim() && retryInfo.attachments.length === 0) {
+          toast('原失败轮次的图片附件已从本地缺失，请重新附加图片后再发送', {
+            tone: 'neutral',
+          });
+          return;
+        }
+        toast(
+          `原轮次有 ${retryInfo.missingAttachmentsCount} 张图片附件已缺失，已使用其余内容重试`,
+          { tone: 'neutral' },
+        );
+      }
+      await submitPrompt(retryInfo.promptText, undefined, {
         clearDraft: false,
-        contextLabelOverride: contextLabel,
+        contextLabelOverride: retryInfo.contextLabel,
+        referencedFilesOverride: retryInfo.referencedFiles,
+        attachmentsOverride: retryInfo.attachments,
+        skipSlashCheck: true,
       });
     },
-    [isAwaitingApproval, isStreaming, submitPrompt],
+    [compacting, isAwaitingApproval, isStreaming, submitPrompt, toast],
   );
 
   const modelMenuItems = React.useMemo<DropdownMenuItem[]>(() => {
@@ -1123,9 +1663,88 @@ export function SuDexPanel({
     scrollToBottomImmediate();
   }, [scrollToBottomImmediate]);
 
+  const canSendDraft = Boolean(draft.trim() || pendingImages.length > 0);
+
   const handleComposerKeyDown = React.useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
       const legacyKeyCode = (e.nativeEvent as KeyboardEvent & { keyCode?: number }).keyCode;
+      if (
+        isImeComposing({
+          isComposing: e.nativeEvent.isComposing,
+          keyCode: legacyKeyCode,
+          composingTracked: composingRef.current,
+        })
+      ) {
+        return;
+      }
+
+      if (slashPopupOpen) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setSlashActiveIdx((idx) => (idx + 1) % slashMatches.length);
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setSlashActiveIdx((idx) => (idx - 1 + slashMatches.length) % slashMatches.length);
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setSlashDismissed(true);
+          return;
+        }
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          const chosen = slashMatches[Math.min(slashActiveIdx, slashMatches.length - 1)];
+          if (chosen) {
+            if (chosen.command === '/compact') {
+              setDraft('/compact ');
+            } else {
+              void executeSlashCommand(chosen.command);
+            }
+          }
+          return;
+        }
+        if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+          e.preventDefault();
+          const chosen = slashMatches[Math.min(slashActiveIdx, slashMatches.length - 1)];
+          if (chosen) {
+            void executeSlashCommand(chosen.command);
+          }
+          return;
+        }
+      }
+
+      if (mentionPopupOpen) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setMentionActiveIdx((idx) => (idx + 1) % mentionItems.length);
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setMentionActiveIdx((idx) => (idx - 1 + mentionItems.length) % mentionItems.length);
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setMentionDismissed(true);
+          return;
+        }
+        if (
+          (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) ||
+          e.key === 'Tab'
+        ) {
+          e.preventDefault();
+          const chosen = mentionItems[Math.min(mentionActiveIdx, mentionItems.length - 1)];
+          if (chosen) {
+            selectMentionFile(chosen);
+          }
+          return;
+        }
+      }
+
       if (
         shouldSubmitComposerKey({
           key: e.key,
@@ -1139,12 +1758,27 @@ export function SuDexPanel({
         })
       ) {
         e.preventDefault();
-        if (!isStreaming && !isAwaitingApproval && draft.trim()) {
+        if (!isStreaming && !isAwaitingApproval && !compacting && canSendDraft) {
           void submitPrompt(draft);
         }
       }
     },
-    [draft, isAwaitingApproval, isStreaming, submitPrompt],
+    [
+      canSendDraft,
+      compacting,
+      draft,
+      executeSlashCommand,
+      isAwaitingApproval,
+      isStreaming,
+      mentionActiveIdx,
+      mentionItems,
+      mentionPopupOpen,
+      selectMentionFile,
+      slashActiveIdx,
+      slashMatches,
+      slashPopupOpen,
+      submitPrompt,
+    ],
   );
 
   const handleHistorySearchKeyDown = React.useCallback(
@@ -1179,11 +1813,16 @@ export function SuDexPanel({
         activeThreadIdRef.current = opened.id;
         latestSeqRef.current = Math.max(latestSeqRef.current, opened.latestSeq);
         setSnapshot(opened);
+        setPendingConsent(null);
+        setReferencedFiles([]);
+        setMentionItems([]);
+        setPendingImages([]);
         setHighlightedItemId(itemId);
         setUserPausedFollow(Boolean(itemId));
         userPausedRef.current = Boolean(itemId);
         setView('chat');
         onActiveThreadChange?.(opened.id);
+        void onSelectThreadWorkspace?.(opened.workspaceRoot ?? null);
       } catch (err) {
         setStatusBanner({
           tone: 'danger',
@@ -1191,7 +1830,7 @@ export function SuDexPanel({
         });
       }
     },
-    [client, onActiveThreadChange],
+    [client, onActiveThreadChange, onSelectThreadWorkspace],
   );
 
   const handleDeleteHistoryThread = React.useCallback(
@@ -1216,6 +1855,7 @@ export function SuDexPanel({
           } else {
             const created = await client.createThread({
               scopeLabel: defaultScopeLabel || null,
+              workspaceRoot: defaultWorkspaceRoot ?? undefined,
             });
             activeThreadIdRef.current = created.id;
             latestSeqRef.current = Math.max(latestSeqRef.current, created.latestSeq);
@@ -1736,10 +2376,14 @@ export function SuDexPanel({
                         isTurnRunning={Boolean(item.turnId && runningTurnIds.has(item.turnId))}
                         isFailedTurn={Boolean(item.turnId && failedTurnIds.has(item.turnId))}
                         approvingId={approvingId}
-                        canRetry={!isStreaming && !isAwaitingApproval}
+                        undoingItemId={undoingItemId}
+                        canUndo={Boolean(client.undoActionEdit)}
+                        isBusy={isStreaming || isAwaitingApproval || compacting}
+                        canRetry={!isStreaming && !isAwaitingApproval && !compacting}
                         failedRetryInfo={failedRetryInfo}
                         onCopyCode={handleCopyCode}
                         onRespondApproval={handleRespondApproval}
+                        onUndoAction={handleUndoAction}
                         onRetryTurn={handleRetryFailedTurn}
                         onOpenProviderSettings={(pid) => void handleOpenSettingsForProvider(pid)}
                       />
@@ -1800,47 +2444,182 @@ export function SuDexPanel({
           ) : null}
 
           <footer className="sudex-composer">
-            {defaultScopeLabel ? (
+            {slashPopupOpen ? (
+              <div
+                className="sudex-composer-popup ui-scroll-area"
+                role="listbox"
+                aria-label="快捷斜杠命令"
+                data-testid="sudex-slash-popup"
+              >
+                {slashMatches.map((cmd, idx) => {
+                  const isActive = idx === Math.min(slashActiveIdx, slashMatches.length - 1);
+                  return (
+                    <div
+                      key={cmd.command}
+                      className="sudex-composer-popup-row"
+                      role="option"
+                      aria-selected={isActive}
+                    >
+                      <Button
+                        variant={isActive ? 'secondary' : 'ghost'}
+                        size="sm"
+                        fullWidth
+                        onClick={() => void executeSlashCommand(cmd.command)}
+                        data-testid={`sudex-slash-item-${cmd.command.slice(1)}`}
+                      >
+                        {`${cmd.command} · ${cmd.description}`}
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : mentionPopupOpen ? (
+              <div
+                className="sudex-composer-popup ui-scroll-area"
+                role="listbox"
+                aria-label="引用工作区文件"
+                data-testid="sudex-mention-popup"
+              >
+                {mentionItems.map((relPath, idx) => {
+                  const isActive = idx === Math.min(mentionActiveIdx, mentionItems.length - 1);
+                  return (
+                    <div
+                      key={relPath}
+                      className="sudex-composer-popup-row"
+                      role="option"
+                      aria-selected={isActive}
+                    >
+                      <Button
+                        variant={isActive ? 'secondary' : 'ghost'}
+                        size="sm"
+                        icon="file"
+                        fullWidth
+                        onClick={() => selectMentionFile(relPath)}
+                        data-testid={`sudex-mention-item-${idx}`}
+                      >
+                        {relPath}
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            {pendingImages.length > 0 &&
+            activeProvider &&
+            activeProvider.capabilities.supportsVision === false ? (
+              <div data-testid="sudex-vision-hint">
+                <Notice tone="info">
+                  当前模型标注不支持识图，可切换支持视觉的模型，或继续尝试发送给兼容中转。
+                </Notice>
+              </div>
+            ) : null}
+
+            {defaultScopeLabel || referencedFiles.length > 0 ? (
               <div className="sudex-composer-context">
-                {contextChipActive ? (
-                  <Inline gap={1} wrap>
-                    <Badge tone="neutral">{defaultScopeLabel}</Badge>
-                    <Tooltip content="移除本轮上下文标签">
-                      <IconButton
-                        icon="close"
-                        label="移除上下文标签"
+                <Inline gap={1} wrap>
+                  {defaultScopeLabel ? (
+                    contextChipActive ? (
+                      <Inline gap={1} wrap>
+                        <Badge tone="neutral">{defaultScopeLabel}</Badge>
+                        <Tooltip content="移除本轮上下文标签">
+                          <IconButton
+                            icon="close"
+                            label="移除上下文标签"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              userDismissedContextRef.current = true;
+                              setContextChipActive(false);
+                            }}
+                          />
+                        </Tooltip>
+                      </Inline>
+                    ) : (
+                      <Button
                         variant="ghost"
                         size="sm"
+                        icon="plus"
                         onClick={() => {
-                          userDismissedContextRef.current = true;
-                          setContextChipActive(false);
+                          userDismissedContextRef.current = false;
+                          setContextChipActive(true);
                         }}
+                      >
+                        附加上下文 {defaultScopeLabel}
+                      </Button>
+                    )
+                  ) : null}
+                  {referencedFiles.map((relPath) => (
+                    <span
+                      key={relPath}
+                      className="sudex-ref-chip"
+                      data-testid="sudex-ref-file-chip"
+                    >
+                      <Badge tone="accent">{`@${relPath}`}</Badge>
+                      <Tooltip content={`移除引用 ${relPath}`}>
+                        <IconButton
+                          icon="close"
+                          label={`移除引用 ${relPath}`}
+                          variant="ghost"
+                          size="sm"
+                          onClick={() =>
+                            setReferencedFiles((prev) => prev.filter((f) => f !== relPath))
+                          }
+                        />
+                      </Tooltip>
+                    </span>
+                  ))}
+                </Inline>
+              </div>
+            ) : null}
+
+            {pendingImages.length > 0 ? (
+              <div
+                className="sudex-pending-images"
+                data-testid="sudex-pending-images"
+              >
+                {pendingImages.map((img) => (
+                  <div key={img.id} className="sudex-image-chip">
+                    <img
+                      src={img.previewDataUrl}
+                      alt={img.name}
+                      className="sudex-image-thumb"
+                    />
+                    <span className="sudex-image-chip-name" title={img.name}>
+                      {img.name}
+                    </span>
+                    <Tooltip content={`移除图片 ${img.name}`}>
+                      <IconButton
+                        icon="close"
+                        label={`移除图片 ${img.name}`}
+                        variant="ghost"
+                        size="sm"
+                        onClick={() =>
+                          setPendingImages((prev) => prev.filter((item) => item.id !== img.id))
+                        }
                       />
                     </Tooltip>
-                  </Inline>
-                ) : (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    icon="plus"
-                    onClick={() => {
-                      userDismissedContextRef.current = false;
-                      setContextChipActive(true);
-                    }}
-                  >
-                    附加上下文 {defaultScopeLabel}
-                  </Button>
-                )}
+                  </div>
+                ))}
               </div>
             ) : null}
 
             <TextArea
               hideLabel
               label="输入对话消息"
-              placeholder="输入问题，Enter 发送，Shift+Enter 换行…"
+              placeholder={
+                client.listWorkspaceFiles
+                  ? '输入问题、@ 引用文件或 / 使用命令，Enter 发送，Shift+Enter 换行…'
+                  : '输入问题或 / 使用命令，Enter 发送，Shift+Enter 换行…'
+              }
               rows={presentation === 'sidebar' ? 2 : 3}
               value={draft}
-              onChange={(e) => setDraft(e.target.value)}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                setMentionDismissed(false);
+                setSlashDismissed(false);
+              }}
+              onPaste={handleComposerPaste}
               onCompositionStart={() => {
                 composingRef.current = true;
               }}
@@ -1853,6 +2632,54 @@ export function SuDexPanel({
 
             <div className="sudex-composer-bar">
               <div className="sudex-composer-bar-left">
+                {client.pickImageFiles || client.listWorkspaceFiles ? (
+                  <DropdownMenu
+                    side="top"
+                    align="start"
+                    tooltip="附加图片或引用工作区文件"
+                    trigger={
+                      <IconButton
+                        icon="plus"
+                        label="附加图片或引用文件"
+                        variant="ghost"
+                        size="sm"
+                        disabled={isStreaming || isAwaitingApproval || compacting}
+                        data-testid="sudex-attach-menu"
+                      />
+                    }
+                    items={[
+                      ...(client.pickImageFiles
+                        ? [
+                            {
+                              id: 'attach-pick-image',
+                              label: '附加图片…（PNG / JPEG / WebP / GIF）',
+                              icon: 'file' as const,
+                              onSelect: () => {
+                                void handlePickImages();
+                              },
+                            },
+                          ]
+                        : []),
+                      ...(client.listWorkspaceFiles
+                        ? [
+                            {
+                              id: 'attach-mention-file',
+                              label: '引用工作区文件 (@)',
+                              icon: 'code' as const,
+                              onSelect: () => {
+                                setMentionDismissed(false);
+                                setDraft((prev) =>
+                                  !prev || prev.endsWith(' ') || prev.endsWith('\n')
+                                    ? `${prev}@`
+                                    : `${prev} @`,
+                                );
+                              },
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
+                ) : null}
                 <div className="sudex-model-selector-wrap">
                   <DropdownMenu
                     side="top"
@@ -1914,6 +2741,70 @@ export function SuDexPanel({
                     items={approvalModeMenuItems}
                   />
                 ) : null}
+                {snapshot?.contextUsage ? (
+                  client.compactThread ? (
+                    <DropdownMenu
+                      side="top"
+                      align="start"
+                      tooltip={`估算已用 ${snapshot.contextUsage.estimatedTokens.toLocaleString()} / ${snapshot.contextUsage.contextWindow.toLocaleString()} tokens（${snapshot.contextUsage.usagePercent}%）`}
+                      trigger={
+                        <Button
+                          variant={
+                            snapshot.contextUsage.usagePercent >= 75 ? 'secondary' : 'ghost'
+                          }
+                          size="sm"
+                          loading={compacting}
+                          disabled={isStreaming || isAwaitingApproval}
+                          data-testid="sudex-context-usage"
+                        >
+                          {presentation === 'sidebar'
+                            ? `${snapshot.contextUsage.usagePercent}%`
+                            : `上下文 ${snapshot.contextUsage.usagePercent}%`}
+                        </Button>
+                      }
+                      items={[
+                        {
+                          id: 'ctx-stats',
+                          label: `估算 ${snapshot.contextUsage.estimatedTokens.toLocaleString()} / ${snapshot.contextUsage.contextWindow.toLocaleString()} tokens`,
+                          disabled: true,
+                          onSelect: () => {},
+                        },
+                        ...(snapshot.contextUsage.hasCompactionSummary
+                          ? [
+                              {
+                                id: 'ctx-has-summary',
+                                label: '已启用历史摘要压缩（原记录无损保留）',
+                                disabled: true,
+                                onSelect: () => {},
+                              },
+                            ]
+                          : []),
+                        { id: 'ctx-sep', type: 'separator' as const },
+                        {
+                          id: 'ctx-compact-now',
+                          label: '压缩历史上下文 (/compact)',
+                          icon: 'layers' as const,
+                          disabled: isStreaming || isAwaitingApproval || compacting,
+                          onSelect: () => {
+                            void handleCompactThread();
+                          },
+                        },
+                      ]}
+                    />
+                  ) : (
+                    <span data-testid="sudex-context-usage">
+                      <Badge
+                        tone={
+                          snapshot.contextUsage.usagePercent >= 75 ? 'accent' : 'neutral'
+                        }
+                      >
+                        {presentation === 'sidebar'
+                          ? `${snapshot.contextUsage.usagePercent}%`
+                          : `上下文 ${snapshot.contextUsage.usagePercent}%`}
+                      </Badge>
+                    </span>
+                  )
+                ) : null}
                 {isAwaitingApproval ? (
                   <Badge tone="accent">等待审批确认</Badge>
                 ) : snapshot?.pendingModelSwitch ? (
@@ -1940,7 +2831,7 @@ export function SuDexPanel({
                       label="发送消息"
                       variant="primary"
                       size="sm"
-                      disabled={!draft.trim() || isAwaitingApproval}
+                      disabled={!canSendDraft || isAwaitingApproval || compacting}
                       onClick={() => void submitPrompt(draft)}
                       data-testid="sudex-send-btn"
                     />
@@ -2011,9 +2902,14 @@ export function SuDexPanel({
                         >
                           {hit.threadTitle}
                         </Button>
-                        <Text size="small" tone="muted">
-                          {formatRelativeTime(hit.updatedAt)}
-                        </Text>
+                        <Inline gap={1} wrap>
+                          <Badge tone="neutral">
+                            {formatProjectBadge(hit.workspaceRoot, hit.scopeLabel)}
+                          </Badge>
+                          <Text size="small" tone="muted">
+                            {formatRelativeTime(hit.updatedAt)}
+                          </Text>
+                        </Inline>
                       </div>
                       <Text size="small" tone="secondary">
                         {hit.snippet}
@@ -2048,9 +2944,14 @@ export function SuDexPanel({
                             >
                               {th.title}
                             </Button>
-                            <Text size="small" tone="muted">
-                              {formatRelativeTime(th.updatedAt)}
-                            </Text>
+                            <Inline gap={2} wrap>
+                              <Badge tone="neutral">
+                                {formatProjectBadge(th.workspaceRoot, th.scopeLabel)}
+                              </Badge>
+                              <Text size="small" tone="muted">
+                                {formatRelativeTime(th.updatedAt)}
+                              </Text>
+                            </Inline>
                           </div>
                           <Tooltip content="删除此会话">
                             <IconButton
@@ -2486,16 +3387,160 @@ function formatApprovalDecisionMeta(decision: ApprovalChoice): {
   }
 }
 
+function ActionItemRow({
+  item,
+  highlighted,
+  undoingItemId,
+  canUndo,
+  isBusy,
+  onUndoAction,
+}: {
+  item: Extract<ConversationItem, { kind: 'action' }>;
+  highlighted: boolean;
+  undoingItemId: string | null;
+  canUndo: boolean;
+  isBusy: boolean;
+  onUndoAction: (itemId: string) => Promise<void>;
+}) {
+  const isStreamingCommand =
+    item.toolName === 'command_run' &&
+    item.state === 'running' &&
+    Boolean(item.outputText);
+  const [userOpenOverride, setUserOpenOverride] = React.useState<boolean | null>(null);
+  const wasStreamingRef = React.useRef(isStreamingCommand);
+  const outputRef = React.useRef<HTMLPreElement | null>(null);
+  const stickyBottomRef = React.useRef(true);
+  const programmaticOutputScrollRef = React.useRef(false);
+
+  React.useEffect(() => {
+    if (!wasStreamingRef.current && isStreamingCommand) {
+      stickyBottomRef.current = true;
+    }
+    if (wasStreamingRef.current && !isStreamingCommand) {
+      // Preserve explicit user-open (`true`) while collapsing auto-opened (`null`) or user-closed (`false`).
+      setUserOpenOverride((cur) => (cur === true ? true : null));
+    }
+    wasStreamingRef.current = isStreamingCommand;
+  }, [isStreamingCommand]);
+
+  const handleOutputScroll = React.useCallback(() => {
+    if (programmaticOutputScrollRef.current) return;
+    const el = outputRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stickyBottomRef.current = distanceFromBottom <= 24;
+  }, []);
+
+  React.useEffect(() => {
+    const el = outputRef.current;
+    if (isStreamingCommand && el && stickyBottomRef.current) {
+      programmaticOutputScrollRef.current = true;
+      el.scrollTop = el.scrollHeight;
+      requestAnimationFrame(() => {
+        programmaticOutputScrollRef.current = false;
+      });
+    }
+  }, [isStreamingCommand, item.outputText]);
+
+  const effectiveOpen = userOpenOverride ?? isStreamingCommand;
+  const stateLabel = formatActionStateLabel(item.state);
+  const checkSuffix =
+    item.toolName === 'sukit_check' &&
+    typeof item.exitCode === 'number' &&
+    !item.targetLabel.includes('违例')
+      ? item.exitCode === 0
+        ? ' (0 违例)'
+        : ' (检出违例)'
+      : '';
+  const undoneSuffix = item.undone ? ' · 已撤销' : '';
+  const actionTitle = `${stateLabel} · ${item.verb} ${item.targetLabel}${checkSuffix}${undoneSuffix}`;
+  const showOutputPre = Boolean(
+    item.outputText && (!item.diffPreview || item.toolName === 'command_run'),
+  );
+  const showUndoButton = Boolean(
+    canUndo && item.undoToken && !item.undone && item.state === 'succeeded',
+  );
+
+  return (
+    <div
+      className="sudex-item-wrap sudex-item-action"
+      data-sudex-item-id={item.id}
+      data-highlighted={highlighted ? 'true' : undefined}
+      data-testid="sudex-action-row"
+    >
+      <Collapsible
+        title={actionTitle}
+        open={effectiveOpen}
+        onOpenChange={(nextOpen) => setUserOpenOverride(nextOpen)}
+      >
+        <Stack gap={2}>
+          <Inline gap={2} wrap>
+            <Badge tone={actionBadgeTone(item.state)}>{stateLabel}</Badge>
+            {item.undone ? (
+              <span data-testid="sudex-action-undone-badge">
+                <Badge tone="neutral">已撤销</Badge>
+              </span>
+            ) : null}
+            {typeof item.exitCode === 'number' ? (
+              <Badge tone={item.exitCode === 0 ? 'positive' : 'danger'}>
+                {`退出码 ${item.exitCode}`}
+              </Badge>
+            ) : null}
+            {item.operationId ? (
+              <Text size="mono" tone="muted">
+                ID: {item.operationId}
+              </Text>
+            ) : null}
+            {showUndoButton ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="refresh"
+                disabled={isBusy || (undoingItemId !== null && undoingItemId !== item.id)}
+                loading={undoingItemId === item.id}
+                onClick={() => void onUndoAction(item.id)}
+                data-testid="sudex-undo-edit-btn"
+              >
+                撤销修改
+              </Button>
+            ) : null}
+          </Inline>
+          {item.detail ? (
+            <Text size="small" tone="secondary">
+              {item.detail}
+            </Text>
+          ) : null}
+          {item.diffPreview ? <DiffPreviewView diff={item.diffPreview} /> : null}
+          {showOutputPre ? (
+            <pre
+              ref={outputRef}
+              className="sudex-cmd-output ui-scroll-area"
+              onScroll={handleOutputScroll}
+              data-testid="sudex-action-output"
+            >
+              <code>{item.outputText}</code>
+            </pre>
+          ) : null}
+        </Stack>
+      </Collapsible>
+    </div>
+  );
+}
+
 function ConversationItemRow({
   item,
   highlighted,
   isTurnRunning,
   isFailedTurn,
   approvingId,
+  undoingItemId,
+  canUndo,
+  isBusy,
   canRetry,
   failedRetryInfo,
   onCopyCode,
   onRespondApproval,
+  onUndoAction,
   onRetryTurn,
   onOpenProviderSettings,
 }: {
@@ -2504,23 +3549,24 @@ function ConversationItemRow({
   isTurnRunning: boolean;
   isFailedTurn: boolean;
   approvingId: string | null;
+  undoingItemId: string | null;
+  canUndo: boolean;
+  isBusy: boolean;
   canRetry: boolean;
-  failedRetryInfo: {
-    promptText: string;
-    contextLabel: string | null;
-    providerId: string;
-    canShowRetry: boolean;
-  } | null;
+  failedRetryInfo: FailedTurnRetryInfo | null;
   onCopyCode: (code: string) => void;
   onRespondApproval: (
     approvalId: string,
     decision: ApprovalChoice,
     planDigest: string,
   ) => Promise<void>;
-  onRetryTurn: (promptText: string, contextLabel: string | null) => Promise<void>;
+  onUndoAction: (itemId: string) => Promise<void>;
+  onRetryTurn: (retryInfo: FailedTurnRetryInfo) => Promise<void>;
   onOpenProviderSettings: (providerId?: string | null) => void;
 }) {
   if (item.kind === 'userMessage') {
+    const refs = item.referencedFiles ?? [];
+    const attachments = item.attachments ?? [];
     return (
       <div
         className="sudex-item-wrap sudex-item-user"
@@ -2528,12 +3574,40 @@ function ConversationItemRow({
         data-highlighted={highlighted ? 'true' : undefined}
       >
         <div className="sudex-user-bubble">
-          {item.contextLabel ? (
-            <div className="sudex-user-context">
-              <Badge tone="neutral">{item.contextLabel}</Badge>
+          {item.contextLabel || refs.length > 0 ? (
+            <div className="sudex-user-context" data-testid="sudex-user-ref-files">
+              <Inline gap={1} wrap>
+                {item.contextLabel ? (
+                  <Badge tone="neutral">{item.contextLabel}</Badge>
+                ) : null}
+                {refs.map((rel) => (
+                  <Badge key={rel} tone="accent">{`@${rel}`}</Badge>
+                ))}
+              </Inline>
             </div>
           ) : null}
-          <div className="sudex-user-text">{item.text}</div>
+          {attachments.length > 0 ? (
+            <div
+              className="sudex-user-attachments"
+              data-testid="sudex-user-attachments"
+            >
+              {attachments.map((att) => (
+                <div key={att.id} className="sudex-user-attachment-card">
+                  {att.previewDataUrl ? (
+                    <img
+                      src={att.previewDataUrl}
+                      alt={att.name}
+                      className="sudex-user-attachment-img"
+                    />
+                  ) : null}
+                  <Text size="small" tone="muted">
+                    {att.name}
+                  </Text>
+                </div>
+              ))}
+            </div>
+          ) : null}
+          {item.text ? <div className="sudex-user-text">{item.text}</div> : null}
         </div>
       </div>
     );
@@ -2581,56 +3655,15 @@ function ConversationItemRow({
   }
 
   if (item.kind === 'action') {
-    const stateLabel = formatActionStateLabel(item.state);
-    const checkSuffix =
-      item.toolName === 'sukit_check' &&
-      typeof item.exitCode === 'number' &&
-      !item.targetLabel.includes('违例')
-        ? item.exitCode === 0
-          ? ' (0 违例)'
-          : ' (检出违例)'
-        : '';
-    const actionTitle = `${stateLabel} · ${item.verb} ${item.targetLabel}${checkSuffix}`;
-
     return (
-      <div
-        className="sudex-item-wrap sudex-item-action"
-        data-sudex-item-id={item.id}
-        data-highlighted={highlighted ? 'true' : undefined}
-        data-testid="sudex-action-row"
-      >
-        <Collapsible title={actionTitle}>
-          <Stack gap={2}>
-            <Inline gap={2} wrap>
-              <Badge tone={actionBadgeTone(item.state)}>{stateLabel}</Badge>
-              {typeof item.exitCode === 'number' ? (
-                <Badge tone={item.exitCode === 0 ? 'positive' : 'danger'}>
-                  {`退出码 ${item.exitCode}`}
-                </Badge>
-              ) : null}
-              {item.operationId ? (
-                <Text size="mono" tone="muted">
-                  ID: {item.operationId}
-                </Text>
-              ) : null}
-            </Inline>
-            {item.detail ? (
-              <Text size="small" tone="secondary">
-                {item.detail}
-              </Text>
-            ) : null}
-            {item.diffPreview ? <DiffPreviewView diff={item.diffPreview} /> : null}
-            {!item.diffPreview && item.outputText ? (
-              <pre
-                className="sudex-cmd-output ui-scroll-area"
-                data-testid="sudex-action-output"
-              >
-                <code>{item.outputText}</code>
-              </pre>
-            ) : null}
-          </Stack>
-        </Collapsible>
-      </div>
+      <ActionItemRow
+        item={item}
+        highlighted={highlighted}
+        undoingItemId={undoingItemId}
+        canUndo={canUndo}
+        isBusy={isBusy}
+        onUndoAction={onUndoAction}
+      />
     );
   }
 
@@ -2774,12 +3807,7 @@ function ConversationItemRow({
                     size="sm"
                     icon="refresh"
                     disabled={!canRetry}
-                    onClick={() =>
-                      void onRetryTurn(
-                        failedRetryInfo.promptText,
-                        failedRetryInfo.contextLabel,
-                      )
-                    }
+                    onClick={() => void onRetryTurn(failedRetryInfo)}
                     data-testid="sudex-retry-turn-btn"
                   >
                     重试

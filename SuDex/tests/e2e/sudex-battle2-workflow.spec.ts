@@ -1,0 +1,250 @@
+import { expect, test, type Page } from '@playwright/test';
+
+async function assertZeroOverflow(page: Page) {
+  const metrics = await page.evaluate(() => {
+    const doc = document.documentElement;
+    const shell = document.querySelector<HTMLElement>('.sudex-app-shell');
+    const panel = document.querySelector<HTMLElement>('.sudex-panel');
+    const transcript = document.querySelector<HTMLElement>('[data-testid="sudex-transcript"]');
+    return {
+      docOverflow: doc.scrollWidth - doc.clientWidth,
+      shellOverflow: shell ? shell.scrollWidth - shell.clientWidth : 0,
+      panelOverflow: panel ? panel.scrollWidth - panel.clientWidth : 0,
+      transcriptOverflow: transcript ? transcript.scrollWidth - transcript.clientWidth : 0,
+    };
+  });
+
+  expect(metrics.docOverflow).toBeLessThanOrEqual(0);
+  expect(metrics.shellOverflow).toBeLessThanOrEqual(0);
+  expect(metrics.panelOverflow).toBeLessThanOrEqual(0);
+  expect(metrics.transcriptOverflow).toBeLessThanOrEqual(0);
+}
+
+test('Battle 2 wide mode: workspace-grouped rail, auto-switch & missing-dir read-only fallback, streaming command auto-expand, /compact, @file, paste/pick image, and safe undo', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(
+    '/?streamDelay=60&workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuTerm&seedMissingWorkspace=1',
+  );
+
+  // 1. Grouped rail: current bound workspace pinned & highlighted at top, plus SuDex, ArchivedRepo, and 通用对话
+  const railList = page.getByTestId('sudex-rail-list');
+  await expect(railList).toBeVisible();
+  const firstGroup = railList.locator('section.sudex-rail-group').first();
+  await expect(firstGroup).toHaveAttribute('data-active-workspace', 'true');
+  await expect(firstGroup).toHaveAttribute('data-workspace-label', 'SuTerm');
+  await expect(page.getByTestId('sudex-rail-group-general')).toContainText('通用对话');
+
+  // Clicking a thread in SuDex automatically switches bound workspace to SuDex
+  await page.getByTestId('sudex-rail-thread-thread-seed-lock').click();
+  await expect(page.getByTestId('sudex-workspace-trigger')).toContainText('工作区 · SuDex');
+
+  // Clicking a thread whose workspace directory no longer exists shows gentle toast & opens read-only history
+  await page.getByTestId('sudex-rail-thread-thread-seed-missing').click();
+  await expect(page.locator('.sudex-item-assistant').first()).toContainText('只读查阅');
+  await expect(page.getByTestId('sudex-workspace-trigger')).toContainText('工作区 · SuDex');
+
+  // Create a fresh thread inside SuDex group via group '+' button
+  await page.getByTestId('sudex-rail-group-new-SuDex').click();
+  await assertZeroOverflow(page);
+
+  // 2. Streaming command output: [cmd-stream] auto-expands output pane while running and restores collapsible after exit
+  const composer = page.getByTestId('sudex-composer-input');
+  await composer.fill('[cmd-stream] 流式命令输出验证');
+  await composer.press('Enter');
+
+  // Output pane becomes visible automatically while command_run is streaming!
+  const cmdOutput = page.getByTestId('sudex-action-output').first();
+  await expect(cmdOutput).toBeVisible();
+  await expect(cmdOutput).toContainText('[1/3] 正在编译 sudex-runtime...');
+
+  // Wait for turn completion -> assistant summary arrives, and command_run reverts to collapsible closed state
+  await expect(page.locator('.sudex-item-assistant').first()).toContainText('命令实时流式执行完成');
+  await expect(page.getByTestId('sudex-stop-btn')).toHaveCount(0);
+  await expect(page.getByTestId('sudex-action-output')).toHaveCount(0);
+  // Clicking the action row expands it again to inspect complete output
+  await page.getByTestId('sudex-action-row').first().getByRole('button').first().click();
+  await expect(page.getByTestId('sudex-action-output').first()).toContainText('全部 42 项检查通过');
+  await assertZeroOverflow(page);
+
+  // 3. Context usage indicator + '/' slash command menu + lossless /compact
+  const ctxIndicator = page.getByTestId('sudex-context-usage');
+  await expect(ctxIndicator).toBeVisible();
+  await expect(ctxIndicator).toContainText('上下文');
+
+  await composer.fill('/');
+  const slashPopup = page.getByTestId('sudex-slash-popup');
+  await expect(slashPopup).toBeVisible();
+  await expect(page.getByTestId('sudex-slash-item-compact')).toBeVisible();
+  await expect(page.getByTestId('sudex-slash-item-new')).toBeVisible();
+  await expect(page.getByTestId('sudex-slash-item-clear')).toBeVisible();
+
+  await page.getByTestId('sudex-slash-item-compact').click();
+  await expect(page.locator('.sudex-notice-text').last()).toContainText('已压缩此前');
+  // Lossless history: original user prompt is STILL visible in transcript!
+  await expect(page.locator('.sudex-user-bubble').first()).toContainText('[cmd-stream]');
+  await assertZeroOverflow(page);
+
+  // 4. @file mention autocomplete + '+' menu image attach + clipboard paste + non-vision info Notice
+  await composer.fill('请结合 @SuDexPanel');
+  const mentionPopup = page.getByTestId('sudex-mention-popup');
+  await expect(mentionPopup).toBeVisible();
+  await expect(page.getByTestId('sudex-mention-item-0')).toContainText('SuDexPanel.tsx');
+  await composer.press('Enter');
+
+  await expect(page.getByTestId('sudex-ref-file-chip').first()).toContainText(
+    '@packages/ui/src/SuDexPanel.tsx',
+  );
+
+  // Pick image via '+' menu (zero raw <input type="file">)
+  await page.getByTestId('sudex-attach-menu').click();
+  await page.getByRole('menuitem', { name: /附加图片/ }).click();
+  await expect(page.getByTestId('sudex-pending-images')).toContainText('screenshot-demo.png');
+
+  // Switch to DeepSeek (supportsVision: false) -> gentle non-blocking info Notice appears
+  await page.getByTestId('sudex-model-selector').click();
+  await page.getByRole('menuitem', { name: /DeepSeek V3/ }).click();
+  await expect(page.getByTestId('sudex-vision-hint')).toBeVisible();
+  await expect(page.getByTestId('sudex-vision-hint')).toContainText('不支持识图');
+
+  // Paste a PNG image via clipboard event on TextArea -> second image chip appears
+  await composer.evaluate((el) => {
+    const pngBytes = Uint8Array.from(
+      atob(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      ),
+      (c) => c.charCodeAt(0),
+    );
+    const file = new File([pngBytes], 'pasted-clip.png', { type: 'image/png' });
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    const ev = new ClipboardEvent('paste', {
+      clipboardData: dt,
+      bubbles: true,
+      cancelable: true,
+    });
+    el.dispatchEvent(ev);
+  });
+  await expect(page.getByTestId('sudex-pending-images')).toContainText('pasted-clip.png');
+
+  // Send multimodal + @file turn -> chips clear, user bubble shows @file badge + thumbnails
+  await composer.fill('检查界面与文件');
+  await composer.press('Enter');
+  await expect(page.getByTestId('sudex-user-attachments').last()).toBeVisible();
+  await expect(page.getByTestId('sudex-user-ref-files').last()).toContainText(
+    '@packages/ui/src/SuDexPanel.tsx',
+  );
+  await expect(page.getByTestId('sudex-stop-btn')).toHaveCount(0);
+
+  // 5. Safe per-edit undo: approve [coding] edit -> expand edit Action -> click "撤销修改" -> "已撤销" badge
+  await composer.fill('[coding] 修改 SessionLatencyHint 后测试撤销');
+  await composer.press('Enter');
+  await expect(page.getByTestId('sudex-approval-card')).toBeVisible();
+  await page.getByTestId('sudex-approve-once-btn').click();
+  await expect(page.getByTestId('sudex-approval-card')).toHaveCount(0);
+  await expect(page.getByTestId('sudex-stop-btn')).toHaveCount(0);
+
+  await page.getByText(/已完成 · 修改文件 src\/SessionLatencyHint\.tsx/).click();
+  const undoBtn = page.getByTestId('sudex-undo-edit-btn');
+  await expect(undoBtn).toBeVisible();
+  await undoBtn.click();
+
+  await expect(page.getByTestId('sudex-action-undone-badge')).toBeVisible();
+  await expect(page.getByTestId('sudex-undo-edit-btn')).toHaveCount(0);
+  await expect(page.locator('.sudex-notice-text').last()).toContainText('已撤销');
+
+  // Toggle dark theme and assert zero horizontal overflow
+  await page.locator('header.sudex-app-topbar button').last().click();
+  await assertZeroOverflow(page);
+
+  // Check History view displays project badges
+  await page.getByTestId('sudex-history-btn').click();
+  await expect(page.getByTestId('sudex-history-view')).toContainText('SuDex');
+  await assertZeroOverflow(page);
+});
+
+test('Battle 2 360x760 narrow sidebar mode: @file popup, /compact popup, image chip, and zero horizontal overflow in light & dark themes', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 760 });
+  await page.goto('/?mode=sidebar&streamDelay=20&workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuTerm');
+
+  await expect(page.getByTestId('sudex-sidebar-frame')).toBeVisible();
+  await expect(page.getByTestId('sudex-context-usage')).toBeVisible();
+  await assertZeroOverflow(page);
+
+  const composer = page.getByTestId('sudex-composer-input');
+  await composer.fill('/');
+  await expect(page.getByTestId('sudex-slash-popup')).toBeVisible();
+  await assertZeroOverflow(page);
+
+  await composer.fill('@runtime');
+  await expect(page.getByTestId('sudex-mention-popup')).toBeVisible();
+  await composer.press('Enter');
+  await expect(page.getByTestId('sudex-ref-file-chip').first()).toBeVisible();
+  await assertZeroOverflow(page);
+
+  await page.getByTestId('sudex-attach-menu').click();
+  await page.getByRole('menuitem', { name: /附加图片/ }).click();
+  await expect(page.getByTestId('sudex-pending-images')).toBeVisible();
+  await assertZeroOverflow(page);
+
+  // Toggle dark theme in 360px mode
+  await page.locator('header.sudex-app-topbar button').last().click();
+  await assertZeroOverflow(page);
+});
+
+test('Battle 2 failed turn retry preserves original @file & image without mixing composer draft attachments', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/?streamDelay=15&workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuDex');
+
+  await page.getByTestId('sudex-new-thread-btn').click();
+  const composer = page.getByTestId('sudex-composer-input');
+
+  // Attach @SuDexPanel + image and trigger a failed turn ([fail-once])
+  await composer.fill('@SuDexPanel');
+  await expect(page.getByTestId('sudex-mention-popup')).toBeVisible();
+  await composer.press('Enter');
+  await expect(page.getByTestId('sudex-ref-file-chip').first()).toContainText(
+    '@packages/ui/src/SuDexPanel.tsx',
+  );
+
+  await page.getByTestId('sudex-attach-menu').click();
+  await page.getByRole('menuitem', { name: /附加图片/ }).click();
+  await expect(page.getByTestId('sudex-pending-images')).toContainText('screenshot-demo.png');
+
+  await composer.fill('[fail-once] 带附件与引用的失败轮次测试');
+  await composer.press('Enter');
+
+  // Failed turn surfaces Retry button
+  const retryBtn = page.getByTestId('sudex-retry-turn-btn');
+  await expect(retryBtn).toBeVisible();
+
+  // Now stage UNRELATED unsent draft text + a DIFFERENT @file in composer before clicking Retry!
+  await composer.fill('@context');
+  await expect(page.getByTestId('sudex-mention-popup')).toBeVisible();
+  await composer.press('Enter');
+  await expect(page.getByTestId('sudex-ref-file-chip').first()).toContainText('context.rs');
+  await composer.fill('我新写的草稿，绝不能串入重试');
+
+  // Click Retry -> succeeds with original @SuDexPanel.tsx + screenshot-demo.png, NOT context.rs!
+  await retryBtn.click();
+  await expect(page.getByTestId('sudex-stop-btn')).toHaveCount(0);
+  await expect(page.getByTestId('sudex-retry-turn-btn')).toHaveCount(0);
+
+  // Latest user bubble carries original @SuDexPanel.tsx and image, does NOT contain context.rs
+  const lastRefFiles = page.getByTestId('sudex-user-ref-files').last();
+  await expect(lastRefFiles).toContainText('@packages/ui/src/SuDexPanel.tsx');
+  await expect(lastRefFiles).not.toContainText('context.rs');
+  await expect(page.getByTestId('sudex-user-attachments').last()).toContainText(
+    'screenshot-demo.png',
+  );
+
+  // User's active composer draft AND composer's @context.rs chip remain completely untouched!
+  await expect(composer).toHaveValue('我新写的草稿，绝不能串入重试');
+  await expect(page.getByTestId('sudex-ref-file-chip').first()).toContainText('context.rs');
+  await assertZeroOverflow(page);
+});

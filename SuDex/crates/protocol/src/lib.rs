@@ -372,6 +372,59 @@ pub struct RespondApprovalInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageAttachmentInput {
+    pub name: String,
+    pub mime_type: String,
+    pub base64_data: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageAttachmentMeta {
+    pub id: String,
+    pub name: String,
+    pub mime_type: String,
+    pub byte_len: u64,
+    #[serde(default)]
+    pub preview_data_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextUsage {
+    pub estimated_tokens: u32,
+    pub context_window: u32,
+    pub usage_percent: u8,
+    pub active_message_count: u32,
+    pub has_compaction_summary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactThreadInput {
+    pub thread_id: String,
+    #[serde(default)]
+    pub focus_note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactThreadResult {
+    pub snapshot: ThreadSnapshot,
+    pub compacted_count: u32,
+    pub used_model_summary: bool,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoActionInput {
+    pub thread_id: String,
+    pub item_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ConversationItem {
     UserMessage {
@@ -379,6 +432,10 @@ pub enum ConversationItem {
         turn_id: String,
         text: String,
         context_label: Option<String>,
+        #[serde(default)]
+        referenced_files: Vec<String>,
+        #[serde(default)]
+        attachments: Vec<ImageAttachmentMeta>,
         created_at: i64,
     },
     AssistantMessage {
@@ -418,6 +475,10 @@ pub enum ConversationItem {
         operation_id: Option<String>,
         #[serde(default)]
         artifact_ref: Option<String>,
+        #[serde(default)]
+        undo_token: Option<String>,
+        #[serde(default)]
+        undone: bool,
         created_at: i64,
     },
     Approval {
@@ -538,6 +599,8 @@ pub struct ThreadSummary {
     pub id: String,
     pub title: String,
     pub scope_label: Option<String>,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
     pub active_provider_id: String,
     pub active_model_id: String,
     pub pending_model_switch: Option<ModelSelection>,
@@ -556,6 +619,8 @@ pub struct ThreadSnapshot {
     pub id: String,
     pub title: String,
     pub scope_label: Option<String>,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
     pub active_provider_id: String,
     pub active_model_id: String,
     pub pending_model_switch: Option<ModelSelection>,
@@ -568,6 +633,8 @@ pub struct ThreadSnapshot {
     pub reasoning_effort: ReasoningEffort,
     #[serde(default)]
     pub approval_mode: ApprovalMode,
+    #[serde(default)]
+    pub context_usage: Option<ContextUsage>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -578,6 +645,8 @@ pub struct CreateThreadInput {
     #[serde(default)]
     pub scope_label: Option<String>,
     #[serde(default)]
+    pub workspace_root: Option<String>,
+    #[serde(default)]
     pub provider_id: Option<String>,
     #[serde(default)]
     pub model_id: Option<String>,
@@ -587,7 +656,7 @@ pub struct CreateThreadInput {
     pub approval_mode: Option<ApprovalMode>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartTurnInput {
     pub thread_id: String,
@@ -599,6 +668,10 @@ pub struct StartTurnInput {
     pub reasoning_effort: Option<ReasoningEffort>,
     #[serde(default)]
     pub approval_mode: Option<ApprovalMode>,
+    #[serde(default)]
+    pub referenced_files: Vec<String>,
+    #[serde(default)]
+    pub attachments: Vec<ImageAttachmentInput>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -654,6 +727,12 @@ pub enum RuntimeEventPayload {
         item_id: String,
         delta: String,
         text: String,
+    },
+    ActionOutputDelta {
+        turn_id: String,
+        item_id: String,
+        delta: String,
+        output_text: String,
     },
     ItemUpserted {
         item: ConversationItem,
@@ -733,6 +812,8 @@ pub struct HistorySearchHit {
     pub item_id: Option<String>,
     pub snippet: String,
     pub scope_label: Option<String>,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
     pub updated_at: i64,
 }
 

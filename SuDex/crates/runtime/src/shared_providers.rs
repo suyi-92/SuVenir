@@ -161,6 +161,20 @@ impl SharedProviderRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SharedReadError {
+    Corrupt(String),
+    TransientIoOrLock(String),
+}
+
+impl std::fmt::Display for SharedReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Corrupt(msg) | Self::TransientIoOrLock(msg) => f.write_str(msg),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileStamp {
     pub modified_nanos: u128,
     pub len: u64,
@@ -181,16 +195,18 @@ impl SharedProvidersTracker {
         }
     }
 
-    pub fn read_if_changed(&mut self) -> Result<Option<Vec<SharedProviderRecord>>, String> {
-        let _lock = SharedConfigLock::acquire()?;
-        let Some(mut file) = open_file_with_retry(&self.path)? else {
+    pub fn read_if_changed(&mut self) -> Result<Option<Vec<SharedProviderRecord>>, SharedReadError> {
+        let _lock = SharedConfigLock::acquire().map_err(SharedReadError::TransientIoOrLock)?;
+        let Some(mut file) =
+            open_file_with_retry(&self.path).map_err(SharedReadError::TransientIoOrLock)?
+        else {
             return Ok(None);
         };
         let meta = file.metadata().map_err(|e| {
-            format!(
+            SharedReadError::TransientIoOrLock(format!(
                 "无法读取共享服务商文件元数据 {}：{e}",
                 self.path.display()
-            )
+            ))
         })?;
         let meta_modified = modified_nanos(&meta);
         let meta_len = meta.len();
@@ -201,8 +217,12 @@ impl SharedProvidersTracker {
             }
         }
         let mut bytes = Vec::with_capacity(meta_len.min(1024 * 1024) as usize);
-        file.read_to_end(&mut bytes)
-            .map_err(|e| format!("无法读取共享服务商文件 {}：{e}", self.path.display()))?;
+        file.read_to_end(&mut bytes).map_err(|e| {
+            SharedReadError::TransientIoOrLock(format!(
+                "无法读取共享服务商文件 {}：{e}",
+                self.path.display()
+            ))
+        })?;
         let hash = sha256_hex(&bytes);
         let stamp = FileStamp {
             modified_nanos: meta_modified,
@@ -217,7 +237,7 @@ impl SharedProvidersTracker {
             self.last_stamp = Some(stamp);
             return Ok(None);
         }
-        let parsed = parse_shared_providers_bytes(&bytes)?;
+        let parsed = parse_shared_providers_bytes(&bytes).map_err(SharedReadError::Corrupt)?;
         self.last_stamp = Some(stamp);
         Ok(Some(parsed.providers))
     }
@@ -242,10 +262,30 @@ impl SharedProvidersTracker {
     /// and subsequent saves never deadlock or lose user debugging evidence.
     pub fn quarantine_corrupt_file(&mut self) -> Option<PathBuf> {
         let _lock = SharedConfigLock::acquire().ok()?;
-        self.last_stamp = None;
         if !self.path.exists() {
+            self.last_stamp = None;
             return None;
         }
+        // Re-verify under SharedConfigLock so a concurrent valid rewrite is NEVER quarantined.
+        let mut file = match open_file_with_retry(&self.path) {
+            Ok(Some(f)) => f,
+            _ => return None,
+        };
+        let mut bytes = Vec::new();
+        if file.read_to_end(&mut bytes).is_err() {
+            return None;
+        }
+        drop(file);
+        if let Ok(parsed) = parse_shared_providers_bytes(&bytes) {
+            if parsed
+                .providers
+                .iter()
+                .any(|r| r.to_provider_profile(false).is_ok())
+            {
+                return None;
+            }
+        }
+        self.last_stamp = None;
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis())
@@ -403,18 +443,19 @@ fn write_shared_providers_atomic_unlocked(
     ))
 }
 
+fn is_transient_open_error(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::WouldBlock
+    ) || matches!(err.raw_os_error(), Some(32 | 33))
+}
+
 fn open_file_with_retry(path: &Path) -> Result<Option<File>, String> {
     for attempt in 0..3 {
         match File::open(path) {
             Ok(f) => return Ok(Some(f)),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err)
-                if attempt < 2
-                    && matches!(
-                        err.kind(),
-                        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::WouldBlock
-                    ) =>
-            {
+            Err(err) if attempt < 2 && is_transient_open_error(&err) => {
                 std::thread::sleep(Duration::from_millis(10 * (attempt as u64 + 1)));
             }
             Err(err) => {
@@ -482,7 +523,10 @@ mod tests {
         std::fs::write(&path, "{ broken json ").unwrap();
 
         let mut tracker = SharedProvidersTracker::new(path.clone());
-        assert!(tracker.read_if_changed().is_err());
+        assert!(matches!(
+            tracker.read_if_changed(),
+            Err(SharedReadError::Corrupt(_))
+        ));
 
         let backup = tracker.quarantine_corrupt_file().unwrap();
         assert!(!path.exists());
@@ -492,5 +536,32 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .starts_with("providers-v1.json.corrupt."));
+    }
+
+    #[test]
+    fn transient_io_error_is_classified_without_corrupt_classification() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("providers-v1.json");
+        let profiles = default_provider_templates();
+        let mut writer = SharedProvidersTracker::new(path.clone());
+        writer.write_profiles(&profiles).unwrap();
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _exclusive = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&path)
+                .unwrap();
+
+            let mut reader = SharedProvidersTracker::new(path.clone());
+            let err = reader.read_if_changed().unwrap_err();
+            assert!(matches!(err, SharedReadError::TransientIoOrLock(_)));
+        }
+
+        // File stays intact in place
+        assert!(path.exists());
     }
 }

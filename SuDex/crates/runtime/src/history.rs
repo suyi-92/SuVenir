@@ -17,6 +17,7 @@ pub struct ThreadRow {
     pub id: String,
     pub title: String,
     pub scope_label: Option<String>,
+    pub workspace_root: Option<String>,
     pub active_provider_id: String,
     pub active_model_id: String,
     pub pending_model_switch: Option<ModelSelection>,
@@ -25,6 +26,8 @@ pub struct ThreadRow {
     pub updated_at: i64,
     pub reasoning_effort: ReasoningEffort,
     pub approval_mode: ApprovalMode,
+    pub compaction_summary: Option<String>,
+    pub compaction_cutoff_seq: Option<i64>,
 }
 
 pub struct HistoryStore {
@@ -184,20 +187,32 @@ impl HistoryStore {
         drop(stmt);
 
         if !cols.contains("reasoning_effort") {
-            self.conn
-                .execute(
-                    "ALTER TABLE threads ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'auto'",
-                    [],
-                )
-                .map_err(|e| format!("升级 threads.reasoning_effort 字段失败：{e}"))?;
+            let _ = self.conn.execute(
+                "ALTER TABLE threads ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'auto'",
+                [],
+            );
         }
         if !cols.contains("approval_mode") {
-            self.conn
-                .execute(
-                    "ALTER TABLE threads ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'confirmWrites'",
-                    [],
-                )
-                .map_err(|e| format!("升级 threads.approval_mode 字段失败：{e}"))?;
+            let _ = self.conn.execute(
+                "ALTER TABLE threads ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'confirmWrites'",
+                [],
+            );
+        }
+        if !cols.contains("workspace_root") {
+            let _ = self
+                .conn
+                .execute("ALTER TABLE threads ADD COLUMN workspace_root TEXT", []);
+        }
+        if !cols.contains("compaction_summary") {
+            let _ = self
+                .conn
+                .execute("ALTER TABLE threads ADD COLUMN compaction_summary TEXT", []);
+        }
+        if !cols.contains("compaction_cutoff_seq") {
+            let _ = self.conn.execute(
+                "ALTER TABLE threads ADD COLUMN compaction_cutoff_seq INTEGER",
+                [],
+            );
         }
         Ok(())
     }
@@ -511,20 +526,21 @@ impl HistoryStore {
     }
 
     pub fn record_recent_workspace(&self, path: &str, now_ms: i64) -> Result<Vec<String>, String> {
-        let trimmed = path.trim();
-        if trimmed.is_empty() {
+        let normalized = normalize_workspace_path_display(path);
+        if normalized.is_empty() {
             return Ok(self.list_recent_workspaces());
         }
+        let target_key = normalize_workspace_path_key(&normalized);
         let existing = self.list_recent_workspaces();
         let mut next = Vec::with_capacity(MAX_RECENT_WORKSPACES);
-        next.push(trimmed.to_string());
+        next.push(normalized);
         for item in existing {
-            #[cfg(windows)]
-            let is_same = item.eq_ignore_ascii_case(trimmed);
-            #[cfg(not(windows))]
-            let is_same = item == trimmed;
-            if !is_same {
-                next.push(item);
+            let item_norm = normalize_workspace_path_display(&item);
+            if item_norm.is_empty() {
+                continue;
+            }
+            if normalize_workspace_path_key(&item_norm) != target_key {
+                next.push(item_norm);
                 if next.len() >= MAX_RECENT_WORKSPACES {
                     break;
                 }
@@ -841,6 +857,7 @@ impl HistoryStore {
         id: &str,
         title: &str,
         scope_label: Option<&str>,
+        workspace_root: Option<&str>,
         provider_id: &str,
         model_id: &str,
         segment_id: &str,
@@ -853,12 +870,13 @@ impl HistoryStore {
             .transaction()
             .map_err(|e| format!("开启创建会话事务失败：{e}"))?;
         tx.execute(
-            "INSERT INTO threads (id, title, scope_label, active_provider_id, active_model_id, pending_switch_json, has_local_history, active_segment_id, updated_at, created_at, reasoning_effort, approval_mode)
-             VALUES (?1, ?2, ?3, ?4, ?5, NULL, 0, ?6, ?7, ?7, ?8, ?9)",
+            "INSERT INTO threads (id, title, scope_label, workspace_root, active_provider_id, active_model_id, pending_switch_json, has_local_history, active_segment_id, updated_at, created_at, reasoning_effort, approval_mode, compaction_summary, compaction_cutoff_seq)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, 0, ?7, ?8, ?8, ?9, ?10, NULL, NULL)",
             params![
                 id,
                 title,
                 scope_label,
+                workspace_root,
                 provider_id,
                 model_id,
                 segment_id,
@@ -880,6 +898,7 @@ impl HistoryStore {
             id: id.to_string(),
             title: title.to_string(),
             scope_label: scope_label.map(str::to_string),
+            workspace_root: workspace_root.map(str::to_string),
             active_provider_id: provider_id.to_string(),
             active_model_id: model_id.to_string(),
             pending_model_switch: None,
@@ -888,34 +907,39 @@ impl HistoryStore {
             updated_at: now_ms,
             reasoning_effort,
             approval_mode,
+            compaction_summary: None,
+            compaction_cutoff_seq: None,
         })
     }
 
     pub fn get_thread_row(&self, thread_id: &str) -> Result<Option<ThreadRow>, String> {
         self.conn
             .query_row(
-                "SELECT id, title, scope_label, active_provider_id, active_model_id, pending_switch_json, has_local_history, active_segment_id, updated_at, reasoning_effort, approval_mode
+                "SELECT id, title, scope_label, workspace_root, active_provider_id, active_model_id, pending_switch_json, has_local_history, active_segment_id, updated_at, reasoning_effort, approval_mode, compaction_summary, compaction_cutoff_seq
                  FROM threads WHERE id = ?1",
                 params![thread_id],
                 |row| {
-                    let pending_raw: Option<String> = row.get(5)?;
+                    let pending_raw: Option<String> = row.get(6)?;
                     let pending_model_switch = pending_raw
                         .as_deref()
                         .and_then(|s| serde_json::from_str::<ModelSelection>(s).ok());
-                    let effort_raw: String = row.get(9)?;
-                    let approval_raw: String = row.get(10)?;
+                    let effort_raw: String = row.get(10)?;
+                    let approval_raw: String = row.get(11)?;
                     Ok(ThreadRow {
                         id: row.get(0)?,
                         title: row.get(1)?,
                         scope_label: row.get(2)?,
-                        active_provider_id: row.get(3)?,
-                        active_model_id: row.get(4)?,
+                        workspace_root: row.get(3)?,
+                        active_provider_id: row.get(4)?,
+                        active_model_id: row.get(5)?,
                         pending_model_switch,
-                        has_local_history: row.get::<_, i32>(6)? != 0,
-                        active_segment_id: row.get(7)?,
-                        updated_at: row.get(8)?,
+                        has_local_history: row.get::<_, i32>(7)? != 0,
+                        active_segment_id: row.get(8)?,
+                        updated_at: row.get(9)?,
                         reasoning_effort: ReasoningEffort::from_db(&effort_raw),
                         approval_mode: ApprovalMode::from_db(&approval_raw),
+                        compaction_summary: row.get(12)?,
+                        compaction_cutoff_seq: row.get(13)?,
                     })
                 },
             )
@@ -930,7 +954,7 @@ impl HistoryStore {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT t.id, t.title, t.scope_label, t.active_provider_id, t.active_model_id, t.pending_switch_json, t.has_local_history, t.updated_at,
+                "SELECT t.id, t.title, t.scope_label, t.workspace_root, t.active_provider_id, t.active_model_id, t.pending_switch_json, t.has_local_history, t.updated_at,
                         (SELECT id FROM turns WHERE thread_id = t.id AND status = 'running' LIMIT 1),
                         t.reasoning_effort, t.approval_mode
                  FROM threads t
@@ -940,28 +964,29 @@ impl HistoryStore {
         let rows = stmt
             .query_map([], |row| {
                 let id: String = row.get(0)?;
-                let pending_raw: Option<String> = row.get(5)?;
+                let pending_raw: Option<String> = row.get(6)?;
                 let pending_model_switch = pending_raw
                     .as_deref()
                     .and_then(|s| serde_json::from_str::<ModelSelection>(s).ok());
-                let db_running: Option<String> = row.get(8)?;
+                let db_running: Option<String> = row.get(9)?;
                 let running_turn_id = if running_threads.contains(&id) {
                     db_running.or_else(|| Some("running".into()))
                 } else {
                     db_running
                 };
-                let effort_raw: String = row.get(9)?;
-                let approval_raw: String = row.get(10)?;
+                let effort_raw: String = row.get(10)?;
+                let approval_raw: String = row.get(11)?;
                 Ok(ThreadSummary {
                     id,
                     title: row.get(1)?,
                     scope_label: row.get(2)?,
-                    active_provider_id: row.get(3)?,
-                    active_model_id: row.get(4)?,
+                    workspace_root: row.get(3)?,
+                    active_provider_id: row.get(4)?,
+                    active_model_id: row.get(5)?,
                     pending_model_switch,
-                    has_local_history: row.get::<_, i32>(6)? != 0,
+                    has_local_history: row.get::<_, i32>(7)? != 0,
                     running_turn_id,
-                    updated_at: row.get(7)?,
+                    updated_at: row.get(8)?,
                     reasoning_effort: ReasoningEffort::from_db(&effort_raw),
                     approval_mode: ApprovalMode::from_db(&approval_raw),
                 })
@@ -984,6 +1009,7 @@ impl HistoryStore {
             id: row.id,
             title: row.title,
             scope_label: row.scope_label,
+            workspace_root: row.workspace_root,
             active_provider_id: row.active_provider_id,
             active_model_id: row.active_model_id,
             pending_model_switch: row.pending_model_switch,
@@ -993,6 +1019,28 @@ impl HistoryStore {
             reasoning_effort: row.reasoning_effort,
             approval_mode: row.approval_mode,
         }))
+    }
+
+    pub fn update_thread_compaction(
+        &self,
+        thread_id: &str,
+        summary: &str,
+        cutoff_seq: i64,
+        new_segment_id: &str,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE threads
+                 SET compaction_summary = ?1,
+                     compaction_cutoff_seq = ?2,
+                     active_segment_id = ?3,
+                     updated_at = ?4
+                 WHERE id = ?5",
+                params![summary, cutoff_seq, new_segment_id, now_ms, thread_id],
+            )
+            .map_err(|e| format!("保存会话上下文压缩摘要失败：{e}"))?;
+        Ok(())
     }
 
     pub fn update_thread_settings(
@@ -1316,6 +1364,55 @@ impl HistoryStore {
         }
     }
 
+    pub fn get_item_for_thread(
+        &self,
+        thread_id: &str,
+        item_id: &str,
+    ) -> Result<Option<ConversationItem>, String> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT payload_json FROM items WHERE id = ?1 AND thread_id = ?2",
+                params![item_id, thread_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("读取会话消息条目失败：{e}"))?;
+        match raw {
+            Some(json_str) => serde_json::from_str::<ConversationItem>(&json_str)
+                .map(Some)
+                .map_err(|e| format!("解析会话消息条目失败：{e}")),
+            None => Ok(None),
+        }
+    }
+
+    pub fn list_items_with_seq(
+        &self,
+        thread_id: &str,
+    ) -> Result<Vec<(i64, ConversationItem)>, String> {
+        let mut item_stmt = self
+            .conn
+            .prepare(
+                "SELECT seq_order, payload_json FROM items WHERE thread_id = ?1 ORDER BY seq_order ASC",
+            )
+            .map_err(|e| format!("查询会话带序号消息失败：{e}"))?;
+        let raw_items = item_stmt
+            .query_map(params![thread_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(|e| format!("遍历会话带序号消息失败：{e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("读取会话带序号消息失败：{e}"))?;
+
+        let mut items = Vec::with_capacity(raw_items.len());
+        for (seq, raw) in raw_items {
+            let parsed: ConversationItem =
+                serde_json::from_str(&raw).map_err(|e| format!("反序列化消息失败：{e}"))?;
+            items.push((seq, parsed));
+        }
+        Ok(items)
+    }
+
     pub fn upsert_turn_context(
         &self,
         thread_id: &str,
@@ -1513,6 +1610,7 @@ impl HistoryStore {
             id: row.id,
             title: row.title,
             scope_label: row.scope_label,
+            workspace_root: row.workspace_root,
             active_provider_id: row.active_provider_id,
             active_model_id: row.active_model_id,
             pending_model_switch: row.pending_model_switch,
@@ -1523,6 +1621,7 @@ impl HistoryStore {
             updated_at: row.updated_at,
             reasoning_effort: row.reasoning_effort,
             approval_mode: row.approval_mode,
+            context_usage: None,
         }))
     }
 
@@ -1587,6 +1686,7 @@ impl HistoryStore {
                     item_id: None,
                     snippet: t.title,
                     scope_label: t.scope_label,
+                    workspace_root: t.workspace_root,
                     updated_at: t.updated_at,
                 })
                 .collect();
@@ -1629,7 +1729,7 @@ impl HistoryStore {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT f.thread_id, f.item_id, t.title, f.body, t.scope_label, t.updated_at
+                "SELECT f.thread_id, f.item_id, t.title, f.body, t.scope_label, t.workspace_root, t.updated_at
                  FROM history_fts f
                  JOIN threads t ON t.id = f.thread_id
                  WHERE history_fts MATCH ?1
@@ -1646,7 +1746,8 @@ impl HistoryStore {
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
                     row.get::<_, Option<String>>(4)?,
-                    row.get::<_, i64>(5)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, i64>(6)?,
                 ))
             })
             .map_err(|e| format!("执行 FTS5 查询失败：{e}"))?
@@ -1655,7 +1756,7 @@ impl HistoryStore {
 
         let mut hits = Vec::new();
         let mut seen = HashSet::new();
-        for (thread_id, item_id_raw, title, body, scope_label, updated_at) in raw {
+        for (thread_id, item_id_raw, title, body, scope_label, workspace_root, updated_at) in raw {
             let source_text = if !body.is_empty() && contains_ignore_case(&body, needle) {
                 &body
             } else if contains_ignore_case(&title, needle) {
@@ -1674,6 +1775,7 @@ impl HistoryStore {
                 item_id: (!item_id_raw.is_empty()).then_some(item_id_raw),
                 snippet,
                 scope_label,
+                workspace_root,
                 updated_at,
             });
             if hits.len() >= max_hits {
@@ -1696,7 +1798,7 @@ impl HistoryStore {
         let mut item_stmt = self
             .conn
             .prepare(
-                "SELECT i.thread_id, i.id, t.title, i.search_body, t.scope_label, t.updated_at
+                "SELECT i.thread_id, i.id, t.title, i.search_body, t.scope_label, t.workspace_root, t.updated_at
                  FROM items i
                  JOIN threads t ON t.id = i.thread_id
                  WHERE i.search_body != '' AND i.search_body LIKE ?1 ESCAPE '\\'
@@ -1713,14 +1815,15 @@ impl HistoryStore {
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
                     row.get::<_, Option<String>>(4)?,
-                    row.get::<_, i64>(5)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, i64>(6)?,
                 ))
             })
             .map_err(|e| format!("执行短词消息检索失败：{e}"))?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("读取短词消息检索结果失败：{e}"))?;
 
-        for (thread_id, item_id, title, body, scope_label, updated_at) in item_rows {
+        for (thread_id, item_id, title, body, scope_label, workspace_root, updated_at) in item_rows {
             if !contains_ignore_case(&body, needle) {
                 continue;
             }
@@ -1732,6 +1835,7 @@ impl HistoryStore {
                     item_id: Some(item_id),
                     snippet: build_snippet(&body, needle, 28),
                     scope_label,
+                    workspace_root,
                     updated_at,
                 });
                 if hits.len() >= max_hits {
@@ -1744,7 +1848,7 @@ impl HistoryStore {
         let mut title_stmt = self
             .conn
             .prepare(
-                "SELECT id, title, scope_label, updated_at
+                "SELECT id, title, scope_label, workspace_root, updated_at
                  FROM threads
                  WHERE title LIKE ?1 ESCAPE '\\'
                  ORDER BY updated_at DESC
@@ -1758,14 +1862,15 @@ impl HistoryStore {
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, Option<String>>(2)?,
-                    row.get::<_, i64>(3)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, i64>(4)?,
                 ))
             })
             .map_err(|e| format!("执行短词标题检索失败：{e}"))?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("读取短词标题结果失败：{e}"))?;
 
-        for (thread_id, title, scope_label, updated_at) in title_rows {
+        for (thread_id, title, scope_label, workspace_root, updated_at) in title_rows {
             if !contains_ignore_case(&title, needle) {
                 continue;
             }
@@ -1777,6 +1882,7 @@ impl HistoryStore {
                     item_id: None,
                     snippet: build_snippet(&title, needle, 28),
                     scope_label,
+                    workspace_root,
                     updated_at,
                 });
                 if hits.len() >= max_hits {
@@ -1876,4 +1982,69 @@ pub fn build_snippet(text: &str, needle: &str, radius_chars: usize) -> String {
         snippet.push('…');
     }
     snippet
+}
+
+/// Normalizes a workspace path for consistent storage and display across Windows
+/// verbatim (`\\?\`), UNC (`\\?\UNC\`), slash direction, and trailing slashes
+/// while preserving drive roots such as `D:\`.
+pub fn normalize_workspace_path_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let without_verbatim =
+        if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+            format!(r"\\{}", &trimmed[8..])
+        } else if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
+            rest.to_string()
+        } else if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("//?/UNC/") {
+            format!(r"\\{}", &trimmed[8..])
+        } else if let Some(rest) = trimmed.strip_prefix("//?/") {
+            rest.to_string()
+        } else {
+            trimmed.to_string()
+        };
+
+    let unified = without_verbatim.replace('/', "\\");
+    let is_unc = unified.starts_with(r"\\");
+    let body = if is_unc {
+        unified.trim_start_matches('\\')
+    } else {
+        unified.as_str()
+    };
+    let mut collapsed = String::with_capacity(unified.len());
+    if is_unc {
+        collapsed.push_str(r"\\");
+    }
+    let mut prev_slash = false;
+    for ch in body.chars() {
+        if ch == '\\' {
+            if !prev_slash {
+                collapsed.push('\\');
+                prev_slash = true;
+            }
+        } else {
+            collapsed.push(ch);
+            prev_slash = false;
+        }
+    }
+
+    let mut out = collapsed;
+    while out.ends_with('\\') {
+        if out.len() == 3
+            && out.as_bytes()[0].is_ascii_alphabetic()
+            && out.as_bytes()[1] == b':'
+        {
+            break;
+        }
+        if out == "\\" || out == r"\\" {
+            break;
+        }
+        out.pop();
+    }
+    out
+}
+
+pub fn normalize_workspace_path_key(raw: &str) -> String {
+    normalize_workspace_path_display(raw).to_lowercase()
 }
