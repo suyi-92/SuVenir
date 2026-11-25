@@ -256,6 +256,19 @@
   min-width: 0;
 }
 
+.sudex-rail-git-badge {
+  border: 1px solid var(--sk-border);
+  height: 24px;
+  padding: 0 7px;
+  flex: none;
+}
+
+.sudex-rail-git-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .sudex-rail-footer-tools {
   display: flex;
   align-items: center;

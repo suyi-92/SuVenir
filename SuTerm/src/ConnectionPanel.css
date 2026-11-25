@@ -42,12 +42,16 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 5px 8px;
+  padding: 5px 6px;
 }
 
 .connection-browser .host-search {
   flex: 1;
   min-width: 0;
+}
+
+.connection-browser .host-search input {
+  font-size: 12px;
 }
 
 .quick-connection-label {

@@ -680,7 +680,14 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     return (
       <div className="sudex-rail-workspace-row">
         <div className="sudex-rail-workspace-main">{popoverEl}</div>
-        {workspace.isGitRepo ? <Badge tone="neutral">Git</Badge> : null}
+        {workspace.isGitRepo ? (
+          <Badge tone="neutral" className="sudex-rail-git-badge">
+            <span className="sudex-rail-git-chip">
+              <GitBranch size={11} strokeWidth={1.7} aria-hidden="true" />
+              <span>Git</span>
+            </span>
+          </Badge>
+        ) : null}
       </div>
     );
   };

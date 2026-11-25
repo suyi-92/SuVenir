@@ -3857,42 +3857,42 @@ export function SuDexPanel({
                               />
                             </Stack>
 
-                            <Divider />
-
-                            <Inline justify="between" wrap>
-                              <Inline gap={2} wrap>
-                                <Button
-                                  variant="primary"
-                                  size="sm"
-                                  icon={<Save size={13} strokeWidth={1.7} />}
-                                  loading={savingProvider}
-                                  onClick={() => void handleSaveProvider()}
-                                  data-testid="sudex-save-provider-btn"
-                                >
-                                  保存配置
-                                </Button>
-                                <Button
-                                  variant="secondary"
-                                  size="sm"
-                                  icon={<RefreshCw size={13} strokeWidth={1.7} />}
-                                  loading={testingProvider}
-                                  onClick={() => void handleTestProvider()}
-                                  data-testid="sudex-test-provider-btn"
-                                >
-                                  测试连接
-                                </Button>
+                            <div className="sudex-settings-sticky-bar">
+                              <Inline justify="between" wrap>
+                                <Inline gap={2} wrap>
+                                  <Button
+                                    variant="primary"
+                                    size="sm"
+                                    icon={<Save size={13} strokeWidth={1.7} />}
+                                    loading={savingProvider}
+                                    onClick={() => void handleSaveProvider()}
+                                    data-testid="sudex-save-provider-btn"
+                                  >
+                                    保存配置
+                                  </Button>
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    icon={<RefreshCw size={13} strokeWidth={1.7} />}
+                                    loading={testingProvider}
+                                    onClick={() => void handleTestProvider()}
+                                    data-testid="sudex-test-provider-btn"
+                                  >
+                                    测试连接
+                                  </Button>
+                                </Inline>
+                                {!isCreatingProvider && providers.length > 1 ? (
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    icon={<Trash2 size={13} strokeWidth={1.7} />}
+                                    onClick={() => void handleDeleteCurrentProvider()}
+                                  >
+                                    删除服务商
+                                  </Button>
+                                ) : null}
                               </Inline>
-                              {!isCreatingProvider && providers.length > 1 ? (
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  icon={<Trash2 size={13} strokeWidth={1.7} />}
-                                  onClick={() => void handleDeleteCurrentProvider()}
-                                >
-                                  删除服务商
-                                </Button>
-                              ) : null}
-                            </Inline>
+                            </div>
                           </Stack>
                         </PanelSectionCard>
                       </Stack>

@@ -805,7 +805,7 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 18px 28px 40px;
+  padding: 18px 28px 20px;
   container-type: inline-size;
   container-name: sudex-settings;
 }
@@ -876,6 +876,17 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.sudex-settings-sticky-bar {
+  position: sticky;
+  bottom: -18px;
+  z-index: 4;
+  margin: 4px -20px -18px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--sk-border);
+  background: var(--sk-bg-surface);
+  border-radius: 0 0 var(--sk-radius-xl) var(--sk-radius-xl);
 }
 
 .sudex-provider-split {

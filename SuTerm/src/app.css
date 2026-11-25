@@ -98,7 +98,7 @@ input {
   overflow-wrap: anywhere;
 }
 .workbench {
-  --sidebar-default: clamp(220px, calc(18vw - 16px), 256px);
+  --sidebar-default: clamp(180px, calc(32vw - 115px), 260px);
   --app-canvas: var(--sk-bg-canvas);
   --app-sidebar: var(--sk-bg-rail);
   --app-panel: var(--sk-bg-surface);
@@ -117,7 +117,7 @@ input {
   background: var(--app-canvas);
 }
 .workbench:is([data-sidebar="sftp"], [data-sidebar="monitor"], [data-sidebar="forward"]) {
-  --sidebar-default: clamp(300px, 32vw, 480px);
+  --sidebar-default: clamp(290px, 26vw, 380px);
 }
 .skip-link {
   position: fixed;
@@ -201,20 +201,28 @@ input {
 }
 .sidebar-resizer {
   position: relative;
-  z-index: 1;
-  flex: 0 0 1px;
-  background: var(--app-border);
+  z-index: 2;
+  flex: 0 0 5px;
+  margin-inline: -2px -3px;
+  background: transparent;
   cursor: col-resize;
   touch-action: none;
   outline: none;
 }
+.sidebar-resizer::before {
+  content: "";
+  position: absolute;
+  inset: 0 2px;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
 .sidebar-resizer::after {
   content: "";
   position: absolute;
-  inset: 0 -5px 0 -1px;
+  inset: 0 -2px;
 }
-.sidebar-resizer:hover { background: var(--app-muted); }
-:root:not([data-ui-input-modality="pointer"]) .sidebar-resizer:focus-visible:not([data-pointer-focus]), [data-sidebar-resizing] > .sidebar-resizer { background: var(--app-accent); }
+.sidebar-resizer:hover::before { background: var(--app-muted); }
+:root:not([data-ui-input-modality="pointer"]) .sidebar-resizer:focus-visible:not([data-pointer-focus])::before, [data-sidebar-resizing] > .sidebar-resizer::before { background: var(--app-accent); }
 .workbench-body[data-sidebar-resizing] { cursor: col-resize; user-select: none; }
 .connection-dot {
   display: inline-block;
@@ -1046,6 +1054,7 @@ input {
 .help-content {
   font-size: 13px;
   line-height: 1.9;
+  padding-bottom: 12px;
 }
 .help-content h3 {
   font-size: 14px;
@@ -1060,6 +1069,9 @@ input {
 }
 .help-content > p {
   color: var(--sk-fg-secondary);
+}
+.help-content > p:last-child {
+  margin-bottom: 0;
 }
 .help-content code {
   padding: 2px 4px;

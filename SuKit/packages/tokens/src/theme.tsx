@@ -43,7 +43,7 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     name: 'Oura Botanical',
     label: '大地青瓷',
     description: '亚麻燕麦白与深墨橄榄，深森绿主操作 + 植物矿物色',
-    swatches: { lightCanvas: '#f5f2eb', darkCanvas: '#131714', accent: '#214231' },
+    swatches: { lightCanvas: '#f5f2eb', darkCanvas: '#131714', accent: '#2d7a57' },
   },
   {
     id: 'glass',

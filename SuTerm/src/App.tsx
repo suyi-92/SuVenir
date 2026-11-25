@@ -3311,7 +3311,7 @@ function Workbench() {
             </div>
             <div className="host-form-address">
               <TextField label="主机地址" placeholder="IP 地址或主机名" value={draft.address} disabled={configLocked || !!savingTemporary || !!originalConfigTarget}
-                maxLength={253} onChange={event => setDraft({...draft,address:event.target.value})} />
+                required={!newConfigHost} maxLength={253} onChange={event => setDraft({...draft,address:event.target.value})} />
               <TextField label="端口" inputMode="numeric" value={draft.port} disabled={configLocked || !!savingTemporary} maxLength={5}
                 required={!newConfigHost} placeholder={newConfigHost ? "沿用配置" : undefined}
                 onChange={event => setDraft({...draft,port:event.target.value})} />

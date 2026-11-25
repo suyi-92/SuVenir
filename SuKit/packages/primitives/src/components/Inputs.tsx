@@ -17,6 +17,7 @@ function syncAutofocus(node: HTMLInputElement | HTMLTextAreaElement | null, auto
 
 export interface FieldProps extends React.HTMLAttributes<HTMLDivElement> {
   label?: React.ReactNode;
+  labelId?: string;
   htmlFor?: string;
   hint?: React.ReactNode;
   description?: React.ReactNode;
@@ -26,14 +27,14 @@ export interface FieldProps extends React.HTMLAttributes<HTMLDivElement> {
 }
 
 export const Field = React.forwardRef<HTMLDivElement, FieldProps>(function Field(
-  { label, htmlFor, hint, description, hideLabel = false, error, required, className, children, ...rest },
+  { label, labelId, htmlFor, hint, description, hideLabel = false, error, required, className, children, ...rest },
   ref,
 ) {
   const helpText = hint ?? description;
   return (
     <div ref={ref} className={cx('sk-field', className)} data-invalid={error ? 'true' : undefined} {...rest}>
       {label ? (
-        <label className={hideLabel ? 'sk-sr-only' : 'sk-field-label'} htmlFor={htmlFor}>
+        <label id={labelId} className={hideLabel ? 'sk-sr-only' : 'sk-field-label'} htmlFor={htmlFor}>
           <span>{label}</span>
           {required && !hideLabel ? <span className="sk-field-req" aria-hidden="true" /> : null}
         </label>
@@ -252,6 +253,8 @@ export interface SelectProps {
   disabled?: boolean;
   id?: string;
   className?: string;
+  'aria-label'?: string;
+  'aria-labelledby'?: string;
   'data-testid'?: string;
 }
 
@@ -302,6 +305,8 @@ export function Select({
   disabled,
   id,
   className,
+  'aria-label': ariaLabel,
+  'aria-labelledby': ariaLabelledBy,
   'data-testid': testId,
 }: SelectProps) {
   React.useLayoutEffect(() => (typeof document !== 'undefined' ? retainInputModality(document) : undefined), []);
@@ -316,6 +321,7 @@ export function Select({
   const pointerInteracted = React.useRef(false);
   const autoId = React.useId();
   const controlId = id ?? autoId;
+  const labelId = label ? `${controlId}-label` : undefined;
 
   const encodedValue =
     value === undefined
@@ -383,6 +389,8 @@ export function Select({
           ref={triggerRef}
           id={controlId}
           autoFocus={autoFocus}
+          aria-label={ariaLabel}
+          aria-labelledby={ariaLabelledBy ?? labelId}
           data-sk-primitive="select-trigger"
           data-size={size}
           data-invalid={error ? 'true' : undefined}
@@ -495,7 +503,7 @@ export function Select({
 
   if (!label && !hint && !description && !error) return control;
   return (
-    <Field label={label} htmlFor={controlId} hint={hint} description={description} hideLabel={hideLabel} error={error} required={required}>
+    <Field label={label} labelId={labelId} htmlFor={controlId} hint={hint} description={description} hideLabel={hideLabel} error={error} required={required}>
       {control}
     </Field>
   );
@@ -576,7 +584,7 @@ export function Combobox({
 
   const selected = valid.find((o) => o.value === value);
   const committed = (allowCustomValue ? value : selected?.value) ?? '';
-  const display = allowCustomValue ? committed : selected?.label ?? (value === null ? '' : '当前选项不可用');
+  const display = allowCustomValue ? committed : selected?.label ?? (value === null || value === '' ? '' : '当前选项不可用');
 
   const [requestedOpen, setRequestedOpen] = React.useState(false);
   const [query, setQuery] = React.useState<string | null>(null);

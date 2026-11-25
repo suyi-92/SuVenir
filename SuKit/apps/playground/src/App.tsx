@@ -70,7 +70,7 @@ import {
 } from '@sukit/workbench';
 
 const SAMPLE_CODE = `// SuKit v2 open composable primitives
-import { Button, ThemeProvider } from '@sukit/primitives';
+import { Button } from '@sukit/primitives';
 import { Sparkles } from 'lucide-react';
 
 export function ActionBar() {
@@ -389,19 +389,25 @@ function PlaygroundContent() {
                 description="启用后在 Tauri 桌面壳中隐藏原生标题栏并挂载 WindowTitlebar"
                 control={<Toggle checked={toggle} onChange={setToggle} />}
               />
-              <Inline gap={6} wrap>
+              <div className="pg-grid-2">
                 <Checkbox checked={checked} onCheckedChange={setChecked} label="启用键鼠输入模态感知" description="鼠标点击隐藏焦点环，键盘 Tab 清晰高亮" />
-                <RadioGroup
-                  orientation="horizontal"
-                  value={radio}
-                  onValueChange={setRadio}
-                  options={[
-                    { value: 'compact', label: '紧凑' },
-                    { value: 'balanced', label: '标准' },
-                    { value: 'relaxed', label: '宽松' },
-                  ]}
-                />
-              </Inline>
+                <Stack gap={2}>
+                  <Text size="xs" tone="muted" weight="semibold">
+                    界面密度
+                  </Text>
+                  <RadioGroup
+                    aria-label="界面密度"
+                    orientation="horizontal"
+                    value={radio}
+                    onValueChange={setRadio}
+                    options={[
+                      { value: 'compact', label: '紧凑' },
+                      { value: 'balanced', label: '标准' },
+                      { value: 'relaxed', label: '宽松' },
+                    ]}
+                  />
+                </Stack>
+              </div>
             </div>
           ) : null}
 

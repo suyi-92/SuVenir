@@ -11,15 +11,13 @@
 | `crates/local-tools/` (`sudex-local-tools`) | 宿主级本地 Coding 工具集（`LocalCodingToolProvider`）：工作区规范化路径边界校验、封存目录 `target/stable` 与 `.git`/`.ssh`/`.env` 硬拒绝写保护、SHA-256 乐观锁 + TOCTOU 双重校验 `file_edit` + Unified Diff 生成、`sukit_context` 组件合同知识库、`sukit_check` 无头门禁执行及 Windows Job Object + `CREATE_NO_WINDOW` 受管命令子进程树清理。 |
 | `packages/ui/` (`@sudex/ui`) | 纯 `SuDexClient` 驱动的极简对话、可展开动作轨迹、Unified Diff 着色视图、内联审批卡片、面板内历史秒搜与模型/API 设置组件库。严禁直接导入 `@tauri-apps/api`，便于独立桌面端与后续 `SuTerm` 360px 侧栏同源复用。 |
 | `apps/desktop/` (`sudex-desktop`) | Vite + React 前端壳与 `src-tauri` 独立桌面应用（`sudex.exe`），提供本地工作区目录绑定、工作区宽屏与 `360px` 窄侧栏同源预览。 |
-| `vendor/` | 固定消费的 `@sukit/core` 发布归档（`0.4.30`）与校验元数据。 |
 | `tests/` | 前端单元检查与 Playwright 无头隔离浏览器回归测试。 |
 
-## UI 所有权门禁（零基线债务）
+## UI 边界与验收门禁
 
-- 开发或修改界面前必须遵循 `../SuKit/skills/sukit-ui/SKILL.md`，仅读取本工程 `node_modules/@sukit/core/` 公开合同。
-- 本工程不设立 `ui-ownership-baseline.json` 豁免文件，所有 `.tsx` / `.css` 必须零违规通过：
-  `node ../SuKit/scripts/check-ui.mjs --project . --strict --format json`
-- 严禁手写裸 `<button>`、`<input>`、`<textarea>`、`<select>`、`<dialog>`、`<details>`、`<summary>` 或非受管 `role="button"`；严禁向 `@sukit/core` 组件传递 `className` / `style`；任何声明 `overflow: auto | scroll` 的简单类容器必须挂载 `ui-scroll-area`。
+- 统一通过根 npm workspace 消费 `@sukit/tokens`、`@sukit/primitives`、`@sukit/workbench` 与 `lucide-react`（遵循 `../SuKit/AGENTS.md` 三条硬红线：不引入第二套完整 UI 库、不深层导入 `@sukit/*/src/`、不在消费端 CSS 覆盖 `.sk-*` 私有类或使用 `!important`）。
+- 边界门禁：`node ../SuKit/scripts/check-ui-boundaries.mjs --project .` 必须零违规通过。
+- 涉及界面、样式或交互改动时，遵循总根 `../AGENTS.md` 默认在内置浏览器中完成实机验收，并辅以现有单测与 Playwright 回归。
 
 ## 安全与可靠性红线
 

@@ -16,4 +16,4 @@
 - **桌面级交互底盘不可退化**：修改弹窗、菜单、输入框或滚动容器时，保持指针/键盘输入模态、IME 组合态 Escape 保护、模态焦点回落与非模态激活栈完整。
 - **不引入无关业务**：共享层不导入具体产品代码、`@tauri-apps/api` 或持久化存储；业务与平台能力由调用方经回调/插槽传入。
 - **主题约束**：默认主主题为 `paper` + 微方圆角按钮（`7 / 9 / 10px`），禁止大胶囊主按钮；`glass` 主题的 `backdrop-filter` 仅用于侧栏/顶栏/浮层，严禁作用于终端画布（`xterm`）。
-- **验证方式**：按实际改动在根 Workspace 运行 `npm run sukit:typecheck`、`npm run sukit:test`、`npm run sukit:build` 及对应消费端回归；视觉变化以 Playground 或真实应用的无头实拍为准。
+- **验证方式**：按实际改动在根 Workspace 运行 `npm run sukit:typecheck`、`npm run sukit:test`、`npm run sukit:build` 及对应消费端回归；视觉与交互变化默认在内置浏览器中对 Playground 及受影响消费端完成实机验收（可辅以无头回归测试）。

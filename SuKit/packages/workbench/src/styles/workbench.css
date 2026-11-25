@@ -8,7 +8,7 @@
     justify-content: space-between;
     gap: var(--sk-space-2);
     height: var(--sk-titlebar-height);
-    padding: 0 0 0 12px;
+    padding: 0 12px;
     background: var(--sk-chrome-bg);
     backdrop-filter: var(--sk-chrome-blur);
     border-bottom: 1px solid var(--sk-border-subtle);
@@ -17,12 +17,20 @@
     flex: none;
   }
 
+  .sk-titlebar:has(.sk-win-controls) {
+    padding-right: 0;
+  }
+
   .sk-titlebar-left,
   .sk-titlebar-right {
     display: flex;
     align-items: center;
     gap: 6px;
     min-width: 0;
+  }
+
+  .sk-titlebar-right {
+    flex: none;
   }
 
   .sk-titlebar-center {
