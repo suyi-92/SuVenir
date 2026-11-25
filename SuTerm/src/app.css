@@ -16,6 +16,9 @@ body {
   color: var(--ui-text);
   background: var(--ui-bg);
 }
+summary {
+  user-select: none;
+}
 summary:focus,
 summary[data-pointer-focus]:focus-visible,
 :root[data-ui-input-modality="pointer"] summary:focus-visible {

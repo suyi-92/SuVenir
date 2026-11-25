@@ -16,6 +16,11 @@ document.addEventListener("contextmenu", event => {
     event.preventDefault();
   }
 });
+document.addEventListener("mousedown", event => {
+  if (event.detail > 1 && event.target instanceof Element && event.target.closest("summary")) {
+    event.preventDefault();
+  }
+});
 
 function StartupFailure({ error }: { error: unknown }) {
   const message = error instanceof Error ? error.message : String(error);
