@@ -1,22 +1,37 @@
 import React from 'react';
 import {
+  ChevronDown,
+  ChevronRight,
+  Columns2,
+  Folder,
+  GitBranch,
+  Plus,
+  Search,
+  Settings,
+  Trash2,
+} from 'lucide-react';
+import {
   Badge,
   Button,
+  ContextMenu,
   Divider,
   IconButton,
   Inline,
+  NavItem,
   Notice,
   Popover,
   Stack,
   Text,
   TextField,
+  ThemeModeToggle,
   ThemeProvider,
-  ThemeToggle,
   ToastProvider,
   Tooltip,
   TooltipProvider,
   useToast,
-} from '@sukit/core';
+  type ResolvedThemeMode,
+} from '@sukit/primitives';
+import { WindowTitlebar } from '@sukit/workbench';
 import {
   formatWorkspaceShortLabel,
   normalizeWorkspaceDisplayPath,
@@ -50,8 +65,27 @@ interface WorkspaceThreadGroup {
   threads: ThreadSummary[];
 }
 
+function isTauriRuntime(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__)
+  );
+}
+
+function formatCompactTime(epochMs: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - epochMs) / 1000));
+  if (diffSec < 60) return '刚刚';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour}h`;
+  const d = new Date(epochMs);
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
 function DesktopShell({ client }: { client: SuDexClient }) {
   const { toast } = useToast();
+  const inTauri = React.useMemo(() => isTauriRuntime(), []);
   const layoutMode: LayoutPreviewMode = React.useMemo(() => {
     if (typeof window !== 'undefined') {
       const mode = new URLSearchParams(window.location.search).get('mode');
@@ -66,6 +100,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   const [railCollapsed, setRailCollapsed] = React.useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 800 : false,
   );
+  const [collapsedGroups, setCollapsedGroups] = React.useState<Record<string, boolean>>({});
   const [extensionsCount, setExtensionsCount] = React.useState<number>(0);
   const [workspace, setWorkspace] = React.useState<WorkspaceInfo>(EMPTY_WORKSPACE);
   const [wsPopoverOpen, setWsPopoverOpen] = React.useState(false);
@@ -73,10 +108,54 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   const [wsError, setWsError] = React.useState<string | null>(null);
   const [savingWs, setSavingWs] = React.useState(false);
   const [pickingWs, setPickingWs] = React.useState(false);
+  const [isMaximized, setIsMaximized] = React.useState(false);
   const suppressTriggerFocusRef = React.useRef(false);
   const selectSeqRef = React.useRef(0);
   const viewSeqRef = React.useRef(0);
   const userCollapsedRef = React.useRef<boolean | null>(null);
+
+  React.useEffect(() => {
+    if (!inTauri) return;
+    let active = true;
+    void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
+      try {
+        const win = getCurrentWindow();
+        const max = await win.isMaximized();
+        if (active) setIsMaximized(max);
+      } catch {
+        // Ignore in non-window context
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [inTauri]);
+
+  const handleMinimize = React.useCallback(() => {
+    if (!inTauri) return;
+    void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().minimize()).catch(() => {});
+  }, [inTauri]);
+
+  const handleToggleMaximize = React.useCallback(() => {
+    if (!inTauri) return;
+    void import('@tauri-apps/api/window')
+      .then(async ({ getCurrentWindow }) => {
+        const win = getCurrentWindow();
+        await win.toggleMaximize();
+        setIsMaximized(await win.isMaximized());
+      })
+      .catch(() => {});
+  }, [inTauri]);
+
+  const handleCloseWindow = React.useCallback(() => {
+    if (!inTauri) return;
+    void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().close()).catch(() => {});
+  }, [inTauri]);
+
+  const handleStartDrag = React.useCallback(() => {
+    if (!inTauri) return;
+    void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().startDragging()).catch(() => {});
+  }, [inTauri]);
 
   const navigateView = React.useCallback(
     (next: SuDexView | ((prev: SuDexView) => SuDexView)) => {
@@ -348,6 +427,25 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     [activeWorkspaceKey, client, navigateView, refreshThreads, toast],
   );
 
+  const handleDeleteRailThread = React.useCallback(
+    async (th: ThreadSummary) => {
+      try {
+        await client.deleteThread(th.id);
+        await refreshThreads();
+        if (activeThreadId === th.id) {
+          const remaining = (await client.listThreads()).filter((item) => item.id !== th.id);
+          setActiveThreadId(remaining[0]?.id ?? null);
+        }
+        toast('已删除会话', { tone: 'neutral' });
+      } catch (err) {
+        toast(`删除会话失败：${err instanceof Error ? err.message : String(err)}`, {
+          tone: 'danger',
+        });
+      }
+    },
+    [activeThreadId, client, refreshThreads, toast],
+  );
+
   const syncWorkspaceForThread = React.useCallback(
     async (threadWorkspaceRoot: string | null | undefined, reqSeq: number) => {
       const targetRoot = normalizeWorkspaceDisplayPath(threadWorkspaceRoot) || null;
@@ -435,7 +533,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
       <Button
         variant={workspace.rootPath ? 'secondary' : 'ghost'}
         size="sm"
-        icon="folder"
+        icon={<Folder size={14} strokeWidth={1.7} />}
         data-testid="sudex-workspace-trigger"
         title={workspace.rootPath ?? '绑定本地编码工作区'}
         onFocus={handleTriggerFocus}
@@ -505,7 +603,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                 <Button
                   variant="secondary"
                   size="sm"
-                  icon="folder"
+                  icon={<Folder size={14} strokeWidth={1.7} />}
                   loading={pickingWs}
                   disabled={savingWs}
                   onClick={() => void handlePickWorkspaceFolder()}
@@ -545,7 +643,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                     最近打开
                   </Text>
                   <div
-                    className="sudex-recent-ws-list ui-scroll-area"
+                    className="sudex-recent-ws-list sk-scroll"
                     data-testid="sudex-recent-workspaces"
                   >
                     {recentWorkspaces.map((recentPath, idx) => {
@@ -553,24 +651,17 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                         activeWorkspaceKey !== null &&
                         activeWorkspaceKey === normalizeWorkspaceKey(recentPath);
                       return (
-                        <div
+                        <NavItem
                           key={recentPath}
-                          className="sudex-recent-ws-item"
-                          data-active={isCurrent ? 'true' : undefined}
-                        >
-                          <Button
-                            variant="ghost"
-                            treatment="text"
-                            icon="folder"
-                            fullWidth
-                            disabled={savingWs || pickingWs}
-                            title={recentPath}
-                            onClick={() => void bindWorkspacePath(recentPath)}
-                            data-testid={`sudex-recent-ws-${idx}`}
-                          >
-                            {formatWorkspaceShortLabel(recentPath)}
-                          </Button>
-                        </div>
+                          compact
+                          active={isCurrent}
+                          leading={<Folder size={13} strokeWidth={1.7} />}
+                          label={formatWorkspaceShortLabel(recentPath)}
+                          disabled={savingWs || pickingWs}
+                          title={recentPath}
+                          onClick={() => void bindWorkspacePath(recentPath)}
+                          data-testid={`sudex-recent-ws-${idx}`}
+                        />
                       );
                     })}
                   </div>
@@ -610,7 +701,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
             {renderWorkspacePopover('topbar')}
           </div>
           <div className="sudex-app-controls" data-testid="sudex-theme-toggle">
-            <ThemeToggle />
+            <ThemeModeToggle size="sm" />
           </div>
         </header>
 
@@ -642,143 +733,197 @@ function DesktopShell({ client }: { client: SuDexClient }) {
       className="sudex-app-shell"
       data-layout-mode="workspace"
       data-rail-collapsed={railCollapsed ? 'true' : 'false'}
+      data-tauri-frame={inTauri ? 'true' : undefined}
     >
-      <main className="sudex-workspace-layout">
-        {!railCollapsed ? (
-          <aside className="sudex-thread-rail" aria-label="侧栏导航">
-            <div className="sudex-rail-header">
-              <div className="sudex-rail-brand">
-                <img
-                  src="/sudex.png"
-                  alt=""
-                  width={20}
-                  height={20}
-                  className="sudex-app-logo"
-                />
-                <span className="sudex-rail-brand-name">SuDex</span>
-              </div>
-              <Tooltip content="收起侧栏" side="right">
+      {inTauri ? (
+        <WindowTitlebar
+          showWindowControls
+          isMaximized={isMaximized}
+          onMinimize={handleMinimize}
+          onToggleMaximize={handleToggleMaximize}
+          onClose={handleCloseWindow}
+          onStartDrag={handleStartDrag}
+          leading={
+            <div className="sudex-titlebar-brand">
+              <img
+                src="/sudex.png"
+                alt=""
+                width={17}
+                height={17}
+                className="sudex-app-logo"
+              />
+              <span className="sudex-rail-brand-name">SuDex</span>
+              <Tooltip content={railCollapsed ? '展开侧栏' : '收起侧栏'} side="bottom">
                 <IconButton
-                  icon="columns"
-                  size="sm"
+                  icon={<Columns2 size={14} strokeWidth={1.7} />}
+                  size="xs"
                   variant="ghost"
-                  label="收起侧栏"
-                  onClick={() => handleToggleRail(true)}
+                  label={railCollapsed ? '展开侧栏' : '收起侧栏'}
+                  onClick={() => handleToggleRail(!railCollapsed)}
                   data-testid="sudex-sidebar-toggle"
                 />
               </Tooltip>
             </div>
+          }
+          center={
+            workspace.displayName ? (
+              <Inline gap={1}>
+                {workspace.isGitRepo ? <GitBranch size={12} strokeWidth={1.7} /> : <Folder size={12} strokeWidth={1.7} />}
+                <Text size="xs" tone="muted">
+                  {workspace.displayName}
+                </Text>
+              </Inline>
+            ) : null
+          }
+        />
+      ) : null}
+
+      <main className="sudex-workspace-layout">
+        {!railCollapsed ? (
+          <aside className="sudex-thread-rail" aria-label="侧栏导航">
+            {!inTauri ? (
+              <div className="sudex-rail-header">
+                <div className="sudex-rail-brand">
+                  <img
+                    src="/sudex.png"
+                    alt=""
+                    width={20}
+                    height={20}
+                    className="sudex-app-logo"
+                  />
+                  <span className="sudex-rail-brand-name">SuDex</span>
+                </div>
+                <Tooltip content="收起侧栏" side="right">
+                  <IconButton
+                    icon={<Columns2 size={15} strokeWidth={1.7} />}
+                    size="sm"
+                    variant="ghost"
+                    label="收起侧栏"
+                    onClick={() => handleToggleRail(true)}
+                    data-testid="sudex-sidebar-toggle"
+                  />
+                </Tooltip>
+              </div>
+            ) : null}
 
             <nav className="sudex-rail-actions" aria-label="主导航">
-              <div className="sudex-rail-nav-row">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  icon="plus"
-                  onClick={() => void handleRailNewThread()}
-                  data-testid="sudex-new-thread-btn"
-                >
-                  新建对话
-                </Button>
-              </div>
-              <div className="sudex-rail-nav-row">
-                <Button
-                  variant={activeView === 'history' ? 'secondary' : 'ghost'}
-                  size="sm"
-                  icon="search"
-                  onClick={() =>
-                    navigateView((cur) => (cur === 'history' ? 'chat' : 'history'))
-                  }
-                  data-testid="sudex-history-btn"
-                >
-                  历史与搜索
-                </Button>
-              </div>
+              <NavItem
+                leading={<Plus size={14} strokeWidth={1.8} />}
+                label="新建对话"
+                onClick={() => void handleRailNewThread()}
+                data-testid="sudex-new-thread-btn"
+              />
+              <NavItem
+                active={activeView === 'history'}
+                leading={<Search size={14} strokeWidth={1.7} />}
+                label="历史与搜索"
+                onClick={() =>
+                  navigateView((cur) => (cur === 'history' ? 'chat' : 'history'))
+                }
+                data-testid="sudex-history-btn"
+              />
             </nav>
 
-            <div className="sudex-rail-list ui-scroll-area" data-testid="sudex-rail-list">
-              {railGroups.map((group) => (
-                <section
-                  key={group.key}
-                  className="sudex-rail-group"
-                  data-active-workspace={group.isActiveWorkspace ? 'true' : undefined}
-                  data-workspace-label={group.label}
-                  data-testid={
-                    group.isGeneral ? 'sudex-rail-group-general' : 'sudex-rail-group-project'
-                  }
-                >
-                  <div className="sudex-rail-group-header">
-                    <Tooltip
-                      content={
-                        group.rootPath
-                          ? `${group.isActiveWorkspace ? '当前工作区 · ' : ''}${group.rootPath}`
-                          : '未绑定工作区的通用对话'
-                      }
-                      side="right"
-                    >
-                      <span
-                        className="sudex-rail-group-label-wrap"
+            <div className="sudex-rail-list sk-scroll" data-testid="sudex-rail-list">
+              {railGroups.map((group) => {
+                const isGroupCollapsed = Boolean(collapsedGroups[group.key]);
+                return (
+                  <section
+                    key={group.key}
+                    className="sudex-rail-group"
+                    data-active-workspace={group.isActiveWorkspace ? 'true' : undefined}
+                    data-workspace-label={group.label}
+                    data-testid={
+                      group.isGeneral ? 'sudex-rail-group-general' : 'sudex-rail-group-project'
+                    }
+                  >
+                    <div className="sudex-rail-group-header">
+                      <button
+                        type="button"
+                        className="sudex-rail-group-toggle"
                         title={group.rootPath ?? '通用对话'}
+                        aria-expanded={!isGroupCollapsed}
+                        onClick={() =>
+                          setCollapsedGroups((prev) => ({
+                            ...prev,
+                            [group.key]: !prev[group.key],
+                          }))
+                        }
                       >
+                        {isGroupCollapsed ? (
+                          <ChevronRight size={12} strokeWidth={1.8} />
+                        ) : (
+                          <ChevronDown size={12} strokeWidth={1.8} />
+                        )}
                         {group.isActiveWorkspace ? (
                           <span className="sudex-rail-active-dot" aria-hidden="true" />
                         ) : null}
                         <span className="sudex-rail-group-title">{group.label}</span>
-                      </span>
-                    </Tooltip>
-                    <span className="sudex-rail-group-add">
-                      <Tooltip
-                        content={
-                          group.rootPath ? `在 ${group.label} 中新建对话` : '新建通用对话'
-                        }
-                        side="right"
-                      >
-                        <IconButton
-                          icon="plus"
-                          size="sm"
-                          variant="ghost"
-                          label={
+                      </button>
+                      <span className="sudex-rail-group-add">
+                        <Tooltip
+                          content={
                             group.rootPath ? `在 ${group.label} 中新建对话` : '新建通用对话'
                           }
-                          onClick={() => void handleGroupNewThread(group.rootPath)}
-                          data-testid={`sudex-rail-group-new-${group.isGeneral ? 'general' : group.label}`}
-                        />
-                      </Tooltip>
-                    </span>
-                  </div>
-                  <div className="sudex-rail-group-items">
-                    {group.threads.length === 0 ? (
-                      <div className="sudex-rail-empty">
-                        <Text size="small" tone="muted">
-                          暂无会话
-                        </Text>
-                      </div>
-                    ) : (
-                      group.threads.map((th) => {
-                        const isActive = activeView === 'chat' && th.id === activeThreadId;
-                        return (
-                          <div
-                            key={th.id}
-                            className="sudex-rail-item"
-                            data-active={isActive ? 'true' : undefined}
-                          >
-                            <Button
-                              variant="ghost"
-                              treatment="text"
-                              fullWidth
-                              title={th.title}
-                              onClick={() => void handleSelectRailThread(th)}
-                              data-testid={`sudex-rail-thread-${th.id}`}
-                            >
-                              {th.title}
-                            </Button>
+                          side="right"
+                        >
+                          <IconButton
+                            icon={<Plus size={13} strokeWidth={1.8} />}
+                            size="xs"
+                            variant="ghost"
+                            label={
+                              group.rootPath ? `在 ${group.label} 中新建对话` : '新建通用对话'
+                            }
+                            onClick={() => void handleGroupNewThread(group.rootPath)}
+                            data-testid={`sudex-rail-group-new-${group.isGeneral ? 'general' : group.label}`}
+                          />
+                        </Tooltip>
+                      </span>
+                    </div>
+                    {!isGroupCollapsed ? (
+                      <div className="sudex-rail-group-items">
+                        {group.threads.length === 0 ? (
+                          <div className="sudex-rail-empty">
+                            <Text size="small" tone="muted">
+                              暂无会话
+                            </Text>
                           </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </section>
-              ))}
+                        ) : (
+                          group.threads.map((th) => {
+                            const isActive = activeView === 'chat' && th.id === activeThreadId;
+                            return (
+                              <ContextMenu
+                                key={th.id}
+                                items={[
+                                  {
+                                    id: 'delete-thread',
+                                    label: '删除对话',
+                                    icon: <Trash2 size={13} strokeWidth={1.7} />,
+                                    tone: 'danger',
+                                    onSelect: () => void handleDeleteRailThread(th),
+                                  },
+                                ]}
+                              >
+                                <div className="sudex-rail-item" data-active={isActive ? 'true' : undefined}>
+                                  <NavItem
+                                    compact
+                                    active={isActive}
+                                    label={th.title}
+                                    trailing={formatCompactTime(th.updatedAt)}
+                                    title={th.title}
+                                    onClick={() => void handleSelectRailThread(th)}
+                                    data-testid={`sudex-rail-thread-${th.id}`}
+                                  />
+                                </div>
+                              </ContextMenu>
+                            );
+                          })
+                        )}
+                      </div>
+                    ) : null}
+                  </section>
+                );
+              })}
             </div>
 
             <footer className="sudex-rail-footer">
@@ -788,7 +933,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                   <Button
                     variant={activeView === 'settings' ? 'secondary' : 'ghost'}
                     size="sm"
-                    icon="settings"
+                    icon={<Settings size={14} strokeWidth={1.7} />}
                     onClick={() =>
                       navigateView((cur) => (cur === 'settings' ? 'chat' : 'settings'))
                     }
@@ -801,7 +946,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                   ) : null}
                 </div>
                 <div className="sudex-rail-theme-wrap" data-testid="sudex-theme-toggle">
-                  <ThemeToggle />
+                  <ThemeModeToggle size="sm" />
                 </div>
               </div>
             </footer>
@@ -816,10 +961,10 @@ function DesktopShell({ client }: { client: SuDexClient }) {
             onViewChange={navigateView}
             hideHeaderNavigation={!railCollapsed}
             headerLeading={
-              railCollapsed ? (
+              railCollapsed && !inTauri ? (
                 <Tooltip content="展开侧栏" side="bottom">
                   <IconButton
-                    icon="columns"
+                    icon={<Columns2 size={15} strokeWidth={1.7} />}
                     size="sm"
                     variant="ghost"
                     label="展开侧栏"
@@ -836,7 +981,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                     {renderWorkspacePopover('topbar')}
                   </div>
                   <div className="sudex-rail-theme-wrap" data-testid="sudex-theme-toggle">
-                    <ThemeToggle />
+                    <ThemeModeToggle size="sm" />
                   </div>
                 </div>
               ) : undefined
@@ -858,8 +1003,20 @@ function DesktopShell({ client }: { client: SuDexClient }) {
 export function App() {
   const client = React.useMemo(() => createDefaultDesktopClient(), []);
 
+  const handleResolvedModeChange = React.useCallback((resolvedMode: ResolvedThemeMode) => {
+    if (!isTauriRuntime()) return;
+    void import('@tauri-apps/api/window')
+      .then(({ getCurrentWindow }) => getCurrentWindow().setTheme(resolvedMode))
+      .catch(() => {});
+  }, []);
+
   return (
-    <ThemeProvider>
+    <ThemeProvider
+      defaultPreset="paper"
+      defaultMode="light"
+      storageKey="sudex-theme-v2"
+      onResolvedModeChange={handleResolvedModeChange}
+    >
       <TooltipProvider>
         <ToastProvider>
           <DesktopShell client={client} />

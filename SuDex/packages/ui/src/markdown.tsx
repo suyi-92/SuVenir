@@ -1,5 +1,5 @@
 import React from 'react';
-import { IconButton, Text, Tooltip } from '@sukit/core';
+import { CodeCard } from '@sukit/workbench';
 import {
   parseMarkdownBlocks,
   type InlineToken,
@@ -37,24 +37,12 @@ export function MarkdownContent({
       {blocks.map((block, idx) => {
         if (block.type === 'code') {
           return (
-            <div key={idx} className="sudex-code-card">
-              <div className="sudex-code-header">
-                <Text size="mono" tone="muted">
-                  {block.language}
-                </Text>
-                <Tooltip content="复制代码">
-                  <IconButton
-                    icon="copy"
-                    label="复制代码"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => onCopyCode?.(block.code)}
-                  />
-                </Tooltip>
-              </div>
-              <pre className="sudex-code-pre ui-scroll-area">
-                <code>{block.code}</code>
-              </pre>
+            <div key={idx} onClick={(e) => {
+              if ((e.target as HTMLElement).closest('button') && onCopyCode) {
+                onCopyCode(block.code);
+              }
+            }}>
+              <CodeCard code={block.code} language={block.language} />
             </div>
           );
         }
@@ -63,6 +51,31 @@ export function MarkdownContent({
           return (
             <div key={idx} className="sudex-md-heading" data-level={block.level}>
               {renderInline(block.tokens)}
+            </div>
+          );
+        }
+
+        if (block.type === 'table') {
+          return (
+            <div key={idx} className="sudex-md-table-wrap sk-scroll">
+              <table className="sudex-md-table">
+                <thead>
+                  <tr>
+                    {block.headers.map((cell, ci) => (
+                      <th key={ci}>{renderInline(cell)}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {block.rows.map((row, ri) => (
+                    <tr key={ri}>
+                      {row.map((cell, ci) => (
+                        <td key={ci}>{renderInline(cell)}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           );
         }

@@ -1,6 +1,6 @@
 import React from 'react';
+import { Copy, Download, Layers, Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
 import {
-  ActionButton,
   Badge,
   Button,
   Checkbox,
@@ -9,8 +9,7 @@ import {
   IconButton,
   Inline,
   Notice,
-  Panel,
-  SelectField,
+  Select,
   Stack,
   Text,
   TextArea,
@@ -18,7 +17,7 @@ import {
   Toggle,
   Tooltip,
   useToast,
-} from '@sukit/core';
+} from '@sukit/primitives';
 import { sanitizeUrlForDisplay } from './endpointPreview.ts';
 import type {
   McpApprovalPolicy,
@@ -30,6 +29,30 @@ import type {
   SkillsOverview,
   SuDexClient,
 } from './types.ts';
+
+function SectionCard({
+  title,
+  description,
+  children,
+}: {
+  title: React.ReactNode;
+  description?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="sudex-section-card">
+      <div className="sudex-section-card-head">
+        <Text size="label">{title}</Text>
+        {description ? (
+          <Text size="small" tone="muted">
+            {description}
+          </Text>
+        ) : null}
+      </div>
+      {children}
+    </section>
+  );
+}
 
 const MCP_TRANSPORT_OPTIONS: ReadonlyArray<{ value: McpTransportKind; label: string }> = [
   { value: 'stdio', label: 'Stdio 本地子进程' },
@@ -136,8 +159,7 @@ export function SkillsSettingsTab({
           </div>
         ) : null}
 
-        <Panel
-          surface="plain"
+        <SectionCard
           title="工作区规则与 Skills 扫描"
           description="仅扫描 1 层子目录中的 SKILL.md；启用后模型仅看到紧凑索引，按需通过只读工具 skill_read 读取正文。"
         >
@@ -160,7 +182,7 @@ export function SkillsSettingsTab({
               <Button
                 variant="secondary"
                 size="sm"
-                icon="refresh"
+                icon={<RefreshCw size={13} strokeWidth={1.7} />}
                 loading={loading}
                 onClick={() => void handleRefresh()}
                 data-testid="sudex-skills-refresh-btn"
@@ -194,7 +216,7 @@ export function SkillsSettingsTab({
               </Stack>
             </div>
           </Stack>
-        </Panel>
+        </SectionCard>
 
         <Divider />
 
@@ -228,10 +250,10 @@ export function SkillsSettingsTab({
                   </div>
                   <div className="sudex-ext-card-control">
                     <Toggle
-                      label={`启用 ${skill.name}`}
+                      aria-label={`启用 ${skill.name}`}
                       checked={skill.enabled}
                       disabled={togglingId === skill.id}
-                      onCheckedChange={(checked) => void handleToggleSkill(skill.id, checked)}
+                      onChange={(checked) => void handleToggleSkill(skill.id, checked)}
                     />
                   </div>
                 </div>
@@ -240,7 +262,7 @@ export function SkillsSettingsTab({
           </Stack>
         ) : (
           <EmptyState
-            icon="layers"
+            icon={<Layers size={18} strokeWidth={1.7} />}
             title="未扫描到可用 Skills"
             description="在工作区 .agents/skills、.codex/skills、skills 或用户全局目录放入 <skill>/SKILL.md 后点击刷新扫描。"
           />
@@ -378,8 +400,7 @@ export function PromptsSettingsTab({
           </div>
         ) : null}
 
-        <Panel
-          surface="plain"
+        <SectionCard
           title="当前系统提示词预设"
           description="每次对话编译请求时，将按顺序合并：宿主基础指令 → 当前激活预设 → 工作区 AGENTS.md/CLAUDE.md → 已启用 Skills 索引 → 已启用 MCP 说明。"
         >
@@ -452,7 +473,7 @@ export function PromptsSettingsTab({
                           <Button
                             variant="ghost"
                             size="sm"
-                            icon="copy"
+                            icon={<Copy size={13} strokeWidth={1.7} />}
                             onClick={() => handleDuplicateBuiltin(preset)}
                           >
                             复制
@@ -469,7 +490,7 @@ export function PromptsSettingsTab({
                             </Button>
                             <Tooltip content="删除此自定义预设">
                               <IconButton
-                                icon="trash"
+                                icon={<Trash2 size={14} strokeWidth={1.7} />}
                                 label={`删除预设 ${preset.name}`}
                                 variant="ghost"
                                 size="sm"
@@ -487,12 +508,11 @@ export function PromptsSettingsTab({
               })}
             </Stack>
           </Stack>
-        </Panel>
+        </SectionCard>
 
         <Divider />
 
-        <Panel
-          surface="plain"
+        <SectionCard
           title={editingId ? '编辑自定义提示词预设' : '新建自定义提示词预设'}
           description="自定义预设保存在本地 extensions-v1.json 中，随时可切换或删除。"
         >
@@ -522,14 +542,17 @@ export function PromptsSettingsTab({
               data-testid="sudex-prompt-content-input"
             />
             <Inline gap={2} wrap>
-              <ActionButton
-                action="save"
-                label={editingId ? '更新预设' : '创建预设'}
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<Save size={13} strokeWidth={1.7} />}
                 loading={saving}
                 disabled={!name.trim() || !content.trim()}
                 onClick={() => void handleSave()}
                 data-testid="sudex-prompt-save-btn"
-              />
+              >
+                {editingId ? '更新预设' : '创建预设'}
+              </Button>
               {editingId ? (
                 <Button variant="ghost" size="sm" onClick={resetForm}>
                   取消编辑
@@ -537,7 +560,7 @@ export function PromptsSettingsTab({
               ) : null}
             </Inline>
           </Stack>
-        </Panel>
+        </SectionCard>
       </Stack>
     </div>
   );
@@ -608,8 +631,6 @@ export function McpSettingsTab({
     [],
   );
 
-  // Handle initial async load (empty -> non-empty) and external deletion of currently selected server
-  // without wiping user's unsaved form edits or clearing feedback/skippedNotices banners.
   React.useEffect(() => {
     if (!hasAutoSelectedRef.current && servers.length > 0) {
       hasAutoSelectedRef.current = true;
@@ -711,8 +732,6 @@ export function McpSettingsTab({
     setFeedback(null);
     try {
       const res = await client.testMcpServer(selectedId);
-      // Silently refresh server metadata (cachedTools / lastCheckedAt / lastError) without
-      // clobbering any unsaved draft inputs the user may be editing.
       await onReload();
       setFeedback({
         tone: res.ok ? 'positive' : 'danger',
@@ -801,7 +820,6 @@ export function McpSettingsTab({
           disabledTools: nextDisabled,
         });
         await onReload();
-        // Sync ONLY `disabledTools` so unsaved edits in other form fields are preserved
         setDisabledTools([...saved.disabledTools]);
       } catch (err) {
         setDisabledTools(prevDisabled);
@@ -825,7 +843,7 @@ export function McpSettingsTab({
             <Button
               variant="secondary"
               size="sm"
-              icon="plus"
+              icon={<Plus size={13} strokeWidth={1.8} />}
               onClick={handleStartNew}
               data-testid="sudex-mcp-new-btn"
             >
@@ -835,7 +853,7 @@ export function McpSettingsTab({
               <Button
                 variant="ghost"
                 size="sm"
-                icon="download"
+                icon={<Download size={13} strokeWidth={1.7} />}
                 loading={importing}
                 onClick={() => void handleImportCodexMcp()}
                 data-testid="sudex-mcp-import-codex-btn"
@@ -906,8 +924,7 @@ export function McpSettingsTab({
 
         {servers.length > 0 ? <Divider /> : null}
 
-        <Panel
-          surface="plain"
+        <SectionCard
           title={isCreating ? '新增外部 MCP Server' : `配置 MCP · ${name || selectedId}`}
           description="支持 Stdio 本地子进程与 Streamable HTTP（公网强制 https://）；Bearer 密钥仅存入系统凭据箱，不落盘 JSON。"
         >
@@ -924,7 +941,7 @@ export function McpSettingsTab({
                 data-testid="sudex-mcp-name-input"
               />
 
-              <SelectField
+              <Select
                 label="传输方式"
                 value={transport}
                 onValueChange={(v) => {
@@ -938,13 +955,13 @@ export function McpSettingsTab({
             <Toggle
               label="启用该 MCP Server（关闭时不会暴露其工具，也不会常驻子进程）"
               checked={enabled}
-              onCheckedChange={(v) => {
+              onChange={(v) => {
                 userDraftDirtyRef.current = true;
                 setEnabled(v);
               }}
             />
 
-            <SelectField
+            <Select
               label="调用审批策略"
               value={approvalPolicy}
               onValueChange={(v) => {
@@ -993,7 +1010,7 @@ export function McpSettingsTab({
               <Stack gap={3}>
                 <TextField
                   label="Streamable HTTP 地址 (endpoint)"
-                  description="公网强制 https://；http:// 仅允许 localhost / 127.0.0.1 / [::1]"
+                  hint="公网强制 https://；http:// 仅允许 localhost / 127.0.0.1 / [::1]"
                   placeholder="https://mcp.example.com/mcp"
                   value={endpoint}
                   onChange={(e) => {
@@ -1047,18 +1064,22 @@ export function McpSettingsTab({
 
             <Inline justify="between" wrap>
               <Inline gap={2} wrap>
-                <ActionButton
-                  action="save"
-                  label="保存"
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon={<Save size={13} strokeWidth={1.7} />}
                   loading={saving}
                   disabled={!name.trim()}
                   onClick={() => void handleSave()}
                   data-testid="sudex-mcp-save-btn"
-                />
+                >
+                  保存
+                </Button>
                 {!isCreating && selectedId ? (
                   <Button
                     variant="secondary"
-                    icon="refresh"
+                    size="sm"
+                    icon={<RefreshCw size={13} strokeWidth={1.7} />}
                     loading={testing}
                     onClick={() => void handleTest()}
                     data-testid="sudex-mcp-test-btn"
@@ -1068,13 +1089,15 @@ export function McpSettingsTab({
                 ) : null}
               </Inline>
               {!isCreating && selectedId ? (
-                <ActionButton
-                  action="delete"
-                  label="删除 Server"
-                  emphasis="subtle"
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={<Trash2 size={13} strokeWidth={1.7} />}
                   onClick={() => void handleDelete()}
                   data-testid="sudex-mcp-delete-btn"
-                />
+                >
+                  删除 Server
+                </Button>
               ) : null}
             </Inline>
 
@@ -1086,7 +1109,7 @@ export function McpSettingsTab({
                     <Text size="label">
                       {`已拉取工具列表（共 ${selectedServer.cachedTools.length} 个，勾选启用）`}
                     </Text>
-                    <div className="sudex-mcp-tool-list ui-scroll-area">
+                    <div className="sudex-mcp-tool-list sk-scroll">
                       {selectedServer.cachedTools.map((tool) => {
                         const isEnabledTool = !disabledTools.includes(tool.name);
                         return (
@@ -1125,7 +1148,7 @@ export function McpSettingsTab({
               </>
             ) : null}
           </Stack>
-        </Panel>
+        </SectionCard>
       </Stack>
     </div>
   );

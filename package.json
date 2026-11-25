@@ -1,0 +1,39 @@
+{
+  "name": "suvenir-workspace",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "workspaces": [
+    "SuKit/packages/tokens",
+    "SuKit/packages/primitives",
+    "SuKit/packages/workbench",
+    "SuKit/apps/playground",
+    "SuDex/packages/ui",
+    "SuDex/apps/desktop"
+  ],
+  "scripts": {
+    "sukit:playground": "npm run dev -w @sukit/playground",
+    "sukit:typecheck": "tsc --noEmit -p SuKit/packages/tokens/tsconfig.json && tsc --noEmit -p SuKit/packages/primitives/tsconfig.json && tsc --noEmit -p SuKit/packages/workbench/tsconfig.json && tsc --noEmit -p SuKit/apps/playground/tsconfig.json",
+    "sukit:build": "npm run build -w @sukit/playground",
+    "sukit:test": "node --experimental-strip-types --test SuKit/tests-v2/*.test.ts",
+    "sudex:dev": "npm run dev -w sudex-desktop",
+    "sudex:build": "npm run build -w sudex-desktop",
+    "sudex:typecheck": "tsc --noEmit -p SuDex/packages/ui/tsconfig.json && tsc --noEmit -p SuDex/apps/desktop/tsconfig.json",
+    "sudex:test": "node --experimental-strip-types --test SuDex/tests/*.test.ts",
+    "ui:boundaries": "node SuKit/scripts/check-ui-boundaries.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.55.1",
+    "@tauri-apps/cli": "2.12.4",
+    "@types/node": "22.15.30",
+    "@types/react": "19.1.10",
+    "@types/react-dom": "19.1.9",
+    "@vitejs/plugin-react": "5.0.4",
+    "esbuild": "0.28.2",
+    "typescript": "5.8.3",
+    "vite": "7.3.8"
+  }
+}

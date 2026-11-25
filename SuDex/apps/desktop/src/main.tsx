@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import '@sukit/core/styles.css';
+import '@sukit/workbench/styles.css';
 import '@sudex/ui/styles.css';
 import './app.css';
 import { App } from './App.tsx';

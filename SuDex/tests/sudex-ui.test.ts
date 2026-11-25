@@ -80,6 +80,30 @@ test('Safe Markdown parser handles code fences, lists, bold, and treats raw HTML
 
   const xssTokens = parseInlineTokens('<img src=x onerror=alert(1)>');
   assert.deepEqual(xssTokens, [{ type: 'text', value: '<img src=x onerror=alert(1)>' }]);
+
+  const tableBlocks = parseMarkdownBlocks(
+    [
+      '| 主题 | 默认模式 | 按钮几何 |',
+      '| :--- | :---: | ---: |',
+      '| **Paper** | Light | `9px` |',
+      '| Pure | Light | `9px` |',
+    ].join('\n'),
+  );
+  assert.equal(tableBlocks.length, 1);
+  assert.equal(tableBlocks[0].type, 'table');
+  if (tableBlocks[0].type === 'table') {
+    assert.deepEqual(tableBlocks[0].headers, [
+      [{ type: 'text', value: '主题' }],
+      [{ type: 'text', value: '默认模式' }],
+      [{ type: 'text', value: '按钮几何' }],
+    ]);
+    assert.equal(tableBlocks[0].rows.length, 2);
+    assert.deepEqual(tableBlocks[0].rows[0], [
+      [{ type: 'strong', value: 'Paper' }],
+      [{ type: 'text', value: 'Light' }],
+      [{ type: 'code', value: '9px' }],
+    ]);
+  }
 });
 
 test('InMemorySuDexClient supports Chinese short-word search, deduplication, and local-to-public consent', async () => {

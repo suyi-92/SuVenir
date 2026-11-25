@@ -1,0 +1,53 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+const root = path.resolve(import.meta.dirname, '..', '..');
+
+describe('SuKit v2 tokens, architecture & boundary checks', () => {
+  it('defines all 5 orthogonal presets × light/dark inside @layer sukit.tokens without !important', () => {
+    const css = fs.readFileSync(path.join(root, 'SuKit/packages/tokens/src/tokens.css'), 'utf8');
+    assert.match(css, /@layer sukit\.tokens, sukit\.reset, sukit\.primitives, sukit\.workbench;/);
+    assert.equal(css.includes('!important'), false, 'tokens.css must not use !important');
+    for (const preset of ['paper', 'pure', 'silk', 'botanical', 'glass']) {
+      for (const mode of ['light', 'dark']) {
+        assert.equal(
+          css.includes(`[data-sukit-theme="${preset}"][data-sukit-mode="${mode}"]`),
+          true,
+          `Missing theme block for ${preset}/${mode}`,
+        );
+      }
+    }
+    // Verify micro-squircle button radii (not 9999px)
+    assert.match(css, /--sk-radius-sm:\s*7px;/);
+    assert.match(css, /--sk-radius-md:\s*9px;/);
+    assert.match(css, /--sk-radius-lg:\s*10px;/);
+  });
+
+  it('has zero !important in primitives and workbench CSS layers', () => {
+    const cssFiles = [
+      'SuKit/packages/primitives/src/styles/controls.css',
+      'SuKit/packages/primitives/src/styles/forms.css',
+      'SuKit/packages/primitives/src/styles/feedback.css',
+      'SuKit/packages/primitives/src/styles/overlays.css',
+      'SuKit/packages/workbench/src/styles/workbench.css',
+    ];
+    for (const rel of cssFiles) {
+      const content = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert.equal(content.includes('!important'), false, `${rel} must not contain !important`);
+    }
+  });
+
+  it('keeps SuKit v2 boundary checker script lean and passing on playground', () => {
+    const scriptPath = path.join(root, 'SuKit/scripts/check-ui-boundaries.mjs');
+    const lines = fs.readFileSync(scriptPath, 'utf8').split('\n').length;
+    assert.ok(lines <= 120, `Boundary checker should stay <= 120 lines (got ${lines})`);
+    const out = execFileSync(process.execPath, [scriptPath, '--project', 'SuKit/apps/playground'], {
+      cwd: root,
+      encoding: 'utf8',
+    });
+    assert.match(out, /OK \(0 violations\)/);
+  });
+});

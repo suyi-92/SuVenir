@@ -15,13 +15,13 @@
       {
         "label": "main",
         "title": "SuDex",
-        "backgroundColor": "#171717",
-        "width": 1180,
-        "height": 820,
+        "backgroundColor": "#faf9f5",
+        "width": 1220,
+        "height": 840,
         "minWidth": 360,
         "minHeight": 560,
         "resizable": true,
-        "decorations": true
+        "decorations": false
       }
     ],
     "security": {

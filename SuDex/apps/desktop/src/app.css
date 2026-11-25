@@ -5,13 +5,19 @@
   height: 100dvh;
   min-width: 0;
   min-height: 0;
-  background: var(--ui-bg);
-  color: var(--ui-text);
+  background: var(--sk-bg-canvas);
+  color: var(--sk-fg);
   overflow: hidden;
 }
 
 .sudex-app-shell[data-layout-mode="sidebar"] {
-  background: var(--ui-sidebar);
+  background: var(--sk-bg-rail);
+}
+
+.sudex-titlebar-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 /* Sidebar preview mode compact topbar */
@@ -20,10 +26,10 @@
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: var(--ui-space-2);
-  padding: var(--ui-space-2) var(--ui-space-3);
-  border-bottom: 1px solid var(--ui-border);
-  background: var(--ui-surface);
+  gap: var(--sk-space-2);
+  padding: var(--sk-space-2) var(--sk-space-3);
+  border-bottom: 1px solid var(--sk-border);
+  background: var(--sk-bg-surface);
   flex: none;
   min-width: 0;
 }
@@ -32,7 +38,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--ui-space-2);
+  gap: var(--sk-space-2);
   min-width: 0;
 }
 
@@ -46,7 +52,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--ui-space-2);
+  gap: var(--sk-space-2);
   min-width: 0;
 }
 
@@ -66,18 +72,6 @@
   min-width: 0;
 }
 
-.sudex-recent-ws-item {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  padding: 3px 8px;
-  border-radius: 7px;
-}
-
-.sudex-recent-ws-item[data-active="true"] {
-  background: var(--ui-selected);
-}
-
 /* Full-height Codex Desktop 2-column workspace layout */
 .sudex-workspace-layout {
   display: flex;
@@ -95,17 +89,18 @@
   flex: none;
   min-width: 0;
   min-height: 0;
-  border-right: 1px solid var(--ui-border);
-  background: var(--ui-sidebar);
+  border-right: 1px solid var(--sk-border);
+  background: var(--sk-bg-rail);
+  backdrop-filter: blur(var(--sk-chrome-blur));
 }
 
 .sudex-rail-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--ui-space-2);
-  height: 48px;
-  padding: 0 10px 0 16px;
+  gap: var(--sk-space-2);
+  height: 46px;
+  padding: 0 10px 0 14px;
   flex: none;
   min-width: 0;
 }
@@ -118,10 +113,10 @@
 }
 
 .sudex-rail-brand-name {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   letter-spacing: -0.01em;
-  color: var(--ui-text);
+  color: var(--sk-fg);
   white-space: nowrap;
 }
 
@@ -134,12 +129,8 @@
   min-width: 0;
 }
 
-.sudex-rail-nav-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  min-width: 0;
+.sudex-app-shell[data-tauri-frame="true"] .sudex-rail-actions {
+  padding-top: 8px;
 }
 
 .sudex-rail-list {
@@ -167,39 +158,48 @@
   justify-content: space-between;
   gap: 4px;
   min-width: 0;
-  padding: 2px 2px 2px 8px;
+  padding: 2px 2px 2px 6px;
   min-height: 26px;
 }
 
-.sudex-rail-group-label-wrap {
+.sudex-rail-group-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   flex: 1;
   min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--sk-fg-muted);
+  padding: 2px 0;
+  cursor: pointer;
+  text-align: left;
+}
+
+.sudex-rail-group-toggle:hover {
+  color: var(--sk-fg);
 }
 
 .sudex-rail-active-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--ui-positive);
+  background: var(--sk-positive);
   flex: none;
 }
 
 .sudex-rail-group-title {
   flex: 1;
   min-width: 0;
-  font-size: var(--ui-meta-font);
+  font-size: var(--sk-text-xs);
   font-weight: 500;
-  color: var(--ui-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .sudex-rail-group[data-active-workspace="true"] .sudex-rail-group-title {
-  color: var(--ui-secondary);
+  color: var(--sk-fg-secondary);
   font-weight: 600;
 }
 
@@ -222,19 +222,11 @@
 }
 
 .sudex-rail-empty {
-  padding: 4px 8px;
+  padding: 4px 10px;
 }
 
 .sudex-rail-item {
-  display: flex;
-  align-items: center;
   min-width: 0;
-  padding: 4px 8px;
-  border-radius: 7px;
-}
-
-.sudex-rail-item[data-active="true"] {
-  background: var(--ui-selected);
 }
 
 /* Anchored rail footer */
@@ -243,8 +235,8 @@
   flex-direction: column;
   gap: 6px;
   padding: 10px 8px;
-  border-top: 1px solid var(--ui-border);
-  background: var(--ui-sidebar);
+  border-top: 1px solid var(--sk-border);
+  background: var(--sk-bg-rail);
   flex: none;
   min-width: 0;
 }
@@ -305,7 +297,7 @@
   min-width: 0;
   min-height: 0;
   display: flex;
-  background: var(--ui-bg);
+  background: var(--sk-bg-canvas);
 }
 
 /* 360px Sidebar Preview Stage */
@@ -317,8 +309,8 @@
   flex-direction: column;
   align-items: center;
   justify-content: stretch;
-  gap: var(--ui-space-2);
-  padding: var(--ui-space-3);
+  gap: var(--sk-space-2);
+  padding: var(--sk-space-3);
   overflow: hidden;
 }
 
@@ -334,11 +326,11 @@
   flex: 1;
   min-width: 0;
   min-height: 0;
-  border: 1px solid var(--ui-border-strong);
-  border-radius: var(--ui-radius-md);
+  border: 1px solid var(--sk-border-strong);
+  border-radius: var(--sk-radius-lg);
   overflow: hidden;
   display: flex;
-  background: var(--ui-bg);
+  background: var(--sk-bg-canvas);
 }
 
 @media (max-width: 400px) {

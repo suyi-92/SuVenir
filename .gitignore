@@ -4,3 +4,7 @@
 
 # Disposable task material at the workspace or owning project's root.
 .local/
+
+# Root npm workspace dependencies and build outputs
+node_modules/
+dist/

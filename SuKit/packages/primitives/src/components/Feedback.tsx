@@ -1,0 +1,163 @@
+import React from 'react';
+import * as RadixCollapsible from '@radix-ui/react-collapsible';
+import * as RadixProgress from '@radix-ui/react-progress';
+import { AlertCircle, AlertTriangle, CheckCircle2, ChevronRight, Info, Loader2, X } from 'lucide-react';
+import { cx } from '../internal/utils.ts';
+
+export type Tone = 'neutral' | 'accent' | 'positive' | 'warning' | 'danger' | 'info';
+
+export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
+  tone?: Tone;
+  dot?: boolean;
+}
+
+export const Badge = React.forwardRef<HTMLSpanElement, BadgeProps>(function Badge(
+  { tone = 'neutral', dot = false, className, children, ...rest },
+  ref,
+) {
+  return (
+    <span ref={ref} data-tone={tone} className={cx('sk-badge', className)} {...rest}>
+      {dot ? <span className="sk-badge-dot" aria-hidden="true" /> : null}
+      {children}
+    </span>
+  );
+});
+
+export interface NoticeProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'title'> {
+  tone?: Tone;
+  title?: React.ReactNode;
+  action?: React.ReactNode;
+  onDismiss?: () => void;
+}
+
+export const Notice = React.forwardRef<HTMLDivElement, NoticeProps>(function Notice(
+  { tone = 'info', title, action, onDismiss, className, children, ...rest },
+  ref,
+) {
+  const Icon =
+    tone === 'positive'
+      ? CheckCircle2
+      : tone === 'warning'
+        ? AlertTriangle
+        : tone === 'danger'
+          ? AlertCircle
+          : Info;
+
+  return (
+    <div ref={ref} role={tone === 'danger' ? 'alert' : 'status'} data-tone={tone} className={cx('sk-notice', className)} {...rest}>
+      <span className="sk-notice-icon" aria-hidden="true">
+        <Icon size={15} strokeWidth={1.8} />
+      </span>
+      <div className="sk-notice-body">
+        {title ? <div className="sk-notice-title">{title}</div> : null}
+        <div className="sk-notice-text">{children}</div>
+      </div>
+      {action ? <div className="sk-notice-action">{action}</div> : null}
+      {onDismiss ? (
+        <button type="button" className="sk-notice-dismiss" aria-label="关闭提示" onClick={onDismiss}>
+          <X size={14} strokeWidth={1.8} />
+        </button>
+      ) : null}
+    </div>
+  );
+});
+
+export interface SpinnerProps extends React.HTMLAttributes<HTMLSpanElement> {
+  size?: number;
+  label?: string;
+}
+
+export const Spinner = React.forwardRef<HTMLSpanElement, SpinnerProps>(function Spinner(
+  { size = 16, label, className, ...rest },
+  ref,
+) {
+  return (
+    <span ref={ref} role="status" className={cx('sk-spinner', className)} {...rest}>
+      <Loader2 className="sk-btn-spin" size={size} strokeWidth={1.8} aria-hidden="true" />
+      {label ? <span>{label}</span> : null}
+    </span>
+  );
+});
+
+export interface ProgressProps extends React.HTMLAttributes<HTMLDivElement> {
+  value: number;
+  max?: number;
+  tone?: 'accent' | 'positive' | 'warning' | 'danger';
+}
+
+export const Progress = React.forwardRef<HTMLDivElement, ProgressProps>(function Progress(
+  { value, max = 100, tone = 'accent', className, ...rest },
+  ref,
+) {
+  const pct = Math.max(0, Math.min(100, (value / max) * 100));
+  return (
+    <RadixProgress.Root ref={ref} value={value} max={max} data-tone={tone} className={cx('sk-progress', className)} {...rest}>
+      <RadixProgress.Indicator className="sk-progress-fill" style={{ transform: `translateX(-${100 - pct}%)` }} />
+    </RadixProgress.Root>
+  );
+});
+
+export interface EmptyStateProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'title'> {
+  icon?: React.ReactNode;
+  title: React.ReactNode;
+  description?: React.ReactNode;
+  action?: React.ReactNode;
+}
+
+export const EmptyState = React.forwardRef<HTMLDivElement, EmptyStateProps>(function EmptyState(
+  { icon, title, description, action, className, ...rest },
+  ref,
+) {
+  return (
+    <div ref={ref} className={cx('sk-empty', className)} {...rest}>
+      {icon ? <div className="sk-empty-icon">{icon}</div> : null}
+      <div className="sk-empty-title">{title}</div>
+      {description ? <div className="sk-empty-desc">{description}</div> : null}
+      {action ? <div className="sk-empty-action">{action}</div> : null}
+    </div>
+  );
+});
+
+export const Kbd = React.forwardRef<HTMLElement, React.HTMLAttributes<HTMLElement>>(function Kbd(
+  { className, ...rest },
+  ref,
+) {
+  return <kbd ref={ref} className={cx('sk-kbd', className)} {...rest} />;
+});
+
+export interface CollapsibleProps {
+  open?: boolean;
+  defaultOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  title?: React.ReactNode;
+  meta?: React.ReactNode;
+  className?: string;
+  children: React.ReactNode;
+}
+
+export function Collapsible({
+  open,
+  defaultOpen = false,
+  onOpenChange,
+  title,
+  meta,
+  className,
+  children,
+}: CollapsibleProps) {
+  return (
+    <RadixCollapsible.Root open={open} defaultOpen={defaultOpen} onOpenChange={onOpenChange} className={cx('sk-collapsible', className)}>
+      {title !== undefined ? (
+        <>
+          <RadixCollapsible.Trigger className="sk-collapsible-trigger">
+            <ChevronRight className="sk-collapsible-chevron" size={14} strokeWidth={1.8} />
+            <span className="sk-collapsible-title">{title}</span>
+            {meta ? <span className="sk-collapsible-meta">{meta}</span> : null}
+          </RadixCollapsible.Trigger>
+          <RadixCollapsible.Content className="sk-collapsible-content">{children}</RadixCollapsible.Content>
+        </>
+      ) : (
+        children
+      )}
+    </RadixCollapsible.Root>
+  );
+}

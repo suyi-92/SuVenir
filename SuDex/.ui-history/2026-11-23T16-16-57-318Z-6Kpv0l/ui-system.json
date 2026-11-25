@@ -1,9 +1,0 @@
-{
-  "schemaVersion": 1,
-  "package": "@sukit/core",
-  "version": "0.4.29",
-  "archive": "vendor/sukit-core-0.4.29.tgz",
-  "sha256": "9ecef0da7b8100c6a7255f6bb14ee156338fd44a596feffbdaa839a4486fd94e",
-  "visualBaseline": "pending-review",
-  "history": []
-}

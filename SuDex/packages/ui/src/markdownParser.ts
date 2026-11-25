@@ -8,6 +8,7 @@ export type MarkdownBlock =
   | { type: 'heading'; level: 1 | 2 | 3; tokens: InlineToken[] }
   | { type: 'ul'; items: InlineToken[][] }
   | { type: 'ol'; items: InlineToken[][] }
+  | { type: 'table'; headers: InlineToken[][]; rows: InlineToken[][][] }
   | { type: 'paragraph'; tokens: InlineToken[] };
 
 export function parseInlineTokens(line: string): InlineToken[] {
@@ -60,6 +61,18 @@ export function parseInlineTokens(line: string): InlineToken[] {
   return tokens;
 }
 
+function splitTableRow(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  return trimmed.split('|').map((cell) => cell.trim());
+}
+
+function isTableSeparator(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes('|')) return false;
+  const cells = splitTableRow(trimmed);
+  return cells.length > 0 && cells.every((c) => /^:?-{3,}:?$/.test(c));
+}
+
 export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
   const normalized = raw.replace(/\r\n/g, '\n');
   const lines = normalized.split('\n');
@@ -106,6 +119,19 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       continue;
     }
 
+    // Markdown pipe tables
+    if (line.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+      const headers = splitTableRow(line).map((cell) => parseInlineTokens(cell));
+      i += 2;
+      const rows: InlineToken[][][] = [];
+      while (i < lines.length && lines[i].trim() !== '' && lines[i].includes('|')) {
+        rows.push(splitTableRow(lines[i]).map((cell) => parseInlineTokens(cell)));
+        i += 1;
+      }
+      blocks.push({ type: 'table', headers, rows });
+      continue;
+    }
+
     if (/^\s*[-*]\s+/.test(line)) {
       const items: InlineToken[][] = [];
       while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
@@ -135,7 +161,8 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       !/^```/.test(lines[i]) &&
       !/^(#{1,3})\s+/.test(lines[i]) &&
       !/^\s*[-*]\s+/.test(lines[i]) &&
-      !/^\s*\d+\.\s+/.test(lines[i])
+      !/^\s*\d+\.\s+/.test(lines[i]) &&
+      !(lines[i].includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
     ) {
       paragraphLines.push(lines[i]);
       i += 1;

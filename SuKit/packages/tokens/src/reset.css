@@ -1,0 +1,87 @@
+@layer sukit.reset {
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--sk-bg-canvas);
+    color: var(--sk-fg);
+    font-family: var(--sk-font-sans);
+    font-size: var(--sk-text-md);
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  code, pre, kbd, samp {
+    font-family: var(--sk-font-mono);
+  }
+
+  button, input, textarea, select {
+    font: inherit;
+    color: inherit;
+  }
+
+  .sk-tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Pointer modality focus-ring guard */
+  :root[data-ui-input-modality="pointer"] [data-pointer-focus]:focus,
+  :root[data-ui-input-modality="pointer"] [data-pointer-focus]:focus-visible {
+    outline: none;
+    box-shadow: none;
+  }
+
+  /* Subtle native scrollbars (opt-in via .sk-scroll) */
+  .sk-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+
+  .sk-scroll:hover,
+  .sk-scroll[data-scrolling="true"],
+  .sk-scroll[data-scrollbar-hover="true"],
+  .sk-scroll[data-scrollbar-dragging="true"] {
+    scrollbar-color: var(--sk-border-strong) transparent;
+  }
+
+  .sk-scroll::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  .sk-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .sk-scroll::-webkit-scrollbar-thumb {
+    background: transparent;
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+
+  .sk-scroll:hover::-webkit-scrollbar-thumb,
+  .sk-scroll[data-scrolling="true"]::-webkit-scrollbar-thumb,
+  .sk-scroll[data-scrollbar-hover="true"]::-webkit-scrollbar-thumb,
+  .sk-scroll[data-scrollbar-dragging="true"]::-webkit-scrollbar-thumb {
+    background-color: var(--sk-border-strong);
+  }
+
+  .sk-scroll[data-scrollbar-hover="true"]::-webkit-scrollbar-thumb,
+  .sk-scroll[data-scrollbar-dragging="true"]::-webkit-scrollbar-thumb {
+    background-color: var(--sk-fg-subtle);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
