@@ -22,6 +22,7 @@ interface HostRowProps {
   onOpen(host: Host): void;
   onSelectSession(id: string): void;
   onEdit(host: Host, entry: HTMLElement | null, intent?: "remove"): void;
+  onForget?(host: Host, entry: HTMLElement | null): void;
 }
 
 function sameHostRowProps(previous: HostRowProps, next: HostRowProps): boolean {
@@ -33,12 +34,13 @@ function sameHostRowProps(previous: HostRowProps, next: HostRowProps): boolean {
     && previous.onOpen === next.onOpen
     && previous.onSelectSession === next.onSelectSession
     && previous.onEdit === next.onEdit
+    && previous.onForget === next.onForget
     && previous.session?.id === next.session?.id
     && previous.session?.status === next.session?.status
     && previous.session?.label === next.session?.label;
 }
 
-export const HostRow = memo(function HostRow({ host, session, current, identityLabel, qualifier, choosingSplitHost, onOpen, onSelectSession, onEdit }: HostRowProps) {
+export const HostRow = memo(function HostRow({ host, session, current, identityLabel, qualifier, choosingSplitHost, onOpen, onSelectSession, onEdit, onForget }: HostRowProps) {
   const entry = useRef<HTMLButtonElement>(null);
   const status = session?.label ?? "无会话";
   const address = host.port === 22 ? host.address : `${host.address}:${host.port}`;
@@ -58,6 +60,7 @@ export const HostRow = memo(function HostRow({ host, session, current, identityL
   const contextButton = <WorkbenchContextMenu label={`${host.name} 操作`} trigger={openButton} items={[
     { id: "edit", label: "编辑主机", onSelect: () => onEdit(host, entry.current) },
     ...(session ? [{ id: "new-session", label: "另开会话", onSelect: () => onOpen(host) }] : []),
+    ...(onForget ? [{ id: "forget", label: "忘记主机", onSelect: () => onForget(host, entry.current) }] : []),
     { id: "remove", label: "移除主机", danger: true, onSelect: () => onEdit(host, entry.current, "remove") },
   ]} />;
   return (

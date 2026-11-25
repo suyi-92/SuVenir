@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { activeBackendId, emitSsh, hostRowConnect, installSshMock, setConnectionPanelOpen, sshCalls } from "./ssh-fixture";
+import { activeBackendId, chooseHostRowAction, emitSsh, hostRowConnect, installSshMock, setConnectionPanelOpen, sshCalls } from "./ssh-fixture";
 
 const hosts = ["left", "right"].map((id, index) => ({
   id, name: "dev-api", address: `192.0.2.${10 + index}`, port: 22, user: "demo", group: "开发", note: "",
@@ -166,12 +166,73 @@ test("the activity rail previews an IP and only forgets all ports after explicit
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
 });
 
+test("a host row context menu forgets an IP or hostname host after automatic preview", async ({ page }) => {
+  const mixedHosts = [
+    { id: "ip-host", name: "Dmit-US-LA-EB", address: "192.0.2.10", port: 22, user: "root", group: "SSH config", note: "" },
+    { id: "domain-host", name: "autodl-vGPU", address: "Connect.Example.COM", port: 31234, user: "root", group: "SSH config", note: "" },
+  ];
+  await installSshMock(page);
+  await page.addInitScript(items => localStorage.setItem("suterm.hosts.v1", JSON.stringify(items)), mixedHosts);
+  await page.goto("/");
+  await page.evaluate(() => {
+    const runtime = (window as any).__TAURI_INTERNALS__;
+    const original = runtime.invoke;
+    const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
+    const counts: Record<string, number> = { "192.0.2.10": 2, "connect.example.com": 3 };
+    (window as any).__hostRowForgetCalls = calls;
+    runtime.invoke = async (command: string, args: Record<string, unknown>) => {
+      if (command === "ssh_known_hosts_preview") {
+        calls.push({ command, args });
+        const raw = String(args.ip ?? "").trim();
+        const canonical = args.allowHostname ? raw.toLowerCase() : raw;
+        return { ip: canonical, count: counts[canonical] ?? 0, revision: `rev-${canonical}` };
+      }
+      if (command === "ssh_known_hosts_forget") {
+        calls.push({ command, args });
+        const key = String(args.ip ?? "").toLowerCase();
+        const count = counts[key] ?? 0;
+        counts[key] = 0;
+        return { count, errors: [] };
+      }
+      return original(command, args);
+    };
+  });
+
+  await chooseHostRowAction(page, "Dmit-US-LA-EB", "忘记主机");
+  const dialog = page.getByRole("dialog", { name: "忘记主机", exact: true });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText("找到 192.0.2.10 的 2 条主机指纹记录，确认后将清除。", { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "忘记所有端口", exact: true }).click();
+  await expect(dialog.getByRole("status").filter({ hasText: "192.0.2.10 · 已清除 2 条主机指纹记录。" })).toBeVisible();
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(hostRowConnect(page.getByRole("article", { name: "Dmit-US-LA-EB" }))).toBeFocused();
+
+  await chooseHostRowAction(page, "autodl-vGPU", "忘记主机");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText("找到 connect.example.com 的 3 条主机指纹记录，确认后将清除。", { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "忘记所有端口", exact: true }).click();
+  await expect(dialog.getByRole("status").filter({ hasText: "connect.example.com · 已清除 3 条主机指纹记录。" })).toBeVisible();
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  expect(await page.evaluate(() => (window as any).__hostRowForgetCalls)).toEqual([
+    { command: "ssh_known_hosts_preview", args: { ip: "192.0.2.10" } },
+    { command: "ssh_known_hosts_forget", args: { ip: "192.0.2.10", revision: "rev-192.0.2.10" } },
+    { command: "ssh_known_hosts_preview", args: { ip: "Connect.Example.COM", allowHostname: true } },
+    { command: "ssh_known_hosts_forget", args: { ip: "connect.example.com", revision: "rev-connect.example.com", allowHostname: true } },
+  ]);
+});
+
 test("the browser activity rail omits the desktop-only forget host control", async ({ page }) => {
+  await page.addInitScript(items => localStorage.setItem("suterm.hosts.v1", JSON.stringify(items)), hosts.slice(0, 1));
   await page.goto("/");
   const rail = page.getByRole("navigation", { name: "活动栏", exact: true });
   await expect(rail.getByRole("button", { name: "应用设置", exact: true })).toBeVisible();
   await expect(rail.getByRole("button", { name: "忘记主机", exact: true })).toHaveCount(0);
   await expect(rail.locator(".activity-group-divider")).toHaveCount(1);
+  await hostRowConnect(page.getByRole("article", { name: "dev-api" })).click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "忘记主机", exact: true })).toHaveCount(0);
 });
 
 test("recording settings can be saved offline, compare the read revision and keep a conflicting draft", async ({ page }) => {

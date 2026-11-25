@@ -14,8 +14,15 @@ use std::time::{Duration, Instant};
 
 const STALE: &str = "主机指纹记录已更改或预览已失效，请重新检查。";
 const INVALID_IP: &str = "请输入单独的 IPv4 或 IPv6 地址，不带端口或用户名。";
+const INVALID_TARGET: &str = "请输入单独的 IP 地址或主机名，不带端口或用户名。";
 const MAX_FILE_SIZE: u64 = 16 * 1024 * 1024;
 const HASH_TIMEOUT: &str = "核对哈希主机名超时，未生成预览。";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Target {
+    Ip(IpAddr),
+    Hostname(String),
+}
 
 #[derive(Clone, Serialize)]
 pub(crate) struct Preview {
@@ -145,7 +152,34 @@ fn parse_ip(input: &str) -> Result<IpAddr, String> {
     input.trim().parse().map_err(|_| INVALID_IP.into())
 }
 
-fn literal(token: &[u8], ip: IpAddr) -> bool {
+fn parse_target(input: &str, allow_hostname: bool) -> Result<Target, String> {
+    let trimmed = input.trim();
+    if !allow_hostname {
+        return parse_ip(trimmed).map(Target::Ip);
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return Ok(Target::Ip(ip));
+    }
+    if trimmed.is_empty()
+        || trimmed.len() > 253
+        || trimmed.starts_with('-')
+        || trimmed.starts_with('!')
+        || trimmed.bytes().any(|byte| {
+            byte.is_ascii_control()
+                || byte.is_ascii_whitespace()
+                || matches!(
+                    byte,
+                    b':' | b'[' | b']' | b'@' | b',' | b'*' | b'?' | b'!' | b'|' | b'#' | b'/'
+                        | b'\\'
+                )
+        })
+    {
+        return Err(INVALID_TARGET.into());
+    }
+    Ok(Target::Hostname(trimmed.to_ascii_lowercase()))
+}
+
+fn literal(token: &[u8], target: &Target) -> bool {
     let Ok(token) = str::from_utf8(token) else {
         return false;
     };
@@ -162,30 +196,44 @@ fn literal(token: &[u8], ip: IpAddr) -> bool {
     } else {
         token
     };
-    address.parse::<IpAddr>() == Ok(ip)
+    match target {
+        Target::Ip(ip) => address.parse::<IpAddr>() == Ok(*ip),
+        Target::Hostname(host) => address.eq_ignore_ascii_case(host),
+    }
 }
 
-fn spellings(input: &str, ip: IpAddr) -> Vec<String> {
-    let canonical = ip.to_string();
-    let mut names = vec![canonical.clone()];
-    if let IpAddr::V6(address) = ip {
-        let mut add = |name| {
-            if !names.contains(&name) {
-                names.push(name);
+fn spellings(input: &str, target: &Target) -> Vec<String> {
+    match target {
+        Target::Ip(ip) => {
+            let canonical = ip.to_string();
+            let mut names = vec![canonical.clone()];
+            if let IpAddr::V6(address) = ip {
+                let mut add = |name| {
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                };
+                add(input.to_ascii_lowercase());
+                add(input.to_owned());
+                add(canonical.to_ascii_uppercase());
+                // IPv4-mapped addresses can be serialized with a dotted or hex tail.
+                if let Some(mapped) = address.to_ipv4_mapped() {
+                    let octets = mapped.octets();
+                    let high = u16::from_be_bytes([octets[0], octets[1]]);
+                    let low = u16::from_be_bytes([octets[2], octets[3]]);
+                    add(format!("::ffff:{high:x}:{low:x}"));
+                }
             }
-        };
-        add(input.to_ascii_lowercase());
-        add(input.to_owned());
-        add(canonical.to_ascii_uppercase());
-        // IPv4-mapped addresses can be serialized with a dotted or hex tail.
-        if let Some(mapped) = address.to_ipv4_mapped() {
-            let octets = mapped.octets();
-            let high = u16::from_be_bytes([octets[0], octets[1]]);
-            let low = u16::from_be_bytes([octets[2], octets[3]]);
-            add(format!("::ffff:{high:x}:{low:x}"));
+            names
+        }
+        Target::Hostname(host) => {
+            let mut names = vec![host.clone()];
+            if input != host {
+                names.push(input.to_owned());
+            }
+            names
         }
     }
-    names
 }
 
 type Sha1Bytes = [u8; 20];
@@ -269,7 +317,7 @@ fn valid_key_envelope(kind: &[u8], key: &[u8]) -> bool {
 
 fn filter_records(
     original: &[u8],
-    ip: IpAddr,
+    target: &Target,
     names: &[String],
     hashes: &mut HashMap<(Sha1Bytes, Sha1Bytes), bool>,
     deadline: Instant,
@@ -315,7 +363,7 @@ fn filter_records(
         let mut matched = false;
         let mut kept = false;
         for token in tokens {
-            if literal(token, ip) {
+            if literal(token, target) {
                 matched = true;
             } else {
                 if kept {
@@ -335,21 +383,30 @@ fn filter_records(
     Ok((output, count))
 }
 
+#[cfg(test)]
 fn plan(input: &str, paths: Vec<PathBuf>) -> Result<Plan, String> {
+    plan_target(input, paths, false)
+}
+
+fn plan_target(input: &str, paths: Vec<PathBuf>, allow_hostname: bool) -> Result<Plan, String> {
     let input = input.trim();
-    let ip = parse_ip(input)?;
-    let names = spellings(input, ip);
+    let target = parse_target(input, allow_hostname)?;
+    let names = spellings(input, &target);
+    let canonical = match &target {
+        Target::Ip(ip) => ip.to_string(),
+        Target::Hostname(host) => host.clone(),
+    };
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut hashes = HashMap::new();
     let mut revision = Sha256::new();
     revision.update(input.as_bytes());
-    revision.update([0]);
+    revision.update([0, u8::from(allow_hostname)]);
     let mut files = Vec::with_capacity(paths.len());
     let mut total = 0;
     for path in paths {
         let original = read(&path)?;
         let (replacement, count) = match &original {
-            Some(bytes) => filter_records(bytes, ip, &names, &mut hashes, deadline)
+            Some(bytes) => filter_records(bytes, &target, &names, &mut hashes, deadline)
                 .map_err(|error| file_error(&path, "无法完成主机指纹预览", error))?,
             None => (Vec::new(), 0),
         };
@@ -371,7 +428,7 @@ fn plan(input: &str, paths: Vec<PathBuf>) -> Result<Plan, String> {
     Ok(Plan {
         input: input.to_owned(),
         preview: Preview {
-            ip: ip.to_string(),
+            ip: canonical,
             count: total,
             revision: format!("{:x}", revision.finalize()),
         },
@@ -575,9 +632,12 @@ fn apply(plan: Plan, paths: &[PathBuf]) -> Result<ForgetResult, String> {
 }
 
 #[tauri::command]
-pub(crate) async fn ssh_known_hosts_preview(ip: String) -> Result<Preview, String> {
+pub(crate) async fn ssh_known_hosts_preview(
+    ip: String,
+    allow_hostname: Option<bool>,
+) -> Result<Preview, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let plan = plan(&ip, user_files()?)?;
+        let plan = plan_target(&ip, user_files()?, allow_hostname.unwrap_or(false))?;
         let preview = plan.preview.clone();
         *PREVIEW.lock().map_err(|_| "无法保存主机指纹预览。")? = Some(plan);
         Ok(preview)
@@ -590,13 +650,20 @@ pub(crate) async fn ssh_known_hosts_preview(ip: String) -> Result<Preview, Strin
 pub(crate) async fn ssh_known_hosts_forget(
     ip: String,
     revision: String,
+    allow_hostname: Option<bool>,
 ) -> Result<ForgetResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        parse_ip(&ip)?;
+        let target = parse_target(&ip, allow_hostname.unwrap_or(false))?;
+        let canonical = match target {
+            Target::Ip(addr) => addr.to_string(),
+            Target::Hostname(host) => host,
+        };
         let plan = {
             let mut saved = PREVIEW.lock().map_err(|_| "无法读取主机指纹预览。")?;
             if !saved.as_ref().is_some_and(|plan| {
-                (plan.input == ip.trim() || plan.preview.ip == ip.trim())
+                (plan.input == ip.trim()
+                    || plan.preview.ip == ip.trim()
+                    || plan.preview.ip == canonical)
                     && plan.preview.revision == revision
             }) {
                 return Err(STALE.into());
@@ -779,8 +846,8 @@ mod tests {
     #[test]
     fn expired_hash_scan_returns_an_error() {
         let (salt, digest) = decode_hash(UNRELATED_HASH.as_bytes()).unwrap();
-        let ip = parse_ip("192.0.2.17").unwrap();
-        let names = spellings("192.0.2.17", ip);
+        let target = Target::Ip(parse_ip("192.0.2.17").unwrap());
+        let names = spellings("192.0.2.17", &target);
         assert_eq!(
             find_hash(&salt, &digest, &names, Instant::now()),
             Err(HASH_TIMEOUT)
@@ -803,5 +870,33 @@ mod tests {
         }
         assert!(parse_ip("2001:db8::5").unwrap().is_ipv6());
         assert!(parse_ip(" 192.0.2.17 ").unwrap().is_ipv4());
+    }
+
+    #[test]
+    fn forgets_hostname_records_across_ports_and_rejects_invalid_hostnames() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_hosts");
+        let retained = format!("other.example {KEY}\n");
+        let original = format!(
+            "Connect.Example.COM {KEY}\n\
+             [connect.example.com]:31234 {KEY}\r\n\
+             alias,CONNECT.example.com,192.0.2.99 {KEY}\n\
+             {retained}"
+        );
+        fs::write(&path, &original).unwrap();
+        let prepared = plan_target("Connect.Example.COM", vec![path.clone()], true).unwrap();
+        assert_eq!(prepared.preview.ip, "connect.example.com");
+        assert_eq!(prepared.preview.count, 3);
+        let result = apply(prepared, std::slice::from_ref(&path)).unwrap();
+        assert_eq!(result.count, 3);
+        assert!(result.errors.is_empty());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("alias,192.0.2.99 {KEY}\n{retained}")
+        );
+
+        for invalid in ["", "dev@host.example", "host.example:22", "*.example.com", "a b"] {
+            assert_eq!(parse_target(invalid, true).unwrap_err(), INVALID_TARGET);
+        }
     }
 }

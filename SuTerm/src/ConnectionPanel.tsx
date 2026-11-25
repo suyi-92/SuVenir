@@ -47,6 +47,7 @@ interface ConnectionPanelProps {
   choosingSplitHost?: boolean;
   onCancelSplitHost: () => void;
   onEdit: (host: Host, entry: HTMLElement | null, intent?: "remove") => void;
+  onForget?: (host: Host, entry: HTMLElement | null) => void;
   onCreate: () => void;
 }
 
@@ -172,6 +173,7 @@ export const ConnectionPanel = memo(function ConnectionPanel({
   choosingSplitHost = false,
   onCancelSplitHost,
   onEdit,
+  onForget,
   onCreate,
 }: ConnectionPanelProps) {
   const [groupOpen, setGroupOpen] = useState(false);
@@ -228,6 +230,7 @@ export const ConnectionPanel = memo(function ConnectionPanel({
         choosingSplitHost={choosingSplitHost}
         onSelectSession={onSelectSession}
         onEdit={onEdit}
+        onForget={onForget}
       />
     </li>;
   }

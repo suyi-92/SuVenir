@@ -179,10 +179,6 @@ pub enum Action {
 }
 enum Command {
     Maintenance(maintenance::Envelope),
-    InspectDirectory {
-        path: String,
-        reply: SyncSender<Result<Vec<Entry>, String>>,
-    },
     Batch(tree::Batch),
     Action(Action),
     Files(Vec<Task>),
@@ -431,88 +427,6 @@ impl Control {
         self.sender
             .try_send(command)
             .map_err(|_| "文件请求队列已满或连接已结束".into())
-    }
-    pub(crate) fn ensure_queue_ready(&self, add_count: usize) -> Result<(), String> {
-        let _submission = self.submission.lock().map_err(|_| "文件状态不可用")?;
-        self.check()?;
-        if self.pause.load(Ordering::Acquire) != 0 {
-            return Err("普通文件队列已暂停，请先继续后再选择文件".into());
-        }
-        if self.selecting.load(Ordering::Acquire) {
-            return Err("此连接已有文件选择器打开".into());
-        }
-        if self
-            .count
-            .load(Ordering::Acquire)
-            .checked_add(add_count)
-            .is_none_or(|n| n > QUEUE_LIMIT)
-        {
-            return Err("每条连接最多排队64个文件，请等待完成后再选择".into());
-        }
-        Ok(())
-    }
-    pub(crate) fn ensure_batch_ready(&self) -> Result<(), String> {
-        let _submission = self.submission.lock().map_err(|_| "批次提交状态不可用")?;
-        self.check()?;
-        if self.pause.load(Ordering::Acquire) != 0 {
-            return Err("普通文件队列已暂停，请先继续后再启动目录批次".into());
-        }
-        if self.selecting.load(Ordering::Acquire) {
-            return Err("此连接已有文件选择器打开".into());
-        }
-        if self.batch_busy.load(Ordering::Acquire)
-            && tree::status(self).is_none_or(|batch| tree::retained(&batch))
-        {
-            return Err("当前连接已有目录批次，请等待完成或取消".into());
-        }
-        if tree::status(self).is_some_and(|b| b.state == "uncertain" && !b.verified) {
-            return Err("请先人工核实上个目录批次的结果并明确标记已核实".into());
-        }
-        Ok(())
-    }
-    pub(crate) fn all_tasks(&self) -> (Vec<TaskView>, String, Option<tree::View>) {
-        let tasks = self
-            .snapshots
-            .lock()
-            .map(|s| s.iter().cloned().collect())
-            .unwrap_or_default();
-        (tasks, self.pause_state().into(), tree::status(self))
-    }
-    pub(crate) fn list_directory_once(
-        &self,
-        path: &str,
-        timeout: Duration,
-    ) -> Result<Vec<Entry>, String> {
-        protocol::path(path)?;
-        if !path.starts_with('/') {
-            return Err("远端目录路径必须以 / 开头".into());
-        }
-        let (tx, rx) = mpsc::sync_channel(1);
-        self.send(Command::InspectDirectory {
-            path: path.to_owned(),
-            reply: tx,
-        })?;
-        rx.recv_timeout(timeout)
-            .map_err(|_| "远端目录读取超时或连接尚未就绪".to_string())?
-    }
-    pub(crate) fn cancel_batch_by_id(&self, batch_id: &str) -> Result<(), String> {
-        self.cancel_batch(batch_id)
-    }
-    #[cfg(test)]
-    pub(crate) fn record_task_for_test(&self, task: TaskView) {
-        self.record(task);
-    }
-    #[cfg(test)]
-    pub(crate) fn update_batch_state_for_test(&self, state: &str, message: &str) {
-        if let Some(shared) = self.batch.lock().unwrap().clone() {
-            let mut snap = shared.lock().unwrap();
-            snap.view.state = state.into();
-            snap.view.message = message.into();
-            snap.view.version += 1;
-        }
-        if matches!(state, "completed" | "failed" | "cancelled") {
-            self.batch_busy.store(false, Ordering::Release);
-        }
     }
     pub(crate) fn action(&self, action: Action) -> Result<(), String> {
         self.check()?;
@@ -2936,44 +2850,6 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
         if let Some(command) = command {
             match command {
                 Command::Maintenance(envelope) => actor.maintenance(envelope),
-                Command::InspectDirectory { path, reply } => {
-                    let result = (|| -> Result<Vec<Entry>, String> {
-                        let handle = actor.protocol.opendir(&path)?;
-                        let read_res = (|| -> Result<Vec<Entry>, String> {
-                            let mut collected = Vec::new();
-                            let mut idle = 0usize;
-                            while collected.len() < 256 {
-                                let page = actor.protocol.readdir_page(&handle)?;
-                                let eof = page.eof;
-                                let page_entries: Vec<Entry> =
-                                    page.entries.into_iter().collect::<Result<_, _>>()?;
-                                if page_entries.is_empty() && !eof {
-                                    idle += 1;
-                                    if idle >= 16 {
-                                        break;
-                                    }
-                                } else {
-                                    idle = 0;
-                                    for item in page_entries {
-                                        collected.push(item);
-                                        if collected.len() >= 256 {
-                                            break;
-                                        }
-                                    }
-                                }
-                                if eof {
-                                    break;
-                                }
-                            }
-                            Ok(collected)
-                        })();
-                        let close_res = actor.protocol.close(handle);
-                        let entries = read_res?;
-                        close_res?;
-                        Ok(entries)
-                    })();
-                    let _ = reply.send(result);
-                }
                 Command::UploadSource {
                     task_id,
                     source,

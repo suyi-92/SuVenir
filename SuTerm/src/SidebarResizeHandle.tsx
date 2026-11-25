@@ -5,7 +5,7 @@ const minimum = 180;
 const maximum = 840;
 const mainReserve = 320;
 
-export function SidebarResizeHandle({ panelId, rightInsetOpen = false, onResizingChange }: { panelId: string; rightInsetOpen?: boolean; onResizingChange(resizing: boolean): void }) {
+export function SidebarResizeHandle({ panelId, onResizingChange }: { panelId: string; onResizingChange(resizing: boolean): void }) {
   const handle = useRef<HTMLDivElement>(null);
   const panelPreference = `${preference}.${panelId}`;
   const resizing = useRef(onResizingChange);
@@ -18,32 +18,11 @@ export function SidebarResizeHandle({ panelId, rightInsetOpen = false, onResizin
     const panel = document.getElementById(panelId);
     if (!element?.parentElement || !panel) return;
     const rail = element.parentElement.querySelector(".activity-bar");
-    const rightDrawer = element.parentElement.querySelector<HTMLElement>("#sudex-panel:not([hidden])");
-    const rightWidth = rightDrawer ? Math.round(rightDrawer.getBoundingClientRect().width) : 0;
-    const max = Math.max(
-      minimum,
-      Math.min(
-        maximum,
-        element.parentElement.clientWidth
-          - (rail?.getBoundingClientRect().width ?? 44)
-          - element.offsetWidth
-          - rightWidth
-          - mainReserve,
-      ),
-    );
+    const max = Math.max(minimum, Math.min(maximum, element.parentElement.clientWidth - (rail?.getBoundingClientRect().width ?? 44) - element.offsetWidth - mainReserve));
     element.parentElement.style.setProperty("--sidebar-limit", max + "px");
-    const preferredRaw = element.parentElement.style.getPropertyValue("--sidebar-preferred");
-    const preferredPx = Number.parseInt(preferredRaw, 10);
-    if (Number.isFinite(preferredPx) && preferredPx > max) {
-      element.parentElement.style.setProperty("--sidebar-preferred", max + "px");
-    }
     const value = Math.round(panel.getBoundingClientRect().width);
     setRange(old => old.value === value && old.max === max ? old : { value, max });
   }
-
-  useLayoutEffect(() => {
-    measure();
-  }, [rightInsetOpen]);
 
   useLayoutEffect(() => {
     const parent = handle.current?.parentElement;
@@ -59,8 +38,6 @@ export function SidebarResizeHandle({ panelId, rightInsetOpen = false, onResizin
     const observer = new ResizeObserver(measure);
     observer.observe(parent);
     observer.observe(panel);
-    const rightDrawer = parent.querySelector("#sudex-panel");
-    if (rightDrawer) observer.observe(rightDrawer);
     function escape(event: globalThis.KeyboardEvent) {
       if (event.key !== "Escape" || !drag.current) return;
       event.preventDefault();

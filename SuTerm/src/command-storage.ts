@@ -7,6 +7,13 @@ export const commandRepositoryLimit = 2_000;
 const commandSortOrders = ["name-asc", "name-desc", "added-newest", "added-oldest", "group", "manual"] as const;
 export type CommandSortOrder = typeof commandSortOrders[number];
 export type CommandDropPosition = "before" | "after";
+export interface CommandGroupSection {
+  group: string;
+  commands: SavedCommand[];
+}
+export type CommandSidebarDropTarget =
+  | { kind: "command"; id: string; position: CommandDropPosition }
+  | { kind: "group"; group: string; position: "start" | "end" };
 const defaultCommandSortOrder: CommandSortOrder = "name-asc";
 const commandCollator = new Intl.Collator(undefined, { numeric: true });
 export interface CommandParameter {
@@ -219,6 +226,133 @@ export function searchCommands(commands: readonly SavedCommand[], query: string,
     && words.every(word => `${command.name}\n${command.description}\n${command.group}\n${command.template}`.toLocaleLowerCase().includes(word))), order);
 }
 
+function commandMatchesQuery(command: SavedCommand, words: readonly string[]): boolean {
+  if (!words.length) return true;
+  const haystack = `${command.name}\n${command.description}\n${command.group}\n${command.template}`.toLocaleLowerCase();
+  return words.every(word => haystack.includes(word));
+}
+
+function orderedGroupNames(commands: readonly SavedCommand[], order: CommandSortOrder): string[] {
+  const names = [...new Set(commands.map(command => command.group.trim()))];
+  if (order === "group") {
+    names.sort((left, right) => Number(!left) - Number(!right) || commandCollator.compare(left, right) || (left < right ? -1 : 1));
+  }
+  return names;
+}
+
+function buildGroupBuckets(commands: readonly SavedCommand[], order: CommandSortOrder): {
+  groupOrder: string[];
+  buckets: Map<string, SavedCommand[]>;
+} {
+  const groupOrder = orderedGroupNames(commands, order);
+  const buckets = new Map<string, SavedCommand[]>(groupOrder.map(group => [group, []]));
+  const baseline = order === "manual" ? commands : sortCommands(commands, order);
+  for (const command of baseline) {
+    buckets.get(command.group.trim())?.push(command);
+  }
+  return { groupOrder, buckets };
+}
+
+export function groupSidebarCommands(
+  commands: readonly SavedCommand[],
+  query: string,
+  order: CommandSortOrder = defaultCommandSortOrder,
+): CommandGroupSection[] {
+  const words = query.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
+  const { groupOrder, buckets } = buildGroupBuckets(commands, order);
+  return groupOrder.flatMap(group => {
+    const matching = (buckets.get(group) ?? []).filter(command => commandMatchesQuery(command, words));
+    return matching.length ? [{ group, commands: matching }] : [];
+  });
+}
+
+export function moveSidebarCommand(
+  commands: readonly SavedCommand[],
+  order: CommandSortOrder,
+  visibleIds: ReadonlySet<string>,
+  sourceId: string,
+  target: CommandSidebarDropTarget,
+): SavedCommand[] | null {
+  if (!visibleIds.has(sourceId)) return null;
+  const source = commands.find(command => command.id === sourceId);
+  if (!source) return null;
+  if (target.kind === "command" && (target.id === sourceId || !visibleIds.has(target.id))) return null;
+
+  const { groupOrder, buckets } = buildGroupBuckets(commands, order);
+  const sourceGroup = source.group.trim();
+  const sourceBucket = buckets.get(sourceGroup);
+  if (!sourceBucket) return null;
+
+  const targetGroup = target.kind === "command"
+    ? commands.find(command => command.id === target.id)?.group.trim()
+    : target.group.trim();
+  if (targetGroup === undefined) return null;
+  const targetBucket = buckets.get(targetGroup);
+  if (!targetBucket) return null;
+
+  const beforeVisibleTarget = sourceGroup === targetGroup
+    ? targetBucket.filter(command => visibleIds.has(command.id)).map(command => command.id)
+    : null;
+
+  const sourceIndex = sourceBucket.findIndex(command => command.id === sourceId);
+  if (sourceIndex < 0) return null;
+  sourceBucket.splice(sourceIndex, 1);
+
+  let insertAt: number;
+  if (target.kind === "command") {
+    const targetIndex = targetBucket.findIndex(command => command.id === target.id);
+    if (targetIndex < 0) return null;
+    insertAt = targetIndex + Number(target.position === "after");
+  } else {
+    insertAt = target.position === "start" ? 0 : targetBucket.length;
+  }
+
+  const moved = sourceGroup === targetGroup ? source : { ...source, group: targetGroup };
+  targetBucket.splice(insertAt, 0, moved);
+
+  if (beforeVisibleTarget) {
+    const afterVisibleTarget = targetBucket.filter(command => visibleIds.has(command.id)).map(command => command.id);
+    if (beforeVisibleTarget.length === afterVisibleTarget.length
+      && beforeVisibleTarget.every((id, index) => id === afterVisibleTarget[index])) {
+      return null;
+    }
+  }
+
+  const next = groupOrder.flatMap(group => buckets.get(group) ?? []);
+  if (order === "manual" && next.length === commands.length && next.every((item, index) => item === commands[index])) {
+    return null;
+  }
+  return next;
+}
+
+export function reorderSidebarGroups(
+  commands: readonly SavedCommand[],
+  order: CommandSortOrder,
+  visibleGroups: ReadonlySet<string>,
+  sourceGroup: string,
+  targetGroup: string,
+  position: CommandDropPosition,
+): SavedCommand[] | null {
+  const source = sourceGroup.trim();
+  const target = targetGroup.trim();
+  if (source === target || !visibleGroups.has(source) || !visibleGroups.has(target)) return null;
+
+  const { groupOrder, buckets } = buildGroupBuckets(commands, order);
+  const visibleOrder = groupOrder.filter(group => visibleGroups.has(group));
+  const previous = visibleOrder.indexOf(source);
+  if (previous < 0) return null;
+  visibleOrder.splice(previous, 1);
+  const targetIndex = visibleOrder.indexOf(target);
+  if (targetIndex < 0) return null;
+  const nextIndex = targetIndex + Number(position === "after");
+  if (previous === nextIndex) return null;
+  visibleOrder.splice(nextIndex, 0, source);
+
+  let visibleCursor = 0;
+  const nextGroupOrder = groupOrder.map(group => visibleGroups.has(group) ? visibleOrder[visibleCursor++] : group);
+  return nextGroupOrder.flatMap(group => buckets.get(group) ?? []);
+}
+
 export function quoteShellArgument(value: string, shell: ShellKind): string {
   if (value.includes("\0")) throw new Error("Shell 参数包含 NUL，无法发送。 ");
   const controls: Record<string, string> = { "\r": "r", "\n": "n", "\t": "t" };
@@ -352,9 +486,17 @@ export class CommandRepositoryStore {
     return true;
   }
   reload() { this.snapshot = readCommandStorage(this.access); this.notify(); }
-  async save(commands: SavedCommand[], sourceRaw: string | null) {
+  async save(commands: SavedCommand[], sourceRaw: string | null, nextSortOrder?: CommandSortOrder) {
     const result = await saveCommands(commands, sourceRaw, this.access);
-    if (result.ok) { this.snapshot = result.snapshot; this.notify(); }
+    if (result.ok) {
+      this.snapshot = result.snapshot;
+      if (nextSortOrder && nextSortOrder !== this.sortOrder && commandSortOrders.includes(nextSortOrder)) {
+        this.sortOrder = nextSortOrder;
+        try { (this.access.storage ?? localStorage).setItem(commandSortPreferenceKey, nextSortOrder); }
+        catch { /* Keep the selected order in the current window. */ }
+      }
+      this.notify();
+    }
     return result;
   }
   async repair(raw: string, sourceRaw: string) {

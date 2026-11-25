@@ -353,7 +353,7 @@ test("right-click and Escape leave no persistent command focus while Tab still r
   await expect.poll(async () => (await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual(["printf pointer"]);
 });
 
-test("sidebar grips sort only matching commands in their group and share order with shortcuts", async ({ page }) => {
+test("sidebar commands and groups drag freely across groups, share order with shortcuts, and create commands in group", async ({ page }) => {
   await installSshMock(page);
   await page.addInitScript(host => {
     localStorage.setItem("suterm.hosts.v1", JSON.stringify([host]));
@@ -364,55 +364,132 @@ test("sidebar grips sort only matching commands in their group and share order w
       { id: "other", name: "运维 4", group: "例行", pinned: true, description: "筛选词" },
       { id: "three", name: "运维 3", group: " 操作 ", pinned: true, description: "筛选词" },
       { id: "unpinned", name: "运维 5", group: "操作", pinned: false, description: "筛选词" },
+      { id: "solo", name: "独立指令", group: "独立组", pinned: false, description: "筛选词" },
     ].map(command => ({ ...command, template: "printf synthetic", hostIds: [], hostGroups: [], parameters: [] }));
     localStorage.setItem("suterm.commands.v1", JSON.stringify({ version: 1, commands }));
   }, host);
   await page.goto("/");
   const sidebar = await openCommandSidebar(page);
   const grip = sidebar.getByRole("button", { name: "调整「运维 3」的顺序", exact: true });
-  await expect(grip).toHaveCount(0);
-  await sidebar.getByRole("button", { name: "排序命令", exact: true }).click();
-  await page.getByRole("menuitemradio", { name: "手动排序", exact: true }).click();
-  const search = sidebar.getByRole("searchbox", { name: "搜索命令", exact: true });
-  await search.fill("筛选词");
-  await expect(sidebar.getByRole("button", { name: "调整「运维 5」的顺序", exact: true })).toHaveCount(0);
+  const soloGrip = sidebar.getByRole("button", { name: "调整「独立指令」的顺序", exact: true });
+  // Grips are immediately available without manually switching to manual sort first, including lone unpinned commands.
+  await expect(grip).toBeVisible();
+  await expect(soloGrip).toBeVisible();
   await expect(grip).toHaveCSS("cursor", "default");
   await expect(grip).toHaveCSS("opacity", "0.5");
-  const source = await grip.boundingBox();
+
+  const readState = () => page.evaluate(() => JSON.parse(localStorage.getItem("suterm.commands.v1") ?? "{}").commands
+    .map((command: { id: string; group: string }) => `${command.id}:${command.group.trim()}`));
+
+  // Cancel drag with Escape leaves order unchanged and slides displaced peers smoothly back.
   const first = sidebar.locator('[data-command-id="one"]');
-  const target = await first.boundingBox();
-  if (!source || !target) throw new Error("Command grips and rows must be visible");
-  const x = source.x + source.width / 2;
-  const y = source.y + source.height / 2;
-  const readOrder = () => page.evaluate(() => JSON.parse(localStorage.getItem("suterm.commands.v1") ?? "{}").commands.map((command: { id: string }) => command.id));
-  const original = ["one", "hidden", "other", "three", "unpinned"];
-  async function startDrag() {
-    await page.mouse.move(x, y);
+  const firstBefore = await first.boundingBox();
+  if (!firstBefore) throw new Error("First row must be visible");
+  const dragRow = async (sourceHandle: Locator, targetLocator: Locator, yRatio: number) => {
+    const src = await sourceHandle.boundingBox();
+    const dst = await targetLocator.boundingBox();
+    if (!src || !dst) throw new Error("Drag handles and targets must be visible");
+    await page.mouse.move(src.x + src.width / 2, src.y + src.height / 2);
     await page.mouse.down();
-    await page.mouse.move(x, target!.y + target!.height / 4, { steps: 10 });
-    await expect(first).toHaveAttribute("data-command-drop", "before");
-    await expect.poll(async () => (await first.boundingBox())?.y ?? 0).toBeGreaterThan(target!.y + 10);
-  }
-  await startDrag();
+    await page.mouse.move(dst.x + dst.width / 2, dst.y + dst.height * yRatio, { steps: 10 });
+  };
+  await dragRow(grip, first, 0.25);
+  await expect(first).toHaveAttribute("data-command-drop", "before");
+  await expect.poll(async () => (await first.boundingBox())?.y ?? 0).toBeGreaterThan(firstBefore.y + 10);
   await page.keyboard.press("Escape");
   await page.mouse.up();
   await expect(first).not.toHaveAttribute("data-command-drop");
-  expect(await readOrder()).toEqual(original);
-  await expect.poll(async () => Math.round((await first.boundingBox())?.y ?? 0)).toBe(Math.round(target.y));
-  await startDrag();
+  await expect.poll(async () => Math.round((await first.boundingBox())?.y ?? 0)).toBe(Math.round(firstBefore.y));
+  expect(await page.evaluate(() => localStorage.getItem("suterm.command-sort.v1"))).toBeNull();
+
+  // Drag lone unpinned command from 独立组 into 操作 before pinned 运维 1 (opens live gap & auto-switches to manual).
+  await dragRow(soloGrip, first, 0.25);
+  await expect(first).toHaveAttribute("data-command-drop", "before");
+  await expect(sidebar.locator('[data-command-group="操作"]')).toHaveAttribute("data-group-drop", "inside");
+  await expect.poll(async () => (await first.boundingBox())?.y ?? 0).toBeGreaterThan(firstBefore.y + 10);
   await page.mouse.up();
-  await expect.poll(readOrder).toEqual(["three", "hidden", "other", "one", "unpinned"]);
   await expect.poll(() => page.evaluate(() => localStorage.getItem("suterm.command-sort.v1"))).toBe("manual");
-  await grip.press("ArrowDown");
-  await expect.poll(readOrder).toEqual(original);
+  await expect.poll(readState).toEqual([
+    "solo:操作", "one:操作", "hidden:操作", "three:操作", "unpinned:操作", "other:例行",
+  ]);
+  await expect(sidebar.locator('[data-command-group="独立组"]')).toHaveCount(0);
+
+  // Drag unpinned 运维 5 onto collapsed 例行 group header to move it into 例行.
+  await sidebar.getByRole("button", { name: "例行", exact: true }).click();
+  await expect(sidebar.locator('[data-command-id="other"]')).toBeHidden();
+  const unpinnedRow = sidebar.locator('[data-command-id="unpinned"]');
+  const routineHeader = sidebar.locator('[data-command-group="例行"] .command-group-heading');
+  await dragRow(unpinnedRow, routineHeader, 0.5);
+  await expect(sidebar.locator('[data-command-group="例行"]')).toHaveAttribute("data-group-drop", "inside");
+  await page.mouse.up();
+  await expect.poll(readState).toEqual([
+    "solo:操作", "one:操作", "hidden:操作", "three:操作", "other:例行", "unpinned:例行",
+  ]);
+
+  // Drag group 例行 above group 操作 (displaces 操作 smoothly) and verify order persists & propagates to 快捷指令.
+  const routineGroupGrip = sidebar.getByRole("button", { name: "调整分组「例行」的顺序", exact: true });
+  const opsGroupGrip = sidebar.getByRole("button", { name: "调整分组「操作」的顺序", exact: true });
+  const opsGroup = sidebar.locator('[data-command-group="操作"]');
+  const routineGroup = sidebar.locator('[data-command-group="例行"]');
+  const opsBefore = await opsGroup.boundingBox();
+  if (!opsBefore) throw new Error("Group must be visible");
+  await dragRow(routineGroupGrip, opsGroup, 0.2);
+  await expect(opsGroup).toHaveAttribute("data-group-drop", "before");
+  await expect.poll(async () => (await opsGroup.boundingBox())?.y ?? 0).toBeGreaterThan(opsBefore.y + 10);
+  await page.mouse.up();
+  await expect.poll(readState).toEqual([
+    "other:例行", "unpinned:例行", "solo:操作", "one:操作", "hidden:操作", "three:操作",
+  ]);
+
+  // Keyboard ArrowDown on group grip moves 例行 back after 操作, then drag taller top group 操作 down past 例行 (including below card bottom).
+  await routineGroupGrip.focus();
+  await routineGroupGrip.press("ArrowDown");
+  await expect.poll(readState).toEqual([
+    "solo:操作", "one:操作", "hidden:操作", "three:操作", "other:例行", "unpinned:例行",
+  ]);
+  await expect(routineGroupGrip).toBeFocused();
+  const routineBefore = await routineGroup.boundingBox();
+  const opsGripBox = await opsGroupGrip.boundingBox();
+  if (!routineBefore || !opsGripBox) throw new Error("Groups must be visible");
+  await page.mouse.move(opsGripBox.x + opsGripBox.width / 2, opsGripBox.y + opsGripBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(routineBefore.x + routineBefore.width / 2, routineBefore.y + routineBefore.height + 24, { steps: 10 });
+  await expect(routineGroup).toHaveAttribute("data-group-drop", "after");
+  await expect.poll(async () => (await routineGroup.boundingBox())?.y ?? routineBefore.y).toBeLessThan(routineBefore.y - 20);
+  await page.mouse.up();
+  await expect.poll(readState).toEqual([
+    "other:例行", "unpinned:例行", "solo:操作", "one:操作", "hidden:操作", "three:操作",
+  ]);
+  await routineGroupGrip.focus();
+  await routineGroupGrip.press("ArrowDown");
+  await expect.poll(readState).toEqual([
+    "solo:操作", "one:操作", "hidden:操作", "three:操作", "other:例行", "unpinned:例行",
+  ]);
+  await expect(routineGroupGrip).toBeFocused();
+  await grip.focus();
   await grip.press("ArrowUp");
-  await expect.poll(readOrder).toEqual(["three", "hidden", "other", "one", "unpinned"]);
+  await expect.poll(readState).toEqual([
+    "solo:操作", "one:操作", "three:操作", "hidden:操作", "other:例行", "unpinned:例行",
+  ]);
+
+  // Create command directly from group 例行 pre-fills its group and restores focus.
+  const addInRoutine = sidebar.getByRole("button", { name: "在「例行」中新建命令", exact: true });
+  await addInRoutine.click();
+  const create = page.getByRole("dialog", { name: "新建命令", exact: true });
+  await expect(create.getByRole("textbox", { name: "分组", exact: true })).toHaveValue("例行");
+  await create.getByRole("textbox", { name: "命令名称", exact: true }).fill("例行检查");
+  await create.getByRole("textbox", { name: "多行命令模板", exact: true }).fill("printf check");
+  await create.getByRole("button", { name: "保存命令", exact: true }).click();
+  await expect(create).toBeHidden();
+  await expect(addInRoutine).toBeFocused();
+  await sidebar.getByRole("button", { name: "例行", exact: true }).click();
+  await expect(sidebar.getByText("例行检查", { exact: true })).toBeVisible();
   expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
 
   await page.getByRole("navigation", { name: "活动栏" }).getByRole("button", { name: "主机", exact: true }).click();
   await connectSharedHost(page);
   await page.getByRole("button", { name: "快捷指令", exact: true }).click();
-  await expect(page.getByRole("menu", { name: "快捷指令", exact: true }).getByRole("menuitem")).toHaveText(["运维 3", "运维 2", "运维 4", "运维 1"]);
+  await expect(page.getByRole("menu", { name: "快捷指令", exact: true }).getByRole("menuitem")).toHaveText(["运维 1", "运维 3", "运维 2", "运维 4"]);
 });
 
 test("an unpinned sidebar command can request parameters without entering the terminal early", async ({ page }) => {

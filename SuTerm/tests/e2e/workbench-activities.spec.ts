@@ -15,7 +15,7 @@ test("a host row menu accepts pointer clicks beside a wide tool at minimum size"
   const row = page.getByRole("complementary", { name: "连接面板" }).getByRole("article", { name: "row-target" });
   const button = hostRowConnect(row);
   await button.click({button:"right"});
-  await expect(page.getByRole("menuitem")).toHaveText(["编辑主机","移除主机"]);
+  await expect(page.getByRole("menuitem")).toHaveText(["编辑主机","忘记主机","移除主机"]);
   await page.keyboard.press("Escape");
   await button.press("Enter");
   await button.press("Shift+F10");
@@ -330,7 +330,7 @@ for (const scale of [1, 1.5]) {
       const firstHost=hostRowConnect(page.getByRole("article",{name:"build-01"}));
       await page.screenshot({path:testInfo.outputPath("idle.png")});
       await firstHost.press("Shift+F10");
-      await expect(page.getByRole("menuitem")).toHaveText(["编辑主机","移除主机"]);
+      await expect(page.getByRole("menuitem")).toHaveText(["编辑主机","忘记主机","移除主机"]);
       await page.screenshot({path:testInfo.outputPath("host-menu.png")});
       await page.keyboard.press("Escape");
       await firstHost.press("Enter");

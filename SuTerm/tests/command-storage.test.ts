@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { commandApplies, commandPreviewPreferenceKey, commandSortPreferenceKey, commandStorageKey, CommandRepositoryStore, exportCommands, importCommands, isSavedCommand, parseCommandStorage, prepareCommand, quoteShellArgument, repairCommandStorage, reorderVisibleCommands, saveCommands, searchCommands, sortCommands, type SavedCommand } from "../src/command-storage.ts";
+import { commandApplies, commandPreviewPreferenceKey, commandSortPreferenceKey, commandStorageKey, CommandRepositoryStore, exportCommands, groupSidebarCommands, importCommands, isSavedCommand, moveSidebarCommand, parseCommandStorage, prepareCommand, quoteShellArgument, reorderSidebarGroups, repairCommandStorage, reorderVisibleCommands, saveCommands, searchCommands, sortCommands, type SavedCommand } from "../src/command-storage.ts";
 
 const command: SavedCommand = { id: "cmd", name: "查找", group: "系统", description: "查找文件", template: "grep -- {{pattern}} {{file}}", pinned: false, hostIds: [], hostGroups: [], parameters: [
   { name: "pattern", label: "内容", kind: "secret", required: true }, { name: "file", label: "文件", kind: "text", required: true },
@@ -198,4 +198,46 @@ test("parameter contexts and choice constraints are checked before sending", () 
   assert.throws(() => prepareCommand(command, { pattern: "", file: "file" }, "bash"), /填写/u);
   const choice = { ...command, parameters: [{ name: "pattern", label: "选项", kind: "choice" as const, required: true, choices: ["yes"] }, command.parameters[1]] };
   assert.throws(() => prepareCommand(choice, { pattern: "no", file: "file" }, "bash"), /可选项/u);
+});
+test("sidebar grouping and free dragging support mixed pins, cross-group moves, and group reordering", () => {
+  const items: SavedCommand[] = [
+    { ...command, id: "a1", name: "安装工具", group: "VPS", pinned: true },
+    { ...command, id: "a2", name: "配置节点", group: "VPS", pinned: true },
+    { ...command, id: "b1", name: "查看目录", group: "常用", pinned: false },
+    { ...command, id: "b2", name: "节点状态", group: "常用", pinned: false },
+    { ...command, id: "c1", name: "suyi92.xyz", group: "独立组", pinned: false },
+  ];
+  const allVisible = new Set(items.map(item => item.id));
+
+  // Drag lone unpinned command into another group before a pinned command.
+  const crossed = moveSidebarCommand(items, "manual", allVisible, "c1", { kind: "command", id: "a2", position: "before" });
+  assert.ok(crossed);
+  assert.equal(crossed.find(item => item.id === "c1")?.group, "VPS");
+  const afterCross = groupSidebarCommands(crossed, "", "manual");
+  assert.deepEqual(afterCross.map(section => [section.group, section.commands.map(item => item.id)]), [
+    ["VPS", ["a1", "c1", "a2"]],
+    ["常用", ["b1", "b2"]],
+  ]);
+
+  // Dragging onto a collapsed/target group header appends or prepends cleanly.
+  const movedToEnd = moveSidebarCommand(crossed, "manual", new Set(crossed.map(item => item.id)), "a1", { kind: "group", group: "常用", position: "end" });
+  assert.ok(movedToEnd);
+  assert.deepEqual(groupSidebarCommands(movedToEnd, "", "manual").map(section => [section.group, section.commands.map(item => item.id)]), [
+    ["VPS", ["c1", "a2"]],
+    ["常用", ["b1", "b2", "a1"]],
+  ]);
+
+  // Reordering groups preserves each group's command order and hidden group slots.
+  const reorderedGroups = reorderSidebarGroups(items, "manual", new Set(["VPS", "独立组"]), "独立组", "VPS", "before");
+  assert.ok(reorderedGroups);
+  assert.deepEqual(groupSidebarCommands(reorderedGroups, "", "manual").map(section => [section.group, section.commands.map(item => item.id)]), [
+    ["独立组", ["c1"]],
+    ["常用", ["b1", "b2"]],
+    ["VPS", ["a1", "a2"]],
+  ]);
+
+  // Dragging while in a non-manual sort order freezes the displayed order first.
+  const fromNameAsc = moveSidebarCommand(items, "name-asc", allVisible, "b2", { kind: "command", id: "b1", position: "before" });
+  assert.ok(fromNameAsc);
+  assert.deepEqual(groupSidebarCommands(fromNameAsc, "", "manual").find(section => section.group === "常用")?.commands.map(item => item.id), ["b2", "b1"]);
 });

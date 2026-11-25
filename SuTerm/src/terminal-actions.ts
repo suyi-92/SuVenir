@@ -13,8 +13,7 @@ export type TerminalAction =
   | "split-horizontal"
   | "split-vertical"
   | "next-tab"
-  | "previous-tab"
-  | "toggle-sudex";
+  | "previous-tab";
 
 export interface TerminalShortcutEvent {
   key: string;
@@ -36,7 +35,6 @@ const shiftedActions: Readonly<Record<string, TerminalAction>> = {
   t: "new-session",
   e: "split-horizontal",
   o: "split-vertical",
-  i: "toggle-sudex",
 };
 
 /** Resolve only application shortcuts; ordinary shell control keys pass through. */
