@@ -10,13 +10,13 @@ for(const theme of ['light','dark'])for(const width of [920,1280])test(`the fixe
  const dialog=page.getByRole('complementary',{name:'文件',exact:true}),trigger=dialog.getByRole('combobox',{name:'文件主机',exact:true});
  await trigger.click();const option=page.getByRole('option',{name,exact:true});await expect(option).toHaveAccessibleName(name);expect(await option.textContent()).toBe(name);
  const candidate=await option.evaluate(element=>{
-  const text=element.querySelector('.ui-select-item-text')!,range=document.createRange();range.selectNodeContents(text);
+  const text=element.querySelector('.sk-select-item-text')!,range=document.createRange();range.selectNodeContents(text);
   return {wrap:getComputedStyle(text).whiteSpace,lines:new Set([...range.getClientRects()].map(rect=>Math.round(rect.top))).size,overflow:element.scrollWidth-element.clientWidth};
  });
  expect(candidate.wrap).toBe('normal');expect(candidate.lines).toBeGreaterThan(1);expect(candidate.overflow).toBeLessThanOrEqual(1);
- await option.click();await expect(page.locator('.ui-select-menu')).toHaveCount(0);await expect(trigger).toHaveText(name);expect(await trigger.textContent()).toBe(name);
+ await option.click();await expect(page.locator('.sk-select-content')).toHaveCount(0);await expect(trigger).toHaveText(name);expect(await trigger.textContent()).toBe(name);
  const layout=await trigger.evaluate(element=>{
-  const value=element.querySelector('.ui-select-value')!,text=value.querySelector('.ui-select-item-text')!,chevron=element.querySelector('.ui-select-chevron')!;
+  const value=element.querySelector('.sk-select-value')!,text=value.querySelector('.sk-select-item-text')!,chevron=element.querySelector('.sk-select-chevron')!;
   const range=document.createRange();range.selectNodeContents(text);const control=element.getBoundingClientRect(),ink=range.getBoundingClientRect(),box=value.getBoundingClientRect(),arrow=chevron.getBoundingClientRect();
   return {lines:new Set([...range.getClientRects()].map(rect=>Math.round(rect.top*10)/10)).size,ellipsis:getComputedStyle(value).textOverflow,clipped:value.scrollWidth>value.clientWidth,
    contained:ink.top>=control.top&&ink.bottom<=control.bottom,arrowVisible:arrow.left>=box.right-1&&arrow.right<=control.right,overflow:element.scrollWidth-element.clientWidth};
@@ -26,7 +26,7 @@ for(const theme of ['light','dark'])for(const width of [920,1280])test(`the fixe
  await dialog.screenshot({path:`.local/select-sftp-resume/fixed-host-${theme}-${width}.png`,animations:'disabled'});
  expect(bodyOverflow).toBeLessThanOrEqual(1);
  expect(await sshCalls(page,'tool_start')).toHaveLength(0);expect(await sshCalls(page,'ssh_connect')).toHaveLength(0);
- await trigger.focus();await page.keyboard.press('Space');await expect(option).toBeFocused();await page.keyboard.press('Escape');await expect(page.locator('.ui-select-menu')).toHaveCount(0);await expect(trigger).toBeFocused();
+ await trigger.focus();await page.keyboard.press('Space');await expect(option).toBeFocused();await page.keyboard.press('Escape');await expect(page.locator('.sk-select-content')).toHaveCount(0);await expect(trigger).toBeFocused();
  await dialog.getByRole('button',{name:'连接',exact:true}).click();
  const request=(await sshCalls(page,'tool_start')).at(-1)!.args.request;expect(request).toMatchObject({sftp:true,sftpTarget:{hostId:host.id,label:name}});
  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('suterm.hosts.v1')!)[0].name)).toBe(name);
@@ -44,8 +44,8 @@ test('the overflowing SFTP host list scrolls and selects without arrow buttons',
  const trigger = page.getByRole('combobox', {name: '文件主机', exact: true});
  await trigger.click();
  const menu = page.getByRole('listbox');
- const viewport = menu.locator('.ui-select-viewport');
- await expect(menu.locator('.ui-select-scroll')).toHaveCount(0);
+ const viewport = menu.locator('.sk-select-viewport');
+ await expect(menu.locator('.sk-select-scroll')).toHaveCount(0);
  expect(await viewport.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
  await viewport.hover();
  await page.mouse.wheel(0, 320);

@@ -155,8 +155,14 @@ function PlaygroundContent() {
           }
           trailing={
             <>
-              <Button size="xs" variant="secondary" icon={<Command size={13} />} onClick={() => setCmdOpen(true)}>
-                命令面板 <Kbd>⌘K</Kbd>
+              <Button
+                size="xs"
+                variant="secondary"
+                icon={<Command size={13} />}
+                trailingIcon={<Kbd>Ctrl+K</Kbd>}
+                onClick={() => setCmdOpen(true)}
+              >
+                命令面板
               </Button>
               <ThemeModeToggle size="sm" />
             </>

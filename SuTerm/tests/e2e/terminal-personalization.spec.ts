@@ -84,18 +84,18 @@ async function expectCommandPanelTheme(panel: Locator, _scheme: TerminalColorSch
   const colors = await panel.evaluate(() => {
     const probe = document.createElement("span");
     probe.style.setProperty("transition", "none", "important");
-    probe.style.backgroundColor = "var(--ui-surface)";
-    probe.style.color = "var(--ui-text)";
+    probe.style.backgroundColor = "var(--sk-overlay-bg)";
+    probe.style.color = "var(--sk-fg)";
     document.body.append(probe);
     const style = getComputedStyle(probe);
     const result = { background: style.backgroundColor, text: style.color, secondary: "" };
-    probe.style.color = "var(--ui-secondary)";
+    probe.style.color = "var(--sk-fg-secondary)";
     result.secondary = getComputedStyle(probe).color;
     probe.remove();
     return result;
   });
   await expect(panel).toHaveCSS("background-color", colors.background);
-  await expect(panel.locator(".ui-dialog-header h2")).toHaveCSS("color", colors.text);
+  await expect(panel.locator(".sk-dialog-header h2")).toHaveCSS("color", colors.text);
   const command = panel.getByRole("button", { name: "查看目录", exact: true });
   await expect(command).toBeEnabled();
   await expect(command).toHaveCSS("color", colors.secondary);
@@ -321,7 +321,8 @@ for (const theme of ["dark", "light"] as const) {
       await expect(recent.first()).toHaveAccessibleName(/^继续连接 Home node 01/u);
       await expect(home.getByRole("button", { name: "终端恢复" })).toHaveCount(0);
       await expect(page.locator(".workspace-topbar, .terminal-emulator")).toHaveCount(0);
-      await expect(panel.getByRole("searchbox")).toHaveCount(0);
+      await expect(home.getByRole("searchbox")).toHaveCount(0);
+      await expect(panel.getByRole("searchbox", { name: "搜索主机" })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.getByRole("button", { name: "主机", exact: true }).click();
       await expect(panel).toBeHidden();

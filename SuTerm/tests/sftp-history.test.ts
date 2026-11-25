@@ -5,7 +5,7 @@ import type { SftpHistoryRecord } from "../src/sftp-history.ts";
 
 // History ownership uses the real manager activity predicates under Bundler resolution.
 register(`data:text/javascript,${encodeURIComponent(`import { readFile } from "node:fs/promises";
-import ts from "${new URL("../node_modules/typescript/lib/typescript.js", import.meta.url).href}";
+import ts from "${import.meta.resolve("typescript")}";
 export async function resolve(specifier, context, nextResolve) {
   if (specifier.startsWith("./") && context.parentURL?.includes("/src/") && !/\\.[a-z]+$/u.test(specifier)) return nextResolve(specifier + ".ts", context);
   return nextResolve(specifier, context);

@@ -1,5 +1,5 @@
 import { useRef, useState, useSyncExternalStore } from "react";
-import { Badge, Button, Checkbox, Collapsible, Dialog, Notice, TextField } from "@sukit/core";
+import { Badge, Button, Checkbox, Collapsible, Dialog, Notice, TextField } from "@sukit/primitives";
 import type { CommandRepositoryStore } from "./command-storage";
 import { extensionCatalog, extensionEntries, extensionFileLimit, installedLocalExtensions, installExtension,
   parseLocalExtension, removeBundledExtension, type ExtensionPack } from "./extension-catalog";

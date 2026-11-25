@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { Button, Combobox, ContextMenu, type ContextMenuItem } from "@sukit/core";
+import { Button, Combobox, ContextMenu, type ContextMenuItem } from "@sukit/primitives";
 import { ArrowUp, Pencil } from "lucide-react";
 import { displayRemote, remoteParent } from "./sftp-files";
 

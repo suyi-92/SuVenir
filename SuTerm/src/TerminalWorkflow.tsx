@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { Button, Checkbox, Notice, SelectField, Tabs, TextArea, TextField } from "@sukit/core";
+import { Button, Checkbox, Notice, SelectField, Tabs, TextArea, TextField } from "@sukit/primitives";
 import type { SessionRuntime, SessionSnapshot } from "./session-runtime";
 import { TerminalWorkflow, type TriggerRule } from "./terminal-workflow";
 import { terminalEncodings, type TerminalEncoding } from "./terminal-protocols";

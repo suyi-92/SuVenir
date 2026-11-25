@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Button, IconButton, TextField } from "@sukit/core";
+import { Button, IconButton, TextField } from "@sukit/primitives";
 
 export interface TerminalCommand {
   id: string;
@@ -113,7 +113,7 @@ export function TerminalActionMenu({ groups, target, onDismiss, onSelect }: {
         <IconButton ref={dismiss} size="sm" variant="ghost" icon="close" label="关闭命令搜索" onClick={close} />
       </div>
       {target && <p className="terminal-command-target" id="terminal-command-target">{target}</p>}
-      <div className="terminal-command-results ui-scroll-area" role="listbox" id="terminal-command-results" aria-label={title}>
+      <div className="terminal-command-results sk-scroll" role="listbox" id="terminal-command-results" aria-label={title}>
         {sections.map(group => <div key={group.label} role="group" aria-label={group.label} className="terminal-command-section">
           <p aria-hidden="true">{group.label}</p>
           {group.items.map(item => <Button key={item.id} id={`terminal-command-${item.id}`} role="option"

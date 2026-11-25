@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type DragEvent } from "react";
-import { Button, IconButton, Notice } from "@sukit/core";
+import { Button, IconButton, Notice } from "@sukit/primitives";
 import { ArrowUp, File, Folder } from "lucide-react";
 import type { SftpInvoke } from "./SftpFiles";
 import { displayRemote } from "./sftp-display";
@@ -131,7 +131,7 @@ export function LocalSftpWorkspace({ local, disabled, chooseAllowed, uploadAllow
     </p>}
     {local.error && <Notice tone="danger">{local.error}</Notice>}
     {directory && <>
-      <ul className="sftp-local-entries ui-scroll-area" aria-label="本地目录条目">
+      <ul className="sftp-local-entries sk-scroll" aria-label="本地目录条目">
         {directory.entries.slice(0, count).map(entry => {
           const label = displayRemote(entry.name);
           const checked = names.includes(entry.name);

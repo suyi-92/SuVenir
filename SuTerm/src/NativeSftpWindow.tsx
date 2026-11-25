@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { Button, Notice, ThemeProvider, ToastProvider, TooltipProvider, useTheme } from "@sukit/core";
+import { Button, Notice, ThemeProvider, ToastProvider, TooltipProvider, useTheme } from "@sukit/primitives";
 import { NativeSftpClient } from "./native-sftp-window";
 import { SftpFiles } from "./SftpFiles";
 import { ToolAuthentication } from "./ToolConnectionCheck";
@@ -38,7 +38,7 @@ function SftpWindowView() {
 }
 
 export function NativeSftpWindow() {
-  return <ThemeProvider><TooltipProvider delayDuration={0}><ToastProvider duration={3200}>
+  return <ThemeProvider defaultPreset="paper" defaultMode="dark" storageKey="suterm-theme-v2" legacyModeStorageKey="mono-theme"><TooltipProvider delayDuration={0}><ToastProvider duration={3200}>
     <WindowTheme /><SftpWindowView />
   </ToastProvider></TooltipProvider></ThemeProvider>;
 }

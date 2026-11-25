@@ -240,7 +240,7 @@ test("file confirmation ignores background clicks while explicit cancellation se
     button.dispatchEvent(new KeyboardEvent("keydown", { key: "T", ctrlKey: true, shiftKey: true, bubbles: true }));
   });
   await expect(page.locator(".workbench")).toHaveAttribute("data-sidebar", "sftp");
-  expect(await page.evaluate(() => !!document.elementFromPoint(8, 8)?.closest(".ui-dialog-overlay"))).toBe(true);
+  expect(await page.evaluate(() => !!document.elementFromPoint(8, 8)?.closest(".sk-dialog-overlay"))).toBe(true);
   await page.mouse.click(8, 8); await expect(modal).toHaveAttribute("data-state", "open");
   expect((await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "remove")).toHaveLength(0);
   await modal.getByRole("button", { name: "取消", exact: true }).click(); await expect(modal).toHaveCount(0);
@@ -928,7 +928,7 @@ for (const theme of ["dark", "light"]) test(`file toolbar slots stay fixed acros
       const row = node.querySelector<HTMLElement>(".sftp-explorer-toolbar")!;
       const host = row.querySelector<HTMLElement>('[role="combobox"]')!;
       const status = node.querySelector<HTMLElement>(".tool-sidebar-heading .sftp-status-slot")!;
-      const badge = status.querySelector<HTMLElement>(".ui-badge")!;
+      const badge = status.querySelector<HTMLElement>(".sk-badge")!;
       const action = node.querySelector<HTMLElement>(".sftp-action-slot")!;
       const button = action.querySelector("button");
       const more = node.querySelector<HTMLElement>('.tool-sidebar-heading button[aria-label="文件设置"]')!;
@@ -937,7 +937,7 @@ for (const theme of ["dark", "light"]) test(`file toolbar slots stay fixed acros
         const { x, y, width, height } = element.getBoundingClientRect();
         return [x, y, width, height];
       });
-      const labels = node.querySelectorAll(".sftp-action-slot .ui-button-label, .sftp-status-slot .ui-button-label, .sftp-status-slot .ui-badge");
+      const labels = node.querySelectorAll(".sftp-action-slot .sk-btn-label, .sftp-status-slot .sk-btn-label, .sftp-status-slot .sk-badge");
       return { measurements, overflow: Math.max(
         row.scrollWidth - row.clientWidth,
         Math.abs(host.getBoundingClientRect().top - action.getBoundingClientRect().top),
@@ -1305,7 +1305,7 @@ for (const theme of ["dark", "light"]) test(`full-height SFTP leaves the global 
   const hit = () => globalEntry.evaluate(element => {
     const bounds = element.getBoundingClientRect();
     const target = document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-    return { entry: element.contains(target), overlay: !!target?.closest(".ui-dialog-overlay") };
+    return { entry: element.contains(target), overlay: !!target?.closest(".sk-dialog-overlay") };
   });
   const geometry = await files.evaluate(element => {
     const bounds = element.getBoundingClientRect();

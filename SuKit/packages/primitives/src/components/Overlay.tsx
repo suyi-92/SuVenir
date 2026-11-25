@@ -5,15 +5,34 @@ import * as RadixPopover from '@radix-ui/react-popover';
 import * as RadixToast from '@radix-ui/react-toast';
 import * as RadixTooltip from '@radix-ui/react-tooltip';
 import { X } from 'lucide-react';
+import {
+  useDialogActivation,
+  type DialogActivationOptions,
+  type DialogHandle,
+} from '../internal/dialog-activation.ts';
 import { useDialogDrag } from '../internal/dialog-drag.ts';
 import { cancelPendingEscape } from '../internal/escape-cancellation.ts';
+import { useExitPresentation } from '../internal/exit-presentation.ts';
+import { isPointerInteraction, retainInputModality } from '../internal/input-modality.ts';
 import { registerPopoverTrigger } from '../internal/menu-focus.ts';
 import { enterDialogTabOrder, useModalFocus } from '../internal/modal-focus.ts';
 import { ModalScopeContext } from '../internal/modal-scope.ts';
-import { PresentationScopeContext, useOwnedOpen, useOwnedPortal, usePresentationScope } from '../internal/presentation-scope.tsx';
-import { cx, isImeComposingEvent, mergeRefs } from '../internal/utils.ts';
-import { Button } from './Button.tsx';
+import {
+  ownsPresentationFocus,
+  PresentationScopeContext,
+  useOwnedOpen,
+  useOwnedPortal,
+  usePresentationScope,
+} from '../internal/presentation-scope.tsx';
+import { useScrollArea } from '../internal/scroll-area.ts';
+import { cx, isImeComposingEvent } from '../internal/utils.ts';
+import { Button, IconButton } from './Button.tsx';
 import type { Tone } from './Feedback.tsx';
+
+export type { DialogActivationOptions, DialogHandle };
+
+const TRANSIENT_OPEN_SELECTOR =
+  '.sk-select-content[data-state="open"],[data-sk-menu-content][data-state="open"],[data-sk-popover-content][data-state="open"],.sk-combobox-list[data-state="open"]';
 
 export interface DialogProps {
   open: boolean;
@@ -21,81 +40,210 @@ export interface DialogProps {
   title?: React.ReactNode;
   description?: React.ReactNode;
   footer?: React.ReactNode;
-  size?: 'sm' | 'md' | 'lg' | 'xl';
+  placement?: 'center' | 'side';
+  size?: 'sm' | 'md' | 'lg' | 'xl' | 'default' | 'wide';
   draggable?: boolean;
   frameless?: boolean;
   modal?: boolean;
+  dismissOnOutsidePointer?: boolean;
   className?: string;
+  ref?: React.Ref<DialogHandle>;
   children: React.ReactNode;
 }
 
 export function Dialog({
-  open,
+  open: requestedOpen,
   onOpenChange,
   title,
   description,
   footer,
+  placement = 'center',
   size = 'md',
   draggable = true,
   frameless = false,
-  modal = true,
+  modal: requestedModal = true,
+  dismissOnOutsidePointer = true,
   className,
+  ref: handle,
   children,
 }: DialogProps) {
+  const parentModal = React.useContext(ModalScopeContext);
+  const modal = requestedModal || parentModal !== null;
   const contentRef = React.useRef<HTMLDivElement | null>(null);
-  const owned = useOwnedOpen(open, onOpenChange, false);
+  const owned = useOwnedOpen(requestedOpen, onOpenChange, false);
   const { scope, bindOwner } = usePresentationScope(owned.open);
   const bindPortal = useOwnedPortal();
+  const { shown, release, blockClosed } = useExitPresentation(owned.open, {
+    title,
+    description,
+    footer,
+    placement,
+    size,
+    draggable,
+    frameless,
+    modal,
+    children,
+  });
   const focus = useModalFocus(owned.open, contentRef, owned.active);
-  const drag = useDialogDrag(owned.open, draggable && !frameless);
+  const drag = useDialogDrag(owned.open, shown.draggable && !shown.frameless && shown.placement === 'center');
+  const bodyScroll = useScrollArea<HTMLDivElement>();
+  const composingRef = React.useRef<EventTarget | null>(null);
+  const isComposing = React.useCallback(
+    (event: KeyboardEvent) => event.isComposing || event.keyCode === 229 || composingRef.current === event.target,
+    [],
+  );
+  React.useLayoutEffect(() => {
+    composingRef.current = null;
+  }, [owned.open]);
+
+  const activation = useDialogActivation(
+    owned.open,
+    modal,
+    contentRef,
+    handle,
+    () => owned.changeOpen(false),
+    focus.activate,
+    isComposing,
+  );
+  const popoverBackdropRef = React.useRef<Event | null>(null);
+
+  const bindContent = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      contentRef.current = node;
+      drag.bind(node);
+      bindOwner(node);
+      bindPortal(node);
+      activation.bind();
+      if (!node) release();
+    },
+    [drag, bindOwner, bindPortal, activation, release],
+  );
+
+  const normalizedSize = shown.size === 'default' ? 'md' : shown.size === 'wide' ? 'lg' : shown.size;
 
   return (
-    <RadixDialog.Root open={owned.open} onOpenChange={owned.changeOpen} modal={modal}>
-      <RadixDialog.Portal>
-        {modal ? <RadixDialog.Overlay className="sk-dialog-overlay" /> : null}
-        <RadixDialog.Content
-          ref={mergeRefs<HTMLDivElement>(contentRef, bindOwner, bindPortal, (node) => drag.bind(node))}
-          aria-modal={modal ? 'true' : undefined}
-          data-size={size}
-          data-frameless={frameless ? 'true' : undefined}
-          className={cx('sk-dialog-content', className)}
-          onOpenAutoFocus={focus.onOpenAutoFocus}
-          onCloseAutoFocus={focus.onCloseAutoFocus}
-          onKeyDown={(e) => enterDialogTabOrder(e, modal)}
-          onEscapeKeyDown={(e) => {
-            if (isImeComposingEvent(e)) {
-              e.preventDefault();
-              return;
-            }
-            cancelPendingEscape(e);
-          }}
-        >
-          <ModalScopeContext.Provider value={modal ? contentRef : null}>
-            <PresentationScopeContext.Provider value={scope}>
-              {!frameless && title !== undefined ? (
-                <div
-                  className="sk-dialog-header"
-                  data-draggable={draggable ? 'true' : undefined}
-                  onPointerDown={drag.onPointerDown}
-                  onDoubleClick={drag.onDoubleClick}
-                >
-                  <div className="sk-dialog-heading">
-                    <RadixDialog.Title className="sk-dialog-title">{title}</RadixDialog.Title>
-                    {description ? <RadixDialog.Description className="sk-dialog-desc">{description}</RadixDialog.Description> : null}
-                  </div>
-                  <RadixDialog.Close asChild>
-                    <button type="button" className="sk-dialog-close" aria-label="关闭对话框">
-                      <X size={15} strokeWidth={1.8} />
-                    </button>
-                  </RadixDialog.Close>
-                </div>
+    <RadixDialog.Root open={owned.open} onOpenChange={owned.changeOpen} modal={shown.modal}>
+      <ModalScopeContext.Provider value={shown.modal ? contentRef : parentModal}>
+        <PresentationScopeContext.Provider value={scope}>
+          {owned.active ? (
+            <RadixDialog.Portal>
+              {shown.modal ? (
+                <RadixDialog.Overlay
+                  className="sk-dialog-overlay"
+                  data-placement={shown.placement}
+                  onPointerDown={(event) => {
+                    if (!owned.open) return;
+                    const doc = event.currentTarget.ownerDocument;
+                    if (doc.querySelector('[data-sk-popover-content][data-state="open"],.sk-combobox-list[data-state="open"]')) {
+                      popoverBackdropRef.current = event.nativeEvent;
+                    }
+                    if (!dismissOnOutsidePointer) event.preventDefault();
+                    if (
+                      dismissOnOutsidePointer &&
+                      event.target === event.currentTarget &&
+                      event.button === 0 &&
+                      !event.ctrlKey &&
+                      !doc.querySelector(TRANSIENT_OPEN_SELECTOR)
+                    ) {
+                      owned.changeOpen(false);
+                    }
+                  }}
+                />
               ) : null}
-              <div className={cx('sk-dialog-body sk-scroll', frameless && 'sk-dialog-body-frameless')}>{children}</div>
-              {footer ? <div className="sk-dialog-footer">{footer}</div> : null}
-            </PresentationScopeContext.Provider>
-          </ModalScopeContext.Provider>
-        </RadixDialog.Content>
-      </RadixDialog.Portal>
+              <RadixDialog.Content
+                ref={bindContent}
+                aria-modal={shown.modal ? 'true' : undefined}
+                tabIndex={-1}
+                inert={focus.inert}
+                data-placement={shown.placement}
+                data-size={normalizedSize}
+                data-frameless={shown.frameless ? 'true' : undefined}
+                data-draggable={shown.draggable && !shown.frameless && shown.placement === 'center' ? 'true' : undefined}
+                className={cx('sk-dialog-content', className)}
+                onOpenAutoFocus={focus.onOpenAutoFocus}
+                onCloseAutoFocus={focus.onCloseAutoFocus}
+                onKeyDown={(e) => enterDialogTabOrder(e, shown.modal)}
+                onClickCapture={blockClosed}
+                onSubmitCapture={blockClosed}
+                onPointerDownCapture={activation.onPointerDownCapture}
+                onFocusCapture={activation.onFocusCapture}
+                onCompositionStartCapture={(e) => {
+                  composingRef.current = e.target;
+                }}
+                onCompositionEndCapture={(e) => {
+                  if (composingRef.current === e.target) composingRef.current = null;
+                }}
+                onBlurCapture={(e) => {
+                  if (composingRef.current === e.target) composingRef.current = null;
+                }}
+                onEscapeKeyDown={(e) => {
+                  if (!owned.open || isComposing(e)) {
+                    e.preventDefault();
+                    return;
+                  }
+                  cancelPendingEscape(e);
+                  if (e.defaultPrevented) return;
+                  if (!shown.modal) {
+                    activation.onEscapeKeyDown(e);
+                    return;
+                  }
+                  const panel = contentRef.current;
+                  if (!shown.modal && panel && !ownsPresentationFocus(panel, panel.ownerDocument.activeElement ?? panel.ownerDocument.body)) {
+                    e.preventDefault();
+                  }
+                }}
+                onInteractOutside={(e) => {
+                  if (!shown.modal) e.preventDefault();
+                }}
+                onPointerDownOutside={(e) => {
+                  if (!owned.open) {
+                    e.preventDefault();
+                    return;
+                  }
+                  if (shown.modal && !dismissOnOutsidePointer) {
+                    e.detail.originalEvent.preventDefault();
+                    e.preventDefault();
+                  }
+                  if (
+                    e.detail.originalEvent === popoverBackdropRef.current ||
+                    contentRef.current?.ownerDocument.querySelector('[data-sk-popover-content][data-state="open"],.sk-combobox-list[data-state="open"]')
+                  ) {
+                    e.preventDefault();
+                  }
+                }}
+              >
+                {!shown.frameless && shown.title !== undefined ? (
+                  <div
+                    className="sk-dialog-header"
+                    data-draggable={shown.draggable && shown.placement === 'center' ? 'true' : undefined}
+                    onPointerDown={drag.onPointerDown}
+                    onDoubleClick={drag.onDoubleClick}
+                  >
+                    <div className="sk-dialog-heading" title={shown.draggable && shown.placement === 'center' ? '拖动标题移动弹窗，双击标题居中' : undefined}>
+                      <RadixDialog.Title className="sk-dialog-title">{shown.title}</RadixDialog.Title>
+                      {shown.description ? <RadixDialog.Description className="sk-dialog-desc">{shown.description}</RadixDialog.Description> : null}
+                    </div>
+                    <IconButton
+                      icon="close"
+                      size="sm"
+                      variant="ghost"
+                      label="关闭弹窗"
+                      className="sk-dialog-close"
+                      onClick={() => {
+                        if (owned.open) owned.changeOpen(false);
+                      }}
+                    />
+                  </div>
+                ) : null}
+                <div ref={bodyScroll} className={cx('sk-dialog-body sk-scroll', shown.frameless && 'sk-dialog-body-frameless')}>
+                  {shown.children}
+                </div>
+                {shown.footer ? <div className="sk-dialog-footer">{shown.footer}</div> : null}
+              </RadixDialog.Content>
+            </RadixDialog.Portal>
+          ) : null}
+        </PresentationScopeContext.Provider>
+      </ModalScopeContext.Provider>
     </RadixDialog.Root>
   );
 }
@@ -105,6 +253,7 @@ export interface ConfirmDialogProps {
   onOpenChange: (open: boolean) => void;
   title: React.ReactNode;
   description?: React.ReactNode;
+  children?: React.ReactNode;
   confirmLabel?: string;
   cancelLabel?: string;
   tone?: 'primary' | 'danger';
@@ -117,6 +266,7 @@ export function ConfirmDialog({
   onOpenChange,
   title,
   description,
+  children,
   confirmLabel = '确认',
   cancelLabel = '取消',
   tone = 'primary',
@@ -140,6 +290,7 @@ export function ConfirmDialog({
               {description ? <RadixAlertDialog.Description className="sk-dialog-desc">{description}</RadixAlertDialog.Description> : null}
             </div>
           </div>
+          {children ? <div className="sk-dialog-body sk-scroll">{children}</div> : null}
           <div className="sk-dialog-footer">
             <RadixAlertDialog.Cancel asChild>
               <Button variant="secondary" size="sm" disabled={loading}>
@@ -201,6 +352,8 @@ export function Popover({
 
   const contentRef = React.useRef<HTMLDivElement | null>(null);
   const triggerRef = React.useRef<HTMLElement | null>(null);
+  const titleId = React.useId();
+  const descId = React.useId();
   const owned = useOwnedOpen(requested, handleChange, true, contentRef);
   const { scope, bindOwner } = usePresentationScope(owned.open);
   const bindPortal = useOwnedPortal();
@@ -226,58 +379,102 @@ export function Popover({
       >
         {trigger}
       </RadixPopover.Trigger>
-      <RadixPopover.Portal>
-        <RadixPopover.Content
-          ref={bindContent}
-          data-sk-popover-content=""
-          side={side}
-          align={align}
-          sideOffset={sideOffset}
-          collisionPadding={12}
-          className={cx('sk-popover-content', className)}
-          onEscapeKeyDown={(e) => {
-            if (isImeComposingEvent(e)) {
-              e.preventDefault();
-              return;
-            }
-            cancelPendingEscape(e);
-          }}
-        >
-          <PresentationScopeContext.Provider value={scope}>
-            {title || description ? (
-              <div className="sk-popover-header">
-                {title ? <div className="sk-popover-title">{title}</div> : null}
-                {description ? <div className="sk-popover-desc">{description}</div> : null}
-              </div>
-            ) : null}
-            <div className="sk-popover-body">{children}</div>
-          </PresentationScopeContext.Provider>
-        </RadixPopover.Content>
-      </RadixPopover.Portal>
+      {owned.active ? (
+        <RadixPopover.Portal>
+          <RadixPopover.Content
+            ref={bindContent}
+            data-sk-popover-content=""
+            aria-modal={false}
+            aria-labelledby={title ? titleId : undefined}
+            aria-describedby={description ? descId : undefined}
+            side={side}
+            align={align}
+            sideOffset={sideOffset}
+            collisionPadding={12}
+            className={cx('sk-popover-content', className)}
+            onEscapeKeyDown={(e) => {
+              if (isImeComposingEvent(e)) {
+                e.preventDefault();
+                return;
+              }
+              cancelPendingEscape(e);
+            }}
+          >
+            <PresentationScopeContext.Provider value={scope}>
+              {title || description ? (
+                <div className="sk-popover-header">
+                  {title ? <div id={titleId} className="sk-popover-title">{title}</div> : null}
+                  {description ? <div id={descId} className="sk-popover-desc">{description}</div> : null}
+                </div>
+              ) : null}
+              <div className="sk-popover-body">{children}</div>
+            </PresentationScopeContext.Provider>
+          </RadixPopover.Content>
+        </RadixPopover.Portal>
+      ) : null}
     </RadixPopover.Root>
   );
 }
 
-export function TooltipProvider({ children, delayDuration = 280 }: { children: React.ReactNode; delayDuration?: number }) {
-  return <RadixTooltip.Provider delayDuration={delayDuration}>{children}</RadixTooltip.Provider>;
+export function TooltipProvider({
+  children,
+  delayDuration = 280,
+  skipDelayDuration = 300,
+}: {
+  children: React.ReactNode;
+  delayDuration?: number;
+  skipDelayDuration?: number;
+}) {
+  React.useLayoutEffect(() => (typeof document !== 'undefined' ? retainInputModality(document) : undefined), []);
+  return (
+    <RadixTooltip.Provider delayDuration={delayDuration} skipDelayDuration={skipDelayDuration}>
+      {children}
+    </RadixTooltip.Provider>
+  );
 }
 
 export interface TooltipProps {
   content: React.ReactNode;
   side?: 'top' | 'right' | 'bottom' | 'left';
+  align?: 'start' | 'center' | 'end';
+  delayDuration?: number;
+  disabled?: boolean;
   children: React.ReactElement;
 }
 
-export function Tooltip({ content, side = 'top', children }: TooltipProps) {
+export function Tooltip({ content, side = 'top', align = 'center', delayDuration, disabled = false, children }: TooltipProps) {
+  const [requestedOpen, setRequestedOpen] = React.useState(false);
+  const owned = useOwnedOpen(requestedOpen, setRequestedOpen, true);
+  const bindPortal = useOwnedPortal();
+  const triggerProps = (children.props ?? {}) as { disabled?: boolean; loading?: boolean };
+  const unavailable = disabled || !content || Boolean(triggerProps.disabled) || Boolean(triggerProps.loading);
+
+  React.useEffect(() => {
+    if (unavailable) setRequestedOpen(false);
+  }, [unavailable]);
+
   if (!content) return children;
   return (
-    <RadixTooltip.Root>
-      <RadixTooltip.Trigger asChild>{children}</RadixTooltip.Trigger>
-      <RadixTooltip.Portal>
-        <RadixTooltip.Content side={side} sideOffset={6} className="sk-tooltip">
-          {content}
-        </RadixTooltip.Content>
-      </RadixTooltip.Portal>
+    <RadixTooltip.Root
+      open={owned.open && !unavailable}
+      onOpenChange={(next) => owned.changeOpen(next && !unavailable)}
+      delayDuration={delayDuration}
+    >
+      <RadixTooltip.Trigger
+        asChild
+        onFocus={(event) => {
+          if (isPointerInteraction(event.currentTarget.ownerDocument)) event.preventDefault();
+        }}
+      >
+        {children}
+      </RadixTooltip.Trigger>
+      {owned.active ? (
+        <RadixTooltip.Portal>
+          <RadixTooltip.Content ref={bindPortal} side={side} align={align} sideOffset={6} collisionPadding={12} className="sk-tooltip">
+            {content}
+          </RadixTooltip.Content>
+        </RadixTooltip.Portal>
+      ) : null}
     </RadixTooltip.Root>
   );
 }
@@ -295,20 +492,26 @@ interface ToastContextValue {
 
 const ToastContext = React.createContext<ToastContextValue | null>(null);
 
-export function ToastProvider({ children }: { children: React.ReactNode }) {
+export function ToastProvider({ children, duration = 3200 }: { children: React.ReactNode; duration?: number }) {
   const [items, setItems] = React.useState<ToastItem[]>([]);
   const seqRef = React.useRef(1);
 
-  const toast = React.useCallback((message: React.ReactNode, options?: { tone?: Tone; duration?: number }) => {
-    const id = seqRef.current++;
-    setItems((prev) => [...prev.slice(-4), { id, message, tone: options?.tone ?? 'neutral', duration: options?.duration ?? 3200 }]);
-  }, []);
+  const toast = React.useCallback(
+    (message: React.ReactNode, options?: { tone?: Tone; duration?: number }) => {
+      const id = seqRef.current++;
+      setItems((prev) => [
+        ...prev.slice(-4),
+        { id, message, tone: options?.tone ?? 'neutral', duration: options?.duration ?? duration },
+      ]);
+    },
+    [duration],
+  );
 
   const value = React.useMemo(() => ({ toast }), [toast]);
 
   return (
     <ToastContext.Provider value={value}>
-      <RadixToast.Provider swipeDirection="right">
+      <RadixToast.Provider swipeDirection="right" duration={duration}>
         {children}
         {items.map((item) => (
           <RadixToast.Root

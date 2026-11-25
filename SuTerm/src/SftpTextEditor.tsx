@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Badge, Button, Checkbox, Notice, TextArea, TextField } from "@sukit/core";
+import { Badge, Button, Checkbox, Notice, TextArea, TextField } from "@sukit/primitives";
 import { SftpEditorPreview, sftpEditorPreviewLanguage } from "./SftpEditorPreview";
 import { editorEncodedBytes, editorPatchedBytes, editorTextPatch, SFTP_EDITOR_FILE_LIMIT, type SftpEditorAck, type SftpEditorHistoryStep, type SftpEditorInitial, type SftpEditorMetadata, type SftpEditorPatch } from "./sftp-editor-model";
 import type { EditorSearchAction, EditorSearchRequest, EditorSearchResult } from "./sftp-editor-search";

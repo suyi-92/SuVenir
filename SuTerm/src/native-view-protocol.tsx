@@ -2,7 +2,7 @@ import { Fragment, isValidElement, useState, type ReactNode } from "react";
 import {
   ActionButton, Badge, Button, Checkbox, Collapsible, Combobox, DropdownMenu, IconButton,
   Notice, Progress, SelectField, SettingRow, TextField, TextArea, Tabs, Toggle, Tooltip,
-} from "@sukit/core";
+} from "@sukit/primitives";
 import { Command, Server, Terminal } from "lucide-react";
 import { TerminalRecordingPlayer } from "./TerminalRecordingPlayer";
 import { NativeSecretField } from "./NativeSecretField";

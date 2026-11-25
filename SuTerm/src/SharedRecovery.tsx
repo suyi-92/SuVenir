@@ -1,5 +1,5 @@
 import { memo, useCallback, useRef, useState, useSyncExternalStore } from "react";
-import { Badge, Button, Checkbox, Notice, SelectField } from "@sukit/core";
+import { Badge, Button, Checkbox, Notice, SelectField } from "@sukit/primitives";
 import { NativeDialog } from "./native-windows";
 import type { SharedRecoveryCoordinator, SharedRecoveryEntry, SharedRecoverySnapshot } from "./shared-recovery";
 import { pendingTmuxRecoveries } from "./tool-workflow";

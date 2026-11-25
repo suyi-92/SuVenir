@@ -91,7 +91,7 @@
   min-height: 0;
   border-right: 1px solid var(--sk-border);
   background: var(--sk-bg-rail);
-  backdrop-filter: blur(var(--sk-chrome-blur));
+  backdrop-filter: var(--sk-chrome-blur);
 }
 
 .sudex-rail-header {

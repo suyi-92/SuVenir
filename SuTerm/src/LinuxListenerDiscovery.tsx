@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ActionButton, Badge, Button, Notice, SelectField } from "@sukit/core";
+import { ActionButton, Badge, Button, Notice, SelectField } from "@sukit/primitives";
 import type { Host } from "./hosts";
 import { discoverLinuxListeners, listenerDiscoveryTarget, type LinuxListener, type ListenerDiscovery } from "./linux-listeners";
 import { discoveredForward, discoveredForwardAddress, forwardActive, type ForwardAttempt, type PortForwardManager } from "./port-forwarding";
@@ -117,7 +117,7 @@ export function LinuxListenerDiscovery({ hosts, hostOptions, hostScope, requestS
     {result && <>
       <p className="forward-note" role="status">{result.limited ? `已列出 ${result.listeners.length} 个端口，更多监听可在终端查看。`
         : result.listeners.length ? `${result.listeners.length} 个 TCP 监听。通配监听使用对应的远端回环地址。` : "此 Linux 主机当前没有 TCP 监听端口。"}</p>
-      {!!result.listeners.length && <ul className="forward-listeners ui-scroll-area" aria-label="TCP 监听结果">
+      {!!result.listeners.length && <ul className="forward-listeners sk-scroll" aria-label="TCP 监听结果">
         {result.listeners.map(listener => {
           const attempt = attempts.find(attempt => discoveredForward(attempt, listener, fingerprint, result.securityContext));
           const inProgress = forwardActive(attempt) || !!attempt?.retryAt;

@@ -16,22 +16,22 @@
   gap: 10px;
 }
 .extension-card, .extension-import-preview, .extension-local-list {
-  background: var(--ui-surface);
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-md);
+  background: var(--sk-bg-surface);
+  border: 1px solid var(--sk-border);
+  border-radius: var(--sk-radius-md);
   padding: 12px;
 }
 .extension-card > header, .extension-local-list li { justify-content: space-between; }
 .extension-catalog :is(h3, p, pre, ul) { margin: 0; overflow-wrap: anywhere; }
 .extension-catalog h3 { font-size: 14px; }
-.extension-muted, .extension-command-list p { color: var(--ui-muted); font-size: 12px; }
+.extension-muted, .extension-command-list p { color: var(--sk-fg-muted); font-size: 12px; }
 .extension-local-list ul, .extension-command-list { padding: 0; list-style: none; }
-.extension-local-list li, .extension-command-list li { padding-block: 6px; border-top: 1px solid var(--ui-border); }
+.extension-local-list li, .extension-command-list li { padding-block: 6px; border-top: 1px solid var(--sk-border); }
 .extension-command-list li { display: grid; gap: 4px; }
 .extension-catalog :is(.extension-command-list pre, .extension-example) {
   padding: 6px 8px;
-  border-radius: var(--ui-radius-sm);
-  background: var(--ui-bg);
-  font: 12px/1.55 var(--ui-mono);
+  border-radius: var(--sk-radius-sm);
+  background: var(--sk-bg-canvas);
+  font: 12px/1.55 var(--sk-font-mono);
   white-space: pre-wrap;
 }

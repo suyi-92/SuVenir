@@ -57,13 +57,13 @@
   display: grid;
   margin: 8px 0 0;
   padding: 2px;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-md);
-  background: var(--ui-surface);
+  border: 1px solid var(--sk-border);
+  border-radius: var(--sk-radius-md);
+  background: var(--sk-bg-surface);
   list-style: none;
 }
 .home-recent-list > li { min-width: 0; }
-.home-recent-list > li + li { border-block-start: 1px solid var(--ui-border); }
+.home-recent-list > li + li { border-block-start: 1px solid var(--sk-border); }
 
 .home-recent-row {
   display: grid;

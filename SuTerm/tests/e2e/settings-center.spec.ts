@@ -54,13 +54,13 @@ test("the activity rail previews an IP and only forgets all ports after explicit
   await expect(panel.getByRole("button", { name: "忘记主机", exact: true })).toHaveCount(0);
   const configSummary = panel.locator(":scope > .connection-config > summary");
   await expect(configSummary).toHaveText("SSH config 主机");
-  expect((await configSummary.boundingBox())?.height).toBe(30);
+  expect((await configSummary.boundingBox())?.height).toBe(28);
   const dividers = await rail.locator(".activity-group-divider").evaluateAll(groups => groups.map(group => {
     const { borderTopWidth, borderTopStyle, borderTopColor } = getComputedStyle(group);
     return { borderTopWidth, borderTopStyle, borderTopColor, width: group.getBoundingClientRect().width };
   }));
   expect(dividers).toHaveLength(2);
-  expect(dividers[0]).toMatchObject({ borderTopWidth: "1px", borderTopStyle: "solid", width: 36 });
+  expect(dividers[0]).toMatchObject({ borderTopWidth: "1px", borderTopStyle: "solid", width: 34 });
   expect(dividers[1]).toEqual(dividers[0]);
   const [railBox, entryBox, themeBox, settingsBox] = await Promise.all([rail, entry, theme, settings].map(control => control.boundingBox()));
   expect(railBox?.width).toBe(44);

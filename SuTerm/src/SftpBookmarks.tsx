@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Button, IconButton, Notice, Popover } from "@sukit/core";
+import { Button, IconButton, Notice, Popover } from "@sukit/primitives";
 import { Bookmark } from "lucide-react";
 import { displayRemote } from "./sftp-display";
 import { readRemoteBookmarks, updateRemoteBookmark, type RemoteBookmark } from "./sftp-path-navigation";
@@ -49,7 +49,7 @@ export function SftpBookmarks({ storageKey, currentPath, localHint, canSave, vis
         onClick={() => void update({ path: currentPath }, true)}>{saved ? "当前目录已加书签" : "收藏当前目录"}</Button>
       {localHint && <Button variant="secondary" size="sm" fullWidth disabled={!canSave || busy || paired}
         onClick={() => void update({ path: currentPath, localHint }, true)}>{paired ? "当前双栏位置已加书签" : "收藏当前双栏位置"}</Button>}
-      {!!paths.length && <ul className="sftp-bookmark-list ui-scroll-area" aria-label="已收藏的远端目录">
+      {!!paths.length && <ul className="sftp-bookmark-list sk-scroll" aria-label="已收藏的远端目录">
         {paths.map(bookmark => <li key={bookmark.path}>
           <Button variant="ghost" size="sm" fullWidth aria-label={`前往书签 ${displayRemote(bookmark.path)}`}
             aria-description={bookmark.localHint ? `本地目录 ${bookmark.localHint}` : undefined}

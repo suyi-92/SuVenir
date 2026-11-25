@@ -213,7 +213,7 @@ test("quick multiline fill sends nothing if the active shell lacks bracketed pas
   await open(page, "printf first\nprintf second", false, true);
   await selectQuickCommand(page);
   await expect(page.getByRole("dialog", { name: "填入常用指令", exact: true })).toBeHidden();
-  await expect(page.locator(".ui-toast-message")).toContainText("未填入「合成命令」。当前Shell尚未启用括号粘贴");
+  await expect(page.locator(".sk-toast-msg")).toContainText("未填入「合成命令」。当前Shell尚未启用括号粘贴");
   expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
 });
 
@@ -484,7 +484,7 @@ test("sidebar commands and groups drag freely across groups, share order with sh
   await page.setViewportSize({ width: originalViewport?.width ?? 1280, height: 680 });
   await create.evaluate(el => Promise.allSettled(el.getAnimations().map(animation => animation.finished)));
   const optionsSummary = create.locator(".shell-command-editor-options > summary");
-  const editorBody = create.locator(".ui-scroll-area:has(> #shell-command-editor)");
+  const editorBody = create.locator(".sk-scroll:has(> #shell-command-editor)");
   await expect(editorBody).toHaveCSS("scrollbar-gutter", "stable");
   await expect(optionsSummary).toHaveCSS("user-select", "none");
   const overflowBefore = await editorBody.evaluate(el => el.scrollHeight > el.clientHeight);

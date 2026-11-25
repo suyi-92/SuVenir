@@ -26,10 +26,10 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   padding: 12px;
-  background: var(--ui-subtle);
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-md);
-  font-family: var(--ui-mono);
+  background: var(--sk-bg-subtle);
+  border: 1px solid var(--sk-border);
+  border-radius: var(--sk-radius-md);
+  font-family: var(--sk-font-mono);
 }
 .tool-check-output {
   min-height: 72px;
@@ -37,7 +37,7 @@
   overflow: auto;
 }
 .tool-check-output [data-stream="stderr"] {
-  color: var(--ui-danger);
+  color: var(--sk-danger);
 }
 .tool-authentication-prompt {
   max-height: 220px;

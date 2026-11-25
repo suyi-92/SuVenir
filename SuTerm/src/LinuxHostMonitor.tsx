@@ -1,6 +1,6 @@
 import { ToolSidebar } from "./ToolSidebar";
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Badge, Button, Collapsible, Dialog, Icon, IconButton, Notice, Popover, Progress, SearchField, SelectField, Tabs } from "@sukit/core";
+import { Badge, Button, Collapsible, Dialog, Icon, IconButton, Notice, Popover, Progress, SearchField, SelectField, Tabs } from "@sukit/primitives";
 import { hostPickerOptions, type Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import type { MonitorHistoryPoint } from "./linux-monitor";
@@ -204,7 +204,7 @@ export const LinuxHostMonitor = memo(function LinuxHostMonitor({ open, onOpenCha
     <Collapsible title="网络与磁盘" open={detailsOpen} onOpenChange={setDetailsOpen}><div className="monitor-details">
     <section aria-label="网络接口速率">
       <div className="monitor-section-heading"><h3>网络接口</h3>{interfacePage.control}</div>
-      {sample.interfaces.length ? <div className="monitor-table-frame ui-scroll-area" role="region" aria-label="网络接口列表" tabIndex={0}><table className="monitor-table monitor-network-table">
+      {sample.interfaces.length ? <div className="monitor-table-frame sk-scroll" role="region" aria-label="网络接口列表" tabIndex={0}><table className="monitor-table monitor-network-table">
         <colgroup><col /><col className="monitor-col-rate" /><col className="monitor-col-rate" /></colgroup>
         <thead><tr><th scope="col">接口</th><th scope="col" className="monitor-number">接收</th><th scope="col" className="monitor-number">发送</th></tr></thead>
         <tbody>{interfacePage.items.map(value => <tr key={value.name}><td><span className="monitor-row-label" title={value.name}>{displayRemote(value.name)}</span></td>
@@ -216,7 +216,7 @@ export const LinuxHostMonitor = memo(function LinuxHostMonitor({ open, onOpenCha
       {disk?.frame.status === "error" && <Notice tone="warning">文件系统采集失败或超过 3 秒，主指标继续采样。</Notice>}
       {disk?.frame.status === "unavailable" && <Notice tone="warning">GNU df、timeout 或临时目录能力不可用。</Notice>}
       {disk && filesystems.length > 0 && sample.seconds - disk.sampledSeconds > 15 && <Notice tone="warning">文件系统数据已过期。</Notice>}
-      {filesystems.length ? <div className="monitor-table-frame ui-scroll-area" role="region" aria-label="文件系统列表" tabIndex={0}><table className="monitor-table monitor-filesystem-table">
+      {filesystems.length ? <div className="monitor-table-frame sk-scroll" role="region" aria-label="文件系统列表" tabIndex={0}><table className="monitor-table monitor-filesystem-table">
         <colgroup><col /><col className="monitor-col-type" /><col className="monitor-col-capacity" /><col className="monitor-col-size" /><col className="monitor-col-percent" /></colgroup>
         <thead><tr><th scope="col">挂载点</th><th scope="col">类型</th><th scope="col" className="monitor-number">已用 / 总量</th><th scope="col" className="monitor-number">可用</th><th scope="col" className="monitor-number">使用率</th></tr></thead>
         <tbody>{filesystemPage.items.map(value => {
@@ -240,7 +240,7 @@ export const LinuxHostMonitor = memo(function LinuxHostMonitor({ open, onOpenCha
     {sample && !sample.ticksAvailable && <Notice tone="warning">CLK_TCK 不可用，进程 CPU 无法计算。</Notice>}
     {sample && (sample.unreadable > 0 || sample.limited) && <Notice tone="warning">
       {sample.unreadable} 项读取失败或已退出。{sample.limited && "已达到 2048 项采集上限。"}仅展示当前可见范围。</Notice>}
-    <div className="monitor-table-frame ui-scroll-area" role="region" aria-label="进程列表" tabIndex={0}><table className="monitor-table monitor-process-table">
+    <div className="monitor-table-frame sk-scroll" role="region" aria-label="进程列表" tabIndex={0}><table className="monitor-table monitor-process-table">
       <colgroup><col className="monitor-col-pid" /><col /><col className="monitor-col-process-cpu" /><col className="monitor-col-size" /></colgroup>
       <thead><tr><th scope="col" className="monitor-number">PID</th><th scope="col">进程名</th><th scope="col" className="monitor-number">区间 CPU</th><th scope="col" className="monitor-number">RSS</th></tr></thead>
       <tbody>{shownProcesses.map(value => <tr key={`${value.pid}:${value.start}`}><td className="monitor-number">{value.pid}</td><td>
@@ -369,7 +369,7 @@ function useMonitorHistoryView({open,host,manager}:{open:boolean;host:Host|null|
       <SelectField label="历史粒度" value={step} onValueChange={setStep} options={[{value:'5000',label:'5 秒'},{value:'60000',label:'1 分钟'},{value:'300000',label:'5 分钟'},{value:'3600000',label:'1 小时'}]}/><Button onClick={()=>void query()} disabled={busy||!targetKey&&!host}>{busy?'查询中':'查询历史'}</Button></div>
     {error&&<Notice tone="warning">{error}<Button size="sm" onClick={()=>void manager.retryHistory().then(()=>setError('')).catch(error=>setError(String(error)))}>重试历史存储</Button></Notice>}
     {result&&<><p className="ssh-hint">{result.firstTime===null?'此目标尚无持久化样本':`实际覆盖 ${new Date(result.firstTime).toLocaleString('zh-CN')} — ${new Date(result.lastTime!).toLocaleString('zh-CN')}`} · 本次粒度 {result.stepMs/1000} 秒 · 存储 {bytes(result.databaseBytes)} / {bytes(result.budgetBytes)}</p>
-      <div className="monitor-table-frame ui-scroll-area" role="region" aria-label="监控历史样本" tabIndex={0}><table className="monitor-table monitor-history-table">
+      <div className="monitor-table-frame sk-scroll" role="region" aria-label="监控历史样本" tabIndex={0}><table className="monitor-table monitor-history-table">
         <colgroup><col /><col className="monitor-col-process-cpu" /><col className="monitor-col-process-cpu" /><col className="monitor-col-traffic" /><col className="monitor-col-capacity" /><col /></colgroup>
         <thead><tr><th scope="col">时间</th><th scope="col" className="monitor-number">CPU</th><th scope="col" className="monitor-number">内存</th><th scope="col" className="monitor-number">接收 / 发送</th><th scope="col" className="monitor-number">磁盘已用 / 总量</th><th scope="col">间断</th></tr></thead><tbody>{result.points.map(point=><tr key={point.time}><td>{new Date(point.time).toLocaleString('zh-CN')}</td><td className="monitor-number">{percent(point.cpu)}</td><td className="monitor-number">{percent(point.memory)}</td><td className="monitor-number">{bytes(point.networkRx)}/s / {bytes(point.networkTx)}/s</td><td className="monitor-number">{bytes(point.diskUsed)} / {bytes(point.diskTotal)}</td><td>{point.gap?'连接、重启或采样缺口':'—'}</td></tr>)}</tbody></table>{!result.points.length&&<p className="ssh-hint">所选范围没有样本。</p>}</div></>}
   </section>;

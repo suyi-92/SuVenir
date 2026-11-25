@@ -137,23 +137,24 @@ export const ScrollArea = React.forwardRef<HTMLDivElement, ScrollAreaProps>(func
 });
 
 export interface SettingRowProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'title'> {
-  title: React.ReactNode;
+  title?: React.ReactNode;
+  label?: React.ReactNode;
   description?: React.ReactNode;
-  control: React.ReactNode;
+  control?: React.ReactNode;
   align?: 'center' | 'start';
 }
 
 export const SettingRow = React.forwardRef<HTMLDivElement, SettingRowProps>(function SettingRow(
-  { title, description, control, align = 'center', className, ...rest },
+  { title, label, description, control, children, align = 'center', className, ...rest },
   ref,
 ) {
   return (
     <div ref={ref} data-align={align} className={cx('sk-setting-row', className)} {...rest}>
       <div className="sk-setting-copy">
-        <div className="sk-setting-title">{title}</div>
+        <div className="sk-setting-title">{title ?? label}</div>
         {description ? <div className="sk-setting-desc">{description}</div> : null}
       </div>
-      <div className="sk-setting-control">{control}</div>
+      <div className="sk-setting-control">{control ?? children}</div>
     </div>
   );
 });

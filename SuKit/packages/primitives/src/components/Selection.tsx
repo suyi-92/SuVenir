@@ -4,12 +4,13 @@ import * as RadixRadioGroup from '@radix-ui/react-radio-group';
 import { Check, Minus } from 'lucide-react';
 import { cx } from '../internal/utils.ts';
 
-export interface CheckboxProps {
+export interface CheckboxProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'checked' | 'defaultChecked' | 'onChange' | 'value'> {
   checked?: boolean | 'indeterminate';
   defaultChecked?: boolean;
   onCheckedChange?: (checked: boolean) => void;
   label?: React.ReactNode;
   description?: React.ReactNode;
+  hideLabel?: boolean;
   disabled?: boolean;
   className?: string;
   id?: string;
@@ -21,33 +22,54 @@ export function Checkbox({
   onCheckedChange,
   label,
   description,
+  hideLabel = false,
   disabled,
   className,
   id,
+  'aria-label': ariaLabel,
+  'aria-labelledby': ariaLabelledBy,
+  'aria-describedby': ariaDescribedBy,
+  ...rest
 }: CheckboxProps) {
   const autoId = React.useId();
   const boxId = id ?? autoId;
+  const labelId = `${boxId}-label`;
+  const descId = `${boxId}-desc`;
+  const resolvedLabelledBy = ariaLabelledBy ?? (!hideLabel && label ? labelId : undefined);
+  const resolvedDescribedBy = [ariaDescribedBy, !hideLabel && description ? descId : undefined].filter(Boolean).join(' ') || undefined;
   return (
-    <label className={cx('sk-check-row', className)} htmlFor={boxId} data-disabled={disabled ? 'true' : undefined}>
+    <div className={cx('sk-check-row', className)} data-disabled={disabled ? 'true' : undefined}>
       <RadixCheckbox.Root
         id={boxId}
         checked={checked}
         defaultChecked={defaultChecked}
         disabled={disabled}
+        aria-label={ariaLabel ?? (hideLabel && typeof label === 'string' ? label : undefined)}
+        aria-labelledby={resolvedLabelledBy}
+        aria-describedby={resolvedDescribedBy}
         onCheckedChange={(v) => onCheckedChange?.(v === true)}
         className="sk-checkbox"
+        {...rest}
       >
         <RadixCheckbox.Indicator className="sk-checkbox-ind">
           {checked === 'indeterminate' ? <Minus size={12} strokeWidth={2.4} /> : <Check size={12} strokeWidth={2.4} />}
         </RadixCheckbox.Indicator>
       </RadixCheckbox.Root>
-      {label || description ? (
+      {!hideLabel && (label || description) ? (
         <span className="sk-check-copy">
-          {label ? <span className="sk-check-label">{label}</span> : null}
-          {description ? <span className="sk-check-desc">{description}</span> : null}
+          {label ? (
+            <label id={labelId} htmlFor={boxId} className="sk-check-label">
+              {label}
+            </label>
+          ) : null}
+          {description ? (
+            <span id={descId} className="sk-check-desc">
+              {description}
+            </span>
+          ) : null}
         </span>
       ) : null}
-    </label>
+    </div>
   );
 }
 
@@ -77,6 +99,7 @@ export function RadioGroup({
   className,
   'aria-label': ariaLabel,
 }: RadioGroupProps) {
+  const baseId = React.useId();
   return (
     <RadixRadioGroup.Root
       value={value}
@@ -87,49 +110,74 @@ export function RadioGroup({
       data-orientation={orientation}
       className={cx('sk-radio-group', className)}
     >
-      {options.map((opt) => (
-        <label key={opt.value} className="sk-check-row" data-disabled={opt.disabled ? 'true' : undefined}>
-          <RadixRadioGroup.Item value={opt.value} disabled={opt.disabled} className="sk-radio">
-            <RadixRadioGroup.Indicator className="sk-radio-dot" />
-          </RadixRadioGroup.Item>
-          <span className="sk-check-copy">
-            <span className="sk-check-label">{opt.label}</span>
-            {opt.description ? <span className="sk-check-desc">{opt.description}</span> : null}
-          </span>
-        </label>
-      ))}
+      {options.map((opt, idx) => {
+        const itemId = `${baseId}-${idx}`;
+        const labelId = `${itemId}-label`;
+        const descId = `${itemId}-desc`;
+        return (
+          <div key={opt.value} className="sk-check-row" data-disabled={opt.disabled ? 'true' : undefined}>
+            <RadixRadioGroup.Item
+              id={itemId}
+              value={opt.value}
+              disabled={opt.disabled}
+              aria-labelledby={labelId}
+              aria-describedby={opt.description ? descId : undefined}
+              className="sk-radio"
+            >
+              <RadixRadioGroup.Indicator className="sk-radio-dot" />
+            </RadixRadioGroup.Item>
+            <span className="sk-check-copy">
+              <label id={labelId} htmlFor={itemId} className="sk-check-label">
+                {opt.label}
+              </label>
+              {opt.description ? (
+                <span id={descId} className="sk-check-desc">
+                  {opt.description}
+                </span>
+              ) : null}
+            </span>
+          </div>
+        );
+      })}
     </RadixRadioGroup.Root>
   );
 }
 
 export interface ToggleProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'onChange'> {
   checked: boolean;
-  onChange: (checked: boolean) => void;
+  onChange?: (checked: boolean) => void;
+  onCheckedChange?: (checked: boolean) => void;
   label?: React.ReactNode;
   size?: 'sm' | 'md';
 }
 
 export const Toggle = React.forwardRef<HTMLButtonElement, ToggleProps>(function Toggle(
-  { checked, onChange, label, size = 'md', disabled, className, ...rest },
+  { checked, onChange, onCheckedChange, label, size = 'md', disabled, className, ...rest },
   ref,
 ) {
+  const handleToggle = () => {
+    const next = !checked;
+    onChange?.(next);
+    onCheckedChange?.(next);
+  };
   const sw = (
     <button
       ref={ref}
       type="button"
       role="switch"
       aria-checked={checked}
+      aria-label={typeof label === 'string' ? label : undefined}
       disabled={disabled}
       data-size={size}
       data-checked={checked ? 'true' : 'false'}
       className={cx('sk-toggle', className)}
-      onClick={() => onChange(!checked)}
+      onClick={handleToggle}
       {...rest}
     >
       <span className="sk-toggle-thumb" />
     </button>
   );
-  if (!label) return sw;
+  if (!label || typeof label === 'string') return sw;
   return (
     <span className="sk-toggle-wrap">
       {sw}

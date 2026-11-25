@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { Button } from "@sukit/core";
+import { Button } from "@sukit/primitives";
 import type { TerminalTransferController } from "./terminal-transfer";
 
 export function TerminalTransferPanel({

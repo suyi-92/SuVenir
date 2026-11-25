@@ -230,6 +230,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    flex: none;
     min-width: 20px;
     height: 20px;
     padding: 0 5px;
@@ -237,9 +238,18 @@
     border: 1px solid var(--sk-border);
     background: var(--sk-bg-subtle);
     color: var(--sk-fg-muted);
+    font-family: var(--sk-font-mono);
     font-size: 11px;
     font-weight: 500;
     line-height: 1;
+    white-space: nowrap;
+  }
+
+  .sk-btn[data-size="xs"] .sk-kbd {
+    height: 16px;
+    min-width: 16px;
+    padding: 0 4px;
+    font-size: 10px;
   }
 
   /* Collapsible */
@@ -297,5 +307,47 @@
 
   .sk-collapsible-content {
     padding: 4px 0 4px 20px;
+  }
+
+  .sk-progress-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .sk-progress-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: var(--sk-text-xs);
+    color: var(--sk-fg-secondary);
+  }
+
+  .sk-progress-label {
+    font-weight: 500;
+    color: var(--sk-fg);
+  }
+
+  .sk-progress-pct {
+    font-family: var(--sk-font-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--sk-fg-muted);
+  }
+
+  .sk-progress-desc {
+    font-size: var(--sk-text-xs);
+    color: var(--sk-fg-muted);
+  }
+
+  .sk-progress[data-indeterminate="true"] .sk-progress-fill {
+    width: 40%;
+    animation: sk-progress-indeterminate 1.3s ease-in-out infinite;
+  }
+
+  @keyframes sk-progress-indeterminate {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(260%); }
   }
 }

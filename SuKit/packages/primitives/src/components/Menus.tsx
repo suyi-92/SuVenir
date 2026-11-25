@@ -1,24 +1,59 @@
 import React from 'react';
 import * as RadixContextMenu from '@radix-ui/react-context-menu';
 import * as RadixDropdownMenu from '@radix-ui/react-dropdown-menu';
-import { registerMenuTrigger } from '../internal/menu-focus.ts';
+import { renderIcon, type IconInput, type IconName } from '../internal/icons.tsx';
+import { retainInputModality, shouldClearPointerFocus } from '../internal/input-modality.ts';
+import {
+  captureReturnFocus,
+  focusEnteredAnotherDialog,
+  isUsableFocusTarget,
+  registerMenuTrigger,
+  restoreReturnFocus,
+} from '../internal/menu-focus.ts';
 import { useOwnedOpen, useOwnedPortal } from '../internal/presentation-scope.tsx';
+import { useScrollArea } from '../internal/scroll-area.ts';
 import { cx } from '../internal/utils.ts';
+import type { ActionKind, ButtonProps } from './Button.tsx';
 import { Tooltip } from './Overlay.tsx';
+
+const ACTION_MENU_DEFAULTS: Record<ActionKind, { label: string; icon?: IconName; danger?: boolean }> = {
+  create: { label: '新建项目', icon: 'plus' },
+  save: { label: '保存更改', icon: 'check' },
+  delete: { label: '删除', icon: 'trash', danger: true },
+  cancel: { label: '取消' },
+  confirm: { label: '确认' },
+  refresh: { label: '刷新', icon: 'refresh' },
+  copy: { label: '复制', icon: 'copy' },
+};
 
 export type MenuItemEntry =
   | {
       type?: 'item';
       id: string;
-      label: React.ReactNode;
-      icon?: React.ReactNode;
+      action?: ActionKind;
+      label?: React.ReactNode;
+      icon?: IconInput;
       shortcut?: string;
       tone?: 'default' | 'danger';
+      danger?: boolean;
       disabled?: boolean;
       onSelect: () => void;
     }
   | { type: 'separator'; id: string }
   | { type: 'label'; id: string; label: React.ReactNode };
+
+export type MenuItem = MenuItemEntry;
+export type DropdownMenuItem = MenuItemEntry;
+export type ContextMenuItem = MenuItemEntry;
+
+function resolveEntry(entry: Extract<MenuItemEntry, { type?: 'item' }>) {
+  const spec = entry.action ? ACTION_MENU_DEFAULTS[entry.action] : undefined;
+  return {
+    label: entry.label ?? spec?.label ?? '',
+    icon: entry.icon ?? spec?.icon,
+    tone: entry.tone ?? (entry.danger || spec?.danger ? 'danger' : 'default'),
+  };
+}
 
 export interface DropdownMenuProps {
   trigger: React.ReactElement;
@@ -26,6 +61,7 @@ export interface DropdownMenuProps {
   align?: 'start' | 'center' | 'end';
   side?: 'top' | 'right' | 'bottom' | 'left';
   tooltip?: React.ReactNode;
+  open?: boolean;
   onOpenChange?: (open: boolean) => void;
   className?: string;
 }
@@ -36,28 +72,87 @@ export function DropdownMenu({
   align = 'end',
   side = 'bottom',
   tooltip,
+  open: controlledOpen,
   onOpenChange,
   className,
 }: DropdownMenuProps) {
-  const [requestedOpen, setRequestedOpen] = React.useState(false);
-  const handleOpenChange = React.useCallback(
-    (next: boolean) => {
-      setRequestedOpen(next);
-      onOpenChange?.(next);
-    },
-    [onOpenChange],
-  );
-  const owned = useOwnedOpen(requestedOpen, handleOpenChange, true);
-  const bindPortal = useOwnedPortal();
-  const triggerRef = React.useRef<HTMLElement | null>(null);
+  const [internalOpen, setInternalOpen] = React.useState(false);
+  const triggerRef = React.useRef<HTMLButtonElement | null>(null);
   const contentRef = React.useRef<HTMLDivElement | null>(null);
+  const scrollRef = useScrollArea<HTMLDivElement>();
+  const bindPortal = useOwnedPortal();
+  const returningFocusRef = React.useRef(false);
+  const [pointerFocus, setPointerFocus] = React.useState(false);
+  const pointerDismissRef = React.useRef(false);
+  const closeTimerRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const latestOnOpenChange = React.useRef(onOpenChange);
+  latestOnOpenChange.current = onOpenChange;
 
+  const requestOpen = (next: boolean) => {
+    const defer = !next && pointerDismissRef.current && triggerRef.current?.closest('[data-sk-popover-content]');
+    pointerDismissRef.current = false;
+    if (closeTimerRef.current !== undefined) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = undefined;
+    }
+    if (defer) {
+      closeTimerRef.current = setTimeout(() => {
+        closeTimerRef.current = undefined;
+        setInternalOpen(false);
+        latestOnOpenChange.current?.(false);
+      }, 0);
+    } else {
+      setInternalOpen(next);
+      onOpenChange?.(next);
+    }
+  };
+
+  const owned = useOwnedOpen(controlledOpen ?? internalOpen, requestOpen, true);
+  const returnFocusRef = React.useRef<ReturnType<typeof captureReturnFocus>>({ target: null, scope: null });
+
+  React.useLayoutEffect(() => {
+    if (owned.open) returnFocusRef.current = captureReturnFocus(triggerRef.current);
+  }, [owned.open]);
+
+  React.useLayoutEffect(() => {
+    if (closeTimerRef.current !== undefined) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = undefined;
+    }
+    return () => {
+      if (closeTimerRef.current !== undefined) clearTimeout(closeTimerRef.current);
+    };
+  }, [controlledOpen]);
+
+  const bindContent = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      contentRef.current = node;
+      scrollRef(node);
+      bindPortal(node);
+      registerMenuTrigger(node, triggerRef.current);
+    },
+    [scrollRef, bindPortal],
+  );
+
+  const triggerProps = (trigger.props ?? {}) as ButtonProps;
   const triggerNode = (
     <RadixDropdownMenu.Trigger
+      ref={triggerRef}
       asChild
-      ref={(node) => {
-        triggerRef.current = node;
-        registerMenuTrigger(contentRef.current, node);
+      data-pointer-focus={pointerFocus ? '' : undefined}
+      disabled={Boolean(triggerProps.disabled || triggerProps.loading)}
+      onPointerDown={() => setPointerFocus(true)}
+      onKeyDown={(e) => {
+        if (shouldClearPointerFocus(e.nativeEvent)) setPointerFocus(false);
+      }}
+      onBlur={(e) => {
+        if (e.currentTarget.ownerDocument.activeElement !== e.currentTarget) setPointerFocus(false);
+      }}
+      onFocus={(e) => {
+        if (returningFocusRef.current) {
+          returningFocusRef.current = false;
+          e.preventDefault();
+        }
       }}
     >
       {trigger}
@@ -66,97 +161,216 @@ export function DropdownMenu({
 
   return (
     <RadixDropdownMenu.Root open={owned.open} onOpenChange={owned.changeOpen}>
-      {tooltip ? <Tooltip content={tooltip}>{triggerNode}</Tooltip> : triggerNode}
-      <RadixDropdownMenu.Portal>
-        <RadixDropdownMenu.Content
-          ref={(node) => {
-            contentRef.current = node;
-            bindPortal(node);
-            registerMenuTrigger(node, triggerRef.current);
-          }}
-          data-sk-menu-content=""
-          side={side}
-          align={align}
-          sideOffset={6}
-          collisionPadding={10}
-          className={cx('sk-menu-content', className)}
-        >
-          {items.map((entry) => {
-            if (entry.type === 'separator') {
-              return <RadixDropdownMenu.Separator key={entry.id} className="sk-menu-sep" />;
-            }
-            if (entry.type === 'label') {
+      {tooltip ? (
+        <Tooltip content={tooltip} disabled={owned.open}>
+          {triggerNode}
+        </Tooltip>
+      ) : (
+        triggerNode
+      )}
+      {owned.active ? (
+        <RadixDropdownMenu.Portal>
+          <RadixDropdownMenu.Content
+            ref={bindContent}
+            data-sk-menu-content=""
+            data-sk-primitive="dropdown-menu"
+            side={side}
+            align={align}
+            sideOffset={6}
+            collisionPadding={12}
+            loop
+            className={cx('sk-menu-content sk-scroll', className)}
+            onPointerDownCapture={() => setPointerFocus(true)}
+            onKeyDownCapture={(e) => {
+              if (shouldClearPointerFocus(e.nativeEvent)) setPointerFocus(false);
+            }}
+            onPointerDownOutside={() => {
+              setPointerFocus(true);
+              pointerDismissRef.current = true;
+              queueMicrotask(() => {
+                pointerDismissRef.current = false;
+              });
+            }}
+            onCloseAutoFocus={(event) => {
+              if (!owned.isActive()) {
+                event.preventDefault();
+                return;
+              }
+              const doc = event.target instanceof HTMLElement ? event.target.ownerDocument : document;
+              const saved = returnFocusRef.current;
+              if (saved.scope && (!saved.scope.isConnected || saved.scope.dataset.state !== 'open')) {
+                event.preventDefault();
+                return;
+              }
+              returningFocusRef.current = true;
+              if (focusEnteredAnotherDialog(triggerRef.current ?? saved.scope ?? saved.target, doc)) {
+                event.preventDefault();
+              } else {
+                if (!isUsableFocusTarget(triggerRef.current)) {
+                  event.preventDefault();
+                  restoreReturnFocus(saved, doc);
+                }
+                queueMicrotask(() => {
+                  returningFocusRef.current = false;
+                });
+              }
+            }}
+          >
+            {items.map((entry) => {
+              if (entry.type === 'separator') {
+                return <RadixDropdownMenu.Separator key={entry.id} className="sk-menu-sep" />;
+              }
+              if (entry.type === 'label') {
+                return (
+                  <RadixDropdownMenu.Label key={entry.id} className="sk-menu-label">
+                    {entry.label}
+                  </RadixDropdownMenu.Label>
+                );
+              }
+              const resolved = resolveEntry(entry);
               return (
-                <RadixDropdownMenu.Label key={entry.id} className="sk-menu-label">
-                  {entry.label}
-                </RadixDropdownMenu.Label>
+                <RadixDropdownMenu.Item
+                  key={entry.id}
+                  disabled={entry.disabled}
+                  data-tone={resolved.tone}
+                  data-danger={resolved.tone === 'danger' ? 'true' : undefined}
+                  data-sk-action={entry.action}
+                  className="sk-menu-item"
+                  onSelect={() => {
+                    if (owned.open) entry.onSelect();
+                  }}
+                >
+                  {resolved.icon ? <span className="sk-menu-icon" aria-hidden="true">{renderIcon(resolved.icon, 15)}</span> : null}
+                  <span className="sk-menu-text">{resolved.label}</span>
+                  {entry.shortcut ? <span className="sk-menu-shortcut">{entry.shortcut}</span> : null}
+                </RadixDropdownMenu.Item>
               );
-            }
-            return (
-              <RadixDropdownMenu.Item
-                key={entry.id}
-                disabled={entry.disabled}
-                data-tone={entry.tone ?? 'default'}
-                className="sk-menu-item"
-                onSelect={() => entry.onSelect()}
-              >
-                {entry.icon ? <span className="sk-menu-icon" aria-hidden="true">{entry.icon}</span> : null}
-                <span className="sk-menu-text">{entry.label}</span>
-                {entry.shortcut ? <span className="sk-menu-shortcut">{entry.shortcut}</span> : null}
-              </RadixDropdownMenu.Item>
-            );
-          })}
-        </RadixDropdownMenu.Content>
-      </RadixDropdownMenu.Portal>
+            })}
+          </RadixDropdownMenu.Content>
+        </RadixDropdownMenu.Portal>
+      ) : null}
     </RadixDropdownMenu.Root>
   );
 }
 
+const NATIVE_EDITING_SELECTOR = 'input,textarea,select,[contenteditable]:not([contenteditable="false"])';
+
 export interface ContextMenuProps {
-  children: React.ReactNode;
+  trigger?: React.ReactElement;
+  children?: React.ReactNode;
+  label?: string;
   items: readonly MenuItemEntry[];
+  disabled?: boolean;
+  onOpenChange?: (open: boolean) => void;
   className?: string;
 }
 
-export function ContextMenu({ children, items, className }: ContextMenuProps) {
+export function ContextMenu({ trigger, children, label, items, disabled = false, onOpenChange, className }: ContextMenuProps) {
+  React.useLayoutEffect(() => (typeof document !== 'undefined' ? retainInputModality(document) : undefined), []);
+  const [requestedOpen, setRequestedOpen] = React.useState(false);
+  const owned = useOwnedOpen(
+    requestedOpen,
+    (next) => {
+      setRequestedOpen(next);
+      onOpenChange?.(next);
+    },
+    true,
+  );
+  const triggerRef = React.useRef<HTMLElement | null>(null);
+  const scrollRef = useScrollArea<HTMLDivElement>();
   const bindPortal = useOwnedPortal();
+  const returnFocusRef = React.useRef<ReturnType<typeof captureReturnFocus>>({ target: null, scope: null });
+
+  const bindContent = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      scrollRef(node);
+      bindPortal(node);
+      registerMenuTrigger(node, triggerRef.current);
+    },
+    [scrollRef, bindPortal],
+  );
+
+  const targetNode = trigger ?? children;
+  const targetProps = (React.isValidElement(targetNode) ? targetNode.props : {}) as {
+    tabIndex?: number;
+    disabled?: boolean;
+    loading?: boolean;
+  };
+  const isDisabled = disabled || Boolean(targetProps.disabled || targetProps.loading);
+
   return (
-    <RadixContextMenu.Root>
-      <RadixContextMenu.Trigger asChild>{children}</RadixContextMenu.Trigger>
-      <RadixContextMenu.Portal>
-        <RadixContextMenu.Content
-          ref={bindPortal}
-          data-sk-menu-content=""
-          collisionPadding={10}
-          className={cx('sk-menu-content', className)}
-        >
-          {items.map((entry) => {
-            if (entry.type === 'separator') {
-              return <RadixContextMenu.Separator key={entry.id} className="sk-menu-sep" />;
-            }
-            if (entry.type === 'label') {
+    <RadixContextMenu.Root open={owned.open} onOpenChange={owned.changeOpen}>
+      <RadixContextMenu.Trigger
+        asChild
+        ref={triggerRef}
+        tabIndex={trigger ? (targetProps.tabIndex ?? 0) : targetProps.tabIndex}
+        aria-haspopup={trigger ? 'menu' : undefined}
+        aria-disabled={isDisabled || undefined}
+        disabled={isDisabled}
+        onContextMenuCapture={(event) => {
+          if (event.target instanceof Element && event.target.closest(NATIVE_EDITING_SELECTOR)) {
+            event.stopPropagation();
+          }
+        }}
+        onContextMenu={(event) => {
+          returnFocusRef.current = captureReturnFocus(event.currentTarget);
+        }}
+      >
+        {targetNode}
+      </RadixContextMenu.Trigger>
+      {owned.active ? (
+        <RadixContextMenu.Portal>
+          <RadixContextMenu.Content
+            ref={bindContent}
+            aria-label={label}
+            data-sk-menu-content=""
+            data-sk-primitive="context-menu"
+            collisionPadding={12}
+            loop
+            className={cx('sk-menu-content sk-scroll', className)}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              if (!owned.isActive()) return;
+              const doc = triggerRef.current?.ownerDocument ?? document;
+              if (focusEnteredAnotherDialog(triggerRef.current, doc)) return;
+              const scope = returnFocusRef.current.scope;
+              if (scope && (!scope.isConnected || scope.dataset.state !== 'open')) return;
+              restoreReturnFocus(returnFocusRef.current, doc);
+            }}
+          >
+            {items.map((entry) => {
+              if (entry.type === 'separator') {
+                return <RadixContextMenu.Separator key={entry.id} className="sk-menu-sep" />;
+              }
+              if (entry.type === 'label') {
+                return (
+                  <RadixContextMenu.Label key={entry.id} className="sk-menu-label">
+                    {entry.label}
+                  </RadixContextMenu.Label>
+                );
+              }
+              const resolved = resolveEntry(entry);
               return (
-                <RadixContextMenu.Label key={entry.id} className="sk-menu-label">
-                  {entry.label}
-                </RadixContextMenu.Label>
+                <RadixContextMenu.Item
+                  key={entry.id}
+                  disabled={entry.disabled}
+                  data-tone={resolved.tone}
+                  data-danger={resolved.tone === 'danger' ? 'true' : undefined}
+                  data-sk-action={entry.action}
+                  className="sk-menu-item"
+                  onSelect={() => {
+                    if (owned.open) entry.onSelect();
+                  }}
+                >
+                  {resolved.icon ? <span className="sk-menu-icon" aria-hidden="true">{renderIcon(resolved.icon, 15)}</span> : null}
+                  <span className="sk-menu-text">{resolved.label}</span>
+                  {entry.shortcut ? <span className="sk-menu-shortcut">{entry.shortcut}</span> : null}
+                </RadixContextMenu.Item>
               );
-            }
-            return (
-              <RadixContextMenu.Item
-                key={entry.id}
-                disabled={entry.disabled}
-                data-tone={entry.tone ?? 'default'}
-                className="sk-menu-item"
-                onSelect={() => entry.onSelect()}
-              >
-                {entry.icon ? <span className="sk-menu-icon" aria-hidden="true">{entry.icon}</span> : null}
-                <span className="sk-menu-text">{entry.label}</span>
-                {entry.shortcut ? <span className="sk-menu-shortcut">{entry.shortcut}</span> : null}
-              </RadixContextMenu.Item>
-            );
-          })}
-        </RadixContextMenu.Content>
-      </RadixContextMenu.Portal>
+            })}
+          </RadixContextMenu.Content>
+        </RadixContextMenu.Portal>
+      ) : null}
     </RadixContextMenu.Root>
   );
 }

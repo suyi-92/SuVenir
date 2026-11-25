@@ -23,7 +23,7 @@ test("a pending application module keeps a visible dark startup screen", async (
     await page.goto("/", { waitUntil: "commit" });
     await expect.poll(() => requested).toBe(true);
     await expect(page.getByRole("status")).toHaveText("正在启动 SuTerm…");
-    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(20, 23, 28)");
+    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(24, 23, 21)");
   } finally {
     releaseImport();
   }
@@ -48,11 +48,11 @@ test("a saved system preference paints the startup screen in the current system 
     await page.goto("/", { waitUntil: "commit" });
     await expect(page.locator(".startup-placeholder")).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(244, 245, 247)");
+    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(250, 249, 245)");
   } finally {
     releaseImport();
   }
-  await expect(page.locator(".workbench")).toHaveCSS("background-color", "rgb(244, 245, 247)");
+  await expect(page.locator(".workbench")).toHaveCSS("background-color", "rgb(250, 249, 245)");
   await expect(page.locator("html")).not.toHaveAttribute("data-suterm-theme-transition");
 });
 

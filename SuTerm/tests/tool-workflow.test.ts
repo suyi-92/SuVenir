@@ -6,7 +6,7 @@ import type { SftpBatch, SftpConnection } from "../src/sftp-files.ts";
 // The application uses Bundler resolution. Resolve its extensionless relative
 // source imports when exercising the actual summary module in Node.
 register(`data:text/javascript,${encodeURIComponent(`import { readFile } from "node:fs/promises";
-import ts from "${new URL("../node_modules/typescript/lib/typescript.js", import.meta.url).href}";
+import ts from "${import.meta.resolve("typescript")}";
 export async function resolve(specifier, context, nextResolve) {
   if (specifier.startsWith("./") && context.parentURL?.includes("/src/") && !/\\.[a-z]+$/u.test(specifier)) return nextResolve(specifier + ".ts", context);
   return nextResolve(specifier, context);

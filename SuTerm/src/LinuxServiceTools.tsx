@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Badge, Button, ConfirmDialog, Notice, SearchField } from "@sukit/core";
+import { Badge, Button, ConfirmDialog, Notice, SearchField } from "@sukit/primitives";
 import type { Host } from "./hosts";
 import {
   actionForLinuxServiceRow, displayLinuxServiceText, followLinuxServiceLog, linuxServiceActions, linuxServiceActionNames as actionNames,
@@ -367,7 +367,7 @@ function ServiceSection({ kind, list, busy, reading, log, logHeading, action, er
       {log.data?.diagnostic && <Notice tone="warning"><span className="linux-service-diagnostic">{log.data.diagnostic}</span></Notice>}
       {log.data && "gap" in log.data && log.data.gap && <Notice tone="warning">两次读取的日志没有重叠，中间可能存在未显示的日志。</Notice>}
       {log.data && "limited" in log.data && log.data.limited && <p className="monitor-note">已省略超出显示上限的较早日志。</p>}
-      {log.data && (log.data.text ? <pre className="ui-scroll-area" ref={logContent} tabIndex={0} aria-label="日志内容" onScroll={event => {
+      {log.data && (log.data.text ? <pre className="sk-scroll" ref={logContent} tabIndex={0} aria-label="日志内容" onScroll={event => {
         const node = event.currentTarget;
         logAtEnd.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 4;
       }}>{log.data.text}</pre>
@@ -379,7 +379,7 @@ function ServiceSection({ kind, list, busy, reading, log, logHeading, action, er
       value={filter} onValueChange={setFilter} />}
     {list && !rows.length && <p className="monitor-note" role="status">{list.rows.length ? "没有匹配的结果。"
       : kind === "systemd" ? "未找到已加载的服务。" : "未找到容器。"}</p>}
-    {rows.length > 0 && <ul className="linux-service-list ui-scroll-area" aria-label={`${label}列表`}>
+    {rows.length > 0 && <ul className="linux-service-list sk-scroll" aria-label={`${label}列表`}>
       {rows.map(row => {
         const availableAction = actionForLinuxServiceRow(kind, row);
         const name = displayLinuxServiceText(row.name);

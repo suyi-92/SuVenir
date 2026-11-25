@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { Button, Notice, TextField } from "@sukit/core";
+import { Button, Notice, TextField } from "@sukit/primitives";
 import { backupPassphraseMaximum, backupPassphraseMinimum, decryptHostBackup, encryptHostBackup,
   mergeHostBackup, previewHostBackup, restoreHostBackup, type HostBackupPreview } from "./config-backup";
 import { readHostStorage, type HostStorageSnapshot } from "./host-storage";

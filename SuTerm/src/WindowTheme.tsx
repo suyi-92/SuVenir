@@ -1,10 +1,10 @@
 import { useLayoutEffect, useRef } from "react";
-import { useTheme } from "@sukit/core";
+import { useTheme } from "@sukit/primitives";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 export function WindowTheme() {
-  const { mode, resolved } = useTheme();
+  const { preset, mode, resolved } = useTheme();
   const updates = useRef(Promise.resolve());
 
   useLayoutEffect(() => {
@@ -38,14 +38,14 @@ export function WindowTheme() {
       };
       await invoke("workbench_caption", {
         theme,
-        background: color(isMain ? "--app-canvas" : "--ui-bg"),
-        foreground: color(isMain ? "--app-text" : "--ui-text"),
+        background: color(isMain ? "--app-canvas" : "--sk-bg-canvas"),
+        foreground: color(isMain ? "--app-text" : "--sk-fg"),
       });
     }
     update();
     contrast.addEventListener("change", update);
     return () => { active = false; contrast.removeEventListener("change", update); };
-  }, [mode, resolved]);
+  }, [preset, mode, resolved]);
 
   return null;
 }

@@ -1,9 +1,9 @@
 import React, { useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Button, Checkbox, TextField, ThemeProvider, useTheme } from "@sukit/core";
+import { Button, Checkbox, TextField, ThemeProvider, useTheme } from "@sukit/primitives";
 import { SftpDirectoryTable } from "../../../src/SftpDirectoryTable";
 import type { SftpEntry } from "../../../src/sftp-files";
-import "@sukit/core/styles.css";
+import "@sukit/primitives/styles.css";
 import "../../../src/sftp-files.css";
 
 const originalDateFormat = Date.prototype.toLocaleString;
@@ -77,7 +77,7 @@ function Fixture() {
     <div data-testid="directory-path-draft"><TextField label="路径草稿" value={path} onChange={event => setPath(event.target.value)} /></div>
     <p role="status" aria-label="传输进度">进度 {progress}</p>
     <Button onClick={() => setProgress(value => value + 1)}>更新进度</Button>
-    <div className="sftp-directory ui-scroll-area" role="region" aria-label="远端目录" tabIndex={0} aria-busy={false}>
+    <div className="sftp-directory sk-scroll" role="region" aria-label="远端目录" tabIndex={0} aria-busy={false}>
       <SftpDirectoryTable key={identity} entries={entries.map(entry => ({ ...entry }))} selectedNames={[...selectedNames]} disabled={disabled}
         onToggleEntry={(name, checked) => {
           control.events.push({ type: "toggle", name, checked, generation: callbackGeneration });

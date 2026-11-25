@@ -1,5 +1,5 @@
 import { Component, Fragment, createElement, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ElementType, type ReactNode } from "react";
-import { Button, Checkbox, Notice, TextField, ThemeProvider, ToastProvider, TooltipProvider, useTheme, type ThemeMode } from "@sukit/core";
+import { Button, Checkbox, Notice, TextField, ThemeProvider, ToastProvider, TooltipProvider, useTheme, type ThemeMode, type ThemePreset } from "@sukit/primitives";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Eye, EyeOff } from "lucide-react";
@@ -17,7 +17,7 @@ export interface NativeWindowSession { ownerEpoch: number; clientEpoch: number; 
 export interface NativeWindowView {
   kind: string; lease: string; opening?: string; title: string; description?: NativeWireValue; tree: NativeWireValue;
   footer?: NativeWireValue; modal: boolean; blocked: boolean; busy?: boolean; blockedByHostSupport?: boolean;
-  theme?: ThemeMode; error?: string;
+  theme?: ThemeMode; themePreset?: ThemePreset; error?: string;
 }
 type Frame = { type: "view"; revision: number; view: NativeWindowView }
   | { type: "data"; revision: number; part: number; total: number; data: string; encoding?: NativeWindowPayloadEncoding }
@@ -615,7 +615,7 @@ export function NativeWindowSurface({ view, revision, send, onClose, onDisplayed
       && !candidate.matches(':disabled, [aria-disabled="true"]') && !candidate.closest('[inert], [hidden], [aria-hidden="true"]')
       && getComputedStyle(candidate).visibility !== "hidden";
     focusPending.current = false;
-    if (view.kind === "shell-commands" && document.activeElement?.closest('.ui-dialog[data-state="open"]')) return;
+    if (view.kind === "shell-commands" && document.activeElement?.closest('[role="dialog"][data-state="open"]')) return;
     if (usable(document.activeElement)) return;
     const key = rememberedOpening.current === opening ? rememberedFocusKey.current : null;
     const equivalent = key && [...surface.querySelectorAll('[data-native-focus-key]')].find(node => node.getAttribute('data-native-focus-key') === key && usable(node));
@@ -654,7 +654,7 @@ export function NativeWindowSurface({ view, revision, send, onClose, onDisplayed
         }
         return;
       }
-      if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || composing.current === event.target || document.querySelector('.ui-select-menu[data-state="open"], [data-ui-menu-content][data-state="open"], [data-ui-popover-content][data-state="open"], .ui-combobox-list[data-state="open"], .ui-tooltip[data-state="instant-open"], .ui-tooltip[data-state="delayed-open"]')) return;
+      if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || composing.current === event.target || document.querySelector('.sk-select-content[data-state="open"], [data-sk-menu-content][data-state="open"], [data-sk-popover-content][data-state="open"], .sk-combobox-list[data-state="open"], .sk-tooltip[data-state="instant-open"], .sk-tooltip[data-state="delayed-open"]')) return;
       if (view.kind === "shell-commands" && !root.current?.contains(event.target as Node)) return;
       event.preventDefault(); if (!view.busy) onClose(view.lease);
     }}>
@@ -664,7 +664,7 @@ export function NativeWindowSurface({ view, revision, send, onClose, onDisplayed
     </div></header>}
     {view.error && <Notice tone="danger">{view.error}</Notice>}
     {view.blocked && !view.blockedByHostSupport && <Notice tone="info">请先处理当前确认或认证。此窗口内容保留，已开始的任务继续由主窗口管理。</Notice>}
-    <div className="native-window-body ui-scroll-area" inert={disabled || view.blocked || awaitingEntry} aria-disabled={disabled || view.blocked || undefined}>{decode(view.tree, context, "tree") as ReactNode}</div>
+    <div className="native-window-body sk-scroll" inert={disabled || view.blocked || awaitingEntry} aria-disabled={disabled || view.blocked || undefined}>{decode(view.tree, context, "tree") as ReactNode}</div>
     {view.footer && <footer className="native-window-footer" inert={disabled || view.blocked || awaitingEntry}>{decode(view.footer, context, "footer") as ReactNode}</footer>}
   </main>;
 }
@@ -678,7 +678,7 @@ class NativeRenderBoundary extends Component<{ children: ReactNode; retry(): voi
 function NativeClientView() {
   const [bridge] = useState(() => new NativeWindowBridge());
   const state = useSyncExternalStore(bridge.subscribe, bridge.getSnapshot);
-  const { setMode } = useTheme();
+  const { setMode, setPreset } = useTheme();
   useEffect(() => { void bridge.connect(); return () => bridge.dispose(); }, [bridge]);
   useEffect(() => {
     const reload = (event: KeyboardEvent) => {
@@ -690,6 +690,7 @@ function NativeClientView() {
     return () => window.removeEventListener("keydown",reload,true);
   }, [bridge]);
   useLayoutEffect(() => { if (state.view?.theme) setMode(state.view.theme); }, [state.view?.theme, setMode]);
+  useLayoutEffect(() => { if (state.view?.themePreset) setPreset(state.view.themePreset); }, [state.view?.themePreset, setPreset]);
   const close = (lease: string) => { void bridge.close(lease).catch(() => undefined); };
   return <div className="native-window-client">
     {(state.error || state.bridgeError) && <div className="native-window-status"><Notice tone={state.ready ? "danger" : "info"}><span role={state.ready ? "alert" : "status"}>{state.error || state.bridgeError}</span>{state.ready && !state.error ? <Button size="sm" onClick={bridge.clearError}>关闭提示</Button> : state.error !== connectingMessage && <Button size="sm" onClick={() => void bridge.reconnect()}>重新连接窗口</Button>}</Notice></div>}
@@ -697,4 +698,4 @@ function NativeClientView() {
   </div>;
 }
 
-export function NativeWindowClient() { return <ThemeProvider><TooltipProvider delayDuration={0}><ToastProvider duration={3200}><WindowTheme /><NativeClientView /></ToastProvider></TooltipProvider></ThemeProvider>; }
+export function NativeWindowClient() { return <ThemeProvider defaultPreset="paper" defaultMode="dark" storageKey="suterm-theme-v2" legacyModeStorageKey="mono-theme"><TooltipProvider delayDuration={0}><ToastProvider duration={3200}><WindowTheme /><NativeClientView /></ToastProvider></TooltipProvider></ThemeProvider>; }

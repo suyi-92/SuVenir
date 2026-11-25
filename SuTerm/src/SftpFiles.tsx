@@ -1,6 +1,6 @@
 import { NativeDialog as Dialog, useNativeWindows } from "./native-windows";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type DragEvent, type FormEvent } from "react";
-import { Badge, Button, Checkbox, ContextMenu, Dialog as EmbeddedDialog, DropdownMenu, IconButton, type ContextMenuItem, type DialogHandle, Notice, Progress, SelectField, TextField } from "@sukit/core";
+import { Badge, Button, Checkbox, ContextMenu, Dialog as EmbeddedDialog, DropdownMenu, IconButton, type ContextMenuItem, type DialogHandle, Notice, Progress, SelectField, TextField } from "@sukit/primitives";
 import { invoke as invokeNative } from "@tauri-apps/api/core";
 import { Maximize2, Minimize2 } from "lucide-react";
 import { hostPickerOptions, type Host } from "./hosts";
@@ -50,7 +50,7 @@ function PhaseProgress({ progress, paused = false }: { progress: SftpPhaseProgre
   const waiting = progress.stage === "saving" || progress.stage === "publishing";
   return <div className="sftp-phase-progress" role="group" aria-label="当前阶段进度">
     <p role="status">{paused ? "已暂停 · 阶段：" : "正在"}{sftpPhaseLabel(progress)}{waiting ? "，等待结果" : ""}</p>
-    {progress.path !== null && <div className="sftp-current-path ui-scroll-area" role="region" aria-label="阶段当前路径" tabIndex={0}><p className="sftp-path">{displayRemote(progress.path)}</p></div>}
+    {progress.path !== null && <div className="sftp-current-path sk-scroll" role="region" aria-label="阶段当前路径" tabIndex={0}><p className="sftp-path">{displayRemote(progress.path)}</p></div>}
     {!waiting && <p>本阶段已处理 {bytes(progress.done)} / {bytes(progress.total)}{progress.checksDone !== null ? ` · 已检查 ${progress.checksDone} / ${progress.checksTotal ?? "未知"} 项（含差异或无法核实项）` : ""}</p>}
     <Progress label={`${paused ? "已暂停：" : ""}${sftpPhaseLabel(progress)}`} value={waiting || progress.total === null || progress.total === 0 ? null : progress.done / progress.total * 100} description="仅表示本阶段处理量，阶段结束不代表任务已完成；传输量单独统计。" />
   </div>;
@@ -795,7 +795,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
       <p>传输量：{bytes(batch.bytes)} / {bytes(batch.totalBytes)}</p>
       {activeBatch && batch.phaseProgress && PhaseProgress({progress: batch.phaseProgress,paused: batch.state === "paused" || batch.pauseState === "paused"})}
       {activeBatch && !batch.phaseProgress && <Progress label="目录批次传输进度" value={batch.state === "scanning" || batch.phase === "preflight" || batch.phase === "baseline" || !batch.totalBytes ? null : Math.min(99, batch.bytes / batch.totalBytes * 100)} description={batch.state === "paused" ? "已暂停，等待手动校验并继续。" : batch.recoverable && !batch.sealed ? "扫描后完整读取可执行源文件并封存基线，完成前目标保持零写入。" : batch.phase === "preflight" ? "正在完整复核原清单源、已完成目标和旧临时前缀，全部通过后才允许继续写入。" : undefined} />}
-      {batch.currentPath && <div className="sftp-current-path ui-scroll-area" role="region" aria-label="目录批次当前项" tabIndex={0}><p className="sftp-path">当前项：{displayRemote(batch.currentPath)}</p></div>}
+      {batch.currentPath && <div className="sftp-current-path sk-scroll" role="region" aria-label="目录批次当前项" tabIndex={0}><p className="sftp-path">当前项：{displayRemote(batch.currentPath)}</p></div>}
       {batch.message && <p role="status">{batch.message}</p>}
       {batch.state === "uncertain" && <Notice tone="warning">目录批次结果未确定，请人工核实：<span className="sftp-path">{batch.uncertainPath ? displayRemote(batch.uncertainPath) : "精确路径未返回，请核实整个批次。"}</span>{batch.verified ? " 已标记人工核实，原结果记录继续保留。" : " 核实并标记前不能开始新的目录批次。"}</Notice>}
       {batch.residual && <Notice tone="warning">临时文件可能残留，请核实后清理：<span className="sftp-path">{displayRemote(batch.residual)}</span></Notice>}
@@ -807,7 +807,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
       {details && <div className="sftp-batch-details">
         <p className="ssh-hint">传输期间明细会持续更新，完成后可查看最终结果。每页最多显示 64 项。</p>
         {connection?.batchPageError && <Notice tone="warning">{connection.batchPageError}</Notice>}
-        <div className="sftp-batch-scroll ui-scroll-area" role="region" aria-label="目录批次当前页明细" tabIndex={0} aria-busy={connection?.batchPageLoading}><ul>{page?.entries.map(entry => <li key={entry.index} className="sftp-batch-entry" aria-label={`${displayRemote(entry.path)} ${taskStates[entry.state] ?? entry.state}`}>
+        <div className="sftp-batch-scroll sk-scroll" role="region" aria-label="目录批次当前页明细" tabIndex={0} aria-busy={connection?.batchPageLoading}><ul>{page?.entries.map(entry => <li key={entry.index} className="sftp-batch-entry" aria-label={`${displayRemote(entry.path)} ${taskStates[entry.state] ?? entry.state}`}>
           <div className="sftp-task-heading"><strong className="sftp-path">{entry.index + 1}. {displayRemote(entry.path)}</strong><Badge tone={entry.state === "completed" ? "positive" : ["failed", "uncertain"].includes(entry.state) ? "danger" : "neutral"}>{taskStates[entry.state] ?? entry.state}</Badge></div>
           <p>{kinds[entry.kind] ?? entry.kind} · {bytes(entry.bytes)} / {bytes(entry.total)}</p>{entry.message && <p>{entry.message}</p>}{entry.residual && <p className="sftp-path">可能残留：{displayRemote(entry.residual)}</p>}
         </li>)}</ul>{!page?.entries.length && <p className="ssh-hint">{connection?.batchPageLoading ? "正在读取批次明细…" : "当前页没有条目。"}</p>}</div>
@@ -830,7 +830,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
             <Button size="sm" variant="ghost" onClick={() => void copyHistory(label, record[field]!)}>复制{label}</Button>
             {remote && <Button size="sm" variant="secondary" disabled={!match.connection} onClick={() => locateHistory(record, field)}>定位远端目录</Button>}
           </>}</div>
-          <div className="sftp-history-path-value ui-scroll-area" role="region" aria-label={label} tabIndex={0}><p className="sftp-path">{displayRemote(record[field]!)}</p></div>
+          <div className="sftp-history-path-value sk-scroll" role="region" aria-label={label} tabIndex={0}><p className="sftp-path">{displayRemote(record[field]!)}</p></div>
           {copy && (!remote || match.reason) && <p className="ssh-hint">{remote ? match.reason : record.kind.startsWith("batch") && ["source", "destination"].includes(field) ? "此路径是目录批次摘要，不能推断单项路径；请复制后人工核实。" : "此路径仅供复制核实，不用于远端定位。"}</p>}
         </div>;
       });
@@ -859,7 +859,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
     return <li className="sftp-task" key={record.id} aria-label={`${record.direction === "upload" ? "上传恢复" : "下载恢复"} ${displayRemote(record.target.label)} ${taskStates[record.state] ?? record.state}`}>
       <div className="sftp-task-heading"><strong>{record.direction === "upload" ? "↑ 上传" : "↓ 下载"} · {displayRemote(record.target.label)}</strong><Badge tone={record.state === "completed" ? "positive" : ["uncertain", "failed"].includes(record.state) ? "danger" : "neutral"}>{taskStates[record.state] ?? record.state}{record.active ? " · 当前活动" : ""}</Badge></div>
       <p className="sftp-path">原目标：{displayRemote(record.target.user)}@{displayRemote(record.target.address)}:{record.target.port}{record.target.sshAlias ? ` · ${displayRemote(record.target.sshAlias)}` : ""}</p>
-      {([ ["源路径", record.source], ["最终目标", record.destination], ["旧临时文件", record.temporary] ] as const).map(([label, value]) => value && <div className="sftp-history-path" key={label}><strong>{label}</strong><div className="sftp-history-path-value ui-scroll-area" role="region" aria-label={label} tabIndex={0}><p className="sftp-path">{displayRemote(value)}</p></div></div>)}
+      {([ ["源路径", record.source], ["最终目标", record.destination], ["旧临时文件", record.temporary] ] as const).map(([label, value]) => value && <div className="sftp-history-path" key={label}><strong>{label}</strong><div className="sftp-history-path-value sk-scroll" role="region" aria-label={label} tabIndex={0}><p className="sftp-path">{displayRemote(value)}</p></div></div>)}
       <p>已确认检查点 {bytes(record.offset)} / {bytes(record.total)} · {new Date(record.updatedAt).toLocaleString("zh-CN", { hour12: false })}</p>
       {record.message && <p className="sftp-path" role="status">{record.message}</p>}
       {record.active && <p className="ssh-hint">{sftpRecoveryOwnedHere(record, connections) ? "当前连接仍拥有此传输。请在文件操作中管理队列，断开后刷新恢复资料。" : "此记录有活动任务或已被认领；请核实活动任务，稍后刷新恢复资料。"}</p>}
@@ -901,7 +901,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
         <p className="ssh-hint">{query.differences ? "只读预检差异及无法核实范围" : "原目录计划明细"} · 每页最多 64 项，仅保留当前页。</p>
         {RecoveryReadStatus({label: "目录明细",state: treeEntriesState})}
         {treeEntriesError && <Notice tone="danger">{treeEntriesError}</Notice>}
-        <div className="sftp-batch-scroll ui-scroll-area" role="region" aria-label={query.differences ? "目录恢复差异当前页" : "目录恢复明细当前页"} tabIndex={0} aria-busy={treeEntriesLoading}><ul>{treeEntriesPage?.entries.map(entry => <li key={entry.index} className="sftp-batch-entry"><strong className="sftp-path">{displayRemote(entry.path)}</strong><p>{query.differences ? "差异" : kinds[entry.kind] ?? entry.kind} · {taskStates[entry.state] ?? entry.state} · {bytes(entry.bytes)} / {bytes(entry.total)}</p>{entry.message && <p className="sftp-path">{entry.message}</p>}{entry.residual && <p className="sftp-path">保留的临时对象：{displayRemote(entry.residual)}</p>}</li>)}</ul>{treeEntriesState.fresh && !treeEntriesPage?.entries.length && <p className="ssh-hint">当前页没有条目；空差异页不代表已通过完整预检，请核对记录状态。</p>}</div>
+        <div className="sftp-batch-scroll sk-scroll" role="region" aria-label={query.differences ? "目录恢复差异当前页" : "目录恢复明细当前页"} tabIndex={0} aria-busy={treeEntriesLoading}><ul>{treeEntriesPage?.entries.map(entry => <li key={entry.index} className="sftp-batch-entry"><strong className="sftp-path">{displayRemote(entry.path)}</strong><p>{query.differences ? "差异" : kinds[entry.kind] ?? entry.kind} · {taskStates[entry.state] ?? entry.state} · {bytes(entry.bytes)} / {bytes(entry.total)}</p>{entry.message && <p className="sftp-path">{entry.message}</p>}{entry.residual && <p className="sftp-path">保留的临时对象：{displayRemote(entry.residual)}</p>}</li>)}</ul>{treeEntriesState.fresh && !treeEntriesPage?.entries.length && <p className="ssh-hint">当前页没有条目；空差异页不代表已通过完整预检，请核对记录状态。</p>}</div>
         <div className="sftp-actions" role="group" aria-label="目录恢复明细分页">
           <Button size="sm" variant="secondary" disabled={query.cursors.length < 2} onClick={() => setTreeEntriesQuery({ ...query, cursors: query.cursors.slice(0, -1), revision: query.revision + 1 })}>上一页目录明细</Button><span>第 {query.cursors.length} 页 · 当前 {treeEntriesPage?.entries.length ?? 0} 项</span>
           <Button size="sm" variant="secondary" disabled={!treeEntriesState.fresh || treeEntriesPage?.next == null} onClick={() => { const next = treeEntriesPage?.next; if (next == null) return; setTreeEntriesQuery({ ...query, cursors: [...query.cursors, next], revision: query.revision + 1 }); }}>下一页目录明细</Button>
@@ -1032,7 +1032,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
             <Button size="sm" variant="secondary" disabled={historyLoading || historyPage?.next == null} onClick={() => { const next = historyPage?.next; if (next == null) return; setHistoryPage(null); setHistoryQuery(query => ({ ...query, cursors: [...query.cursors, next] })); }}>下一页历史</Button>
             <Button size="sm" variant="ghost" disabled={historyLoading || historyQuery.cursors.length < 2} onClick={() => { setHistoryPage(null); setHistoryQuery(query => ({ ...query, cursors: [0] })); }}>回到历史首页</Button>
           </div>
-          <div className="sftp-history-scroll ui-scroll-area" role="region" aria-label="持久历史当前页" tabIndex={0} aria-busy={historyLoading}>
+          <div className="sftp-history-scroll sk-scroll" role="region" aria-label="持久历史当前页" tabIndex={0} aria-busy={historyLoading}>
             <ul>{historyPage?.records.map(historyRow)}</ul>{!historyPage?.records.length && !historyLoading && !historyError && <p className="ssh-hint">{historyQuery.attentionOnly ? "当前没有需关注的历史记录。" : "当前没有持久历史记录。"}</p>}
           </div>
 
@@ -1045,7 +1045,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
           {RecoveryReadStatus({label: "普通文件恢复资料",state: recoveryState})}
           {recoveryError && <Notice tone="danger">{recoveryError}</Notice>}
           {!!recoveryPage?.issues.length && <Notice tone="danger"><div className="sftp-history-issues"><strong>恢复资料存在读取或保存问题，请核实后再操作。</strong><ul>{recoveryPage.issues.map((issue, index) => <li className="sftp-path" key={index}>{issue}</li>)}</ul></div></Notice>}
-          <div className="sftp-history-scroll ui-scroll-area" role="region" aria-label="可恢复传输当前页" tabIndex={0} aria-busy={recoveryLoading}><ul>{recoveryPage?.records.map(recoveryRow)}</ul>{recoveryState.fresh && !recoveryPage?.records.length && <p className="ssh-hint">当前没有普通文件恢复资料。</p>}</div>
+          <div className="sftp-history-scroll sk-scroll" role="region" aria-label="可恢复传输当前页" tabIndex={0} aria-busy={recoveryLoading}><ul>{recoveryPage?.records.map(recoveryRow)}</ul>{recoveryState.fresh && !recoveryPage?.records.length && <p className="ssh-hint">当前没有普通文件恢复资料。</p>}</div>
           <div className="sftp-actions" role="group" aria-label="恢复资料分页">
             <Button size="sm" variant="secondary" disabled={recoveryQuery.cursors.length < 2} onClick={() => setRecoveryQuery(query => ({ ...query, cursors: query.cursors.slice(0, -1), revision: query.revision + 1 }))}>上一页恢复资料</Button><span>第 {recoveryQuery.cursors.length} 页</span>
             <Button size="sm" variant="secondary" disabled={!recoveryFresh || recoveryPage?.next == null} onClick={() => { const next = recoveryPage?.next; if (next == null) return; setRecoveryQuery(query => ({ ...query, cursors: [...query.cursors, next], revision: query.revision + 1 })); }}>下一页恢复资料</Button>
@@ -1057,7 +1057,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
           {treeRecoveryError && <Notice tone="danger">{treeRecoveryError}</Notice>}
           {treeRecoveryFeedback && <Notice tone="warning">{treeRecoveryFeedback}</Notice>}
           {!!treeRecoveryPage?.issues.length && <Notice tone="danger"><ul>{treeRecoveryPage.issues.map((issue, index) => <li className="sftp-path" key={index}>{issue}</li>)}</ul></Notice>}
-          <div className="sftp-history-scroll ui-scroll-area" role="region" aria-label="目录恢复资料当前页" tabIndex={0} aria-busy={treeRecoveryLoading}><ul>{treeRecoveryPage?.records.map(treeRecoveryRow)}</ul>{treeRecoveryState.fresh && !treeRecoveryPage?.records.length && <p className="ssh-hint">当前没有目录批次恢复资料；旧历史不能补造恢复资格。</p>}</div>
+          <div className="sftp-history-scroll sk-scroll" role="region" aria-label="目录恢复资料当前页" tabIndex={0} aria-busy={treeRecoveryLoading}><ul>{treeRecoveryPage?.records.map(treeRecoveryRow)}</ul>{treeRecoveryState.fresh && !treeRecoveryPage?.records.length && <p className="ssh-hint">当前没有目录批次恢复资料；旧历史不能补造恢复资格。</p>}</div>
           <div className="sftp-actions" role="group" aria-label="目录恢复资料分页">
             <Button size="sm" variant="secondary" disabled={treeRecoveryQuery.cursors.length < 2} onClick={() => setTreeRecoveryQuery(query => ({ ...query, cursors: query.cursors.slice(0, -1), revision: query.revision + 1 }))}>上一页目录恢复资料</Button><span>第 {treeRecoveryQuery.cursors.length} 页 · 当前 {treeRecoveryPage?.records.length ?? 0} 条</span>
             <Button size="sm" variant="secondary" disabled={!treeRecoveryFresh || treeRecoveryPage?.next == null} onClick={() => { const next = treeRecoveryPage?.next; if (next == null) return; setTreeRecoveryQuery(query => ({ ...query, cursors: [...query.cursors, next], revision: query.revision + 1 })); }}>下一页目录恢复资料</Button>
@@ -1173,8 +1173,8 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
             onClick={() => setWorkspaceQueueOpen(value => !value)}>传输队列{transferCount > 0 && ` · ${transferCount}`}</Button>
           <span className="ssh-hint">{queueStatus}{batchWorking ? " · 目录批次进行中" : ""}</span>
         </div>}
-        <div id={workspaceFiles ? "sftp-workspace-queue-content" : undefined} className={workspaceFiles ? "sftp-workspace-queue-content ui-scroll-area" : undefined} hidden={!showQueue}>
-        {showQueue && !!connection?.notices.length && <section className="sftp-operation-history"><h3>远端操作结果 · {connection.notices.filter(value => value.uncertain).length} 项结果未确定（保留最近 128 项）</h3><div className="sftp-operation-notices ui-scroll-area" role="region" aria-label="远端操作结果" tabIndex={0}>{connection.notices.map((notice, index) => <Notice key={index} tone={notice.uncertain ? "warning" : notice.positive ? "positive" : "danger"}>{notice.uncertain ? "结果未确定：" : ""}{notice.message}</Notice>)}</div></section>}
+        <div id={workspaceFiles ? "sftp-workspace-queue-content" : undefined} className={workspaceFiles ? "sftp-workspace-queue-content sk-scroll" : undefined} hidden={!showQueue}>
+        {showQueue && !!connection?.notices.length && <section className="sftp-operation-history"><h3>远端操作结果 · {connection.notices.filter(value => value.uncertain).length} 项结果未确定（保留最近 128 项）</h3><div className="sftp-operation-notices sk-scroll" role="region" aria-label="远端操作结果" tabIndex={0}>{connection.notices.map((notice, index) => <Notice key={index} tone={notice.uncertain ? "warning" : notice.positive ? "positive" : "danger"}>{notice.uncertain ? "结果未确定：" : ""}{notice.message}</Notice>)}</div></section>}
         {connection?.batchPollingError && <Notice tone="warning">{connection.batchPollingError}</Notice>}
         {connection?.batch && batchSummary(connection.batch)}
         {connection?.previousBatch && batchSummary(connection.previousBatch, true)}
@@ -1186,11 +1186,11 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
           {connection?.pauseState === "paused" && <p className="ssh-hint" role="status">连接、文件句柄和后台工具配额仍保留。请手动继续队列；暂停期间不能开始目录批次。</p>}
           {batchWorking && <p className="ssh-hint">目录批次正在选择、启动或执行，普通文件队列暂不可暂停。</p>}
           {connection?.pollingError && <Notice tone="warning">{connection.pollingError}</Notice>}
-          <div className="sftp-task-scroll ui-scroll-area" role="region" aria-label="当前连接传输任务" tabIndex={0}>
+          <div className="sftp-task-scroll sk-scroll" role="region" aria-label="当前连接传输任务" tabIndex={0}>
             {currentTasks.length ? <ul>{currentTasks.map(task => taskRow(task))}</ul>
               : <p className="ssh-hint">{connected ? "使用系统选择器上传文件，或选择远端普通文件下载。每个连接串行传输，目录操作仍可使用。" : "当前没有文件传输。"}</p>}
           </div>
-          {!!connection?.previousTasks.length && <details><summary>上次连接的任务记录</summary><div className="sftp-task-scroll ui-scroll-area" role="region" aria-label="上次连接传输任务" tabIndex={0}><ul>{connection.previousTasks.map(task => taskRow(task, true))}</ul></div></details>}
+          {!!connection?.previousTasks.length && <details><summary>上次连接的任务记录</summary><div className="sftp-task-scroll sk-scroll" role="region" aria-label="上次连接传输任务" tabIndex={0}><ul>{connection.previousTasks.map(task => taskRow(task, true))}</ul></div></details>}
         </section>}
         </div>
         </div>}
@@ -1203,7 +1203,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
         <Button disabled={!copyChoice?.destination} onClick={() => void submitRemoteCopy()}>复制文件</Button></>}>
       {copyChoice && <div className="sftp-confirm">
         <p>来源主机 · {connection?.host.name}</p>
-        <div className="sftp-confirm-items ui-scroll-area" role="region" aria-label="复制来源文件" tabIndex={0}>
+        <div className="sftp-confirm-items sk-scroll" role="region" aria-label="复制来源文件" tabIndex={0}>
           <ul>{copyChoice.entries.map(entry => <li key={entry.path} className="sftp-path">{displayRemote(entry.path)}</li>)}</ul>
         </div>
         <SelectField label="目标主机与目录" value={copyChoice.destination} onValueChange={destination => setCopyChoice(current => current && { ...current, destination })}
@@ -1244,7 +1244,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
         <strong>{status.detail ?? status.text}</strong>
         <span>{sftpEndpointText(connection.host, connection.job?.effectiveConfig)}</span>{reconnectControl?.("sftp", hostId, connection.jobId)}
         {connectionErrors.map(message => <Notice key={message} tone="danger" announce={false}>{message}</Notice>)}
-        {!!connection.job?.output.length && <details><summary>连接诊断</summary><pre className="sftp-diagnostic ui-scroll-area">{connection.job.output.map(item => item.text).join("")}</pre></details>}
+        {!!connection.job?.output.length && <details><summary>连接诊断</summary><pre className="sftp-diagnostic sk-scroll">{connection.job.output.map(item => item.text).join("")}</pre></details>}
       </div>}
     </EmbeddedDialog>
     <Dialog ref={propertiesDialog} nativeKind="sftp-properties" nativeSource={fileProperties ? JSON.stringify([fileProperties.jobId, fileProperties.path, fileProperties.requestId]) : undefined}
@@ -1262,7 +1262,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
       footer={<><Button variant="secondary" disabled={busyConfirmation} onClick={() => setConfirmation(null)}>取消</Button><Button type="submit" form="sftp-confirm-form" disabled={busyConfirmation || !!confirmation && !["disconnect"].includes(confirmation.kind) && !connections.some(value => value.jobId === confirmation.jobId && sftpConnected(value))}>确认{confirmation?.kind === "delete" ? "删除" : confirmation?.kind === "overwrite" ? "覆盖" : ""}</Button></>}>
       {confirmation && <form id="sftp-confirm-form" onSubmit={event => confirm(event)} className="sftp-confirm">
         <p>主机：{confirmation.host.name} · {confirmation.endpoint}</p><p className="sftp-path">路径：{displayRemote(confirmation.path)}</p>
-        {!!confirmation.names.length && <div className="sftp-confirm-items ui-scroll-area" role="region" aria-label="待确认项目" tabIndex={0}><ul>{confirmation.names.map(value => <li key={value}>{displayRemote(value)}</li>)}</ul></div>}
+        {!!confirmation.names.length && <div className="sftp-confirm-items sk-scroll" role="region" aria-label="待确认项目" tabIndex={0}><ul>{confirmation.names.map(value => <li key={value}>{displayRemote(value)}</li>)}</ul></div>}
         {confirmation.kind === "delete" && <Notice tone="warning">将删除所选文件、链接本身或空目录。非空目录会报错，不会递归删除。</Notice>}
         {confirmation.kind === "disconnect" && <Notice tone="warning">这些活动及排队任务将停止。普通文件保留可用恢复资料，重新连接后需手动选择连接及文件；临时文件可能残留，请按任务结果核实。安全模式目录批次保留可用计划及确认前缀；未封存计划只能重新扫描建立基线。</Notice>}
         {confirmation.kind === "link" && <Notice tone="warning">确认解析并进入此符号链接？解析后将显示服务器返回的实际目录路径。</Notice>}

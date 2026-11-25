@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Button, Notice, useToast } from "@sukit/core";
+import { Button, Notice, useToast } from "@sukit/primitives";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { NativeAuthentication } from "./native-view-protocol";
 import { NativeDialog, useNativeWindows } from "./native-windows";
@@ -67,7 +67,7 @@ export function SharedAuthentication({ prompt }: { prompt?: SharedAuthPrompt }) 
     <div className="shared-authentication">
       {prompt.waitingConsumers.length > 0 && <section aria-labelledby="shared-authentication-requests-label">
         <h2 id="shared-authentication-requests-label">等待认证的请求</h2>
-        <ul className="shared-authentication-requests ui-scroll-area">
+        <ul className="shared-authentication-requests sk-scroll">
           {prompt.waitingConsumers.map(consumer => <li key={consumer}>
             <span id={`shared-authentication-request-${consumer}`}>{prompt.consumerLabels?.[consumer] ?? consumer}</span>
             <Button type="button" size="sm" variant="ghost" aria-describedby={`shared-authentication-request-${consumer}`}

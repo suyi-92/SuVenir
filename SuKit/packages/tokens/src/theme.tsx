@@ -61,6 +61,7 @@ export interface ThemeContextValue {
   preset: ThemePreset;
   mode: ThemeMode;
   resolvedMode: ResolvedThemeMode;
+  resolved: ResolvedThemeMode;
   setPreset: (preset: ThemePreset) => void;
   setMode: (mode: ThemeMode) => void;
   toggleMode: () => void;
@@ -89,11 +90,22 @@ function readStored(key: string): { preset?: ThemePreset; mode?: ThemeMode } {
   }
 }
 
+function readLegacyMode(legacyKey?: string): ThemeMode | undefined {
+  if (!legacyKey || typeof window === 'undefined') return undefined;
+  try {
+    const v = window.localStorage.getItem(legacyKey);
+    return v && VALID_MODES.has(v) ? (v as ThemeMode) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface ThemeProviderProps {
   children: React.ReactNode;
   defaultPreset?: ThemePreset;
   defaultMode?: ThemeMode;
   storageKey?: string;
+  legacyModeStorageKey?: string;
   enableViewTransition?: boolean;
   onResolvedModeChange?: (mode: ResolvedThemeMode, preset: ThemePreset) => void;
 }
@@ -103,6 +115,7 @@ export function ThemeProvider({
   defaultPreset = 'paper',
   defaultMode = 'system',
   storageKey = 'sukit-theme-v2',
+  legacyModeStorageKey,
   enableViewTransition = false,
   onResolvedModeChange,
 }: ThemeProviderProps) {
@@ -110,7 +123,7 @@ export function ThemeProvider({
     return readStored(storageKey).preset ?? defaultPreset;
   });
   const [mode, setModeState] = React.useState<ThemeMode>(() => {
-    return readStored(storageKey).mode ?? defaultMode;
+    return readLegacyMode(legacyModeStorageKey) ?? readStored(storageKey).mode ?? defaultMode;
   });
   const [systemMode, setSystemMode] = React.useState<ResolvedThemeMode>(getSystemMode);
 
@@ -123,10 +136,25 @@ export function ThemeProvider({
   }, []);
 
   const resolvedMode: ResolvedThemeMode = mode === 'system' ? systemMode : mode;
+  const previousResolvedRef = React.useRef<ResolvedThemeMode>(resolvedMode);
+  const changingTimerRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   React.useLayoutEffect(() => {
     if (typeof document === 'undefined') return;
     const root = document.documentElement;
+    if (
+      previousResolvedRef.current !== resolvedMode &&
+      typeof window !== 'undefined' &&
+      !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    ) {
+      if (changingTimerRef.current !== undefined) clearTimeout(changingTimerRef.current);
+      root.dataset.themeChanging = 'true';
+      changingTimerRef.current = setTimeout(() => {
+        delete root.dataset.themeChanging;
+        changingTimerRef.current = undefined;
+      }, 220);
+    }
+    previousResolvedRef.current = resolvedMode;
     root.setAttribute('data-sukit-theme', preset);
     root.setAttribute('data-sukit-mode', resolvedMode);
     root.setAttribute('data-theme', resolvedMode);
@@ -134,13 +162,22 @@ export function ThemeProvider({
   }, [preset, resolvedMode]);
 
   React.useEffect(() => {
+    return () => {
+      if (changingTimerRef.current !== undefined) clearTimeout(changingTimerRef.current);
+    };
+  }, []);
+
+  React.useEffect(() => {
     if (typeof window === 'undefined') return;
     try {
       window.localStorage.setItem(storageKey, JSON.stringify({ preset, mode }));
+      if (legacyModeStorageKey) {
+        window.localStorage.setItem(legacyModeStorageKey, mode);
+      }
     } catch {
       // Ignore storage quota / privacy restrictions
     }
-  }, [storageKey, preset, mode]);
+  }, [storageKey, legacyModeStorageKey, preset, mode]);
 
   const onChangeRef = React.useRef(onResolvedModeChange);
   onChangeRef.current = onResolvedModeChange;
@@ -187,6 +224,7 @@ export function ThemeProvider({
       preset,
       mode,
       resolvedMode,
+      resolved: resolvedMode,
       setPreset,
       setMode,
       toggleMode,

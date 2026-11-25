@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Button, Dialog as EmbeddedDialog, Notice, useTheme, type DialogProps, type DialogHandle, type ThemeMode } from "@sukit/core";
+import { Button, Dialog as EmbeddedDialog, Notice, useTheme, type DialogProps, type DialogHandle, type ThemeMode, type ThemePreset } from "@sukit/primitives";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { createPortal, flushSync } from "react-dom";
@@ -77,6 +77,7 @@ export class NativeWindowsOwner {
   private listeners = new Set<() => void>();
   private state: NativeModalState = emptyModal;
   private theme: ThemeMode = "dark";
+  private themePreset: ThemePreset = "paper";
   private ownerEpoch = 0;
   private listeningReady = false;
   private starting: Promise<void> | null = null;
@@ -104,6 +105,7 @@ export class NativeWindowsOwner {
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private notify() { this.state = { ...this.state }; for (const listener of this.listeners) listener(); }
   setTheme(theme: ThemeMode) { if (this.theme === theme) return; this.theme = theme; for (const kind of this.records.keys()) this.schedule(kind); }
+  setThemePreset(preset: ThemePreset) { if (this.themePreset === preset) return; this.themePreset = preset; for (const kind of this.records.keys()) this.schedule(kind); }
   private scopes() {
     const next = nativeModalState([...this.records.values()].filter(record => record.descriptor.open).map(record => record.descriptor));
     if (JSON.stringify(next) === JSON.stringify(this.state)) return;
@@ -243,7 +245,7 @@ export class NativeWindowsOwner {
     record.handlers = encoded.handlers;
     const view = { kind: d.kind, lease: record.lease, opening: record.opening, title: d.title, description: encoded.description, tree: encoded.tree, footer: encoded.footer,
       modal: d.modal !== false, blocked: nativeWindowBlocked(d.kind, this.state), busy: !!d.busy || this.maintenanceActions.get(d.kind)?.record === record && this.maintenanceActions.get(d.kind)?.lease === record.lease,
-      theme: this.theme, ...(d.kind === "host" && this.state.mainModal === "host-support" && (this.state.authOwner === null || this.state.authOwner === "sftp") ? { blockedByHostSupport: true } : {}),
+      theme: this.theme, themePreset: this.themePreset, ...(d.kind === "host" && this.state.mainModal === "host-support" && (this.state.authOwner === null || this.state.authOwner === "sftp") ? { blockedByHostSupport: true } : {}),
       ...(record.maintenanceError ? { error: record.maintenanceError } : {}) };
     const fingerprint = JSON.stringify(view);
     if (fingerprint !== record.fingerprint) { record.fingerprint = fingerprint; record.revision++; this.revisions.set(d.kind, record.revision); }
@@ -623,7 +625,7 @@ export function NativeWindowsProvider({ children }: { children: ReactNode }) {
   // A browser preview may mock the SSH API. It is still an embedded preview,
   // whereas the actual Tauri host has a native origin or injected IPC bridge.
   const [owner] = useState(() => isTauri() && (location.hostname === "tauri.localhost" || location.protocol === "tauri:" || "ipc" in window) ? new NativeWindowsOwner() : null);
-  const { mode } = useTheme();
+  const { mode, preset } = useTheme();
   useEffect(() => {
     if (!owner) return;
     let live = true;
@@ -632,7 +634,7 @@ export function NativeWindowsProvider({ children }: { children: ReactNode }) {
     window.addEventListener("pagehide", pagehide);
     return () => { live = false; clearTimeout(timer); window.removeEventListener("pagehide", pagehide); };
   }, [owner]);
-  useLayoutEffect(() => { owner?.setTheme(mode); }, [owner, mode]);
+  useLayoutEffect(() => { owner?.setTheme(mode); owner?.setThemePreset(preset); }, [owner, mode, preset]);
   return <NativeWindowsContext.Provider value={owner}>{children}{owner && <NativeModalRecall owner={owner} />}</NativeWindowsContext.Provider>;
 }
 function NativeModalRecall({owner}: {owner: NativeWindowsOwner}) {

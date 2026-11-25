@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type RefObject } from "react";
-import { ContextMenu, type ContextMenuItem } from "@sukit/core";
+import { ContextMenu, type ContextMenuItem } from "@sukit/primitives";
 import { ChevronDown, ChevronRight, Eye, File, Folder, FolderOpen, Link2 } from "lucide-react";
 import { directoryAt, displayRemote, remoteJoin, remoteParent, type SftpConnection, type SftpEntry } from "./sftp-files";
 
@@ -180,7 +180,7 @@ export function SftpExplorer({ connection, hidden, sort, showHidden, list, menu,
     aria-label="远端文件树" aria-multiselectable="true"
     aria-keyshortcuts={onTransfer ? "Control+Shift+Enter" : undefined}
     aria-activedescendant={index >= start && index < start + visible.length ? "sftp-item-" + connection.jobId + "-" + index : undefined}
-    className="sftp-explorer ui-scroll-area" onKeyDown={keyboard} onScroll={event => setScroll(event.currentTarget.scrollTop)}
+    className="sftp-explorer sk-scroll" onKeyDown={keyboard} onScroll={event => setScroll(event.currentTarget.scrollTop)}
     onPointerDown={markPointerFocus}
     onFocus={event => {
       if (event.currentTarget.hasAttribute("data-pointer-focus")

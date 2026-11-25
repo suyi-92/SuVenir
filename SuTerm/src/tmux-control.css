@@ -10,8 +10,8 @@
 .tmux-control-header {
   flex: none;
   border-bottom: 1px solid var(--terminal-border);
-  color: var(--ui-text);
-  background: var(--ui-bg);
+  color: var(--sk-fg);
+  background: var(--sk-bg-canvas);
 }
 .tmux-control-toolbar {
   display: flex;

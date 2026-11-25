@@ -1,4 +1,4 @@
-import { IconButton } from "@sukit/core";
+import { IconButton } from "@sukit/primitives";
 import type { ComponentProps } from "react";
 import { SuTermTooltip as Tooltip } from "./SuTermTooltip";
 

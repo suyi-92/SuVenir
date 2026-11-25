@@ -1,1 +1,0 @@
-{"default":{"identifier":"default","description":"Local UI only. No filesystem, shell or remote network privileges are added.","local":true,"windows":["main"],"permissions":["core:default"]}}

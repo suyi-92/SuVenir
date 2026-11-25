@@ -12,17 +12,22 @@
     "SuKit/packages/workbench",
     "SuKit/apps/playground",
     "SuDex/packages/ui",
-    "SuDex/apps/desktop"
+    "SuDex/apps/desktop",
+    "SuTerm"
   ],
   "scripts": {
     "sukit:playground": "npm run dev -w @sukit/playground",
     "sukit:typecheck": "tsc --noEmit -p SuKit/packages/tokens/tsconfig.json && tsc --noEmit -p SuKit/packages/primitives/tsconfig.json && tsc --noEmit -p SuKit/packages/workbench/tsconfig.json && tsc --noEmit -p SuKit/apps/playground/tsconfig.json",
     "sukit:build": "npm run build -w @sukit/playground",
-    "sukit:test": "node --experimental-strip-types --test SuKit/tests-v2/*.test.ts",
+    "sukit:test": "node --experimental-strip-types --test SuKit/tests/*.test.ts",
     "sudex:dev": "npm run dev -w sudex-desktop",
     "sudex:build": "npm run build -w sudex-desktop",
     "sudex:typecheck": "tsc --noEmit -p SuDex/packages/ui/tsconfig.json && tsc --noEmit -p SuDex/apps/desktop/tsconfig.json",
     "sudex:test": "node --experimental-strip-types --test SuDex/tests/*.test.ts",
+    "suterm:dev": "npm run dev -w suterm",
+    "suterm:build": "npm run build -w suterm",
+    "suterm:typecheck": "tsc --noEmit -p SuTerm/tsconfig.json",
+    "suterm:test": "node --experimental-strip-types --test SuTerm/tests/*.test.ts",
     "ui:boundaries": "node SuKit/scripts/check-ui-boundaries.mjs"
   },
   "devDependencies": {

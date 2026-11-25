@@ -1,9 +1,0 @@
-{
-  "schemaVersion": 1,
-  "package": "@mono-ui/core",
-  "version": "0.4.14",
-  "archive": "vendor/mono-ui-core-0.4.14.tgz",
-  "sha256": "0cad3927a85e520ba22266c8550f908e2d004929d4128e238da87e8570b7e682",
-  "visualBaseline": "pending-review",
-  "history": []
-}

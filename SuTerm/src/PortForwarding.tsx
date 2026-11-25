@@ -2,7 +2,7 @@ import { NativeDownload } from "./native-view-protocol";
 import { LinuxListenerDiscovery } from "./LinuxListenerDiscovery";
 import { ToolSidebar } from "./ToolSidebar";
 import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
-import { ActionButton, Badge, Button, Checkbox, Collapsible, Notice, SelectField, TextField } from "@sukit/core";
+import { ActionButton, Badge, Button, Checkbox, Collapsible, Notice, SelectField, TextField } from "@sukit/primitives";
 import { hostPickerOptions, type Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import { discoveredForwardAddress, forwardActive, forwardRoute, isForwardRule, PortForwardManager, type ForwardAttempt, type ForwardRule } from "./port-forwarding";
@@ -236,7 +236,7 @@ export const PortForwarding = memo(function PortForwarding({ open, onOpenChange,
                 <p>作业标识 <code>{attempt.jobId}</code></p>
                 {resultMessage && <p role="status">{resultMessage}{job?.result && ` · 客户端退出码 ${job.result.exitCode ?? "未知"}`}</p>}
                 {job?.truncated && <p>较早的连接诊断输出已截断。</p>}
-                {!!job?.output.length && <pre className="forward-diagnostic ui-scroll-area" role="region" tabIndex={0} aria-label={`${attempt.rule.name} 连接诊断`}>{job.output.map(item => item.text).join("")}</pre>}
+                {!!job?.output.length && <pre className="forward-diagnostic sk-scroll" role="region" tabIndex={0} aria-label={`${attempt.rule.name} 连接诊断`}>{job.output.map(item => item.text).join("")}</pre>}
                 {(shown.autoStart || shown.autoReconnect) && <p>{[shown.autoStart && "启动时自动运行", shown.autoReconnect && "断线自动重连"].filter(Boolean).join(" · ")}</p>}
               </section>
             </Collapsible> : (shown.autoStart || shown.autoReconnect) && <Collapsible title="启动与重连">

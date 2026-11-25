@@ -1,6 +1,10 @@
+import React from 'react';
+import { ThemeProvider as BaseThemeProvider, type ThemeProviderProps } from '@sukit/tokens';
+import { retainInputModality } from './internal/input-modality.ts';
+import { retainScrollAreas } from './internal/scroll-area.ts';
+
 export {
   THEME_PRESETS,
-  ThemeProvider,
   useTheme,
   type ResolvedThemeMode,
   type ThemeContextValue,
@@ -10,7 +14,25 @@ export {
   type ThemeProviderProps,
 } from '@sukit/tokens';
 
-export { Button, IconButton, type ButtonProps, type ButtonSize, type ButtonVariant, type IconButtonProps } from './components/Button.tsx';
+/** ThemeProvider enriched with desktop pointer/keyboard modality and custom scroll-area tracking. */
+export function ThemeProvider(props: ThemeProviderProps) {
+  React.useLayoutEffect(() => (typeof document !== 'undefined' ? retainInputModality(document) : undefined), []);
+  React.useLayoutEffect(() => (typeof document !== 'undefined' ? retainScrollAreas(document) : undefined), []);
+  return React.createElement(BaseThemeProvider, props);
+}
+
+export { Icon, renderIcon, type IconInput, type IconName } from './internal/icons.tsx';
+export {
+  ActionButton,
+  Button,
+  IconButton,
+  type ActionButtonProps,
+  type ActionKind,
+  type ButtonProps,
+  type ButtonSize,
+  type ButtonVariant,
+  type IconButtonProps,
+} from './components/Button.tsx';
 export {
   Divider,
   Inline,
@@ -40,11 +62,14 @@ export {
   Field,
   SearchField,
   Select,
+  SelectField,
   TextArea,
   TextField,
+  type ComboboxOption,
   type ComboboxProps,
   type FieldProps,
   type SearchFieldProps,
+  type SelectFieldProps,
   type SelectOption,
   type SelectProps,
   type TextAreaProps,
@@ -84,6 +109,8 @@ export {
   TooltipProvider,
   useToast,
   type ConfirmDialogProps,
+  type DialogActivationOptions,
+  type DialogHandle,
   type DialogProps,
   type PopoverProps,
   type TooltipProps,
@@ -91,8 +118,11 @@ export {
 export {
   ContextMenu,
   DropdownMenu,
+  type ContextMenuItem,
   type ContextMenuProps,
+  type DropdownMenuItem,
   type DropdownMenuProps,
+  type MenuItem,
   type MenuItemEntry,
 } from './components/Menus.tsx';
 export {
@@ -106,4 +136,4 @@ export {
 export { cx, isImeComposingEvent, mergeRefs, Slot } from './internal/utils.ts';
 export { retainInputModality, usePointerFocus } from './internal/input-modality.ts';
 export { useEscapeCancellation } from './internal/escape-cancellation.ts';
-export { bindScrollArea, useScrollArea } from './internal/scroll-area.ts';
+export { bindScrollArea, retainScrollAreas, useScrollArea } from './internal/scroll-area.ts';

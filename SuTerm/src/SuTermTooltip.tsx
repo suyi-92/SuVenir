@@ -1,4 +1,4 @@
-import { DropdownMenu, Tooltip, TooltipProvider } from "@sukit/core";
+import { DropdownMenu, Tooltip, TooltipProvider } from "@sukit/primitives";
 import type { ComponentProps } from "react";
 
 // Keep each tooltip's pointer grace area from blocking the next trigger.

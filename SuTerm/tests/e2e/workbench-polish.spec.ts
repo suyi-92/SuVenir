@@ -335,7 +335,7 @@ for (const theme of ["dark", "light"] as const) {
     await page.setViewportSize({ width: 1280, height: 880 });
     await seed(page, theme);
     const home = page.getByRole("region", { name: "主机首页", exact: true });
-    await expect(home).toHaveClass(/ui-scroll-area/);
+    await expect(home).toHaveClass(/sk-scroll/);
     await page.getByRole("button", { name: `打开 ${hosts[0].name} 终端`, exact: true }).click();
     await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
     await expect(page.locator(".session-pane:visible")).toHaveCSS("box-shadow", "none");
@@ -352,7 +352,7 @@ for (const theme of ["dark", "light"] as const) {
     expect(singleLayout.terminalBottomGap).toBe(8);
     expect(singleLayout.controlsClear).toBe(true);
     const list = page.locator(".connection-browser-list");
-    await expect(list).toHaveClass(/ui-scroll-area/);
+    await expect(list).toHaveClass(/sk-scroll/);
     expect(await list.evaluate(element => ({
       oppositeGutter: element.clientLeft,
       track: element.offsetWidth - element.clientWidth - element.clientLeft,

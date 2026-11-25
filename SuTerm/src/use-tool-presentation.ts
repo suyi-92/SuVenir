@@ -1,5 +1,5 @@
 import {useLayoutEffect,useRef,useState} from 'react';
-import type {DialogHandle} from '@sukit/core';
+import type {DialogHandle} from '@sukit/primitives';
 import type {ToolRequest} from './tool-workflow';
 
 /** Request identities are consumed once. A modal rejection is never replayed. */

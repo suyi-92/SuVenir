@@ -559,7 +559,7 @@
   border: 1px solid var(--sk-border-strong);
   border-radius: var(--sk-radius-xl);
   background: var(--sk-overlay-bg);
-  backdrop-filter: blur(var(--sk-overlay-blur));
+  backdrop-filter: var(--sk-overlay-blur);
   box-shadow: var(--sk-shadow-md);
   min-width: 0;
   max-width: 100%;

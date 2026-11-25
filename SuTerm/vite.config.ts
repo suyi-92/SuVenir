@@ -70,7 +70,7 @@ export default defineConfig({
               return 'vendor-terminal-io';
             }
             if (cleanId.includes('/node_modules/lucide-react/')) return 'vendor-icons';
-            if (cleanId.includes('/node_modules/@sukit/core/')) return 'vendor-ui';
+            if (cleanId.includes('/node_modules/@sukit/') || cleanId.includes('/SuKit/packages/')) return 'vendor-ui';
             if (
               cleanId.includes('/node_modules/react/') ||
               cleanId.includes('/node_modules/react-dom/') ||

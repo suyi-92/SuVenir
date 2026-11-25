@@ -7,7 +7,7 @@ import {
   Notice,
   SelectField,
   TextField,
-} from "@sukit/core";
+} from "@sukit/primitives";
 import { hostPickerOptions, type Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import {

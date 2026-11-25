@@ -1,5 +1,5 @@
 import type { Ref } from "react";
-import { Button } from "@sukit/core";
+import { Button } from "@sukit/primitives";
 import { ChevronRight, Server } from "lucide-react";
 import type { Host } from "./hosts";
 import type { DetectedLocalSshShell } from "./session-source";
@@ -28,7 +28,7 @@ export function HostHome({ hosts, recentIds, disambiguators, browseRef, sidebarO
   const suggested = recent.length ? recent : hosts.slice(0, 4);
 
   return (
-    <section className="host-home ui-scroll-area" id="host-home" aria-label="主机首页">
+    <section className="host-home sk-scroll" id="host-home" aria-label="主机首页">
       <div className="host-home-content">
         <header className="host-home-brand">
           <img src="./icon.png" width="48" height="48" alt="" />

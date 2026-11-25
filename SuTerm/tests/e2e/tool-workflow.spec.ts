@@ -414,7 +414,7 @@ for(const theme of ['dark','light'])test(`authentication ignores background poin
  await check.getByRole('button',{name:'开始检查',exact:true}).click();const secondId=(await sshCalls(page,'tool_start')).at(-1)!.args.request.jobId;
  await emitSsh(page,id,{type:'prompt',id:'outside-auth',text:'Password: fixture-only'});await emitSsh(page,secondId,{type:'prompt',id:'queued-auth',text:'Password: queued fixture'});
  const auth=tool(page,'工具 SSH 认证');const response=auth.getByLabel('认证响应',{exact:true});await response.fill('preserved draft');
- expect(await page.evaluate(()=>!!document.elementFromPoint(8,8)?.closest('.ui-dialog-overlay'))).toBe(true);
+ expect(await page.evaluate(()=>!!document.elementFromPoint(8,8)?.closest('.sk-dialog-overlay'))).toBe(true);
  await page.mouse.click(8,8);await expect(auth).toHaveAttribute('data-state','open');await expect(response).toHaveValue('preserved draft');expect(await sshCalls(page,'tool_cancel')).toHaveLength(0);
  await page.keyboard.press('Tab');expect(await page.evaluate(()=>!!document.activeElement?.closest('[role="dialog"][aria-modal="true"]'))).toBe(true);
  await auth.getByRole('button',{name:'取消此工具作业',exact:true}).click();await expect(auth).toHaveAttribute('data-state','open');

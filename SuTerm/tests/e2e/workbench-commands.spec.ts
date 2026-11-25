@@ -12,7 +12,7 @@ for (const width of [1280, 920]) test(`commands stay centered above homepage, te
   const geometry = () => workbench.evaluate(root => {
     const rect = (selector: string) => root.querySelector(selector)!.getBoundingClientRect().toJSON();
     return { body: rect(".workbench-body"), row: rect(".workbench-titlebar"),
-      launcher: rect(".workbench-command-entry"), content: rect(".workbench-command-entry .ui-button-content") };
+      launcher: rect(".workbench-command-entry"), content: rect(".workbench-command-entry .sk-btn-content") };
   });
   await expect(trigger).toBeVisible();
   await expect(trigger).toHaveText("工作台命令");
@@ -88,7 +88,7 @@ test.describe("native desktop titlebar", () => {
     expect(body.y).toBeCloseTo(visibleTop + 62 / 1.5, 1);
     expect(launcher.x + launcher.width / 2).toBe(460);
     expect(launcher.y + launcher.height / 2).toBeCloseTo((visibleTop + body.y) / 2, 1);
-    const content = (await trigger.locator(".ui-button-content").boundingBox())!;
+    const content = (await trigger.locator(".sk-btn-content").boundingBox())!;
     expect(content.x + content.width / 2).toBeCloseTo(460, 1);
     await trigger.click();
     const palette = page.getByRole("dialog", { name: "工作台命令", exact: true });

@@ -1,5 +1,5 @@
 import { cloneElement, useRef, type HTMLAttributes, type KeyboardEvent, type ReactElement } from "react";
-import { ContextMenu, type ContextMenuItem } from "@sukit/core";
+import { ContextMenu, type ContextMenuItem } from "@sukit/primitives";
 import { flushSync } from "react-dom";
 
 export type WorkbenchMenuItem = ContextMenuItem & { onFocusAfterSelect?: () => void };
@@ -27,7 +27,7 @@ export function WorkbenchContextMenu({ trigger, items, label, onOpenChange }: {
   return <ContextMenu label={label} onOpenChange={open => {
     if (open) pending.current = null;
     onOpenChange?.(open);
-  }} items={items.map(item => item.type === "separator" ? item : {
+  }} items={items.map(item => item.type === "separator" || item.type === "label" ? item : {
     ...item, onSelect: () => {
       if (item.onFocusAfterSelect) {
         // The selection changes the layout now. Only focus waits for the menu's exit.

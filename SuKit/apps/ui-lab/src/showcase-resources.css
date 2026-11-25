@@ -1,4 +1,0 @@
-.showcase-resource-panels{min-width:0;}
-.showcase-resource-panels h2{margin:0;overflow-wrap:anywhere;font-size:var(--ui-section-font);line-height:var(--ui-section-line);}
-.showcase-resource-panels [id="showcase-resource-tree"],.showcase-resource-panels [id="showcase-resource-preview"]{min-width:0;min-height:390px;}
-@media(max-width:1000px){.showcase-resource-panels [id="showcase-resource-tree"],.showcase-resource-panels [id="showcase-resource-preview"]{min-height:420px;}}

@@ -8,7 +8,7 @@ import {
   SearchField,
   SegmentedControl,
   SelectField,
-} from "@sukit/core";
+} from "@sukit/primitives";
 import { HostRow, type HostRowSession } from "./HostRow";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { hostGroupMatches, hostGroupPath, hostRowQualifiers, type Host } from "./hosts";
@@ -334,7 +334,7 @@ export const ConnectionPanel = memo(function ConnectionPanel({
       </div>
       <div className="connection-browser-results-area">
         <div className="connection-list-frame" data-framed={listedHosts.length > 0 || undefined}>
-          <div className="connection-browser-list ui-scroll-area">
+          <div className="connection-browser-list sk-scroll">
             {listedHosts.length ? (
               <ul className="connection-host-list" aria-label="主机列表">
                 {recentOnly ? listedHosts.map(renderHost) : hostGroups.map(group => (
@@ -356,7 +356,7 @@ export const ConnectionPanel = memo(function ConnectionPanel({
         </div>
       </div>
       {isDesktop() && (
-        <details className="connection-config ui-scroll-area" aria-label="SSH config 检测">
+        <details className="connection-config sk-scroll" aria-label="SSH config 检测">
           <summary>SSH config 主机{sshScanning ? " · 检测中" : ""}</summary>
           <div aria-live="polite">
             <p>{sshScanning ? "正在读取 .ssh/config…" : sshError || sshEnvironment?.configMessage || "等待 config 检测"}</p>

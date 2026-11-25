@@ -14,15 +14,15 @@
 .forward-scope { justify-content: space-between; }
 .forward-scope > p, .forward-note {
   margin: 0;
-  color: var(--ui-muted);
+  color: var(--sk-fg-muted);
   font-size: 12px;
 }
 .forward-form, .forward-list {
   min-width: 0;
   padding: 10px;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-md);
-  background: var(--ui-surface);
+  border: 1px solid var(--sk-border);
+  border-radius: var(--sk-radius-md);
+  background: var(--sk-bg-surface);
 }
 .forward-form {
   display: grid;
@@ -34,19 +34,19 @@
 .forward-list { display: grid; padding: 0; }
 .forward-list > .forward-note { padding: 10px; }
 .forward-rule { display: grid; gap: 8px; min-width: 0; padding: 10px; scroll-margin-block: 8px; }
-.forward-rule + .forward-rule { border-block-start: 1px solid var(--ui-border); }
-.forward-rule[data-located] { box-shadow: inset 2px 0 var(--ui-accent); background: var(--app-selected); }
+.forward-rule + .forward-rule { border-block-start: 1px solid var(--sk-border); }
+.forward-rule[data-located] { box-shadow: inset 2px 0 var(--sk-accent); background: var(--app-selected); }
 .forward-rule[data-located]:first-child { border-start-start-radius: inherit; border-start-end-radius: inherit; }
 .forward-rule[data-located]:last-child { border-end-start-radius: inherit; border-end-end-radius: inherit; }
 .forward-rule-heading { justify-content: space-between; }
 .forward-rule-heading h2 { min-width: 0; margin: 0; font-size: 14px; }
 .forward-route { display: grid; gap: 4px; min-width: 0; }
-.forward-endpoint { margin: 0; font: 12px/1.5 var(--ui-mono); }
+.forward-endpoint { margin: 0; font: 12px/1.5 var(--sk-font-mono); }
 .forward-result { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
 .forward-result > p { margin: 4px 0; }
 .forward-diagnostic { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; margin: 6px 0 0; font-size: 12px; }
 .forward-diagnostic:focus { outline: none; }
-:root:not([data-ui-input-modality="pointer"]) .forward-diagnostic:focus-visible:not([data-pointer-focus]) { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
+:root:not([data-ui-input-modality="pointer"]) .forward-diagnostic:focus-visible:not([data-pointer-focus]) { outline: 2px solid var(--sk-border-focus); outline-offset: -2px; }
 .forward-settings { display: grid; align-items: start; gap: 8px; font-size: 12px; }
 .forward-settings > p { margin: 0; }
 .forward-discovery {
@@ -54,14 +54,14 @@
   min-width: 0;
   gap: 8px;
   padding: 10px;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-md);
-  background: var(--ui-surface);
+  border: 1px solid var(--sk-border);
+  border-radius: var(--sk-radius-md);
+  background: var(--sk-bg-surface);
 }
 .forward-discovery-heading, .forward-listener, .forward-listener-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .forward-discovery-heading, .forward-listener { justify-content: space-between; }
 .forward-discovery-heading h2 { margin: 0; font-size: 14px; }
 .forward-listeners { display: grid; max-height: min(340px, 43vh); overflow: auto; margin: 0; padding: 0; list-style: none; }
-.forward-listener { padding: 7px 2px; border-block-start: 1px solid var(--ui-border); }
+.forward-listener { padding: 7px 2px; border-block-start: 1px solid var(--sk-border); }
 .forward-listener-detail { display: grid; justify-items: start; min-width: 0; gap: 2px; overflow-wrap: anywhere; }
 .forward-endpoint { overflow-wrap: anywhere; }

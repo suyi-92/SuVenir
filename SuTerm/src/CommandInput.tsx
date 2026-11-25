@@ -1,5 +1,5 @@
 import { useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { Button, Dialog, IconButton, Notice, TextArea } from "@sukit/core";
+import { Button, Dialog, IconButton, Notice, TextArea } from "@sukit/primitives";
 import { commandApplies, prepareCommand, type CommandRepositoryStore } from "./command-storage";
 import type { CommandHistoryStore } from "./command-history";
 import type { Host } from "./hosts";

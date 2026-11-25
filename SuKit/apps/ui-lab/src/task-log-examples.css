@@ -1,3 +1,0 @@
-/* Page composition only. Task, log and button appearance belongs to core. */
-.lab-task-log-container { min-width:0; max-width:100%; }
-.lab-task-log-container[data-narrow] { width:360px; }

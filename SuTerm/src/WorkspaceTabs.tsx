@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
-import { Button, DropdownMenu, IconButton, type DropdownMenuItem } from "@sukit/core";
+import { Button, DropdownMenu, IconButton, type DropdownMenuItem } from "@sukit/primitives";
 import { WorkbenchContextMenu, type WorkbenchMenuItem } from "./WorkbenchContextMenu";
 import { getLocalSshShells, isSessionActive, type LocalSshShellAvailability, type SshStatus } from "./ssh";
 import { localSshShellLabels, localSshShells, type DetectedLocalSshShell, type LocalSshShell } from "./session-source";

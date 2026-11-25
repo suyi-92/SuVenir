@@ -319,7 +319,7 @@ test("inherited fieldset disabling matches shared controls and preserves AX, key
           return [style.backgroundColor, style.color, style.borderColor];
         };
         return JSON.stringify(colors(inherited.querySelector('[role="checkbox"]')!)) === JSON.stringify(colors(direct.querySelector('[role="checkbox"]')!))
-          && JSON.stringify(colors(inherited.querySelector(".sftp-name button")!)) === JSON.stringify(colors(direct.querySelector(".ui-button")!));
+          && JSON.stringify(colors(inherited.querySelector(".sftp-name button")!)) === JSON.stringify(colors(direct.querySelector(".sk-btn")!));
       })).toBe(true);
       const styles = await page.evaluate(() => {
         const inherited = document.querySelector(".sftp-directory-controls")!;
@@ -332,7 +332,7 @@ test("inherited fieldset disabling matches shared controls and preserves AX, key
         const table = inherited.querySelector("table")!.getBoundingClientRect();
         return {
           inheritedCheckbox: style(inherited.querySelector('[role="checkbox"]')!), directCheckbox: style(direct.querySelector('[role="checkbox"]')!),
-          inheritedButton: style(inherited.querySelector(".sftp-name button")!), directButton: style(direct.querySelector(".ui-button")!),
+          inheritedButton: style(inherited.querySelector(".sftp-name button")!), directButton: style(direct.querySelector(".sk-btn")!),
           table: { x: table.x, y: table.y, width: table.width, height: table.height },
           columns: [...inherited.querySelectorAll("thead th")].map(cell => cell.getBoundingClientRect().width),
           textColor: getComputedStyle(inherited.querySelector(".sftp-name")!).color,

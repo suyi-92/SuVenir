@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Button, EmptyState, IconButton, SearchField } from "@sukit/core";
+import { Button, EmptyState, IconButton, SearchField } from "@sukit/primitives";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { Check, ChevronDown, ChevronRight, ListOrdered, Pencil, Pin } from "lucide-react";
 import {
@@ -1124,7 +1124,7 @@ export function CommandSidebar({ open, disabled, repository, target, onSelect, o
             </Menu.Trigger>
           </SuTermTooltip>
           <Menu.Portal>
-            <Menu.Content className="ui-action-menu ui-dropdown-menu ui-scroll-area" data-ui-menu-content="" data-ui-primitive="dropdown-menu"
+            <Menu.Content className="ui-action-menu ui-dropdown-menu sk-scroll" data-ui-menu-content="" data-ui-primitive="dropdown-menu"
               align="end" sideOffset={6} collisionPadding={12} loop>
               <Menu.RadioGroup aria-label="命令排序方式" value={sortOrder} onValueChange={changeSort}>
                 {commandSortOptions.map(([value, label]) => <Menu.RadioItem key={value} value={value} className="ui-menu-item">
@@ -1154,7 +1154,7 @@ export function CommandSidebar({ open, disabled, repository, target, onSelect, o
       <div className="connection-browser-results-area">
         {saveError && <p className="command-sidebar-error" role="alert">{saveError}</p>}
         <div className="connection-list-frame" data-framed={visible.length > 0 || undefined}>
-          <div className="connection-browser-list ui-scroll-area" ref={bindList}>
+          <div className="connection-browser-list sk-scroll" ref={bindList}>
             {visible.length > 0 ? <ul
               ref={rootListRef}
               className="connection-host-list command-sidebar-tree"

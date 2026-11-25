@@ -2,6 +2,7 @@ import React from 'react';
 import * as RadixCollapsible from '@radix-ui/react-collapsible';
 import * as RadixProgress from '@radix-ui/react-progress';
 import { AlertCircle, AlertTriangle, CheckCircle2, ChevronRight, Info, Loader2, X } from 'lucide-react';
+import { renderIcon, type IconInput } from '../internal/icons.tsx';
 import { cx } from '../internal/utils.ts';
 
 export type Tone = 'neutral' | 'accent' | 'positive' | 'warning' | 'danger' | 'info';
@@ -27,11 +28,13 @@ export interface NoticeProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 
   tone?: Tone;
   title?: React.ReactNode;
   action?: React.ReactNode;
+  announce?: boolean;
   onDismiss?: () => void;
+  dismissLabel?: string;
 }
 
 export const Notice = React.forwardRef<HTMLDivElement, NoticeProps>(function Notice(
-  { tone = 'info', title, action, onDismiss, className, children, ...rest },
+  { tone = 'info', title, action, announce = true, onDismiss, dismissLabel = '关闭提示', className, children, ...rest },
   ref,
 ) {
   const Icon =
@@ -44,7 +47,13 @@ export const Notice = React.forwardRef<HTMLDivElement, NoticeProps>(function Not
           : Info;
 
   return (
-    <div ref={ref} role={tone === 'danger' ? 'alert' : 'status'} data-tone={tone} className={cx('sk-notice', className)} {...rest}>
+    <div
+      ref={ref}
+      role={announce ? (tone === 'danger' ? 'alert' : 'status') : undefined}
+      data-tone={tone}
+      className={cx('sk-notice', className)}
+      {...rest}
+    >
       <span className="sk-notice-icon" aria-hidden="true">
         <Icon size={15} strokeWidth={1.8} />
       </span>
@@ -54,7 +63,7 @@ export const Notice = React.forwardRef<HTMLDivElement, NoticeProps>(function Not
       </div>
       {action ? <div className="sk-notice-action">{action}</div> : null}
       {onDismiss ? (
-        <button type="button" className="sk-notice-dismiss" aria-label="关闭提示" onClick={onDismiss}>
+        <button type="button" className="sk-notice-dismiss" aria-label={dismissLabel} onClick={onDismiss}>
           <X size={14} strokeWidth={1.8} />
         </button>
       ) : null}
@@ -80,37 +89,65 @@ export const Spinner = React.forwardRef<HTMLSpanElement, SpinnerProps>(function 
 });
 
 export interface ProgressProps extends React.HTMLAttributes<HTMLDivElement> {
-  value: number;
+  value?: number | null;
   max?: number;
+  label?: React.ReactNode;
+  description?: React.ReactNode;
   tone?: 'accent' | 'positive' | 'warning' | 'danger';
 }
 
 export const Progress = React.forwardRef<HTMLDivElement, ProgressProps>(function Progress(
-  { value, max = 100, tone = 'accent', className, ...rest },
+  { value, max = 100, label, description, tone = 'accent', className, ...rest },
   ref,
 ) {
-  const pct = Math.max(0, Math.min(100, (value / max) * 100));
-  return (
-    <RadixProgress.Root ref={ref} value={value} max={max} data-tone={tone} className={cx('sk-progress', className)} {...rest}>
-      <RadixProgress.Indicator className="sk-progress-fill" style={{ transform: `translateX(-${100 - pct}%)` }} />
+  const determinate = typeof value === 'number' && Number.isFinite(value);
+  const pct = determinate ? Math.max(0, Math.min(100, (value / max) * 100)) : 35;
+  const bar = (
+    <RadixProgress.Root
+      ref={ref}
+      value={determinate ? value : null}
+      max={max}
+      aria-label={typeof label === 'string' ? label : undefined}
+      data-tone={tone}
+      data-indeterminate={!determinate ? 'true' : undefined}
+      className={cx('sk-progress', className)}
+      {...rest}
+    >
+      <RadixProgress.Indicator
+        className="sk-progress-fill"
+        style={determinate ? { transform: `translateX(-${100 - pct}%)` } : undefined}
+      />
     </RadixProgress.Root>
+  );
+  if (!label && !description) return bar;
+  return (
+    <div className="sk-progress-wrap">
+      {label ? (
+        <div className="sk-progress-head">
+          <span className="sk-progress-label">{label}</span>
+          {determinate ? <span className="sk-progress-pct">{Math.round(pct)}%</span> : null}
+        </div>
+      ) : null}
+      {bar}
+      {description ? <div className="sk-progress-desc">{description}</div> : null}
+    </div>
   );
 });
 
 export interface EmptyStateProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'title'> {
-  icon?: React.ReactNode;
+  icon?: IconInput;
   title: React.ReactNode;
   description?: React.ReactNode;
   action?: React.ReactNode;
 }
 
 export const EmptyState = React.forwardRef<HTMLDivElement, EmptyStateProps>(function EmptyState(
-  { icon, title, description, action, className, ...rest },
+  { icon = 'folder', title, description, action, className, ...rest },
   ref,
 ) {
   return (
     <div ref={ref} className={cx('sk-empty', className)} {...rest}>
-      {icon ? <div className="sk-empty-icon">{icon}</div> : null}
+      {icon ? <div className="sk-empty-icon">{renderIcon(icon, 24)}</div> : null}
       <div className="sk-empty-title">{title}</div>
       {description ? <div className="sk-empty-desc">{description}</div> : null}
       {action ? <div className="sk-empty-action">{action}</div> : null}

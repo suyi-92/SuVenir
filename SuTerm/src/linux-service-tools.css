@@ -7,7 +7,7 @@
 }
 .linux-service-tools { gap: 16px; }
 .linux-service-section + .linux-service-section {
-  border-top: 1px solid var(--ui-border);
+  border-top: 1px solid var(--sk-border);
   padding-top: 12px;
 }
 .linux-service-heading {
@@ -26,9 +26,9 @@
 .linux-service-list,
 .linux-service-log {
   margin: 0;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-md);
-  background: var(--ui-surface);
+  border: 1px solid var(--sk-border);
+  border-radius: var(--sk-radius-md);
+  background: var(--sk-bg-surface);
 }
 .linux-service-list {
   list-style: none;
@@ -45,7 +45,7 @@
   gap: 4px 8px;
   padding: 7px 8px;
 }
-.linux-service-list > li + li { border-top: 1px solid var(--ui-border); }
+.linux-service-list > li + li { border-top: 1px solid var(--sk-border); }
 .linux-service-row-description {
   display: grid;
   gap: 2px;
@@ -58,10 +58,10 @@
   text-overflow: ellipsis;
   unicode-bidi: plaintext;
 }
-.linux-service-name { font: 12px/1.45 var(--ui-mono); }
+.linux-service-name { font: 12px/1.45 var(--sk-font-mono); }
 .linux-service-response {
   margin: 0;
-  font: 14px/1.45 var(--ui-mono);
+  font: 14px/1.45 var(--sk-font-mono);
 }
 .linux-service-row-actions {
   display: flex;
@@ -75,7 +75,7 @@
   padding: 8px;
   max-height: 18rem;
   overflow: auto;
-  font: 12px/1.55 var(--ui-mono);
+  font: 12px/1.55 var(--sk-font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   unicode-bidi: plaintext;
@@ -91,7 +91,7 @@
   gap: 6px 12px;
   margin: 0 0 12px;
 }
-.linux-service-confirmation dt { color: var(--ui-muted); }
+.linux-service-confirmation dt { color: var(--sk-fg-muted); }
 .linux-service-confirmation dd {
   margin: 0;
   overflow-wrap: anywhere;

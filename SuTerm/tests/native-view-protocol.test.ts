@@ -5,7 +5,6 @@ import { resolve, dirname, join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { createElement as h, Fragment } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Button, TextField } from "@sukit/core";
 import { nativeWindowKinds } from "../src/native-window-registry.ts";
 import ts from "typescript";
 import { build } from "esbuild";
@@ -16,8 +15,36 @@ const project = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outputRoot = join(project, ".local", "native-view-protocol-tests");
 await mkdir(outputRoot, { recursive: true });
 const output = await mkdtemp(join(outputRoot, "run-"));
+const sukitPath = join(output, "sukit-primitives.mjs");
+const sukitBundle = await build({
+  entryPoints: [resolve(project, "../SuKit/packages/primitives/src/index.ts")],
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  write: false,
+  loader: { ".css": "empty" },
+  banner: { js: 'import { createRequire as __skCr } from "node:module"; const require = __skCr(import.meta.url);' },
+  external: ["react", "react/*", "react-dom", "react-dom/*", "lucide-react"],
+});
+await writeFile(sukitPath, sukitBundle.outputFiles[0].text);
+const { Button, TextField } = await import(pathToFileURL(sukitPath).href);
+const sukitPlugin = {
+  name: "sukit-primitives-shared",
+  setup(b: import("esbuild").PluginBuild) {
+    b.onResolve({ filter: /^@sukit\/primitives$/ }, () => ({ path: pathToFileURL(sukitPath).href, external: true }));
+  },
+};
 const modulePath = join(output, "protocol.mjs");
-const protocolBundle = await build({ entryPoints: [join(project, "src", "native-view-protocol.tsx")], bundle: true, platform: "node", format: "esm", write: false, loader: { ".css": "empty" }, external: ["react", "react/*", "@sukit/core", "lucide-react"] });
+const protocolBundle = await build({
+  entryPoints: [join(project, "src", "native-view-protocol.tsx")],
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  write: false,
+  loader: { ".css": "empty" },
+  plugins: [sukitPlugin],
+  external: ["react", "react/*", "lucide-react"],
+});
 await writeFile(modulePath, protocolBundle.outputFiles[0].text);
 const protocol = await import(pathToFileURL(modulePath).href);
 const { createViewEncoder, NativeAuthentication, encodeNativeEventArgs, decodeNativeEventArgs } = protocol;
@@ -72,8 +99,8 @@ test("the command library previews live card collisions and Escape cancels drags
     stdin: { resolveDir: project, sourcefile: "command-library-fixture.tsx", loader: "tsx", contents: `
       import React, { useRef, useState } from 'react';
       import { createRoot } from 'react-dom/client';
-      import { Dialog, TooltipProvider } from '@sukit/core';
-      import '@sukit/core/styles.css';
+      import { Dialog, TooltipProvider } from '@sukit/primitives';
+      import '@sukit/primitives/styles.css';
       import { ShellCommands } from './src/ShellCommands';
       import { CommandRepositoryStore, commandStorageKey, exportCommands } from './src/command-storage';
       import { CommandHistoryStore } from './src/command-history';
@@ -587,7 +614,7 @@ test("actual SuKit triggers and transient portals follow native surface interact
   const {build}=await import("esbuild"),{chromium}=await import("@playwright/test");
   const bundle=await build({stdin:{resolveDir:project,sourcefile:"native-transient-fixture.tsx",loader:"tsx",contents:`
     import React,{useState} from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';
-    import {Button,TextField,SelectField,DropdownMenu,Tooltip,TooltipProvider,Collapsible} from '@sukit/core';
+    import {Button,TextField,SelectField,DropdownMenu,Tooltip,TooltipProvider,Collapsible} from '@sukit/primitives';
     import {NativeWindowSurface} from './src/native-window-client';import {createViewEncoder,encodeNativeEventArgs,decodeNativeEventArgs} from './src/native-view-protocol';
     const encoder=createViewEncoder(),q=window.__nativeTransient={events:[],closeCount:0};const controlled=new URL(location.href).searchParams.has('controlled');
     function App(){const[blocked,setBlocked]=useState(false),[lease,setLease]=useState('lease-a'),[value,setValue]=useState('one'),[draft,setDraft]=useState('kept draft'),[menuOpen,setMenuOpen]=useState(true),[shown,setShown]=useState(true);
@@ -609,18 +636,18 @@ test("actual SuKit triggers and transient portals follow native surface interact
     const escapeFocus=await trigger.evaluate(element=>document.activeElement===element);evidence.escapeFocus=escapeFocus;
     evidence.activeAfterEscape=await page.evaluate(()=>({tag:document.activeElement?.tagName,label:document.activeElement?.getAttribute('aria-label'),text:document.activeElement?.textContent?.slice(0,80)}));
     assert.equal(escapeFocus,true,"Escape must return keyboard focus to the actual native menu trigger");
-    await page.keyboard.press("Tab");await page.locator('.ui-tooltip[data-state="instant-open"],.ui-tooltip[data-state="delayed-open"]').waitFor();await page.keyboard.press("Escape");await settle();assert.equal(await page.evaluate(()=>(window as any).__nativeTransient.closeCount),0);
-    await page.getByRole("button",{name:"Native hint",exact:true}).hover();await page.locator('.ui-tooltip[data-state="instant-open"],.ui-tooltip[data-state="delayed-open"]').waitFor();await page.mouse.move(1,1);await page.keyboard.press("Escape");
+    await page.keyboard.press("Tab");await page.locator('.sk-tooltip[data-state="instant-open"],.sk-tooltip[data-state="delayed-open"]').waitFor();await page.keyboard.press("Escape");await settle();assert.equal(await page.evaluate(()=>(window as any).__nativeTransient.closeCount),0);
+    await page.getByRole("button",{name:"Native hint",exact:true}).hover();await page.locator('.sk-tooltip[data-state="instant-open"],.sk-tooltip[data-state="delayed-open"]').waitFor();await page.mouse.move(1,1);await page.keyboard.press("Escape");
     await page.getByRole("button",{name:"Ordinary section",exact:true}).click();const draft=page.getByRole("textbox",{name:"Kept draft",exact:true});await draft.fill("unsaved ordinary draft");await draft.evaluate(element=>(window as any).__nativeTransient.draftNode=element);
     await page.getByText("Inline details",{exact:true}).click();await page.locator('[data-scroll-probe]').evaluate(node=>{node.scrollTop=135;(window as any).__nativeTransient.scrollNode=node;});
-    const select=page.getByRole("combobox",{name:"Native choice",exact:true});await select.click();await page.getByRole("option",{name:"Two",exact:true}).waitFor();await page.evaluate(()=>(window as any).__nativeTransient.block(true));await settle();assert.equal(await page.locator('.ui-select-menu[data-state="open"]').count(),0);
-    await page.evaluate(()=>(window as any).__nativeTransient.block(false));await settle();assert.equal(await page.locator('.ui-select-menu[data-state="open"]').count(),0);assert.equal(await draft.inputValue(),"unsaved ordinary draft");assert.equal(await draft.evaluate(element=>element===(window as any).__nativeTransient.draftNode),true,"same-lease blocking must not remount ordinary Collapsible or its draft field");
-    await select.click();await page.getByRole("option",{name:"Two",exact:true}).waitFor();const previousLease=await page.evaluate(()=>(window as any).__nativeTransient.lease);await page.evaluate(()=>(window as any).__nativeTransient.nextLease());await settle();assert.equal(await page.locator('.ui-select-menu[data-state="open"]').count(),0);
+    const select=page.getByRole("combobox",{name:"Native choice",exact:true});await select.click();await page.getByRole("option",{name:"Two",exact:true}).waitFor();await page.evaluate(()=>(window as any).__nativeTransient.block(true));await settle();assert.equal(await page.locator('.sk-select-content[data-state="open"]').count(),0);
+    await page.evaluate(()=>(window as any).__nativeTransient.block(false));await settle();assert.equal(await page.locator('.sk-select-content[data-state="open"]').count(),0);assert.equal(await draft.inputValue(),"unsaved ordinary draft");assert.equal(await draft.evaluate(element=>element===(window as any).__nativeTransient.draftNode),true,"same-lease blocking must not remount ordinary Collapsible or its draft field");
+    await select.click();await page.getByRole("option",{name:"Two",exact:true}).waitFor();const previousLease=await page.evaluate(()=>(window as any).__nativeTransient.lease);await page.evaluate(()=>(window as any).__nativeTransient.nextLease());await settle();assert.equal(await page.locator('.sk-select-content[data-state="open"]').count(),0);
     assert.equal(await draft.inputValue(),"unsaved ordinary draft");assert.equal(await page.locator('#persistent-details').evaluate((node:HTMLDetailsElement)=>node.open),true);assert.deepEqual(await page.locator('[data-scroll-probe]').evaluate(node=>({same:node===(window as any).__nativeTransient.scrollNode,top:node.scrollTop})),{same:true,top:135});
     await page.evaluate(()=>(window as any).__nativeTransient.hide());await settle();await page.evaluate(()=>(window as any).__nativeTransient.show());await settle();assert.equal(await draft.inputValue(),"unsaved ordinary draft");assert.equal(await page.locator('#persistent-details').evaluate((node:HTMLDetailsElement)=>node.open),true);assert.deepEqual(await page.locator('[data-scroll-probe]').evaluate(node=>({same:node===(window as any).__nativeTransient.scrollNode,top:node.scrollTop})),{same:true,top:135});evidence.persistentStatePreserved=true;
     await select.click();await page.getByRole("option",{name:"Two",exact:true}).click();await settle();const selected=await page.evaluate(()=>(window as any).__nativeTransient.events.filter((event:any)=>event.type==='select'));assert.equal(selected.length,1);assert.notEqual(selected[0].lease,previousLease);
-    await page.goto("http://localhost/__native_transient__/?controlled=1");await page.getByRole("menuitem",{name:"Run action",exact:true}).waitFor();await page.evaluate(()=>(window as any).__nativeTransient.block(true));await settle();assert.equal(await page.locator('[data-ui-menu-content][data-state="open"]').count(),0);await page.evaluate(()=>(window as any).__nativeTransient.block(false));await settle();assert.equal(await page.locator('[data-ui-menu-content][data-state="open"]').count(),0);assert.equal(await page.evaluate(()=>(window as any).__nativeTransient.menuRequested),true);
-    await page.evaluate(()=>(window as any).__nativeTransient.nextLease());await settle();assert.equal(await page.locator('[data-ui-menu-content][data-state="open"]').count(),0);await page.getByRole("button",{name:"Controlled actions",exact:true}).click();await page.getByRole("menuitem",{name:"Run action",exact:true}).waitFor();evidence.controlledRequiresNewIntent=true;assert.deepEqual(errors,[]);evidence.errors=errors;
+    await page.goto("http://localhost/__native_transient__/?controlled=1");await page.getByRole("menuitem",{name:"Run action",exact:true}).waitFor();await page.evaluate(()=>(window as any).__nativeTransient.block(true));await settle();assert.equal(await page.locator('[data-sk-menu-content][data-state="open"]').count(),0);await page.evaluate(()=>(window as any).__nativeTransient.block(false));await settle();assert.equal(await page.locator('[data-sk-menu-content][data-state="open"]').count(),0);assert.equal(await page.evaluate(()=>(window as any).__nativeTransient.menuRequested),true);
+    await page.evaluate(()=>(window as any).__nativeTransient.nextLease());await settle();assert.equal(await page.locator('[data-sk-menu-content][data-state="open"]').count(),0);await page.getByRole("button",{name:"Controlled actions",exact:true}).click();await page.getByRole("menuitem",{name:"Run action",exact:true}).waitFor();evidence.controlledRequiresNewIntent=true;assert.deepEqual(errors,[]);evidence.errors=errors;
   }catch(error){evidence.failure=String((error as Error).stack??error);await page.screenshot({path:join(output,"transient-failure.png")}).catch(()=>undefined);throw error;}
   finally{await writeFile(join(output,"transient-result.json"),JSON.stringify(evidence,null,2));await browser.close();}
 });
@@ -775,13 +802,15 @@ test("valid capabilities still reject payloads outside their specific event sche
 
 // These are contract tests of the real client state machine with a transport
 // adapter. They do not claim to exercise Tauri/Windows native IPC or windows.
-const themeSource = await readFile(join(project, "src", "WindowTheme.tsx"), "utf8");
+const themeSource = (await readFile(join(project, "src", "WindowTheme.tsx"), "utf8"))
+  .replaceAll('from "@sukit/primitives"', 'from "./sukit-primitives.mjs"');
 await writeFile(join(output, "window-theme.mjs"), ts.transpileModule(themeSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX } }).outputText);
 const payloadSource = await readFile(join(project, "src", "native-window-payload.ts"), "utf8");
 await writeFile(join(output, "native-window-payload.mjs"), ts.transpileModule(payloadSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText);
 const { encodeNativeWindowPayload } = await import(pathToFileURL(join(output, "native-window-payload.mjs")).href);
 const clientSource = (await readFile(join(project, "src", "native-window-client.tsx"), "utf8"))
   .replace(/^import\s+"[^"\n]+\.css";?\s*$/gm, "")
+  .replaceAll('from "@sukit/primitives"', 'from "./sukit-primitives.mjs"')
   .replace('from "./WindowTheme"', 'from "./window-theme.mjs"')
   .replace('from "./native-view-protocol"', 'from "./protocol.mjs"')
   .replace('from "./native-window-payload"', 'from "./native-window-payload.mjs"');
@@ -1809,7 +1838,7 @@ test("real React windows start at their named surface and preserve deliberate fo
     stdin: { resolveDir: project, sourcefile: "native-focus-fixture.tsx", loader: "tsx", contents: `
       import React, {useEffect, useSyncExternalStore} from 'react';
       import {createRoot} from 'react-dom/client';
-      import {Button, TextField} from '@sukit/core';
+      import {Button, TextField} from '@sukit/primitives';
       import {NativeWindowBridge, NativeWindowSurface} from './src/native-window-client';
       import {createViewEncoder, decodeNativeEventArgs, NativeAuthentication} from './src/native-view-protocol';
       const listeners=new Map(), encoder=createViewEncoder();
@@ -1851,7 +1880,7 @@ test("real React windows start at their named surface and preserve deliberate fo
           if(name==='native_window_request'){
             if(args.command.args.lease!==lease)return {ok:false,error:'wrong lease'};
             if(args.command.operation==='close'){
-              closeSnapshots.push({focusedField:document.activeElement===document.querySelector('input.ui-input'),outer:document.querySelector('.native-window-body')?.scrollTop,inner:document.querySelector('.close-scroll-inner')?.scrollTop});
+              closeSnapshots.push({focusedField:document.activeElement===document.querySelector('input.sk-input'),outer:document.querySelector('.native-window-body')?.scrollTop,inner:document.querySelector('.close-scroll-inner')?.scrollTop});
               if(rejectClose){rejectClose=false;return {ok:false,error:'Synthetic close refusal'};}
               return {ok:true,value:{closed:true}};
             }

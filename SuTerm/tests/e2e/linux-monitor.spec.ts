@@ -406,7 +406,7 @@ test.describe("monitor layout with one vertical scroll area", () => {
         const files = dialog(page).getByRole("region", { name: "文件系统列表", exact: true });
         for (const area of [network, files]) {
           await expect(area).toHaveAttribute("tabindex", "0");
-          await expect(area).toHaveClass(/ui-scroll-area/u);
+          await expect(area).toHaveClass(/sk-scroll/u);
           const metrics = await area.evaluate(element => {
             const numeric = [...element.querySelectorAll<HTMLElement>("thead .monitor-number")];
             const row = element.querySelector("tbody tr")!;

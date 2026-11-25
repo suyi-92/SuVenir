@@ -113,9 +113,9 @@
 }
 
 .connection-list-frame[data-framed] {
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-md);
-  background: var(--ui-surface);
+  border: 1px solid var(--sk-border);
+  border-radius: var(--sk-radius-md);
+  background: var(--sk-bg-surface);
 }
 
 .connection-browser-list {
@@ -143,12 +143,12 @@
 }
 
 .connection-host-group + .connection-host-group {
-  border-block-start: 1px solid var(--ui-border);
+  border-block-start: 1px solid var(--sk-border);
 }
 
 .connection-group-heading button {
-  --ui-hover: transparent;
-  --ui-selected: transparent;
+  --sk-bg-hover: transparent;
+  --sk-bg-selected: transparent;
   container-type: inline-size;
   justify-content: flex-start;
 }
@@ -190,7 +190,7 @@
 }
 
 .connection-config summary {
-  padding: calc((var(--ui-control-sm) - 18px) / 2) 8px;
+  padding: calc((var(--sk-h-sm) - 18px) / 2) 8px;
   line-height: 18px;
   cursor: pointer;
 }
@@ -200,7 +200,7 @@
 }
 
 :root:not([data-ui-input-modality="pointer"]) .connection-config summary:focus-visible {
-  outline: 2px solid var(--ui-focus);
+  outline: 2px solid var(--sk-border-focus);
   outline-offset: -3px;
 }
 
@@ -239,8 +239,8 @@
 
 .host-row {
   /* The row owns the background for both actions. */
-  --ui-hover: transparent;
-  --ui-selected: transparent;
+  --sk-bg-hover: transparent;
+  --sk-bg-selected: transparent;
   display: flex;
   align-items: center;
   min-width: 0;

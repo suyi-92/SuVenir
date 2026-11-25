@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Badge, Button, Checkbox, Notice, SelectField, TextField } from "@sukit/core";
+import { Badge, Button, Checkbox, Notice, SelectField, TextField } from "@sukit/primitives";
 import { NativeDialog as Dialog, useNativeWindows } from "./native-windows";
 import { NativeAsyncAction, NativeSftpMaintenanceAction, NativeSftpMaintenanceCancel } from "./native-view-protocol";
 import { SftpTextEditor } from "./SftpTextEditor";
@@ -212,7 +212,7 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
     <Dialog nativeKind="sftp-maintenance" nativeSource={panel ? JSON.stringify([panel, boundJobId, plan?.id, selection]) : ""} nativeBusy={busy} open={panel !== null && !blocked} dismissOnOutsidePointer={false} onOpenChange={open => { if (!open && !busy) setPanel(null); }} title={panel === "forget" ? "移除本地维护计划" : panel === "permissions" ? "修改所选项目POSIX权限" : plan?.kind === "delete" ? "递归删除完整计划" : "单向镜像完整计划"}>
       {panel === "permissions" && <div className="sftp-confirm">
         <p>仅修改所选普通文件或真实目录本身的POSIX mode。</p>
-        <div className="sftp-confirm-items ui-scroll-area" role="region" aria-label="权限修改范围" tabIndex={0}><ul>{selection.map(item => <li key={item.path} className="sftp-path">{displayRemote(item.path)} · {item.kind}</li>)}</ul></div>
+        <div className="sftp-confirm-items sk-scroll" role="region" aria-label="权限修改范围" tabIndex={0}><ul>{selection.map(item => <li key={item.path} className="sftp-path">{displayRemote(item.path)} · {item.kind}</li>)}</ul></div>
         <TextField label="八进制权限（0000–7777）" value={mode} disabled={busy} onChange={event => setMode(event.target.value)} inputMode="numeric" maxLength={4} />
         <div className="sftp-mode-grid">{sftpModeBits.map(({ label, bit }) => <Checkbox key={bit} label={label} disabled={busy} checked={modeValue !== null && (modeValue & bit) !== 0} onCheckedChange={checked => setMode(sftpModeText(checked ? (modeValue ?? 0) | bit : (modeValue ?? 0) & ~bit))} />)}</div>
         <Notice tone="warning">符号链接及选择后类型变化会停止该项。只发送权限字段，逐项回读服务端实际值。SFTP v3路径检查与修改之间仍存在外部并发窗口。</Notice>
@@ -227,7 +227,7 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
         <p>{Object.entries(plan.counts).map(([key, count]) => `${sftpMaintenanceActions[key] ?? key} ${count}项`).join(" · ")}</p>
         {plan.issues.map((issue, index) => <Notice tone="danger" key={index}>{issue}</Notice>)}
         {!!plan.counts.extra && <div className="sftp-actions"><Button size="sm" variant={extrasOnly ? "primary" : "secondary"} disabled={busy || !manager.maintenancePlanPage} onClick={() => void run(async () => { const next = await readPage(plan.id, 0, boundJobId, true); setExtrasOnly(true); setCursors([0]); setPage(next); }, "")}>单独查看目标多余项清单</Button><Button size="sm" variant="secondary" disabled={busy || !extrasOnly} onClick={() => void run(async () => { const next = await readPage(plan.id, 0, boundJobId, false); setExtrasOnly(false); setCursors([0]); setPage(next); }, "")}>完整计划清单</Button></div>}
-        <div className="sftp-maintenance-preview ui-scroll-area" role="region" aria-label={extrasOnly ? "目标多余项独立分页清单" : "维护计划精确分页清单"} tabIndex={0}><ol start={(page?.cursor ?? 0) + 1}>{page?.entries.map(item => <li key={item.index}><span className="sftp-path">{displayRemote(item.path || "根目录本身")}</span><span>{sftpMaintenanceActions[item.action] ?? item.action} · {item.source?.kind ?? item.destination?.kind} · {sftpMaintenanceStates[item.result.state] ?? item.result.state}</span>{item.result.message && <p>{item.result.message}</p>}{item.result.temporary && <p className="sftp-path">临时对象 {displayRemote(item.result.temporary)}</p>}</li>)}</ol></div>
+        <div className="sftp-maintenance-preview sk-scroll" role="region" aria-label={extrasOnly ? "目标多余项独立分页清单" : "维护计划精确分页清单"} tabIndex={0}><ol start={(page?.cursor ?? 0) + 1}>{page?.entries.map(item => <li key={item.index}><span className="sftp-path">{displayRemote(item.path || "根目录本身")}</span><span>{sftpMaintenanceActions[item.action] ?? item.action} · {item.source?.kind ?? item.destination?.kind} · {sftpMaintenanceStates[item.result.state] ?? item.result.state}</span>{item.result.message && <p>{item.result.message}</p>}{item.result.temporary && <p className="sftp-path">临时对象 {displayRemote(item.result.temporary)}</p>}</li>)}</ol></div>
         <div className="sftp-actions"><Button size="sm" variant="secondary" disabled={busy || cursors.length < 2} onClick={() => void movePage(cursors[cursors.length - 2], true)}>上一页</Button><span>第{cursors.length}页 · 每页最多128项</span><Button size="sm" variant="secondary" disabled={busy || page?.next == null} onClick={() => void movePage(page!.next!, false)}>下一页</Button></div>
         <Notice tone="warning">执行前完成整批只读预检。新出现条目需要新的计划。取消停止后续派发，已派发项目以逐项回执为准。回执不明时保留证据并停止，该项目须人工核实。SFTP v3路径检查与修改之间存在外部并发窗口。</Notice>
         {plan.kind !== "delete" && <p className="ssh-hint">镜像只处理目录结构与文件内容。全部相关复制及发布确认完成后才清理目标多余项，任何扫描、复制或核实错误均停止清理。恢复执行重新选择原本地根，完整核对源、已完成目标与待操作目标。</p>}
@@ -283,7 +283,7 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
             </>}
           </>}
         </section>
-        {drafts.length > 1 && <div className="sftp-editor-tabs ui-scroll-area" role="group" aria-label="已打开的远端文件">
+        {drafts.length > 1 && <div className="sftp-editor-tabs sk-scroll" role="group" aria-label="已打开的远端文件">
           {drafts.map(document => <Button size="sm" key={document.docId}
             variant={document.docId === activeDoc.docId ? "secondary" : "ghost"}
             aria-pressed={document.docId === activeDoc.docId}

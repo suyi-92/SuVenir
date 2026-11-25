@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Button, IconButton, TextField } from "@sukit/core";
+import { Button, IconButton, TextField } from "@sukit/primitives";
 import type { SessionRuntime } from "./session-runtime";
 
 export function TerminalSearch({ runtime, focusRequest, onClose }: { runtime: SessionRuntime; focusRequest: number; onClose: () => void }) {

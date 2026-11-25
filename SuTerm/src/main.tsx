@@ -1,9 +1,9 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { Button } from "@sukit/core";
+import { Button } from "@sukit/primitives";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import "@sukit/core/styles.css";
+import "@sukit/primitives/styles.css";
 import "./app.css";
 
 const root = document.getElementById("root");

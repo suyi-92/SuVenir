@@ -1,5 +1,5 @@
 import { useState, useSyncExternalStore } from "react";
-import { Button, TextField } from "@sukit/core";
+import { Button, TextField } from "@sukit/primitives";
 import type { TmuxManagedTerminal } from "./tmux-control-runtime";
 
 export function TmuxControlView({

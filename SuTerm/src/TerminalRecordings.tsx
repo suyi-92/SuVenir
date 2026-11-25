@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Badge, Button, Checkbox, SettingRow, Notice, TextField } from "@sukit/core";
+import { Badge, Button, Checkbox, SettingRow, Notice, TextField } from "@sukit/primitives";
 import { isDesktop } from "./ssh";
 import { NativeAsyncAction, NativeDownload } from "./native-view-protocol";
 import { TerminalRecordingPlayer } from "./TerminalRecordingPlayer";

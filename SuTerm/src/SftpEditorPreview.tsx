@@ -109,7 +109,7 @@ const previewLimit = 48 * 1024;
 export function SftpEditorPreview({ text, language }: { text: string; language: PreviewLanguage }) {
   const source = text.slice(0, previewLimit);
   return <>
-    <div className="sftp-editor-preview ui-scroll-area" role="region" tabIndex={0} aria-label={language === "markdown" ? "Markdown 内容" : "语法预览内容"}>
+    <div className="sftp-editor-preview sk-scroll" role="region" tabIndex={0} aria-label={language === "markdown" ? "Markdown 内容" : "语法预览内容"}>
       {language === "markdown" ? markdown(source) : <pre><code>{highlighted(source, language)}</code></pre>}
     </div>
     {text.length > previewLimit && <p className="ssh-hint">仅预览前 {previewLimit.toLocaleString("zh-CN")} 个字符。</p>}

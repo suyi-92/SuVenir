@@ -44,18 +44,18 @@
   border: 0;
   border-radius: 2px;
   background: currentColor;
-  color: var(--ui-accent);
+  color: var(--sk-accent);
   opacity: 0.78;
 }
 .tab-reorder-indicator {
   position: fixed;
   z-index: 80;
   border-radius: 1px;
-  background: var(--ui-accent);
+  background: var(--sk-accent);
   pointer-events: none;
 }
 .pane-drop-preview[data-valid="false"] {
-  border: 1px solid var(--ui-border-strong);
+  border: 1px solid var(--sk-border-strong);
   border-style: dashed;
   background: transparent;
   opacity: 1;
@@ -73,10 +73,10 @@
   gap: 12px;
   padding: 10px;
   transform: translate(-50%, -50%);
-  border: 1px solid var(--ui-border-strong);
+  border: 1px solid var(--sk-border-strong);
   border-radius: 10px;
-  background: var(--ui-surface);
-  box-shadow: var(--ui-menu-shadow);
+  background: var(--sk-bg-surface);
+  box-shadow: var(--sk-shadow-md);
   pointer-events: auto;
   user-select: none;
   touch-action: none;
@@ -91,14 +91,14 @@
 .pane-docking-zone {
   min-width: 0;
   min-height: 0;
-  border: 1px solid var(--ui-border-strong);
+  border: 1px solid var(--sk-border-strong);
   border-radius: 4px;
-  background: var(--ui-subtle);
+  background: var(--sk-bg-subtle);
 }
 .pane-docking-zone[data-active]:not([data-disabled]) {
-  border-color: var(--ui-accent);
-  background: var(--ui-accent-bg);
-  box-shadow: 0 0 0 1px var(--ui-accent);
+  border-color: var(--sk-accent);
+  background: var(--sk-accent-soft);
+  box-shadow: 0 0 0 1px var(--sk-accent);
 }
 .pane-docking-zone[data-disabled] {
   opacity: 0.35;

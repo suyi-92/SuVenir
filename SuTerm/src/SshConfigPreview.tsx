@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { Button, Notice, SelectField } from "@sukit/core";
+import { Button, Notice, SelectField } from "@sukit/primitives";
 import { NativeDialog as Dialog } from "./native-windows";
 import type { Host } from "./hosts";
 import { terminalEndpoint } from "./session-source";

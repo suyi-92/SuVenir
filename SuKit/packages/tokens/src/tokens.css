@@ -43,12 +43,12 @@
     --sk-text-xl: 18px;
     --sk-text-2xl: 22px;
 
-    /* Z-index stack */
+    /* Z-index stack (popovers/selects/menus MUST layer above modal dialogs) */
     --sk-z-sticky: 20;
     --sk-z-drawer: 40;
-    --sk-z-popover: 60;
     --sk-z-modal: 80;
-    --sk-z-toast: 100;
+    --sk-z-popover: 95;
+    --sk-z-toast: 110;
     --sk-z-tooltip: 120;
 
     /* Motion */
@@ -57,8 +57,9 @@
     --sk-dur-base: 170ms;
 
     /* Default chrome & rim hooks (overridden by glass/silk) */
-    --sk-chrome-blur: 0px;
-    --sk-overlay-blur: 0px;
+    --sk-chrome-blur: none;
+    --sk-overlay-blur: none;
+    --sk-scrim-blur: none;
     --sk-rim-highlight: none;
     --sk-card-border-width: 1px;
     --sk-titlebar-height: 38px;
@@ -652,8 +653,9 @@
     --sk-bg-scrim: rgba(15, 23, 42, 0.36);
     --sk-chrome-bg: rgba(248, 251, 255, 0.78);
     --sk-overlay-bg: rgba(255, 255, 255, 0.86);
-    --sk-chrome-blur: 16px;
-    --sk-overlay-blur: 22px;
+    --sk-chrome-blur: blur(16px);
+    --sk-overlay-blur: blur(22px);
+    --sk-scrim-blur: blur(4px);
     --sk-rim-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.92);
 
     --sk-fg: #0f172a;
@@ -724,8 +726,9 @@
     --sk-bg-scrim: rgba(4, 7, 14, 0.68);
     --sk-chrome-bg: rgba(15, 20, 32, 0.80);
     --sk-overlay-bg: rgba(24, 31, 47, 0.86);
-    --sk-chrome-blur: 16px;
-    --sk-overlay-blur: 22px;
+    --sk-chrome-blur: blur(16px);
+    --sk-overlay-blur: blur(22px);
+    --sk-scrim-blur: blur(4px);
     --sk-rim-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.12);
 
     --sk-fg: #f1f5ff;

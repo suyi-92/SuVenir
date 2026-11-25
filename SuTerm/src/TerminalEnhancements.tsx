@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Notice, SelectField } from "@sukit/core";
+import { Badge, Button, Notice, SelectField } from "@sukit/primitives";
 import type { SessionManager, SessionRuntime } from "./session-runtime";
 import { terminalEndpoint } from "./session-source";
 import { createShellExecutor } from "./shell-execution";

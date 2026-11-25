@@ -105,9 +105,9 @@ test("the discovered alias saves a local proxy preference without editing OpenSS
   await expect(proxy).toContainText("沿用 SSH 配置");
   await expect(editor).toContainText("直连和本地 SOCKS5 将覆盖 SSH 配置中的代理和跳板");
   await expect(sources).toHaveAttribute("aria-haspopup", "dialog");
-  const editorPanel = page.locator(".ui-dialog").filter({ has: page.getByRole("heading", { name: "编辑主机", includeHidden: true }) });
+  const editorPanel = page.locator(".sk-dialog-content").filter({ has: page.getByRole("heading", { name: "编辑主机", includeHidden: true }) });
   const editorGeometry = () => editorPanel.evaluate(panel => [panel, panel.querySelector(".host-editor-proxy"),
-    panel.querySelector(".host-editor-actions"), panel.querySelector(".ui-dialog-footer")].map(element => element!.getBoundingClientRect().toJSON()));
+    panel.querySelector(".host-editor-actions"), panel.querySelector(".sk-dialog-footer")].map(element => element!.getBoundingClientRect().toJSON()));
   const geometry = await editorGeometry();
   await sources.press("Enter");
   const sourceDialog = page.getByRole("dialog", { name: "SSH 配置来源", exact: true });

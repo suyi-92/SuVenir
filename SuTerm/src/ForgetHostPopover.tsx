@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
-import { ActionButton, Button, Dialog, IconButton, Notice, Popover, TextField } from "@sukit/core";
+import { ActionButton, Button, Dialog, IconButton, Notice, Popover, TextField } from "@sukit/primitives";
 import { invoke } from "@tauri-apps/api/core";
 import type { Host } from "./hosts";
 import { SuTermTooltip } from "./SuTermTooltip";

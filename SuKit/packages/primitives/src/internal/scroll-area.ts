@@ -169,6 +169,10 @@ function controllerFor(doc: Document): ScrollController {
   return controller;
 }
 
+export function retainScrollAreas(doc: Document) {
+  return controllerFor(doc).retain();
+}
+
 export function bindScrollArea(node: HTMLElement) {
   const controller = controllerFor(node.ownerDocument);
   const release = controller.retain();

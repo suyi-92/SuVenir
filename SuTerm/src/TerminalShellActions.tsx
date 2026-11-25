@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { IconButton } from "@sukit/core";
+import { IconButton } from "@sukit/primitives";
 import { foregroundShellLabels, inspectForegroundShell } from "./foreground-shell";
 import type { SessionManager, SessionRuntime } from "./session-runtime";
 import type { ShellBinding } from "./shell-integration";

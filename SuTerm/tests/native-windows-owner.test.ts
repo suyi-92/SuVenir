@@ -5,7 +5,6 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { createElement } from "react";
-import { Button, Checkbox, TextField } from "@sukit/core";
 import { nativeSftpChunks } from "../src/native-sftp-transport.ts";
 import { decodeNativeWindowPayload } from "../src/native-window-payload.ts";
 
@@ -13,9 +12,14 @@ const project=resolve(dirname(fileURLToPath(import.meta.url)),"..");
 const outputRoot=join(project,".local","native-windows-owner-tests");
 await mkdir(outputRoot,{recursive:true});
 const output=await mkdtemp(join(outputRoot,"run-"));
-const bundle=await build({stdin:{resolveDir:project,sourcefile:"native-owner-test-entry.tsx",loader:"tsx",contents:"export {NativeWindowsOwner} from './src/native-windows'; export {NativeAsyncAction,NativeSftpMaintenanceCancel,NativeSftpMaintenanceAction,nativeViewComponents} from './src/native-view-protocol';"},bundle:true,platform:"node",format:"esm",write:false,loader:{".css":"empty"},external:["react","react-dom","react-dom/*","@sukit/core","@tauri-apps/api","@tauri-apps/api/*"]});
+const sukitPath=join(output,"sukit-primitives.mjs");
+const sukitBundle=await build({entryPoints:[resolve(project,"../SuKit/packages/primitives/src/index.ts")],bundle:true,platform:"node",format:"esm",write:false,loader:{".css":"empty"},banner:{js:'import { createRequire as __skCr } from "node:module"; const require = __skCr(import.meta.url);'},external:["react","react/*","react-dom","react-dom/*","lucide-react"]});
+await writeFile(sukitPath,sukitBundle.outputFiles[0].text);
+const { Button, Checkbox, TextField } = await import(pathToFileURL(sukitPath).href);
+const sukitPlugin={name:"sukit-primitives-shared",setup(b:import("esbuild").PluginBuild){b.onResolve({filter:/^@sukit\/primitives$/},()=>({path:pathToFileURL(sukitPath).href,external:true}));}};
+const bundle=await build({stdin:{resolveDir:project,sourcefile:"native-owner-test-entry.tsx",loader:"tsx",contents:"export {NativeWindowsOwner} from './src/native-windows'; export {NativeAsyncAction,NativeSftpMaintenanceCancel,NativeSftpMaintenanceAction,nativeViewComponents} from './src/native-view-protocol';"},bundle:true,platform:"node",format:"esm",write:false,loader:{".css":"empty"},plugins:[sukitPlugin],external:["react","react-dom","react-dom/*","@tauri-apps/api","@tauri-apps/api/*"]});
 const modulePath=join(output,"owner.mjs");await writeFile(modulePath,bundle.outputFiles[0].text);
-const clientBundle=await build({entryPoints:[join(project,"src","native-window-client.tsx")],bundle:true,platform:"node",format:"esm",write:false,loader:{".css":"empty"},external:["react","react-dom","react-dom/*","@sukit/core","@tauri-apps/api","@tauri-apps/api/*"]});
+const clientBundle=await build({entryPoints:[join(project,"src","native-window-client.tsx")],bundle:true,platform:"node",format:"esm",write:false,loader:{".css":"empty"},plugins:[sukitPlugin],external:["react","react-dom","react-dom/*","@tauri-apps/api","@tauri-apps/api/*"]});
 const clientModulePath=join(output,"client.mjs");await writeFile(clientModulePath,clientBundle.outputFiles[0].text);
 
 // This is an owner-controller contract environment, not native IPC or a DOM

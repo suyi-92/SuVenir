@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, Notice, SelectField, TextField, useTheme } from "@sukit/core";
+import { Button, Notice, SelectField, TextField, useTheme } from "@sukit/primitives";
 import { RecordingDisplay } from "./terminal-recording-display";
 import { terminalThemes } from "./terminal-theme";
 import { RecordingPlayback, type PlaybackSnapshot, type RecordingFrame } from "./terminal-recording-model";
@@ -56,6 +56,6 @@ export function TerminalRecordingPlayer({ recordingId, cols, rows, frameCount, t
     <p role="status">{snapshot.seeking ? "正在按顺序重建画面" : `${snapshot.position.toFixed(1)} / ${snapshot.duration.toFixed(1)} 秒`} · {snapshot.frame} / {frameCount} 帧</p>
     {snapshot.error && <Notice tone="danger">{snapshot.error}</Notice>}
     {graphicsMessage && <Notice tone="warning">{graphicsMessage}</Notice>}
-    <div className="recording-screen ui-scroll-area" tabIndex={0} role="region" aria-label={`${title} 回放画面`}><div ref={container} className="recording-terminal" /></div>
+    <div className="recording-screen sk-scroll" tabIndex={0} role="region" aria-label={`${title} 回放画面`}><div ref={container} className="recording-terminal" /></div>
   </section>;
 }

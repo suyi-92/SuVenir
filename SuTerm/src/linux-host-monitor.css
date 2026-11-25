@@ -20,7 +20,7 @@
   flex: none;
   justify-content: flex-end;
   inline-size: calc(4em + 16px);
-  font-size: var(--ui-meta-font);
+  font-size: var(--sk-text-xs);
 }
 .monitor-sample-times {
   display: flex;
@@ -30,7 +30,7 @@
 }
 .monitor-sample-times > span { white-space: nowrap; }
 .monitor-time { display: inline-block; min-width: 8ch; }
-.linux-monitor .ui-content-tabs-list {
+.linux-monitor [role="tablist"] {
   position: sticky;
   top: 0;
   z-index: 1;
@@ -66,7 +66,7 @@
 .monitor-sample-times,
 .monitor-trend-axis,
 .monitor-note {
-  color: var(--ui-muted);
+  color: var(--sk-fg-muted);
   font-size: 12px;
 }
 .monitor-note { margin: 0; }
@@ -75,12 +75,12 @@
   justify-items: center;
   gap: 6px;
   padding: 20px 10px;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-md);
-  background: var(--ui-surface);
+  border: 1px solid var(--sk-border);
+  border-radius: var(--sk-radius-md);
+  background: var(--sk-bg-surface);
   text-align: center;
 }
-.monitor-empty > svg, .monitor-empty p { color: var(--ui-muted); }
+.monitor-empty > svg, .monitor-empty p { color: var(--sk-fg-muted); }
 .monitor-empty h3, .monitor-empty p { margin: 0; font-size: 13px; }
 .monitor-empty p { font-size: 12px; }
 .monitor-overview {
@@ -104,9 +104,9 @@
 }
 .monitor-metric, .monitor-trend {
   padding: 10px;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-md);
-  background: var(--ui-surface);
+  border: 1px solid var(--sk-border);
+  border-radius: var(--sk-radius-md);
+  background: var(--sk-bg-surface);
 }
 .monitor-trend svg {
   display: block;
@@ -119,15 +119,15 @@
   vector-effect: non-scaling-stroke;
 }
 .monitor-grid {
-  stroke: var(--ui-border);
+  stroke: var(--sk-border);
   stroke-width: 1;
 }
 .monitor-cpu-line {
-  stroke: var(--ui-accent);
+  stroke: var(--sk-accent);
   stroke-width: 2;
 }
 .monitor-memory-line {
-  stroke: var(--ui-positive);
+  stroke: var(--sk-positive);
   stroke-width: 2;
   stroke-dasharray: 5 3;
 }
@@ -136,10 +136,10 @@
   gap: 16px;
 }
 .monitor-trend-legend span:first-child {
-  color: var(--ui-accent);
+  color: var(--sk-accent);
 }
 .monitor-trend-legend span:last-child {
-  color: var(--ui-positive);
+  color: var(--sk-positive);
 }
 .monitor-trend-axis {
   display: flex;
@@ -149,9 +149,9 @@
 .monitor-table-frame,
 .monitor-background ul {
   min-width: 0;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-md);
-  background: var(--ui-surface);
+  border: 1px solid var(--sk-border);
+  border-radius: var(--sk-radius-md);
+  background: var(--sk-bg-surface);
 }
 .monitor-table-frame {
   overflow-x: auto;
@@ -162,7 +162,7 @@
 }
 :root:not([data-ui-input-modality="pointer"]) .monitor-table-frame:focus-visible:not([data-pointer-focus]),
 :root:not([data-ui-input-modality="pointer"]) .monitor-diagnostic:focus-visible:not([data-pointer-focus]) {
-  outline: 2px solid var(--ui-focus);
+  outline: 2px solid var(--sk-border-focus);
   outline-offset: 2px;
 }
 .monitor-table {
@@ -187,7 +187,7 @@
 .monitor-table td {
   text-align: left;
   padding: 9px 8px;
-  border-bottom: 1px solid var(--ui-border);
+  border-bottom: 1px solid var(--sk-border);
   overflow-wrap: anywhere;
 }
 .monitor-table tbody tr:last-child td { border-bottom: 0; }
@@ -198,7 +198,7 @@
   text-overflow: ellipsis;
 }
 .monitor-table th {
-  color: var(--ui-muted);
+  color: var(--sk-fg-muted);
   font-weight: 500;
 }
 .monitor-row-label {
@@ -220,7 +220,7 @@
   gap: 8px 16px;
   margin: 0;
 }
-.monitor-process-details dt { color: var(--ui-muted); }
+.monitor-process-details dt { color: var(--sk-fg-muted); }
 .monitor-process-details dd { margin: 0; overflow-wrap: anywhere; }
 .monitor-processes {
   display: grid;
@@ -235,8 +235,8 @@
 .monitor-process-count {
   display: flex;
   align-items: center;
-  min-height: var(--ui-control);
-  scroll-margin-block-start: calc(var(--ui-control) + 9px);
+  min-height: var(--sk-h-md);
+  scroll-margin-block-start: calc(var(--sk-h-md) + 9px);
 }
 .monitor-background ul {
   list-style: none;
@@ -252,7 +252,7 @@
   padding: 6px 8px;
   font-size: 13px;
 }
-.monitor-background li + li { border-top: 1px solid var(--ui-border); }
+.monitor-background li + li { border-top: 1px solid var(--sk-border); }
 .monitor-background-actions, .monitor-pagination { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .monitor-pagination span { font-size: 12px; }
 .monitor-diagnostic {

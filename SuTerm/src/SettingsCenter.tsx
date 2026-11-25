@@ -1,9 +1,10 @@
 import { Children, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Button, TextField } from "@sukit/core";
+import { Button, TextField } from "@sukit/primitives";
 import "./settings-center.css";
 
 const categories = ["终端外观", "SSH 与主机", "终端增强", "终端输入", "常用指令", "终端录制", "帮助"] as const;
 const catalog = [
+  ["终端外观", "界面风格", "风格 主题 纸墨 纯白 水银 青瓷 玻璃", "preset"],
   ["终端外观", "界面主题", "应用 外观 深色 浅色", "theme"],
   ["终端外观", "终端配色", "配色 主题 跟随界面 深色 浅色", "scheme"],
   ["终端外观", "默认字号", "字体 大小 px", "font"],

@@ -1,5 +1,5 @@
 import { memo, useRef } from "react";
-import { Button } from "@sukit/core";
+import { Button } from "@sukit/primitives";
 import { Pencil } from "lucide-react";
 import type { Host } from "./hosts";
 import { WorkbenchContextMenu } from "./WorkbenchContextMenu";

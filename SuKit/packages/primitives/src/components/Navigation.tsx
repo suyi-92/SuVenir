@@ -1,5 +1,6 @@
 import React from 'react';
 import * as RadixTabs from '@radix-ui/react-tabs';
+import { renderIcon, type IconInput } from '../internal/icons.tsx';
 import { usePointerFocus } from '../internal/input-modality.ts';
 import { composeHandlers, cx } from '../internal/utils.ts';
 
@@ -58,14 +59,16 @@ export const NavItem = React.forwardRef<HTMLButtonElement, NavItemProps>(functio
 export interface SegmentedOption<T extends string = string> {
   value: T;
   label: React.ReactNode;
-  icon?: React.ReactNode;
+  icon?: IconInput;
   disabled?: boolean;
 }
 
 export interface SegmentedControlProps<T extends string = string> {
   value: T;
-  onChange: (value: T) => void;
+  onChange?: (value: T) => void;
+  onValueChange?: (value: T) => void;
   options: readonly SegmentedOption<T>[];
+  label?: string;
   size?: 'sm' | 'md';
   fullWidth?: boolean;
   className?: string;
@@ -75,16 +78,22 @@ export interface SegmentedControlProps<T extends string = string> {
 export function SegmentedControl<T extends string = string>({
   value,
   onChange,
+  onValueChange,
   options,
+  label,
   size = 'md',
   fullWidth = false,
   className,
   'aria-label': ariaLabel,
 }: SegmentedControlProps<T>) {
+  const handleSelect = (next: T) => {
+    onChange?.(next);
+    onValueChange?.(next);
+  };
   return (
     <div
       role="radiogroup"
-      aria-label={ariaLabel}
+      aria-label={ariaLabel ?? label}
       data-size={size}
       data-full-width={fullWidth ? 'true' : undefined}
       className={cx('sk-segmented', className)}
@@ -97,12 +106,13 @@ export function SegmentedControl<T extends string = string>({
             type="button"
             role="radio"
             aria-checked={selected}
+            aria-pressed={selected}
             disabled={opt.disabled}
             data-selected={selected ? 'true' : undefined}
             className="sk-segmented-item"
-            onClick={() => onChange(opt.value)}
+            onClick={() => handleSelect(opt.value)}
           >
-            {opt.icon ? <span className="sk-segmented-icon" aria-hidden="true">{opt.icon}</span> : null}
+            {opt.icon ? <span className="sk-segmented-icon" aria-hidden="true">{renderIcon(opt.icon, 14)}</span> : null}
             <span>{opt.label}</span>
           </button>
         );
@@ -114,17 +124,18 @@ export function SegmentedControl<T extends string = string>({
 export interface TabItem {
   value: string;
   label: React.ReactNode;
-  icon?: React.ReactNode;
+  icon?: IconInput;
   badge?: React.ReactNode;
   disabled?: boolean;
   content: React.ReactNode;
 }
 
 export interface TabsProps {
-  value?: string;
+  value?: string | null;
   defaultValue?: string;
   onValueChange?: (value: string) => void;
   items?: readonly TabItem[];
+  label?: string;
   variant?: 'underline' | 'pill';
   className?: string;
   children?: React.ReactNode;
@@ -135,13 +146,14 @@ function TabsRoot({
   defaultValue,
   onValueChange,
   items,
+  label,
   variant = 'underline',
   className,
   children,
 }: TabsProps) {
   return (
     <RadixTabs.Root
-      value={value}
+      value={value ?? undefined}
       defaultValue={defaultValue ?? items?.[0]?.value}
       onValueChange={onValueChange}
       data-variant={variant}
@@ -149,7 +161,7 @@ function TabsRoot({
     >
       {items ? (
         <>
-          <RadixTabs.List className="sk-tabs-list">
+          <RadixTabs.List aria-label={label} className="sk-tabs-list">
             {items.map((item) => (
               <RadixTabs.Trigger
                 key={item.value}
@@ -157,7 +169,7 @@ function TabsRoot({
                 disabled={item.disabled}
                 className="sk-tabs-trigger"
               >
-                {item.icon ? <span className="sk-tabs-icon" aria-hidden="true">{item.icon}</span> : null}
+                {item.icon ? <span className="sk-tabs-icon" aria-hidden="true">{renderIcon(item.icon, 14)}</span> : null}
                 <span>{item.label}</span>
                 {item.badge ? <span className="sk-tabs-badge">{item.badge}</span> : null}
               </RadixTabs.Trigger>

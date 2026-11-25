@@ -23,12 +23,14 @@ import {
   SettingRow,
   TextArea,
   TextField,
+  THEME_PRESETS,
   ThemeProvider,
   ToastProvider,
   TooltipProvider,
+  useTheme,
   useToast,
   type DialogHandle,
-} from "@sukit/core";
+} from "@sukit/primitives";
 import {
   Server,
   Terminal,
@@ -193,7 +195,12 @@ function sessionStatusLabel(session: SessionSnapshot): string {
 
 export function App() {
   return (
-    <ThemeProvider>
+    <ThemeProvider
+      defaultPreset="paper"
+      defaultMode="dark"
+      storageKey="suterm-theme-v2"
+      legacyModeStorageKey="mono-theme"
+    >
       <TooltipProvider delayDuration={0}>
         <ToastProvider duration={3200}>
           <WindowTheme />
@@ -209,6 +216,7 @@ type CommandFillOrigin = "sidebar" | "quick-menu";
 
 function Workbench() {
   const { mode: themeMode, resolved: theme, changeMode: setTheme, toggle: toggleTheme } = useThemeTransition();
+  const { preset: themePreset, setPreset: setThemePreset } = useTheme();
   const workbenchBody = useRef<HTMLDivElement>(null);
   const desktop = isDesktop();
   const nativeWindows = useNativeWindows();
@@ -2914,7 +2922,7 @@ function Workbench() {
                 data-terminal-theme={terminalColorScheme}
               >
                 <div className="terminal-content">
-                  <div className="terminal-stage-viewport ui-scroll-area" ref={stageViewport}>
+                  <div className="terminal-stage-viewport sk-scroll" ref={stageViewport}>
                     <div
                       className="terminal-stage"
                       data-split={isSplit}
@@ -3423,9 +3431,48 @@ function Workbench() {
           <div><p className="settings-scope">应用到全部终端</p><form id="terminal-settings-form" className="host-form" onSubmit={saveTerminalSettings}>
           <fieldset className="host-form-fields" disabled={terminalSaving || terminalInitializing}>
           {terminalSettingsError && <Notice tone="danger">{terminalSettingsError}</Notice>}
+          <div data-setting-item="preset" tabIndex={-1}>
+            <div className="settings-theme-header">
+              <strong className="settings-theme-title">界面风格</strong>
+              <span className="settings-theme-subtitle">SuKit v2 · 5 套正交主题（与浅色 / 深色自由组合）</span>
+            </div>
+            <div className="settings-theme-presets" role="radiogroup" aria-label="界面风格">
+              {THEME_PRESETS.map((item) => {
+                const active = themePreset === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className="settings-theme-card"
+                    data-active={active ? "true" : undefined}
+                    onClick={() => setThemePreset(item.id)}
+                  >
+                    <span
+                      className="settings-theme-swatch"
+                      aria-hidden="true"
+                      style={{
+                        backgroundColor: theme === "dark" ? item.swatches.darkCanvas : item.swatches.lightCanvas,
+                      }}
+                    >
+                      <span
+                        className="settings-theme-swatch-dot"
+                        style={{ backgroundColor: item.swatches.accent }}
+                      />
+                    </span>
+                    <span className="settings-theme-meta">
+                      <span className="settings-theme-label">{item.label}</span>
+                      <span className="settings-theme-desc">{item.description}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
           <div data-setting-item="theme" tabIndex={-1}><SettingRow label="界面主题"><div className="settings-control"><SelectField
             hideLabel label="界面主题" value={themeMode} onValueChange={value => setTheme(value === "dark" || value === "light" ? value : "system",
-              document.querySelector('.ui-dialog[data-state="open"]:has(#terminal-settings-form)'))}
+              document.querySelector('[role="dialog"][data-state="open"]:has(#terminal-settings-form)'))}
             options={[{ value: "system", label: "跟随系统" }, { value: "light", label: "浅色" }, { value: "dark", label: "深色" }]} /></div></SettingRow></div>
           <div data-setting-item="scheme" tabIndex={-1}><SettingRow label="终端配色"><div className="settings-control"><SelectField
             hideLabel label="终端配色"

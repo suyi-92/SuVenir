@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
-import { Badge, Button, Checkbox, IconButton, Notice, SelectField, TextArea, TextField } from "@sukit/core";
+import { Badge, Button, Checkbox, IconButton, Notice, SelectField, TextArea, TextField } from "@sukit/primitives";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { NativeDownload } from "./native-view-protocol";
 import { NativeSecretField } from "./NativeSecretField";
@@ -111,7 +111,7 @@ export function QuickCommandsMenu({ repository, target, disabled, workbenchInert
       </Menu.Trigger>
     </SuTermTooltip>
     <Menu.Portal>
-      <Menu.Content className="ui-action-menu ui-dropdown-menu ui-scroll-area" data-ui-menu-content="" data-ui-primitive="dropdown-menu"
+      <Menu.Content className="ui-action-menu ui-dropdown-menu sk-scroll" data-ui-menu-content="" data-ui-primitive="dropdown-menu"
         align="end" sideOffset={6} collisionPadding={12} loop onBlur={() => { enterItem.current = null; }} onCloseAutoFocus={event => {
           // Preserve a command preview's own opening focus.
           if (document.activeElement?.closest(':is([role="dialog"], [role="alertdialog"])[data-state="open"]')) {

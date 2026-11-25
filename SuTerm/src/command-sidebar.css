@@ -33,7 +33,7 @@
 }
 
 .command-sidebar .command-sidebar-group + .command-sidebar-group > .command-group-heading {
-  border-block-start: 1px solid var(--ui-border);
+  border-block-start: 1px solid var(--sk-border);
 }
 
 .command-sidebar .command-group-toggle {
@@ -60,7 +60,7 @@
   flex: none;
   container-type: normal;
   justify-content: center;
-  --ui-hover: var(--app-soft);
+  --sk-bg-hover: var(--app-soft);
 }
 
 .command-sidebar .command-group-heading > button[data-command-group-reorder],
@@ -139,18 +139,18 @@
 
 .command-sidebar .command-sidebar-row[data-command-drag-source] {
   z-index: 4;
-  background: var(--ui-surface);
-  box-shadow: var(--ui-shadow-md);
+  background: var(--sk-bg-surface);
+  box-shadow: var(--sk-shadow-md);
   border-radius: 4px;
   pointer-events: none;
 }
 
 .command-sidebar .command-sidebar-group[data-group-drag-source] {
   z-index: 3;
-  background: var(--ui-surface);
-  box-shadow: var(--ui-shadow-md);
+  background: var(--sk-bg-surface);
+  box-shadow: var(--sk-shadow-md);
   border-radius: 6px;
-  outline: 1px solid var(--ui-border);
+  outline: 1px solid var(--sk-border);
   pointer-events: none;
 }
 
@@ -190,7 +190,7 @@
 .command-sidebar-error {
   margin: 0 0 4px;
   padding: 4px;
-  color: var(--ui-danger);
+  color: var(--sk-danger);
   font-size: 12px;
   overflow-wrap: anywhere;
 }

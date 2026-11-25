@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Badge, Button, Notice, SelectField, TextField } from "@sukit/core";
+import { Badge, Button, Notice, SelectField, TextField } from "@sukit/primitives";
 import { NativeDialog as Dialog } from "./native-windows";
 import { NativeDownload } from "./native-view-protocol";
 import type { Host } from "./hosts";
@@ -173,7 +173,7 @@ export const SessionRecovery = memo(function SessionRecovery({open,onOpenChange,
         <strong>{locatedJob.label} · {locatedJob.host.name}</strong>
         <p role="status">{locatedJob.error || locatedJob.result?.message || "正在执行"}</p>
         {locatedJob.status === "finished" && !!locatedJob.output.some(item => item.stream === "stderr") && <details><summary>恢复诊断</summary>
-          <pre className="forward-diagnostic ui-scroll-area" tabIndex={0}>{locatedJob.output.filter(item => item.stream === "stderr").map(item => item.text).join("")}</pre>
+          <pre className="forward-diagnostic sk-scroll" tabIndex={0}>{locatedJob.output.filter(item => item.stream === "stderr").map(item => item.text).join("")}</pre>
         </details>}
       </section>}
       {operation&&<p role="status">{operation.host.name} · {operation.kind==="list"?"正在核实远端会话":"正在结束远端会话"} · 认证由工具认证队列处理</p>}
@@ -181,7 +181,7 @@ export const SessionRecovery = memo(function SessionRecovery({open,onOpenChange,
         {!sessions.items.length&&<p>当前账户没有可见的 tmux 会话。</p>}
         {sessions.items.map(session=><div key={session.sessionId} className="forward-rule-actions"><span>{session.sessionId} · {session.windows} 个窗口 · {session.attached} 个附着客户端</span><Button size="sm" disabled={busy||blocked||storage.status!=="ready"||hostId!==sessions.host.id} onClick={()=>void add(session)}>绑定并附着 {session.sessionId}</Button></div>)}
       </section>}
-      <div className="forward-list ui-scroll-area" role="region" aria-label="恢复记录列表" tabIndex={0}>
+      <div className="forward-list sk-scroll" role="region" aria-label="恢复记录列表" tabIndex={0}>
         {!storage.records.length&&<p>尚无恢复记录。新建可恢复终端，或从远端列表绑定已有 tmux 会话。</p>}
         {storage.records.map(record=>{
           const target=hosts.find(host=>host.id===record.target.hostId), matches=!!target&&targetMatchesRecord(record,target,configRevision);
