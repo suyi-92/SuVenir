@@ -2718,7 +2718,8 @@ function Workbench() {
             aria-label="工作台命令" aria-haspopup="dialog" aria-expanded={terminalMenuOpen}
             aria-controls={terminalMenuOpen ? "workbench-command-dialog" : undefined} aria-keyshortcuts="Alt+F10"
             disabled={workbenchControlsDisabled} onClick={event => openTerminalCommands(event.currentTarget)}>
-            工作台命令
+            <span className="workbench-command-label">工作台命令</span>
+            <kbd className="workbench-command-kbd" aria-hidden="true">Alt+F10</kbd>
           </Button>
           {commandPicker}
         </div>

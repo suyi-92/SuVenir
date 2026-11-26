@@ -33,7 +33,9 @@
 }
 
 .command-sidebar .command-sidebar-group + .command-sidebar-group > .command-group-heading {
-  border-block-start: 1px solid var(--sk-border);
+  margin-top: 6px;
+  padding-top: 6px;
+  border-block-start: 1px solid var(--sk-border-subtle);
 }
 
 .command-sidebar .command-group-toggle {

@@ -30,8 +30,9 @@
 .sftp-table col:nth-child(4) { width: 80px; }
 .sftp-table col:nth-child(5) { width: 140px; }
 .sftp-table col:nth-child(6) { width: 60px; }
-.sftp-table th, .sftp-table td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--sk-border); vertical-align: middle; }
-.sftp-table th { background: var(--sk-bg-surface); color: var(--sk-fg-secondary); white-space: nowrap; }
+.sftp-table th, .sftp-table td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--sk-border-subtle); vertical-align: middle; }
+.sftp-table th { background: var(--sk-bg-subtle); color: var(--sk-fg-muted); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.sftp-table tbody tr:hover { background: var(--sk-bg-hover); }
 .sftp-table td:not(.sftp-name) { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .sftp-name { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .sftp-entry-label { display: block; white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; }
@@ -42,10 +43,10 @@
 .sftp-operation-notices { display: grid; gap: 8px; max-height: 180px; overflow: auto; min-width: 0; }
 .sftp-queue ul { display: grid; gap: 10px; padding: 0; margin: 0; list-style: none; }
 .sftp-task-scroll { max-height: 30vh; overflow: auto; min-width: 0; }
-.sftp-task { display: grid; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--sk-border); border-radius: 8px; }
+.sftp-task { display: grid; gap: 8px; min-width: 0; padding: 12px 14px; border: 1px solid var(--sk-border); border-radius: var(--sk-radius-lg); background: var(--sk-bg-surface); box-shadow: var(--sk-shadow-xs); }
 .sftp-task-heading { justify-content: space-between; }
 .sftp-task-heading strong { min-width: 0; overflow-wrap: anywhere; }
-.sftp-batch { display: grid; gap: 10px; min-width: 0; padding: 12px; border: 1px solid var(--sk-border); border-radius: 8px; }
+.sftp-batch { display: grid; gap: 10px; min-width: 0; padding: 12px 14px; border: 1px solid var(--sk-border); border-radius: var(--sk-radius-lg); background: var(--sk-bg-surface); box-shadow: var(--sk-shadow-xs); }
 .sftp-batch h3 { margin: 0; font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
 .sftp-current-path { max-height: 72px; overflow: auto; min-width: 0; }
 .sftp-batch-details { display: grid; gap: 8px; min-width: 0; }
@@ -149,7 +150,7 @@
 .sftp-bookmark-list > li > button:first-child { justify-content: flex-start; text-align: start; }
 .sftp-sidebar-actions { gap: 4px; }
 .sftp-directory-panes, .sftp-remote-pane, .sftp-local-pane { display: grid; gap: 10px; min-width: 0; align-content: start; }
-.sftp-local-pane { padding: 8px; border: 1px solid var(--sk-border); border-radius: var(--sk-radius-md); }
+.sftp-local-pane { padding: 10px 12px; border: 1px solid var(--sk-border); border-radius: var(--sk-radius-lg); background: var(--sk-bg-surface); box-shadow: var(--sk-shadow-xs); }
 .sftp-pane-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; min-height: var(--sk-h-sm); }
 .sftp-pane-heading h2 { margin: 0; font-size: 13px; font-weight: 600; }
 .sftp-local-path { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px; }
@@ -171,10 +172,12 @@
 .sftp-other-transfers { display: grid; gap: 6px; border-bottom: 1px solid var(--sk-border); padding-bottom: 6px; }
 .sftp-other-transfers ul { margin: 0; padding-inline-start: 1.2em; font-size: 12px; color: var(--sk-fg-muted); }
 .sftp-file-connection-details { display: grid; gap: 10px; overflow-wrap: anywhere; }
-.sftp-connection-options { display: grid; gap: 6px; padding: 8px; background: var(--sk-bg-surface); border: 1px solid var(--sk-border); }
+.sftp-connection-options { display: grid; gap: 6px; padding: 10px 12px; background: var(--sk-bg-surface); border: 1px solid var(--sk-border); border-radius: var(--sk-radius-lg); box-shadow: var(--sk-shadow-xs); }
 :is(.sftp-directory, .sftp-explorer, .sftp-batch-scroll, .sftp-task-scroll, .sftp-history-scroll, .sftp-operation-notices) {
   border: 1px solid var(--sk-border);
-  border-radius: var(--sk-radius-md);
+  border-radius: var(--sk-radius-lg);
+  background: var(--sk-bg-surface);
+  box-shadow: var(--sk-shadow-xs);
 }
 :is(.sftp-task-scroll, .sftp-history-scroll, .sftp-operation-notices) { padding: 4px; }
 .sftp-batch-scroll > .ssh-hint { padding: 4px 8px; }

@@ -62,7 +62,7 @@
 .monitor-section-heading p {
   margin: 0;
 }
-.monitor-section-heading h3 { font-size: 13px; }
+.monitor-section-heading h3 { font-size: 12.5px; font-weight: 600; letter-spacing: .01em; color: var(--sk-fg-secondary); }
 .monitor-sample-times,
 .monitor-trend-axis,
 .monitor-note {
@@ -73,11 +73,12 @@
 .monitor-empty {
   display: grid;
   justify-items: center;
-  gap: 6px;
-  padding: 20px 10px;
+  gap: 8px;
+  padding: 24px 16px;
   border: 1px solid var(--sk-border);
-  border-radius: var(--sk-radius-md);
+  border-radius: var(--sk-radius-lg);
   background: var(--sk-bg-surface);
+  box-shadow: var(--sk-shadow-xs);
   text-align: center;
 }
 .monitor-empty > svg, .monitor-empty p { color: var(--sk-fg-muted); }
@@ -100,13 +101,14 @@
 .monitor-resources {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 .monitor-metric, .monitor-trend {
-  padding: 10px;
+  padding: 12px 14px;
   border: 1px solid var(--sk-border);
-  border-radius: var(--sk-radius-md);
+  border-radius: var(--sk-radius-lg);
   background: var(--sk-bg-surface);
+  box-shadow: var(--sk-shadow-xs);
 }
 .monitor-trend svg {
   display: block;
@@ -150,8 +152,9 @@
 .monitor-background ul {
   min-width: 0;
   border: 1px solid var(--sk-border);
-  border-radius: var(--sk-radius-md);
+  border-radius: var(--sk-radius-lg);
   background: var(--sk-bg-surface);
+  box-shadow: var(--sk-shadow-xs);
 }
 .monitor-table-frame {
   overflow-x: auto;

@@ -67,7 +67,7 @@ export const NewSessionMenu = memo(function NewSessionMenu({ disabled, workbench
       setOpen(next);
     }}
     trigger={onChooseHost ? <IconButton icon="plus" size="sm" label="新建终端" disabled={disabled && !workbenchInert} onFocus={runPending} />
-      : <Button variant="secondary" size="sm" disabled={disabled} onFocus={runPending}>选择本地终端</Button>}
+      : <Button variant="secondary" size="sm" icon="layers" disabled={disabled} onFocus={runPending}>选择本地终端</Button>}
     items={items} />;
 });
 
