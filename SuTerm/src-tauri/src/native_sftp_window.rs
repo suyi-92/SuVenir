@@ -220,11 +220,22 @@ pub async fn native_sftp_show(window: WebviewWindow) -> Result<(), String> {
     let app = window.app_handle().clone();
     let _creation = WINDOW_CREATION.lock().map_err(|_| "文件窗口创建状态不可用。")?;
     // Creating a WebView from a synchronous command can deadlock on Windows.
-    let child = if let Some(child) = app.get_webview_window("sftp") { child } else {
-        tauri::WebviewWindowBuilder::new(&app, "sftp", tauri::WebviewUrl::App("index.html?sftpWindow=1".into()))
+    let child = if let Some(child) = app.get_webview_window("sftp") {
+        let _ = crate::startup::apply_caption_palette(&child, crate::startup::cached_caption_palette());
+        child
+    } else {
+        let palette = crate::startup::cached_caption_palette();
+        let mut builder = tauri::WebviewWindowBuilder::new(&app, "sftp", tauri::WebviewUrl::App("index.html?sftpWindow=1".into()))
+            .background_color(crate::startup::cached_webview_bg_color())
             .general_autofill_enabled(false)
             .title("SuTerm · SFTP 文件管理").inner_size(1200.0, 820.0)
-            .min_inner_size(920.0, 620.0).visible(false).build().map_err(|e|e.to_string())?
+            .min_inner_size(920.0, 620.0).visible(false);
+        if let Some(theme) = palette.theme {
+            builder = builder.theme(Some(theme));
+        }
+        let child = builder.build().map_err(|e|e.to_string())?;
+        let _ = crate::startup::apply_caption_palette(&child, palette);
+        child
     };
     child.unminimize().map_err(|e|e.to_string())?;
     child.show().map_err(|e|e.to_string())?;

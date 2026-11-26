@@ -47,6 +47,7 @@ pub fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow
     let navigation_target = pending_target.clone();
 
     WebviewWindowBuilder::from_config(app, config)?
+        .background_color(tauri::window::Color(0x18, 0x17, 0x15, 0xff))
         // WebView2 shares this setting with the native child windows in SuTerm's profile.
         .general_autofill_enabled(false)
         .on_navigation(move |url| {
@@ -96,15 +97,42 @@ pub fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow
         .build()
 }
 
-/// Keep the system caption and its controls while matching the webview palette.
-#[tauri::command]
-pub fn workbench_caption(window: tauri::WebviewWindow, theme: Option<tauri::Theme>, background: Option<u32>, foreground: Option<u32>) -> Result<(), String> {
-    if window.label() != "main" && !crate::native_windows::child_command_allowed(window.label(), "workbench_caption") {
-        return Err("此窗口没有标题栏配置权限。".into());
-    }
+#[derive(Clone, Copy)]
+pub struct CaptionPalette {
+    pub theme: Option<tauri::Theme>,
+    pub background: Option<u32>,
+    pub foreground: Option<u32>,
+}
+
+static CACHED_CAPTION: Mutex<CaptionPalette> = Mutex::new(CaptionPalette {
+    theme: Some(tauri::Theme::Dark),
+    background: Some(0x181715),
+    foreground: Some(0xf3efe8),
+});
+
+pub fn cached_caption_palette() -> CaptionPalette {
+    *CACHED_CAPTION.lock().unwrap()
+}
+
+pub fn cached_webview_bg_color() -> tauri::window::Color {
+    let palette = cached_caption_palette();
+    let fallback = match palette.theme {
+        Some(tauri::Theme::Light) => 0xf6f3ec,
+        _ => 0x181715,
+    };
+    let rgb = palette.background.unwrap_or(fallback);
+    tauri::window::Color(
+        ((rgb >> 16) & 0xff) as u8,
+        ((rgb >> 8) & 0xff) as u8,
+        (rgb & 0xff) as u8,
+        0xff,
+    )
+}
+
+pub fn apply_caption_palette(window: &tauri::WebviewWindow, palette: CaptionPalette) -> Result<(), String> {
     // Apply the native theme and caption colors in one UI-thread invocation.
     // None also clears any explicit preference so WebView2 can follow Windows.
-    window.set_theme(theme).map_err(|error| error.to_string())?;
+    window.set_theme(palette.theme).map_err(|error| error.to_string())?;
     #[cfg(windows)]
     {
         #[link(name = "dwmapi")]
@@ -117,11 +145,11 @@ pub fn workbench_caption(window: tauri::WebviewWindow, theme: Option<tauri::Them
         let foreground = if window.label() == "main" && crate::workbench_titlebar::is_installed(hwnd) {
             None
         } else {
-            foreground
+            palette.foreground
         };
         const CAPTION_COLOR: u32 = 35;
         const TEXT_COLOR: u32 = 36;
-        for (attribute, rgb) in [(CAPTION_COLOR, background), (TEXT_COLOR, foreground)] {
+        for (attribute, rgb) in [(CAPTION_COLOR, palette.background), (TEXT_COLOR, foreground)] {
             // Windows COLORREF is 0x00BBGGRR. The default restores system contrast colors.
             let value = rgb.map_or(u32::MAX, |color| color.swap_bytes() >> 8);
             let result = unsafe { DwmSetWindowAttribute(hwnd.0 as isize, attribute, &value, 4) };
@@ -132,8 +160,21 @@ pub fn workbench_caption(window: tauri::WebviewWindow, theme: Option<tauri::Them
         }
     }
     #[cfg(not(windows))]
-    let _ = (background, foreground);
+    let _ = (palette.background, palette.foreground);
     Ok(())
+}
+
+/// Keep the system caption and its controls while matching the webview palette.
+#[tauri::command]
+pub fn workbench_caption(window: tauri::WebviewWindow, theme: Option<tauri::Theme>, background: Option<u32>, foreground: Option<u32>) -> Result<(), String> {
+    if window.label() != "main" && !crate::native_windows::child_command_allowed(window.label(), "workbench_caption") {
+        return Err("此窗口没有标题栏配置权限。".into());
+    }
+    let palette = CaptionPalette { theme, background, foreground };
+    if window.label() == "main" {
+        *CACHED_CAPTION.lock().unwrap() = palette;
+    }
+    apply_caption_palette(&window, palette)
 }
 
 #[tauri::command]

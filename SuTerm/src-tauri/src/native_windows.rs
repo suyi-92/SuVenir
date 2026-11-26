@@ -110,6 +110,7 @@ struct Client {
     displayed_lease: Option<String>,
     startup_close_lease: Option<String>,
     desired_lease: Option<String>,
+    pending_first_show: Option<String>,
     sequence: u64,
     highest_request: u64,
     pending: HashMap<u64, Pending>,
@@ -118,7 +119,7 @@ struct Client {
 }
 impl Client {
     fn new(kind: Kind) -> Self {
-        Self { kind, client_epoch: 0, ready: false, displayed_lease: None, startup_close_lease: None, desired_lease: None, sequence: 0, highest_request: 0,
+        Self { kind, client_epoch: 0, ready: false, displayed_lease: None, startup_close_lease: None, desired_lease: None, pending_first_show: None, sequence: 0, highest_request: 0,
             pending: HashMap::new(), outcomes: VecDeque::new(), navigation_allowed: false }
     }
     fn invalidate(&mut self) {
@@ -174,6 +175,9 @@ impl Client {
             // startup page. Bind that gesture to the first opening only.
             self.startup_close_lease = (self.kind == Kind::TerminalRecordings
                 && self.desired_lease.is_none() && self.needs_initial_attach()).then(|| lease.clone());
+            if self.pending_first_show.is_some() {
+                self.pending_first_show = Some(lease.clone());
+            }
         }
         self.desired_lease = Some(lease);
         Ok(())
@@ -300,6 +304,7 @@ pub fn reset_owner(app: &tauri::AppHandle) {
     for client in inner.windows.values_mut() {
         client.invalidate();
         client.desired_lease = None;
+        client.pending_first_show = None;
         client.outcomes.clear();
     }
     let labels = inner.windows.keys().cloned().collect::<Vec<_>>();
@@ -349,6 +354,7 @@ pub fn shutdown(app: &tauri::AppHandle) {
         for client in inner.windows.values_mut() {
             client.invalidate();
             client.desired_lease = None;
+            client.pending_first_show = None;
         }
         inner.windows.keys().cloned().collect::<Vec<_>>()
     };
@@ -404,14 +410,61 @@ pub fn native_window_attach(window: WebviewWindow, state: State<'_, Broker>) -> 
     Ok(result)
 }
 
+fn complete_pending_first_show(app: &tauri::AppHandle, owner_epoch: u64, kind: Kind, lease: &str) {
+    let label = kind.label();
+    let should_show = {
+        let state = app.state::<Broker>();
+        let mut inner = state.0.lock().unwrap();
+        if active_owner(&inner, owner_epoch).is_ok()
+            && inner.windows.get(&label).is_some_and(|client| {
+                client.permits_hide(lease) && client.pending_first_show.as_deref() == Some(lease)
+            })
+        {
+            inner.windows.get_mut(&label).unwrap().pending_first_show = None;
+            true
+        } else {
+            false
+        }
+    };
+    if !should_show {
+        return;
+    }
+    let app_clone = app.clone();
+    let lease_owned = lease.to_string();
+    let _ = app.run_on_main_thread(move || {
+        let still_valid = {
+            let state = app_clone.state::<Broker>();
+            let inner = state.0.lock().unwrap();
+            current_view_intent(&inner, owner_epoch, kind, &lease_owned).is_ok()
+        };
+        if !still_valid {
+            return;
+        }
+        if let Some(child) = app_clone.get_webview_window(&label) {
+            let _ = crate::startup::apply_caption_palette(&child, crate::startup::cached_caption_palette());
+            let _ = child.unminimize();
+            let _ = show_with_visibility_readback(
+                || child.is_visible().map_err(|error| error.to_string()),
+                || child.hide().map_err(|error| error.to_string()),
+                || child.show().map_err(|error| error.to_string()),
+            );
+            let _ = child.set_focus();
+        }
+    });
+}
+
 #[tauri::command]
 pub fn native_window_client_ready(window: WebviewWindow, state: State<'_, Broker>, expected: Session, lease: Option<String>, revision: Option<u64>) -> Result<(), String> {
-    let displayed = {
+    let (displayed, kind) = {
         let mut inner = state.0.lock().unwrap();
         caller_session(&inner, &window, &expected)?;
-        inner.windows.get_mut(window.label()).unwrap().acknowledge_displayed_view(lease, revision)?
+        let client = inner.windows.get_mut(window.label()).unwrap();
+        let kind = client.kind;
+        let displayed = client.acknowledge_displayed_view(lease, revision)?;
+        (displayed, kind)
     };
     if let Some((lease, revision)) = displayed {
+        complete_pending_first_show(window.app_handle(), expected.owner_epoch, kind, &lease);
         // Only this caller-checked backend path grants publication credit.
         // Child capabilities cannot emit an event into the main WebView.
         window.app_handle().emit_to("main", "native-window-displayed", DisplayedNotice { session: expected, lease, revision })
@@ -607,9 +660,11 @@ pub async fn native_windows_hide(window: WebviewWindow, owner_epoch: u64, kind: 
 fn hide_current_window(window: &WebviewWindow, owner_epoch: u64, kind: Kind, lease: &str) -> Result<(), String> {
     {
         let state = window.state::<Broker>();
-        let inner = state.0.lock().unwrap();
+        let mut inner = state.0.lock().unwrap();
         active_owner(&inner,owner_epoch)?;
-        if !inner.windows.get(&kind.label()).is_some_and(|client|client.permits_hide(lease)) { return Ok(()); }
+        let Some(client) = inner.windows.get_mut(&kind.label()) else { return Ok(()); };
+        if !client.permits_hide(lease) { return Ok(()); }
+        client.pending_first_show = None;
     }
     if let Some(child) = window.app_handle().get_webview_window(&kind.label()) {
         #[cfg(windows)]
@@ -855,9 +910,28 @@ fn ensure_reachable(window: &WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
+fn flush_pending_owner_show(app: &tauri::AppHandle, owner: &WebviewWindow) -> bool {
+    let pending = {
+        let state = app.state::<Broker>();
+        let inner = state.0.lock().unwrap();
+        inner.windows.get(owner.label()).and_then(|c| {
+            c.pending_first_show.as_ref().map(|lease| (inner.owner_epoch, c.kind, lease.clone()))
+        })
+    };
+    if let Some((epoch, kind, lease)) = pending {
+        let (done, rx) = std::sync::mpsc::sync_channel(1);
+        let app_clone = app.clone();
+        complete_pending_first_show(&app_clone, epoch, kind, &lease);
+        let _ = app.run_on_main_thread(move || { let _ = done.send(()); });
+        let _ = rx.recv_timeout(Duration::from_millis(250));
+    }
+    owner.is_visible().unwrap_or(false)
+}
+
 fn resolve_owner(window: &WebviewWindow, kind: Kind, owner_kind: Option<&str>) -> Result<Option<WebviewWindow>, String> {
+    let app = window.app_handle();
     if kind == Kind::HostSupport {
-        return window.app_handle().get_webview_window(&Kind::Host.label()).filter(|owner| owner.is_visible().unwrap_or(false))
+        return app.get_webview_window(&Kind::Host.label()).filter(|owner| flush_pending_owner_show(app, owner))
             .map(Some).ok_or_else(|| "主机编辑窗口未就绪，请重新打开。".into());
     }
     match owner_kind {
@@ -865,8 +939,8 @@ fn resolve_owner(window: &WebviewWindow, kind: Kind, owner_kind: Option<&str>) -
         Some(name) => {
             let owner_kind: Kind = serde_json::from_value(Value::String(name.into())).map_err(|_|"窗口来源无效。")?;
             if owner_kind == kind { return Err("窗口不能归属于自身。".into()); }
-            Ok(window.app_handle().get_webview_window(&owner_kind.label())
-                .filter(|owner|owner.is_visible().unwrap_or(false) && !owner.is_minimized().unwrap_or(true)).or_else(||Some(window.clone())))
+            Ok(app.get_webview_window(&owner_kind.label())
+                .filter(|owner| flush_pending_owner_show(app, owner) && !owner.is_minimized().unwrap_or(true)).or_else(||Some(window.clone())))
         }
         None => Ok(None),
     }
@@ -941,13 +1015,19 @@ pub async fn native_windows_show(window: WebviewWindow, state: State<'_, Broker>
         }
         let navigation_app = app.clone();
         let navigation_label = label.clone();
-        let builder = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App(format!("index.html?appWindow={}",kind.name()).into()))
+        let palette = crate::startup::cached_caption_palette();
+        let mut builder = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App(format!("index.html?appWindow={}",kind.name()).into()))
+            .background_color(crate::startup::cached_webview_bg_color())
             .general_autofill_enabled(false)
             .on_navigation(move |_| allow_editor_navigation(&navigation_app,&navigation_label))
             .title(&title).inner_size(w.max(240.),h.max(180.)).min_inner_size(320.,220.)
             .decorations(true).resizable(true).visible(false);
+        if let Some(theme) = palette.theme {
+            builder = builder.theme(Some(theme));
+        }
         // An async command avoids the Windows WebView creation deadlock.
         let child = builder.build().map_err(|e|e.to_string())?;
+        let _ = crate::startup::apply_caption_palette(&child, palette);
         #[cfg(windows)]
         crate::context_menu::install(&child);
         (child, true)
@@ -984,20 +1064,40 @@ pub async fn native_windows_show(window: WebviewWindow, state: State<'_, Broker>
     child.emit("native-window-preparing",preparing).map_err(|error|error.to_string())?;
     set_owner(&child,owner.as_ref(),owner_epoch)?;
     child.set_title(&title).map_err(|e|e.to_string())?;
-    child.unminimize().map_err(|e|e.to_string())?;
-    if created { center_on_owner(&child, reference)?; }
-    else { ensure_reachable(&child)?; }
-    show_with_visibility_readback(
-        ||child.is_visible().map_err(|error|error.to_string()),
-        ||child.hide().map_err(|error|error.to_string()),
-        ||child.show().map_err(|error|error.to_string()),
-    )?;
-    let current = {
-        let inner = state.0.lock().unwrap();
-        current_view_intent(&inner,owner_epoch,kind,&lease)
-    };
-    if current.is_err() { let _ = child.hide(); return Err(STALE.into()); }
-    child.set_focus().map_err(|e|e.to_string())?;
+    let _ = crate::startup::apply_caption_palette(&child, crate::startup::cached_caption_palette());
+    if created {
+        center_on_owner(&child, reference)?;
+        {
+            let mut inner = state.0.lock().unwrap();
+            if current_view_intent(&inner, owner_epoch, kind, &lease).is_err() {
+                let _ = child.hide();
+                return Err(STALE.into());
+            }
+            if let Some(client) = inner.windows.get_mut(&label) {
+                client.pending_first_show = Some(lease.clone());
+            }
+        }
+        let fallback_app = app.clone();
+        let fallback_lease = lease.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            complete_pending_first_show(&fallback_app, owner_epoch, kind, &fallback_lease);
+        });
+    } else {
+        child.unminimize().map_err(|e|e.to_string())?;
+        ensure_reachable(&child)?;
+        show_with_visibility_readback(
+            ||child.is_visible().map_err(|error|error.to_string()),
+            ||child.hide().map_err(|error|error.to_string()),
+            ||child.show().map_err(|error|error.to_string()),
+        )?;
+        let current = {
+            let inner = state.0.lock().unwrap();
+            current_view_intent(&inner,owner_epoch,kind,&lease)
+        };
+        if current.is_err() { let _ = child.hide(); return Err(STALE.into()); }
+        child.set_focus().map_err(|e|e.to_string())?;
+    }
     let needs_attach = {
         let inner = state.0.lock().unwrap();
         current_view_intent(&inner,owner_epoch,kind,&lease).map(|_|inner.windows.get(&label).is_some_and(Client::needs_initial_attach))

@@ -35,7 +35,7 @@
 .forward-list > .forward-note { padding: 14px; }
 .forward-rule { display: grid; gap: 8px; min-width: 0; padding: 12px 14px; scroll-margin-block: 8px; }
 .forward-rule + .forward-rule { border-block-start: 1px solid var(--sk-border-subtle); }
-.forward-rule[data-located] { box-shadow: inset 2.5px 0 var(--sk-accent); background: var(--app-selected); }
+.forward-rule[data-located] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sk-accent) 42%, transparent); background: var(--app-selected); }
 .forward-rule[data-located]:first-child { border-start-start-radius: inherit; border-start-end-radius: inherit; }
 .forward-rule[data-located]:last-child { border-end-start-radius: inherit; border-end-end-radius: inherit; }
 .forward-rule-heading { justify-content: space-between; }

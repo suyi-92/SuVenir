@@ -597,7 +597,7 @@ export function NativeWindowSurface({ view, revision, send, onClose, onDisplayed
   const initialLease = useRef(view.lease);
   const context = { send, revision, lease: view.lease, kind:view.kind, interactive:!disabled&&!view.blocked,
     entered: !awaitingEntry, requireExplicitOpen:initialLease.current!==view.lease };
-  const titleInCaption = view.kind === "host" || view.kind === "host-support" || view.kind === "sftp-properties" || view.kind === "settings";
+  const titleInCaption = view.kind === "host" || view.kind === "host-support" || view.kind === "sftp-properties" || view.kind === "terminal-settings" || view.kind === "ssh-settings" || view.kind === "settings";
   useLayoutEffect(() => { onDisplayed?.(view.lease, revision); }, [view, revision, onDisplayed]);
   focusCurrent.current = () => {
     const surface = root.current;
@@ -685,8 +685,17 @@ class NativeRenderBoundary extends Component<{ children: ReactNode; retry(): voi
 function NativeClientView() {
   const [bridge] = useState(() => new NativeWindowBridge());
   const state = useSyncExternalStore(bridge.subscribe, bridge.getSnapshot);
+  const [showConnecting, setShowConnecting] = useState(false);
   const { setMode, setPreset } = useTheme();
   useEffect(() => { void bridge.connect(); return () => bridge.dispose(); }, [bridge]);
+  useEffect(() => {
+    if (state.error !== connectingMessage || state.view) {
+      setShowConnecting(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowConnecting(true), 360);
+    return () => window.clearTimeout(timer);
+  }, [state.error, state.view]);
   useEffect(() => {
     const reload = (event: KeyboardEvent) => {
       if (bridge.getSnapshot().view?.kind !== "sftp-editor" || event.key !== "F5" && !((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r")) return;
@@ -699,8 +708,9 @@ function NativeClientView() {
   useLayoutEffect(() => { if (state.view?.theme) setMode(state.view.theme); }, [state.view?.theme, setMode]);
   useLayoutEffect(() => { if (state.view?.themePreset) setPreset(state.view.themePreset); }, [state.view?.themePreset, setPreset]);
   const close = (lease: string) => { void bridge.close(lease).catch(() => undefined); };
+  const visibleError = state.error === connectingMessage && !state.view && !showConnecting ? "" : (state.error || state.bridgeError);
   return <div className="native-window-client">
-    {(state.error || state.bridgeError) && <div className="native-window-status"><Notice tone={state.ready ? "danger" : "info"}><span role={state.ready ? "alert" : "status"}>{state.error || state.bridgeError}</span>{state.ready && !state.error ? <Button size="sm" onClick={bridge.clearError}>关闭提示</Button> : state.error !== connectingMessage && <Button size="sm" onClick={() => void bridge.reconnect()}>重新连接窗口</Button>}</Notice></div>}
+    {visibleError && <div className="native-window-status"><Notice tone={state.ready ? "danger" : "info"}><span role={state.ready ? "alert" : "status"}>{visibleError}</span>{state.ready && !state.error ? <Button size="sm" onClick={bridge.clearError}>关闭提示</Button> : state.error !== connectingMessage && <Button size="sm" onClick={() => void bridge.reconnect()}>重新连接窗口</Button>}</Notice></div>}
     {state.view && <NativeRenderBoundary key={state.generation} retry={() => void bridge.reconnect()}><NativeWindowSurface view={state.view} revision={state.revision} send={bridge.event} onClose={close} onDisplayed={bridge.ackDisplayed} disabled={!state.ready} /></NativeRenderBoundary>}
   </div>;
 }
