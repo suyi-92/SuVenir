@@ -861,9 +861,11 @@ export function Combobox({
               role="listbox"
               aria-label={`${labelString}候选`}
               className="sk-combobox-list sk-scroll"
+              side="bottom"
               align="start"
-              sideOffset={6}
-              collisionPadding={12}
+              sideOffset={4}
+              sticky="partial"
+              collisionPadding={6}
               tabIndex={-1}
               onOpenAutoFocus={(e) => e.preventDefault()}
               onCloseAutoFocus={(e) => e.preventDefault()}

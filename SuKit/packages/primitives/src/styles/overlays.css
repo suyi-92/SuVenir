@@ -39,7 +39,7 @@
     display: flex;
     flex-direction: column;
     border-radius: var(--sk-radius-2xl);
-    border: 1px solid var(--sk-border);
+    border: 1px solid var(--sk-border-strong);
     background: var(--sk-overlay-bg);
     backdrop-filter: var(--sk-overlay-blur);
     box-shadow: var(--sk-shadow-lg);
@@ -259,7 +259,7 @@
   .sk-menu-shortcut {
     font-family: var(--sk-font-mono);
     font-size: var(--sk-text-2xs);
-    color: var(--sk-fg-subtle);
+    color: var(--sk-fg-muted);
   }
 
   /* Tooltip */

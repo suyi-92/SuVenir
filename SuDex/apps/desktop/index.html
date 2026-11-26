@@ -5,6 +5,42 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/png" href="/sudex.png" />
     <title>SuDex</title>
+    <script>
+      (() => {
+        const palettes = {
+          paper: { light: ['#faf9f5', '#1c1917'], dark: ['#181715', '#f3efe8'] },
+          pure: { light: ['#ffffff', '#0d1117'], dark: ['#0b0c0e', '#f3f5f7'] },
+          silk: { light: ['#f6f7fb', '#141625'], dark: ['#11121d', '#f2f3fa'] },
+          botanical: { light: ['#f5f2eb', '#1f241f'], dark: ['#131714', '#eff1ec'] },
+          glass: { light: ['#f1f5fb', '#0f172a'], dark: ['#0d111a', '#f1f5ff'] },
+        };
+        let preset = 'paper';
+        let mode = 'light';
+        try {
+          const raw = localStorage.getItem('sudex-theme-v2');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed.preset === 'string' && Object.prototype.hasOwnProperty.call(palettes, parsed.preset)) {
+              preset = parsed.preset;
+            }
+            if (parsed && (parsed.mode === 'light' || parsed.mode === 'dark' || parsed.mode === 'system')) {
+              mode = parsed.mode;
+            }
+          }
+        } catch {}
+        const resolved = mode === 'system'
+          ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+          : mode;
+        const [bg, fg] = palettes[preset][resolved];
+        const root = document.documentElement;
+        root.setAttribute('data-sukit-theme', preset);
+        root.setAttribute('data-sukit-mode', resolved);
+        root.setAttribute('data-theme', resolved);
+        root.style.colorScheme = resolved;
+        root.style.backgroundColor = bg;
+        root.style.color = fg;
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

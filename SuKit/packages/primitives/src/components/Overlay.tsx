@@ -379,7 +379,7 @@ export function Popover({
   );
 
   return (
-    <RadixPopover.Root open={owned.open} onOpenChange={owned.changeOpen}>
+    <RadixPopover.Root modal={false} open={owned.open} onOpenChange={owned.changeOpen}>
       <RadixPopover.Trigger
         asChild
         ref={(node) => {
@@ -500,7 +500,7 @@ export function Tooltip({ content, side = 'top', align = 'center', delayDuration
       </RadixTooltip.Trigger>
       {owned.active ? (
         <RadixTooltip.Portal>
-          <RadixTooltip.Content ref={bindPortal} side={side} align={align} sideOffset={6} collisionPadding={12} className="sk-tooltip">
+          <RadixTooltip.Content ref={bindPortal} side={side} align={align} sideOffset={4} collisionPadding={4} className="sk-tooltip">
             {content}
           </RadixTooltip.Content>
         </RadixTooltip.Portal>

@@ -62,6 +62,11 @@
   min-width: 0;
 }
 
+.sudex-workspace-popover-body button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .sudex-recent-ws-list {
   display: flex;
   flex-direction: column;
@@ -258,9 +263,11 @@
 }
 
 .sudex-rail-git-badge {
-  border: 1px solid var(--sk-border);
-  height: 24px;
-  padding: 0 7px;
+  border: none;
+  background: transparent;
+  color: var(--sk-fg-muted);
+  height: 22px;
+  padding: 0 4px;
   flex: none;
 }
 

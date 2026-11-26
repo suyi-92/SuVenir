@@ -110,7 +110,16 @@
   [data-sukit-mode="dark"] .sk-icon-btn[data-variant="primary"]:disabled {
     opacity: 1;
     background: var(--sk-bg-subtle);
-    color: var(--sk-fg-subtle);
+    color: var(--sk-fg-muted);
+    border-color: var(--sk-border);
+    box-shadow: none;
+  }
+
+  [data-sukit-mode="dark"] .sk-btn[data-variant="secondary"]:disabled,
+  [data-sukit-mode="dark"] .sk-icon-btn[data-variant="secondary"]:disabled {
+    opacity: 1;
+    background: var(--sk-bg-inset);
+    color: var(--sk-fg-muted);
     border-color: var(--sk-border-subtle);
     box-shadow: none;
   }

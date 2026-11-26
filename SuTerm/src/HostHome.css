@@ -12,7 +12,7 @@
 .host-home-content {
   display: grid;
   gap: 26px;
-  width: min(100%, 640px);
+  width: min(100%, 680px);
   margin: auto;
   min-width: 0;
 }
@@ -50,7 +50,7 @@
   gap: 8px;
 }
 
-.host-home-actions { flex-wrap: wrap; margin-top: 10px; }
+.host-home-actions { flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .host-home-section-title { justify-content: space-between; }
 .host-home-hint { margin: -14px 0 0; }
 .home-recent-list {

@@ -461,7 +461,7 @@ function PlaygroundContent() {
                     { id: 'rm', label: '移除节点', icon: <Trash2 size={14} />, tone: 'danger', onSelect: () => toast('已移除节点', { tone: 'danger' }) },
                   ]}
                 >
-                  <Button variant="ghost">右键点击这里试试</Button>
+                  <Button variant="secondary">右键点击这里试试</Button>
                 </ContextMenu>
               </Inline>
 

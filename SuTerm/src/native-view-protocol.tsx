@@ -1,7 +1,7 @@
 import { Fragment, isValidElement, useState, type ReactNode } from "react";
 import {
   ActionButton, Badge, Button, Checkbox, Collapsible, Combobox, DropdownMenu, IconButton,
-  Notice, Progress, SearchField, SelectField, SettingRow, TextField, TextArea, Tabs, Toggle, Tooltip,
+  Notice, Progress, SearchField, SelectField, SettingRow, TextField, TextArea, Tabs, ThemePicker, Toggle, Tooltip,
 } from "@sukit/primitives";
 import { Command, Server, Terminal } from "lucide-react";
 import { TerminalRecordingPlayer } from "./TerminalRecordingPlayer";
@@ -17,7 +17,7 @@ import { SuTermTooltip, SuTermTooltipMenu } from "./SuTermTooltip";
  * components. Their operations use opaque capabilities and closed argument data. */
 export const nativeViewComponents = {
   ActionButton, Badge, Button, Checkbox, Collapsible, Combobox, DropdownMenu, IconButton,
-  Notice, Progress, SearchField, SelectField, SettingRow, TextField, TextArea, Tabs, Toggle, Tooltip, Command, Server, Terminal,
+  Notice, Progress, SearchField, SelectField, SettingRow, TextField, TextArea, Tabs, ThemePicker, Toggle, Tooltip, Command, Server, Terminal,
   TerminalRecordingPlayer, NativeSecretField, SettingsCenter, NativeAsyncAction, NativeClipboardCopy, NativeDownload, NativeSftpMaintenanceCancel, NativeSftpMaintenanceAction,
   ShellCommandCard, ShellCommandEditorDialog, ShellCommandFillButton, ShellCommandLibrary, ShellCommandList, SftpDirectoryTable, SftpTextEditor,
   SuTermTooltip, SuTermTooltipMenu,
@@ -132,7 +132,7 @@ const editorEvents = new Set(["onRequestDocument", "onRequestHistory", "onPatch"
 const editorMetadataFields = new Set(["docId", "jobId", "version", "hostLabel", "path", "encoding", "bom", "newlines", "dirty", "saving", "restored", "error", "uncertainPath", "permissions"]);
 const plainObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 const forbiddenKeys = new Set(["__proto__", "prototype", "constructor", "dangerouslySetInnerHTML"]);
-const displayProps = new Set(("children id name title description label content footer className style role tabIndex hidden inert disabled required readOnly autoFocus autoComplete list placeholder value defaultValue checked defaultChecked type form action icon variant size tone treatment emphasis loading fullWidth hideLabel trailing error options items trigger tooltip side align open delayDuration min max step maxLength minLength inputMode pattern multiple accept rows cols scope colSpan rowSpan wrap spellCheck htmlFor dateTime href target rel download src alt width height viewBox preserveAspectRatio d x y x1 x2 y1 y2 cx cy r rx ry points fill fillRule stroke strokeWidth strokeLinecap strokeLinejoin strokeDasharray strokeDashoffset opacity focusable promptId promptText submitting text fileName").split(" "));
+const displayProps = new Set(("children id name title description label content footer className style role tabIndex hidden inert disabled required readOnly autoFocus autoComplete list placeholder value defaultValue checked defaultChecked type form action icon variant size tone treatment emphasis loading fullWidth hideLabel trailing error options items trigger tooltip side align open delayDuration showModeSwitch compact min max step maxLength minLength inputMode pattern multiple accept rows cols scope colSpan rowSpan wrap spellCheck htmlFor dateTime href target rel download src alt width height viewBox preserveAspectRatio d x y x1 x2 y1 y2 cx cy r rx ry points fill fillRule stroke strokeWidth strokeLinecap strokeLinejoin strokeDasharray strokeDashoffset opacity focusable promptId promptText submitting text fileName").split(" "));
 const recordProps = new Set(("id value label content description disabled icon action danger type onSelect items children name").split(" "));
 const styleProps = new Set(("display gridTemplateColumns gridTemplateRows gap rowGap columnGap flex flexDirection flexWrap alignItems justifyContent width height minWidth minHeight maxWidth maxHeight overflow overflowX overflowY whiteSpace fontSize fontFamily lineHeight color background backgroundColor borderColor padding paddingInline paddingBlock paddingTop paddingBottom paddingLeft paddingRight margin marginInline marginBlock marginTop marginBottom marginLeft marginRight opacity transform position top left right bottom zIndex pointerEvents userSelect flexBasis flexShrink flexGrow fontWeight textAlign wordBreak overflowWrap").split(" "));
 function allowedDisplayProp(key: string) { return key === "start" || displayProps.has(key) || eventNames.has(key) || /^(aria|data)-[a-z0-9-]+$/.test(key); }

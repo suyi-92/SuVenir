@@ -334,11 +334,11 @@
     width: var(--radix-popover-trigger-width);
     min-width: 180px;
     max-width: calc(100vw - 24px);
-    max-height: 220px;
+    max-height: min(210px, calc(var(--radix-popover-content-available-height, 210px) - 6px));
     overflow-y: auto;
     padding: 5px;
     border-radius: var(--sk-radius-xl);
-    border: 1px solid var(--sk-border);
+    border: 1px solid var(--sk-border-strong);
     background: var(--sk-overlay-bg);
     backdrop-filter: var(--sk-overlay-blur);
     box-shadow: var(--sk-shadow-md);

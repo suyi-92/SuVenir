@@ -4,7 +4,7 @@
 .settings-index nav button { width:100%; justify-content:flex-start; }
 .settings-index nav [aria-current=page], .settings-results button[data-selected] { background:var(--sk-bg-selected); color:var(--sk-fg); font-weight:600; }
 .settings-search { position:relative; z-index:3; flex:none; }
-.settings-results { position:absolute; top:calc(100% + 4px); left:0; background:var(--sk-overlay-bg,var(--sk-bg-surface)); color:var(--sk-fg); width:100%; max-height:42vh; overflow:auto; border:1px solid var(--sk-border-strong); border-radius:var(--sk-radius-md); padding:4px; z-index:4; box-shadow:var(--sk-shadow-md); }
+.settings-results { position:absolute; top:calc(100% + 4px); left:0; background:var(--sk-overlay-bg,var(--sk-bg-surface)); backdrop-filter:var(--sk-overlay-blur); color:var(--sk-fg); width:100%; max-height:42vh; overflow:auto; border:1px solid var(--sk-border-strong); border-radius:var(--sk-radius-md); padding:4px; z-index:4; box-shadow:var(--sk-shadow-md); }
 .settings-results button { display:block; width:100%; padding:6px 8px; border:0; border-radius:var(--sk-radius-xs); text-align:left; background:transparent; color:inherit; font:inherit; cursor:pointer; }
 .settings-results button:focus, .settings-results button[data-pointer-focus]:focus-visible, :root[data-ui-input-modality="pointer"] .settings-results button:focus-visible { outline:none; }
 :root:not([data-ui-input-modality="pointer"]) .settings-results button:focus-visible:not([data-pointer-focus]) { outline:2px solid var(--sk-border-focus); outline-offset:-2px; }

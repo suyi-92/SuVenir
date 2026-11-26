@@ -6,7 +6,7 @@
    * ========================================================================= */
   :root {
     --sk-font-sans: "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
-    --sk-font-serif: "Newsreader", "Georgia", "Songti SC", "Noto Serif SC", "STSong", serif;
+    --sk-font-serif: "Newsreader", "Georgia", "Cambria", "STZhongsong", "SimSun", "Songti SC", "Noto Serif SC", "STSong", serif;
     --sk-font-display: var(--sk-font-sans);
     --sk-font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, "Sarasa Mono SC", ui-monospace, monospace;
 
@@ -118,6 +118,8 @@
     --sk-warning-bg: #fef5df;
     --sk-danger: #c6362f;
     --sk-danger-hover: #ab2923;
+    --sk-danger-solid: #c6362f;
+    --sk-danger-solid-hover: #ab2923;
     --sk-danger-bg: #fdeceb;
     --sk-info: #2563ab;
     --sk-info-bg: #eaf3fd;
@@ -153,7 +155,7 @@
     --sk-bg-inset: #151412;
     --sk-bg-hover: rgba(244, 241, 234, 0.07);
     --sk-bg-active: rgba(244, 241, 234, 0.12);
-    --sk-bg-selected: rgba(224, 125, 89, 0.16);
+    --sk-bg-selected: rgba(224, 125, 89, 0.18);
     --sk-bg-scrim: rgba(0, 0, 0, 0.64);
     --sk-chrome-bg: #121110;
     --sk-overlay-bg: #24211e;
@@ -231,7 +233,7 @@
     --sk-bg-inset: #f7f8f9;
     --sk-bg-hover: rgba(13, 17, 23, 0.048);
     --sk-bg-active: rgba(13, 17, 23, 0.085);
-    --sk-bg-selected: rgba(12, 140, 94, 0.10);
+    --sk-bg-selected: rgba(15, 118, 110, 0.10);
     --sk-bg-scrim: rgba(13, 17, 23, 0.42);
     --sk-chrome-bg: #ffffff;
     --sk-overlay-bg: #ffffff;
@@ -249,25 +251,27 @@
     --sk-border: #e5e7eb;
     --sk-border-strong: #d1d5db;
     --sk-border-subtle: #f0f2f4;
-    --sk-border-focus: #0a7b52;
+    --sk-border-focus: #0f766e;
 
-    --sk-accent: #0a7b52;
-    --sk-accent-hover: #086845;
-    --sk-accent-active: #065437;
-    --sk-accent-soft: rgba(10, 123, 82, 0.10);
-    --sk-accent-fg: #086845;
+    --sk-accent: #0f766e;
+    --sk-accent-hover: #0d645d;
+    --sk-accent-active: #0a524c;
+    --sk-accent-soft: rgba(15, 118, 110, 0.11);
+    --sk-accent-fg: #0b5e57;
 
     --sk-primary-bg: #0d1117;
     --sk-primary-hover: #1f2937;
     --sk-primary-active: #000000;
     --sk-primary-fg: #ffffff;
 
-    --sk-positive: #0c8c5e;
-    --sk-positive-bg: #ecfdf5;
+    --sk-positive: #15803d;
+    --sk-positive-bg: #ecfdf3;
     --sk-warning: #b45309;
     --sk-warning-bg: #fffbeb;
     --sk-danger: #dc2626;
     --sk-danger-hover: #b91c1c;
+    --sk-danger-solid: #dc2626;
+    --sk-danger-solid-hover: #b91c1c;
     --sk-danger-bg: #fef2f2;
     --sk-info: #2563eb;
     --sk-info-bg: #eff6ff;
@@ -276,7 +280,7 @@
     --sk-shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.05);
     --sk-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.08);
     --sk-shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.14);
-    --sk-ring-focus: 0 0 0 3px rgba(12, 140, 94, 0.22);
+    --sk-ring-focus: 0 0 0 3px rgba(15, 118, 110, 0.22);
 
     --sk-code-bg: #f7f8fa;
     --sk-code-fg: #111827;
@@ -303,7 +307,7 @@
     --sk-bg-inset: #0e1013;
     --sk-bg-hover: rgba(255, 255, 255, 0.065);
     --sk-bg-active: rgba(255, 255, 255, 0.11);
-    --sk-bg-selected: rgba(52, 211, 153, 0.14);
+    --sk-bg-selected: rgba(45, 212, 191, 0.15);
     --sk-bg-scrim: rgba(0, 0, 0, 0.70);
     --sk-chrome-bg: #08090b;
     --sk-overlay-bg: #14171c;
@@ -315,27 +319,27 @@
     --sk-fg-secondary: #c2c8d0;
     --sk-fg-muted: #848d97;
     --sk-fg-subtle: #5c6570;
-    --sk-fg-on-accent: #071912;
+    --sk-fg-on-accent: #051b1a;
     --sk-fg-on-ink: #0b0c0e;
 
     --sk-border: rgba(255, 255, 255, 0.09);
     --sk-border-strong: rgba(255, 255, 255, 0.17);
     --sk-border-subtle: rgba(255, 255, 255, 0.05);
-    --sk-border-focus: #34d399;
+    --sk-border-focus: #2dd4bf;
 
-    --sk-accent: #34d399;
-    --sk-accent-hover: #4adeaa;
-    --sk-accent-active: #10b981;
-    --sk-accent-soft: rgba(52, 211, 153, 0.14);
-    --sk-accent-fg: #6ee7b7;
+    --sk-accent: #2dd4bf;
+    --sk-accent-hover: #5eead4;
+    --sk-accent-active: #14b8a6;
+    --sk-accent-soft: rgba(45, 212, 191, 0.15);
+    --sk-accent-fg: #5eead4;
 
     --sk-primary-bg: #f3f5f7;
     --sk-primary-hover: #ffffff;
     --sk-primary-active: #d9dfe6;
     --sk-primary-fg: #0b0c0e;
 
-    --sk-positive: #34d399;
-    --sk-positive-bg: rgba(52, 211, 153, 0.14);
+    --sk-positive: #4ade80;
+    --sk-positive-bg: rgba(74, 222, 128, 0.14);
     --sk-warning: #fbbf24;
     --sk-warning-bg: rgba(251, 191, 36, 0.14);
     --sk-danger: #f87171;
@@ -350,7 +354,7 @@
     --sk-shadow-sm: 0 3px 10px rgba(0, 0, 0, 0.40);
     --sk-shadow-md: 0 12px 28px rgba(0, 0, 0, 0.52);
     --sk-shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.68);
-    --sk-ring-focus: 0 0 0 3px rgba(52, 211, 153, 0.26);
+    --sk-ring-focus: 0 0 0 3px rgba(45, 212, 191, 0.26);
     --sk-rim-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.05);
 
     --sk-code-bg: #0e1013;
@@ -418,6 +422,8 @@
     --sk-warning-bg: #fef6e4;
     --sk-danger: #d93848;
     --sk-danger-hover: #be2636;
+    --sk-danger-solid: #d93848;
+    --sk-danger-solid-hover: #be2636;
     --sk-danger-bg: #fdecef;
     --sk-info: #3b5bdb;
     --sk-info-bg: #edf2ff;
@@ -453,7 +459,7 @@
     --sk-bg-inset: #0e101a;
     --sk-bg-hover: rgba(242, 243, 250, 0.07);
     --sk-bg-active: rgba(242, 243, 250, 0.12);
-    --sk-bg-selected: rgba(124, 122, 255, 0.18);
+    --sk-bg-selected: rgba(124, 122, 255, 0.19);
     --sk-bg-scrim: rgba(6, 7, 14, 0.70);
     --sk-chrome-bg: #0c0d16;
     --sk-overlay-bg: #1c1e30;
@@ -464,14 +470,14 @@
     --sk-fg: #f2f3fa;
     --sk-fg-secondary: #c5c8de;
     --sk-fg-muted: #8c91b0;
-    --sk-fg-subtle: #626785;
+    --sk-fg-subtle: #787ea0;
     --sk-fg-on-accent: #ffffff;
     --sk-fg-on-ink: #11121d;
 
     --sk-border: rgba(226, 229, 255, 0.09);
     --sk-border-strong: rgba(226, 229, 255, 0.18);
     --sk-border-subtle: rgba(226, 229, 255, 0.05);
-    --sk-border-focus: #818cf8;
+    --sk-border-focus: #7c7aff;
 
     --sk-accent: #7c7aff;
     --sk-accent-hover: #908eff;
@@ -531,7 +537,7 @@
     --sk-bg-inset: #efeae0;
     --sk-bg-hover: rgba(31, 36, 31, 0.055);
     --sk-bg-active: rgba(31, 36, 31, 0.095);
-    --sk-bg-selected: rgba(33, 66, 49, 0.11);
+    --sk-bg-selected: rgba(29, 122, 102, 0.12);
     --sk-bg-scrim: rgba(22, 28, 23, 0.44);
     --sk-chrome-bg: #ebe6dc;
     --sk-overlay-bg: #fbfaf6;
@@ -549,25 +555,27 @@
     --sk-border: rgba(31, 36, 31, 0.11);
     --sk-border-strong: rgba(31, 36, 31, 0.20);
     --sk-border-subtle: rgba(31, 36, 31, 0.06);
-    --sk-border-focus: #214231;
+    --sk-border-focus: #1d7a66;
 
-    --sk-accent: #2d7a57;
-    --sk-accent-hover: #236346;
-    --sk-accent-active: #1a4e36;
-    --sk-accent-soft: rgba(45, 122, 87, 0.12);
-    --sk-accent-fg: #1f5c40;
+    --sk-accent: #1d7a66;
+    --sk-accent-hover: #176655;
+    --sk-accent-active: #115244;
+    --sk-accent-soft: rgba(29, 122, 102, 0.12);
+    --sk-accent-fg: #156050;
 
     --sk-primary-bg: #1e3a2b;
     --sk-primary-hover: #162c20;
     --sk-primary-active: #0e1f16;
     --sk-primary-fg: #f7f5ef;
 
-    --sk-positive: #2d6a4f;
-    --sk-positive-bg: #e5f0ea;
+    --sk-positive: #3b7a37;
+    --sk-positive-bg: #eaf4e8;
     --sk-warning: #9c6b17;
     --sk-warning-bg: #f6ecd7;
     --sk-danger: #b54132;
     --sk-danger-hover: #963225;
+    --sk-danger-solid: #b54132;
+    --sk-danger-solid-hover: #963225;
     --sk-danger-bg: #f7e6e3;
     --sk-info: #2463b8;
     --sk-info-bg: #e5effb;
@@ -576,7 +584,7 @@
     --sk-shadow-sm: 0 2px 6px rgba(26, 32, 26, 0.06);
     --sk-shadow-md: 0 10px 24px rgba(26, 32, 26, 0.09);
     --sk-shadow-lg: 0 22px 52px rgba(26, 32, 26, 0.15);
-    --sk-ring-focus: 0 0 0 3px rgba(33, 66, 49, 0.22);
+    --sk-ring-focus: 0 0 0 3px rgba(29, 122, 102, 0.22);
 
     --sk-code-bg: #ede9df;
     --sk-code-fg: #1f241f;
@@ -603,7 +611,7 @@
     --sk-bg-inset: #101411;
     --sk-bg-hover: rgba(239, 241, 236, 0.07);
     --sk-bg-active: rgba(239, 241, 236, 0.12);
-    --sk-bg-selected: rgba(95, 168, 126, 0.17);
+    --sk-bg-selected: rgba(78, 196, 167, 0.17);
     --sk-bg-scrim: rgba(6, 10, 7, 0.68);
     --sk-chrome-bg: #0e120f;
     --sk-overlay-bg: #1e251f;
@@ -615,27 +623,27 @@
     --sk-fg-secondary: #c4ccc0;
     --sk-fg-muted: #8d978a;
     --sk-fg-subtle: #646e61;
-    --sk-fg-on-accent: #0c1912;
+    --sk-fg-on-accent: #0a1b17;
     --sk-fg-on-ink: #131714;
 
     --sk-border: rgba(239, 241, 236, 0.10);
     --sk-border-strong: rgba(239, 241, 236, 0.18);
     --sk-border-subtle: rgba(239, 241, 236, 0.055);
-    --sk-border-focus: #5fa87e;
+    --sk-border-focus: #4ec4a7;
 
-    --sk-accent: #4fba84;
-    --sk-accent-hover: #64ca96;
-    --sk-accent-active: #3ca370;
-    --sk-accent-soft: rgba(79, 186, 132, 0.16);
-    --sk-accent-fg: #7dd9ab;
+    --sk-accent: #4ec4a7;
+    --sk-accent-hover: #67d4b9;
+    --sk-accent-active: #39ad90;
+    --sk-accent-soft: rgba(78, 196, 167, 0.16);
+    --sk-accent-fg: #82e0c8;
 
     --sk-primary-bg: #eef2ec;
     --sk-primary-hover: #ffffff;
     --sk-primary-active: #d8e0d4;
     --sk-primary-fg: #131714;
 
-    --sk-positive: #5ec28c;
-    --sk-positive-bg: rgba(94, 194, 140, 0.14);
+    --sk-positive: #74c96b;
+    --sk-positive-bg: rgba(116, 201, 107, 0.14);
     --sk-warning: #ebbf66;
     --sk-warning-bg: rgba(224, 179, 90, 0.16);
     --sk-danger: #e87a6b;
@@ -650,7 +658,7 @@
     --sk-shadow-sm: 0 3px 10px rgba(0, 0, 0, 0.38);
     --sk-shadow-md: 0 12px 28px rgba(0, 0, 0, 0.50);
     --sk-shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.65);
-    --sk-ring-focus: 0 0 0 3px rgba(95, 168, 126, 0.28);
+    --sk-ring-focus: 0 0 0 3px rgba(78, 196, 167, 0.28);
     --sk-rim-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.05);
 
     --sk-code-bg: #0f1310;
@@ -684,7 +692,7 @@
     --sk-bg-selected: rgba(0, 113, 227, 0.12);
     --sk-bg-scrim: rgba(15, 23, 42, 0.36);
     --sk-chrome-bg: rgba(248, 251, 255, 0.78);
-    --sk-overlay-bg: rgba(255, 255, 255, 0.95);
+    --sk-overlay-bg: rgba(255, 255, 255, 0.97);
     --sk-tooltip-bg: var(--sk-fg);
     --sk-tooltip-fg: var(--sk-fg-on-ink);
     --sk-tooltip-border: transparent;
@@ -722,9 +730,11 @@
     --sk-warning-bg: rgba(180, 105, 14, 0.11);
     --sk-danger: #d92d20;
     --sk-danger-hover: #b42318;
+    --sk-danger-solid: #d92d20;
+    --sk-danger-solid-hover: #b42318;
     --sk-danger-bg: rgba(217, 45, 32, 0.11);
-    --sk-info: #0071e3;
-    --sk-info-bg: rgba(0, 113, 227, 0.11);
+    --sk-info: #0284c7;
+    --sk-info-bg: rgba(2, 132, 199, 0.11);
 
     --sk-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
     --sk-shadow-sm: 0 4px 12px rgba(15, 23, 42, 0.07), var(--sk-rim-highlight);
@@ -758,9 +768,9 @@
     --sk-bg-hover: rgba(241, 245, 255, 0.08);
     --sk-bg-active: rgba(241, 245, 255, 0.13);
     --sk-bg-selected: rgba(59, 158, 255, 0.18);
-    --sk-bg-scrim: rgba(4, 7, 14, 0.68);
+    --sk-bg-scrim: rgba(3, 6, 12, 0.74);
     --sk-chrome-bg: rgba(15, 20, 32, 0.80);
-    --sk-overlay-bg: rgba(20, 26, 40, 0.95);
+    --sk-overlay-bg: rgba(18, 24, 38, 0.98);
     --sk-tooltip-bg: rgba(20, 26, 40, 0.96);
     --sk-tooltip-fg: #f1f5ff;
     --sk-tooltip-border: rgba(226, 236, 255, 0.20);
@@ -801,8 +811,8 @@
     --sk-danger-solid: #cc314b;
     --sk-danger-solid-hover: #b5253e;
     --sk-danger-bg: rgba(251, 113, 133, 0.16);
-    --sk-info: #58adff;
-    --sk-info-bg: rgba(88, 173, 255, 0.16);
+    --sk-info: #38bdf8;
+    --sk-info-bg: rgba(56, 189, 248, 0.16);
 
     --sk-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.30);
     --sk-shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.38), var(--sk-rim-highlight);

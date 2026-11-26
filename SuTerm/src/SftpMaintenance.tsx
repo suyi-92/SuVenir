@@ -3,6 +3,7 @@ import { Badge, Button, Checkbox, Notice, SelectField, TextField } from "@sukit/
 import { NativeDialog as Dialog, useNativeWindows } from "./native-windows";
 import { NativeAsyncAction, NativeSftpMaintenanceAction, NativeSftpMaintenanceCancel } from "./native-view-protocol";
 import { SftpTextEditor } from "./SftpTextEditor";
+import { isDesktop } from "./ssh";
 import { directoryAt, displayRemote, remoteJoin, remoteParent, sftpConnected, sftpEditorTarget, type SftpConnection } from "./sftp-files";
 import { sftpEndpointMatches } from "./sftp-target";
 import type { SftpFilesPort } from "./SftpFiles";
@@ -72,7 +73,7 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
     if (operation.current !== null) return;
     operation.current = jobId;
     setOperationJobId(jobId); setBusy(true); setError("");
-    try { await action(); } catch (reason) { setError(String(reason)); }
+    try { await action(); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { operation.current = null; setBusy(false); setOperationJobId(""); }
   }
   async function request<T>(requestValue: Record<string, unknown>, jobId = currentJobId): Promise<T> {
@@ -88,6 +89,7 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
     return manager.maintenancePlanPage ? await manager.maintenancePlanPage(planId, cursor, filter) : await request<SftpMaintenancePage>({ type: "page", planId, cursor }, jobId);
   }
   async function readPlans(cursor = 0, back = false): Promise<void> {
+    if (!isDesktop()) throw new Error("请使用 Windows 桌面应用查看本地维护计划。");
     if (!manager.maintenancePlans) throw new Error("本地计划入口不可用。");
     const result = await manager.maintenancePlans(cursor);
     setPlans(result.plans); setPlansNext(result.next); setPlansRead(true);

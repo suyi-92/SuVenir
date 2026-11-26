@@ -27,9 +27,10 @@ import {
 } from "./workspace-storage";
 import {
   resolveTerminalColorScheme,
-  terminalThemes,
+  resolveTerminalTheme,
   type TerminalColorPreference,
   type TerminalColorScheme,
+  type TerminalThemePreset,
 } from "./terminal-theme";
 import { createTerminalScrollbarVisibility } from "./terminal-scrollbar";
 import type { ManagedSession } from "./session-recovery";
@@ -622,6 +623,7 @@ export class SessionRuntime {
   } | null = null;
   private defaultFontSize: number;
   private interfaceTheme: TerminalColorScheme;
+  private themePreset: TerminalThemePreset;
   private readonly paneShells = new Map<string, PaneShellContext>();
   private shellHookInstalled = false;
   private readonly transferPickers = new Map<
@@ -650,9 +652,11 @@ export class SessionRuntime {
     private readonly history?: CommandHistoryStore,
     source: SessionSource = "saved-ssh",
     localShell?: LocalSshShell,
+    themePreset: TerminalThemePreset = "paper",
   ) {
     this.defaultFontSize = defaultFontSize;
     this.interfaceTheme = interfaceTheme;
+    this.themePreset = themePreset;
     this.snapshot = {
       sessionId,
       source,
@@ -692,9 +696,10 @@ export class SessionRuntime {
       cursorInactiveStyle: "none",
       disableStdin: true,
       theme: {
-        ...terminalThemes[
-          resolveTerminalColorScheme(settings.colorScheme, interfaceTheme)
-        ],
+        ...resolveTerminalTheme(
+          resolveTerminalColorScheme(settings.colorScheme, interfaceTheme),
+          themePreset,
+        ),
       },
     });
     this.inputAdapter = new TerminalInputAdapter(this.terminal);
@@ -947,10 +952,13 @@ export class SessionRuntime {
     this.fit();
   }
 
-  setInterfaceTheme(theme: TerminalColorScheme): void {
-    if (this.disposed || this.interfaceTheme === theme) return;
+  setInterfaceTheme(theme: TerminalColorScheme, preset?: TerminalThemePreset): void {
+    const nextPreset = preset ?? this.themePreset;
+    if (this.disposed || (this.interfaceTheme === theme && this.themePreset === nextPreset)) return;
+    const presetChanged = this.themePreset !== nextPreset;
     this.interfaceTheme = theme;
-    if ((this.snapshot.colorScheme ?? "follow") === "follow") this.applyTheme();
+    this.themePreset = nextPreset;
+    if (presetChanged || (this.snapshot.colorScheme ?? "follow") === "follow") this.applyTheme();
   }
 
   private applyTheme(): void {
@@ -958,9 +966,10 @@ export class SessionRuntime {
       this.snapshot.colorScheme,
       this.interfaceTheme,
     );
-    this.terminal.options.theme = { ...terminalThemes[colorScheme] };
+    const palette = resolveTerminalTheme(colorScheme, this.themePreset);
+    this.terminal.options.theme = { ...palette };
     this.connection?.tmux?.setTerminalOptions({
-      theme: { ...terminalThemes[colorScheme] },
+      theme: { ...palette },
     });
   }
 
@@ -3166,12 +3175,14 @@ export class SessionManager {
   private readonly listeners = new Set<() => void>();
   private snapshots: readonly SessionSnapshot[] = [];
   private interfaceTheme: TerminalColorScheme;
+  private themePreset: TerminalThemePreset;
   private resizeSources = new Set<"split" | "sidebar">();
   private defaultTransferPicker: TerminalTransferPicker = (operation) =>
     operation();
 
-  constructor(interfaceTheme: TerminalColorScheme = "dark") {
+  constructor(interfaceTheme: TerminalColorScheme = "dark", themePreset: TerminalThemePreset = "paper") {
     this.interfaceTheme = interfaceTheme;
+    this.themePreset = themePreset;
   }
 
   getSnapshot = (): readonly SessionSnapshot[] => this.snapshots;
@@ -3217,6 +3228,7 @@ export class SessionManager {
       this.history,
       source,
       localShell,
+      this.themePreset,
     );
     runtime.setDefaultTransferPicker(this.defaultTransferPicker);
     runtime.setResizing(this.resizeSources.size > 0);
@@ -3252,6 +3264,7 @@ export class SessionManager {
       this.history,
       source,
       localShell,
+      this.themePreset,
     );
     runtime.setDefaultTransferPicker(this.defaultTransferPicker);
     runtime.setResizing(this.resizeSources.size > 0);
@@ -3266,10 +3279,12 @@ export class SessionManager {
       runtime.applySettings(settings, preserveFontSize);
   }
 
-  setInterfaceTheme(theme: TerminalColorScheme): void {
+  setInterfaceTheme(theme: TerminalColorScheme, preset?: TerminalThemePreset): void {
+    const nextPreset = preset ?? this.themePreset;
     this.interfaceTheme = theme;
+    this.themePreset = nextPreset;
     for (const runtime of this.runtimes.values())
-      runtime.setInterfaceTheme(theme);
+      runtime.setInterfaceTheme(theme, nextPreset);
   }
 
   setResizing(resizing: boolean, source: "split" | "sidebar" = "split"): void {

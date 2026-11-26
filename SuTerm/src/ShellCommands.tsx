@@ -354,11 +354,11 @@ export function useShellCommandsView({ target, repository, history, integration,
       {message && <Notice tone="danger">{message}</Notice>}
       {sourceRaw !== saved.raw && <Notice tone="warning">仓库已在其他窗口改变，当前草稿已保留。保存将报告冲突，请保留草稿并核对最新仓库。</Notice>}
       <div className="shell-command-editor-fields">
-        <TextField label="命令名称" value={draft.name} maxLength={256} onChange={event => setDraft({ ...draft, name: event.target.value })} />
-        <TextField label="分组" value={draft.group} maxLength={256} onChange={event => setDraft({ ...draft, group: event.target.value })} />
+        <TextField label="命令名称" placeholder="例如：查看磁盘空间" value={draft.name} maxLength={256} onChange={event => setDraft({ ...draft, name: event.target.value })} />
+        <TextField label="分组" placeholder="例如：常用" value={draft.group} maxLength={256} onChange={event => setDraft({ ...draft, group: event.target.value })} />
       </div>
-      <TextArea label="多行命令模板" value={draft.template} rows={6} maxLength={65_536} spellCheck={false} onChange={event => setDraft({ ...draft, template: event.target.value })} />
-      <TextField label="说明（可选）" value={draft.description} maxLength={4_096} onChange={event => setDraft({ ...draft, description: event.target.value })} />
+      <TextArea label="多行命令模板" placeholder="例如：df -h {{mount}}" value={draft.template} rows={6} maxLength={65_536} spellCheck={false} onChange={event => setDraft({ ...draft, template: event.target.value })} />
+      <TextField label="说明（可选）" placeholder="补充用途或注意事项" value={draft.description} maxLength={4_096} onChange={event => setDraft({ ...draft, description: event.target.value })} />
       <Checkbox label="置顶" checked={draft.pinned} onCheckedChange={value => setDraft({ ...draft, pinned: value === true })} />
       <details className="shell-command-editor-options">
         <summary>参数与适用范围</summary>

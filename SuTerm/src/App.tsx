@@ -23,7 +23,7 @@ import {
   SettingRow,
   TextArea,
   TextField,
-  THEME_PRESETS,
+  ThemePicker,
   ThemeProvider,
   ToastProvider,
   TooltipProvider,
@@ -83,7 +83,7 @@ import { NativeDialog as Dialog, NativeWindowsProvider, useNativeWindows } from 
 import { invoke } from "@tauri-apps/api/core";
 import type { HostRowSession } from "./HostRow";
 import { pendingTmuxRecoveries, recentToolJobs, toolNames, type ToolKind, type ToolRequest, type ToolTarget } from "./tool-workflow";
-import { resolveTerminalColorScheme, terminalThemes } from "./terminal-theme";
+import { resolveTerminalColorScheme, resolveTerminalTheme } from "./terminal-theme";
 import { createWorkspaceDocument, isTerminalSettings, MAX_RECENT_HOSTS, readSidebarPreference, readWorkspaceStorage,
   sidebarPreferenceKey, type WorkbenchSidebar, type WorkspaceStorageSnapshot } from "./workspace-storage";
 import { useWorkspaceStorage } from "./use-workspace-storage";
@@ -227,7 +227,7 @@ function Workbench() {
   );
   const [hostStorage, setHostStorage] = useState(() => readHostStorage());
   const [initialWorkspaceStorage] = useState(() => readWorkspaceStorage());
-  const [sessionManager] = useState(() => new SessionManager(theme));
+  const [sessionManager] = useState(() => new SessionManager(theme, themePreset));
   const [toolManager] = useState(() => new ToolJobManager());
   const [commandRepository] = useState(() => new CommandRepositoryStore());
   const previewBeforeFill = useSyncExternalStore(commandRepository.subscribe, commandRepository.getPreviewBeforeFill);
@@ -990,8 +990,8 @@ function Workbench() {
   }, [availableHosts, hostSearchIndex, search, groupFilter, openedOnly, openedOnly ? hostSessions : null]);
 
   useLayoutEffect(() => {
-    sessionManager.setInterfaceTheme(theme);
-  }, [sessionManager, theme]);
+    sessionManager.setInterfaceTheme(theme, themePreset);
+  }, [sessionManager, theme, themePreset]);
 
   useEffect(() => {
     for (const runtime of sessionSnapshots) {
@@ -1490,7 +1490,12 @@ function Workbench() {
   }
 
   function openLocalShell(shell?: DetectedLocalSshShell, sourceId?: string) {
-    if (!isDesktop()) { setConnectionError("本地终端需要使用 Windows 桌面应用。"); return; }
+    if (!isDesktop()) {
+      const msg = "本地终端需要使用 Windows 桌面应用。";
+      setConnectionError(msg);
+      toast(msg, { tone: "warning" });
+      return;
+    }
     const id = openSession(localShellDisplay(shell), null, undefined, "local-powershell",
       sourceId ? { sourceId, direction: "horizontal" } : undefined, shell);
     if (id) focusSession(id);
@@ -3132,7 +3137,7 @@ function Workbench() {
         hosts={configPreviewFromDraft ? undefined : hosts} onSelectHost={handleSelectPreviewHost} />
       <PaneDockingPreview
         preview={paneDocking.preview}
-        accent={terminalThemes[terminalColorScheme].cursor}
+        accent={resolveTerminalTheme(terminalColorScheme, themePreset).cursor}
       />
       <PaneDockingGuide guide={paneDocking.guide} />
       <TabReorderIndicator target={paneDocking.tabInsertion} />
@@ -3450,43 +3455,10 @@ function Workbench() {
               <strong className="settings-theme-title">界面风格</strong>
               <span className="settings-theme-subtitle">SuKit v2 · 5 套正交主题（与浅色 / 深色自由组合）</span>
             </div>
-            <div className="settings-theme-presets" role="radiogroup" aria-label="界面风格">
-              {THEME_PRESETS.map((item) => {
-                const active = themePreset === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    className="settings-theme-card"
-                    data-active={active ? "true" : undefined}
-                    onClick={() => setThemePreset(item.id)}
-                  >
-                    <span
-                      className="settings-theme-swatch"
-                      aria-hidden="true"
-                      style={{
-                        backgroundColor: theme === "dark" ? item.swatches.darkCanvas : item.swatches.lightCanvas,
-                      }}
-                    >
-                      <span
-                        className="settings-theme-swatch-dot"
-                        style={{ backgroundColor: item.swatches.accent }}
-                      />
-                    </span>
-                    <span className="settings-theme-meta">
-                      <span className="settings-theme-label">{item.label}</span>
-                      <span className="settings-theme-desc">{item.description}</span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            <ThemePicker showModeSwitch={false} value={themePreset} onValueChange={value => setThemePreset(value)} />
           </div>
           <div data-setting-item="theme" tabIndex={-1}><SettingRow label="界面主题"><div className="settings-control"><SelectField
-            hideLabel label="界面主题" value={themeMode} onValueChange={value => setTheme(value === "dark" || value === "light" ? value : "system",
-              document.querySelector('[role="dialog"][data-state="open"]:has(#terminal-settings-form)'))}
+            hideLabel label="界面主题" value={themeMode} onValueChange={value => setTheme(value === "dark" || value === "light" ? value : "system", null)}
             options={[{ value: "system", label: "跟随系统" }, { value: "light", label: "浅色" }, { value: "dark", label: "深色" }]} /></div></SettingRow></div>
           <div data-setting-item="scheme" tabIndex={-1}><SettingRow label="终端配色"><div className="settings-control"><SelectField
             hideLabel label="终端配色"

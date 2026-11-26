@@ -2332,10 +2332,12 @@ export function SuDexPanel({
         });
       } else {
         if (isCreatingProvider) {
+          const msg = '当前宿主未启用草稿直测，请先保存新增服务商后再执行连接测试';
           setSettingsFeedback({
             tone: 'info',
-            text: '当前宿主未启用草稿直测，请先保存新增服务商后再执行连接测试',
+            text: msg,
           });
+          toast('请先保存新增服务商后再测试', { tone: 'neutral' });
           return;
         }
         res = await client.testProvider(selectedSettingsId);
@@ -2346,11 +2348,19 @@ export function SuDexPanel({
         tone: res.ok ? 'positive' : 'danger',
         text: res.message,
       });
+      toast(
+        res.ok
+          ? `连通性测试通过 (${res.latencyMs}ms)`
+          : `连通性测试失败：${res.message}`,
+        { tone: res.ok ? 'positive' : 'danger' },
+      );
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
       setSettingsFeedback({
         tone: 'danger',
-        text: err instanceof Error ? err.message : String(err),
+        text: errMsg,
       });
+      toast(`连通性测试失败：${errMsg}`, { tone: 'danger' });
     } finally {
       setTestingProvider(false);
     }
@@ -2364,6 +2374,7 @@ export function SuDexPanel({
     formProtocol,
     isCreatingProvider,
     selectedSettingsId,
+    toast,
   ]);
 
   const handleDeleteCurrentProvider = React.useCallback(async () => {
@@ -3073,7 +3084,7 @@ export function SuDexPanel({
               <Tooltip content={settingsTooltip}>
                 <IconButton
                   icon={<Settings size={15} strokeWidth={1.7} />}
-                  label="模型与 API 设置"
+                  label={hasExtensionsTabs ? '设置' : '模型与 API 设置'}
                   variant={view === 'settings' ? 'secondary' : 'ghost'}
                   size="sm"
                   onClick={() =>

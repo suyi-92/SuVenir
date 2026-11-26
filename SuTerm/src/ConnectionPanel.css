@@ -7,6 +7,8 @@
   flex-shrink: 0;
   border-right: 1px solid var(--app-border);
   background: var(--app-sidebar);
+  backdrop-filter: var(--sk-chrome-blur);
+  overflow: hidden;
 }
 
 .connection-browser[hidden] {

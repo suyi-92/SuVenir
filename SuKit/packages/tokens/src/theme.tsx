@@ -12,7 +12,10 @@ export interface ThemePresetMeta {
   swatches: {
     lightCanvas: string;
     darkCanvas: string;
+    lightSurface: string;
+    darkSurface: string;
     accent: string;
+    darkAccent: string;
   };
 }
 
@@ -22,35 +25,70 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     name: 'Editorial Paper',
     label: '人文纸墨（默认）',
     description: '温润暖米纸与暖炭暗黑，低噪护眼，陶橙单点强调',
-    swatches: { lightCanvas: '#faf9f5', darkCanvas: '#181715', accent: '#c96442' },
+    swatches: {
+      lightCanvas: '#faf9f5',
+      darkCanvas: '#181715',
+      lightSurface: '#ede8dd',
+      darkSurface: '#2c2823',
+      accent: '#c96442',
+      darkAccent: '#e07d59',
+    },
   },
   {
     id: 'pure',
     name: 'Mintlify Pure',
     label: '无界纯白',
-    description: '100% 纯白画布与极净墨黑，极细发丝线 + 薄荷强调',
-    swatches: { lightCanvas: '#ffffff', darkCanvas: '#0b0c0e', accent: '#0c8c5e' },
+    description: '100% 纯白画布与极净墨黑，极细发丝线 + 碧青强调',
+    swatches: {
+      lightCanvas: '#ffffff',
+      darkCanvas: '#0b0c0e',
+      lightSurface: '#eceff2',
+      darkSurface: '#1d2229',
+      accent: '#0f766e',
+      darkAccent: '#2dd4bf',
+    },
   },
   {
     id: 'silk',
     name: 'Mercury Silk',
     label: '水银柔紫',
     description: '淡雾丝绸白卡与墨紫夜空，零硬框柔影配靛紫',
-    swatches: { lightCanvas: '#f6f7fb', darkCanvas: '#11121d', accent: '#4f46e5' },
+    swatches: {
+      lightCanvas: '#f6f7fb',
+      darkCanvas: '#11121d',
+      lightSurface: '#e5e9f7',
+      darkSurface: '#252847',
+      accent: '#4f46e5',
+      darkAccent: '#7c7aff',
+    },
   },
   {
     id: 'botanical',
     name: 'Oura Botanical',
     label: '大地青瓷',
     description: '亚麻燕麦白与深墨橄榄，森绿主操作与青瓷色系',
-    swatches: { lightCanvas: '#f5f2eb', darkCanvas: '#131714', accent: '#2d7a57' },
+    swatches: {
+      lightCanvas: '#f5f2eb',
+      darkCanvas: '#131714',
+      lightSurface: '#e3ddd0',
+      darkSurface: '#233026',
+      accent: '#1d7a66',
+      darkAccent: '#4ec4a7',
+    },
   },
   {
     id: 'glass',
     name: 'Spatial Glass',
     label: '空气玻璃',
     description: '雪白冰透与夜幕磨砂，顶部高光与局部柔雾',
-    swatches: { lightCanvas: '#f1f5fb', darkCanvas: '#0d111a', accent: '#0071e3' },
+    swatches: {
+      lightCanvas: '#edf4fc',
+      darkCanvas: '#0d1424',
+      lightSurface: '#d6e6fa',
+      darkSurface: '#1e3050',
+      accent: '#0071e3',
+      darkAccent: '#3b9eff',
+    },
   },
 ] as const;
 
@@ -137,24 +175,34 @@ export function ThemeProvider({
 
   const resolvedMode: ResolvedThemeMode = mode === 'system' ? systemMode : mode;
   const previousResolvedRef = React.useRef<ResolvedThemeMode>(resolvedMode);
+  const previousPresetRef = React.useRef<ThemePreset>(preset);
   const changingTimerRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const changingFrameRef = React.useRef<number | undefined>(undefined);
 
   React.useLayoutEffect(() => {
     if (typeof document === 'undefined') return;
     const root = document.documentElement;
+    const themeChanged = previousResolvedRef.current !== resolvedMode || previousPresetRef.current !== preset;
     if (
-      previousResolvedRef.current !== resolvedMode &&
+      themeChanged &&
       typeof window !== 'undefined' &&
       !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
     ) {
       if (changingTimerRef.current !== undefined) clearTimeout(changingTimerRef.current);
+      if (changingFrameRef.current !== undefined) cancelAnimationFrame(changingFrameRef.current);
       root.dataset.themeChanging = 'true';
-      changingTimerRef.current = setTimeout(() => {
+      const clearFlag = () => {
         delete root.dataset.themeChanging;
         changingTimerRef.current = undefined;
-      }, 220);
+        changingFrameRef.current = undefined;
+      };
+      changingFrameRef.current = requestAnimationFrame(() => {
+        changingFrameRef.current = requestAnimationFrame(clearFlag);
+      });
+      changingTimerRef.current = setTimeout(clearFlag, 180);
     }
     previousResolvedRef.current = resolvedMode;
+    previousPresetRef.current = preset;
     root.setAttribute('data-sukit-theme', preset);
     root.setAttribute('data-sukit-mode', resolvedMode);
     root.setAttribute('data-theme', resolvedMode);
@@ -164,6 +212,7 @@ export function ThemeProvider({
   React.useEffect(() => {
     return () => {
       if (changingTimerRef.current !== undefined) clearTimeout(changingTimerRef.current);
+      if (changingFrameRef.current !== undefined) cancelAnimationFrame(changingFrameRef.current);
     };
   }, []);
 

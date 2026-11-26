@@ -14,6 +14,10 @@ export function useThemeTransition() {
   const intendedMode = useRef(mode);
   const active = useRef<{ stop(): void } | null>(null);
 
+  useEffect(() => {
+    intendedMode.current = mode;
+  }, [mode]);
+
   useEffect(() => () => {
     const request = active.current;
     active.current = null;
