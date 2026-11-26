@@ -1079,7 +1079,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
           {nativeSurface ? (transferCount > 0 && <Button size="sm" variant="secondary" onClick={() => setView("queue")}>传输 · {transferCount}</Button>)
             : <div className="sftp-actions sftp-sidebar-actions" role="group" aria-label="文件操作">
               <Button size="sm" variant="secondary" disabled={!uploadFile} onClick={uploadFile}>上传文件</Button>
-              {!workspaceFiles && <Button size="sm" variant="ghost" aria-label="传输队列" onClick={showTransfers}>传输队列{transferCount > 0 && ` · ${transferCount}`}</Button>}
+              {!workspaceFiles && <Button size="sm" variant="secondary" aria-label="传输队列" onClick={showTransfers}>传输队列{transferCount > 0 && ` · ${transferCount}`}</Button>}
               {bookmarkKey && connection && <SftpBookmarks key={bookmarkKey} storageKey={bookmarkKey} currentPath={connection.path}
                 localHint={localWorkspace.directory?.pathLabel}
                 canSave={connection.directoryValid && !connection.listing} visible={open && !blocked && !interactionBlocked}

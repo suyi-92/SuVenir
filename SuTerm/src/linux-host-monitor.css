@@ -40,7 +40,6 @@
   display: grid;
   gap: 8px;
   min-width: 0;
-  margin-inline: 2px;
 }
 .monitor-controls {
   display: grid;

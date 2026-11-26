@@ -75,8 +75,8 @@
 .sftp-diagnostic { max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 .sftp-history { display: grid; gap: 10px; min-width: 0; }
 .sftp-history h3 { margin: 0; font-size: 14px; }
-.sftp-view-tabs { gap: 4px; padding-bottom: 8px; border-bottom: 1px solid var(--sk-border-subtle); }
-.sftp-view-tabs button { padding-inline: 8px; }
+.sftp-view-tabs { gap: 3px; padding-bottom: 8px; border-bottom: 1px solid var(--sk-border-subtle); }
+.sftp-view-tabs button { padding-inline: 6px; font-size: 11.5px; }
 .sftp-pagination { gap: 6px; }
 .sftp-pagination button { padding-inline: 8px; }
 .sftp-page-indicator { font-size: var(--sk-text-xs); color: var(--sk-fg-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -127,7 +127,7 @@
   display: flex;
   align-items: center;
   min-width: 0;
-  min-height: var(--sk-h-sm);
+  min-height: 22px;
 }
 .tool-sidebar-heading-actions > .sftp-status-slot { justify-content: flex-end; min-width: 5rem; }
 @container (max-width: 282px) {
@@ -148,7 +148,7 @@
 .sftp-bookmark-list { display: grid; gap: 2px; max-height: 38vh; overflow: auto; margin: 0; padding: 0; list-style: none; }
 .sftp-bookmark-list > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .sftp-bookmark-list > li > button:first-child { justify-content: flex-start; text-align: start; }
-.sftp-sidebar-actions { gap: 4px; }
+.sftp-sidebar-actions { gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--sk-border-subtle); }
 .sftp-directory-panes, .sftp-remote-pane, .sftp-local-pane { display: grid; gap: 10px; min-width: 0; align-content: start; }
 .sftp-local-pane { padding: 10px 12px; border: 1px solid var(--sk-border); border-radius: var(--sk-radius-lg); background: var(--sk-bg-surface); box-shadow: var(--sk-shadow-xs); }
 .sftp-pane-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; min-height: var(--sk-h-sm); }

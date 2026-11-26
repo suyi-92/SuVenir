@@ -340,7 +340,7 @@ export function useShellCommandsView({ target, repository, history, integration,
     {!applicable && <Notice tone="warning">当前主机在此命令的适用范围之外。</Notice>}
     <div className="shell-command-toolbar">
       <ShellCommandFillButton key={`fill-${sendIdentity}`} disabled={!canSend} onClick={() => void run(() => send(false))} />
-      {!quickFill && <Button key={`execute-${sendIdentity}`} variant="secondary" disabled={!canSend} onClick={() => void run(() => send(true))}>执行命令</Button>}
+      {!quickFill && <Button key={`execute-${sendIdentity}`} variant="primary" disabled={!canSend} onClick={() => void run(() => send(true))}>执行命令</Button>}
     </div>
     {selected.parameters.some(parameter => parameter.kind === "secret") && <p>Secret 仅临时驻留，应用命令历史使用占位符。远端回显、录制输出与 Shell 自身历史可能包含原值。</p>}
   </section>;
@@ -379,8 +379,10 @@ export function useShellCommandsView({ target, repository, history, integration,
               onChange={event => updateParameter(index, { choices: event.target.value.split("\n") })} />}
             {parameter.kind !== "secret" && <TextField label="默认值" value={parameter.defaultValue ?? ""}
               onChange={event => updateParameter(index, { defaultValue: event.target.value || undefined })} />}
-            <Checkbox label="必填" checked={parameter.required} onCheckedChange={value => updateParameter(index, { required: value === true })} />
-            <Button type="button" size="sm" variant="ghost" onClick={() => setDraft({ ...draft, parameters: draft.parameters.filter((_, position) => position !== index) })}>移除此参数</Button>
+            <div className="shell-command-parameter-footer">
+              <Checkbox label="必填" checked={parameter.required} onCheckedChange={value => updateParameter(index, { required: value === true })} />
+              <Button type="button" size="sm" variant="ghost" data-danger="true" onClick={() => setDraft({ ...draft, parameters: draft.parameters.filter((_, position) => position !== index) })}>移除此参数</Button>
+            </div>
           </fieldset>)}
           <div className="shell-command-toolbar">
             <Button type="button" size="sm" variant="secondary" disabled={draft.parameters.length >= 64} onClick={addParameter}>添加参数</Button>
@@ -402,7 +404,7 @@ export function useShellCommandsView({ target, repository, history, integration,
       : current ? "此指令已变化，请关闭后重新选择。" : "此指令已从仓库移除。"}</Notice>}
   </div> : !sidebarEditor && <ShellCommandLibrary onClick={tab === "commands" && selectedId && !editorOpen ? () => { setSelectedId(""); setToBroadcast(false); } : undefined}>
     <div className="shell-command-header">
-      <div className="shell-command-toolbar" role="tablist" aria-label="命令工具">
+      <div className="shell-command-toolbar shell-command-tabs" role="tablist" aria-label="命令工具">
         {(["commands", "history"] as const).map(value => <Button key={value} size="sm" variant={tab === value ? "secondary" : "ghost"}
           role="tab" aria-selected={tab === value} onClick={() => { if (!editorOpen) { setTab(value); setQuery(""); } }}>{value === "commands" ? "常用指令" : "执行历史"}</Button>)}
       </div>
@@ -416,7 +418,7 @@ export function useShellCommandsView({ target, repository, history, integration,
       {saved.message && <Notice tone="warning">{saved.message}{saved.raw !== null && <NativeDownload text={saved.raw} fileName="suterm-commands-original.json" label="导出仓库原文" />}</Notice>}
       <div className="shell-command-library-bar">
         <div className="shell-command-group-filter">
-          <SelectField label="命令分组" hideLabel value={group} onValueChange={value => { if (!editorOpen) setGroup(value); }}
+          <SelectField size="sm" label="命令分组" hideLabel value={group} onValueChange={value => { if (!editorOpen) setGroup(value); }}
             options={[{ value: "", label: "全部分组" }, ...[...new Set(saved.commands.map(command => command.group).filter(Boolean))].map(value => ({ value, label: value }))]} />
         </div>
         <div className="shell-command-toolbar" role="group" aria-label="命令仓库操作">
@@ -456,7 +458,7 @@ export function useShellCommandsView({ target, repository, history, integration,
             {command.description && <p>{command.description}</p>}<pre className="shell-command-summary">{command.template}</pre>
             <div className="shell-command-toolbar shell-command-card-actions"><Button size="sm" variant="ghost" disabled={busy || saved.status !== "ready"} onClick={() => edit(command)}>编辑</Button>
               <Button size="sm" variant="ghost" disabled={busy || saved.status !== "ready"} onClick={() => void run(() => commit(saved.commands.map(item => item.id === command.id ? { ...item, pinned: !item.pinned } : item), saved.raw))}>{command.pinned ? "取消置顶" : "置顶"}</Button>
-              <Button size="sm" variant="ghost" disabled={busy || saved.status !== "ready"} onClick={() => void run(async () => { await commit(saved.commands.filter(item => item.id !== command.id), saved.raw); if (selectedId === command.id) setSelectedId(""); })}>删除</Button></div>
+              <Button size="sm" variant="ghost" data-danger="true" disabled={busy || saved.status !== "ready"} onClick={() => void run(async () => { await commit(saved.commands.filter(item => item.id !== command.id), saved.raw); if (selectedId === command.id) setSelectedId(""); })}>删除</Button></div>
           </ShellCommandCard>)}
         </ShellCommandList>
         {sendPreview ?? (visibleCommands.length > 0 && <p className="shell-command-empty">选择命令以查看参数和预览。</p>)}
@@ -477,7 +479,7 @@ export function useShellCommandsView({ target, repository, history, integration,
         <div className="shell-command-toolbar"><Button variant="secondary" disabled={busy} onClick={() => history.reload()}>重新读取历史</Button><Button variant="ghost" disabled={busy} onClick={() => setClearHistory(true)}>清空此连接历史</Button></div>
         {clearHistory && <Notice tone="warning">清空当前连接的应用历史。<Button disabled={busy} onClick={() => void run(async () => { if (!await history.remove(target.connectionId)) throw new Error(history.getSnapshot().message); setClearHistory(false); })}>确认清空</Button><Button variant="secondary" onClick={() => setClearHistory(false)}>取消</Button></Notice>}
         <div className="shell-command-list">{matchingHistory.slice(0, 200).map(record => <section className="shell-command-item" key={record.id}><pre>{record.command}</pre><p>{new Date(record.startedAt).toLocaleString()} · {record.cwd} · {record.finishedAt === null ? "尚未取得退出结果" : `退出码 ${record.exitCode ?? "未知"}`}{record.redacted ? " · 已脱敏" : ""}</p>
-          <div className="shell-command-toolbar"><Button size="sm" disabled={busy || !target.connected || record.redacted || record.textAvailable === false} onClick={() => void run(() => onSend({ text: record.command, redactedText: record.command, secretValues: [], execute: false }))}>填入终端</Button><Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(async () => { if (!await history.remove(target.connectionId, record.id)) throw new Error(history.getSnapshot().message); })}>删除此条</Button></div></section>)}</div>
+          <div className="shell-command-toolbar"><Button size="sm" disabled={busy || !target.connected || record.redacted || record.textAvailable === false} onClick={() => void run(() => onSend({ text: record.command, redactedText: record.command, secretValues: [], execute: false }))}>填入终端</Button><Button size="sm" variant="ghost" data-danger="true" disabled={busy} onClick={() => void run(async () => { if (!await history.remove(target.connectionId, record.id)) throw new Error(history.getSnapshot().message); })}>删除此条</Button></div></section>)}</div>
         {matchingHistory.length > 200 && <p>已显示最近 200 条，请使用搜索缩小结果。</p>}
       </>}
     </>}

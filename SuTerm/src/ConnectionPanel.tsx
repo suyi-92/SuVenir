@@ -270,6 +270,7 @@ export const ConnectionPanel = memo(function ConnectionPanel({
         >
           <SegmentedControl
             label="主机范围"
+            fullWidth
             value={recentOnly ? "recent" : openedOnly ? "opened" : "all"}
             onValueChange={value => {
               onRecentChange(value === "recent");

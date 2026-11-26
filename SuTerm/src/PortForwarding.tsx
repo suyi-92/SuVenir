@@ -178,7 +178,7 @@ export const PortForwarding = memo(function PortForwarding({ open, onOpenChange,
         <p className="forward-note">{draft.kind === "remote" ? "请求远端 127.0.0.1 监听。服务端的 GatewayPorts 策略可能改变暴露范围，目标由本机连接。" : draft.kind === "dynamic" ? "本机 127.0.0.1 提供 SOCKS4/5 代理，域名由客户端或远端解析。" : "本机 127.0.0.1 接收入站连接，由 SSH 服务端连接目标。IPv6 地址无需方括号。"}</p>
         <div className="forward-options"><Checkbox label="启动 SuTerm 时自动启动此规则" checked={draft.autoStart} onCheckedChange={value => setDraft({ ...draft, autoStart: value === true })} />
           <Checkbox label="意外断线后自动重连" checked={draft.autoReconnect} onCheckedChange={value => setDraft({ ...draft, autoReconnect: value === true })} /></div>
-        <div className="forward-form-actions"><ActionButton action="save" label="保存转发规则" type="submit" disabled={changed} loading={saving} /><ActionButton action="cancel" label="取消编辑" disabled={saving} onClick={() => { setDraft(null); setChanged(false); setError(""); setStorage(readForwardStorage()); }} /></div>
+        <div className="forward-form-actions"><ActionButton action="save" size="sm" label="保存转发规则" type="submit" disabled={changed} loading={saving} /><ActionButton action="cancel" size="sm" label="取消编辑" disabled={saving} onClick={() => { setDraft(null); setChanged(false); setError(""); setStorage(readForwardStorage()); }} /></div>
       </form>}
       {needsRescan && <div className="forward-rescan">{rescan}</div>}
       <div className="forward-list" role="region" aria-label="转发规则列表">

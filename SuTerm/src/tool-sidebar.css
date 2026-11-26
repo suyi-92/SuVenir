@@ -16,7 +16,7 @@
 .tool-sidebar-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; padding: 6px 12px 6px 14px; border-bottom: 1px solid var(--sk-border-subtle); }
 .tool-sidebar-heading h1 { margin: 0; font-size: 13.5px; font-weight: 600; letter-spacing: -.01em; }
 .tool-sidebar-heading-actions { display: flex; flex: none; align-items: center; gap: 6px; margin-inline-start: auto; }
-.tool-sidebar-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 14px; }
+.tool-sidebar-body { position: relative; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 14px; }
 .tool-sidebar-status-footer { flex: none; padding: 8px 14px; border-top: 1px solid var(--sk-border-subtle); }
 .tool-sidebar :is(.sftp-actions, .sftp-action-group) { flex-wrap: wrap; min-width: 0; }
 .tool-sidebar :is(.sftp-files, .port-forwarding, .linux-monitor) { overflow-wrap: anywhere; }

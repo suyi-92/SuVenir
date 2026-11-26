@@ -54,7 +54,8 @@ export const SshConfigPreview = memo(function SshConfigPreview({ origin, open, o
           setError("SSH 配置来源已变化，请重新执行解析。");
         }
       } catch (failure) {
-        if (!disposed) { setPreview(null); setError(`无法核实配置预览，请重新解析。${String(failure)}`); }
+        const msg = failure instanceof Error ? failure.message : String(failure);
+        if (!disposed) { setPreview(null); setError(`无法核实配置预览，请重新解析。${msg}`); }
       } finally { checking = false; }
     }, 2000);
     return () => { disposed = true; window.clearInterval(timer); };
@@ -71,23 +72,25 @@ export const SshConfigPreview = memo(function SshConfigPreview({ origin, open, o
       const report = await resolveSshConfig(requestId, host, commonKeyPath);
       if (active.current === requestId && report.requestId === requestId) setPreview({ fingerprint, result: report });
     } catch (failure) {
-      if (active.current === requestId) setError(String(failure));
+      const msg = failure instanceof Error ? failure.message : String(failure);
+      if (active.current === requestId) setError(msg);
     } finally {
       if (active.current === requestId) { active.current = null; setBusy(false); }
     }
   }
 
-  return <Dialog open={open} onOpenChange={onOpenChange} nativeKind="ssh-config-preview" nativeSource={origin} title="SSH 有效配置" description={host?.name ?? "请选择主机后主动解析"}>
+  const footer = <>
+    {busy && <Button variant="secondary" onClick={cancel}>取消解析</Button>}
+    <Button variant="secondary" onClick={() => onOpenChange(false)}>关闭</Button>
+    <Button variant="primary" disabled={!host || busy} onClick={() => void resolve()}>{result ? "重新解析" : "执行配置解析"}</Button>
+  </>;
+
+  return <Dialog open={open} onOpenChange={onOpenChange} nativeKind="ssh-config-preview" nativeSource={origin} title="SSH 有效配置" description={host?.name ?? "请选择主机后主动解析"} footer={footer}>
     {hosts && onSelectHost && <SelectField label="解析主机" value={host?.id ?? ""} onValueChange={onSelectHost} options={[{value: "", label: "选择主机", disabled: true}, ...hosts.map(item => ({value: item.id, label: item.name}))]} />}
     {existingConfigOnly && <p>当前预览使用磁盘上已保存的配置。新主机保存后可查看实际生效的参数。</p>}
     <p>解析使用内置 OpenSSH 和此主机的连接参数。配置中的 Match exec 会执行本地命令，解析也可能查询 DNS。运行限时 15 秒，输出总量限 512 KiB。</p>
     <p>自动发现只列出可枚举的显式别名。通配或动态规则可以通过填写具体别名后解析。</p>
     <p>结果保存本次解析的配置快照。Match exec 和动态 Include 在下次执行时可能产生不同结果，可主动重新解析。</p>
-    <div className="dialog-actions">
-      <Button disabled={!host || busy} onClick={() => void resolve()}>{result ? "重新解析" : "执行配置解析"}</Button>
-      {busy && <Button variant="secondary" onClick={cancel}>取消解析</Button>}
-      <Button variant="secondary" onClick={() => onOpenChange(false)}>关闭</Button>
-    </div>
     {busy && <p role="status">正在执行 OpenSSH 配置解析…</p>}
     {error && <Notice tone="danger">{error}</Notice>}
     {result && <section aria-label="OpenSSH 有效配置结果">

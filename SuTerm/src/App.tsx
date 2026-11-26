@@ -3606,7 +3606,7 @@ function Workbench() {
           </ol>
           <h3>查找设置</h3>
           <p>打开左下角“应用设置”可搜索字号、配色和录制策略。默认编码在主机编辑器保存。当前会话编码可从终端命令中搜索。</p>
-          <details><summary>终端增强第三方许可</summary><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "420px", overflow: "auto" }}>{terminalThirdPartyNotices}</pre></details>
+          <details className="help-license-details"><summary>终端增强第三方许可</summary><pre>{terminalThirdPartyNotices}</pre></details>
           <h3>终端快捷键</h3>
           <p>点击顶部“工作台命令”或按 Alt+F10 搜索命令。聚焦主机或标签后，按 Shift+F10 打开操作菜单。广播或触发规则启用时，顶栏可直接停止。</p>
           <p>Ctrl+Shift+F 打开浮动搜索框，Enter / Shift+Enter 查找下一项 / 上一项，Esc 关闭并返回原终端。Ctrl+C 有选择时复制，没有选择时发送中断，Ctrl+Shift+C 复制。右键有选区时复制并清除选区，无选区时粘贴。Ctrl+V、Ctrl+Shift+V 或 Shift+Insert 均可粘贴。“应用设置 → 终端输入”可开启多行粘贴确认。命令片段填入后由你按回车执行。</p>

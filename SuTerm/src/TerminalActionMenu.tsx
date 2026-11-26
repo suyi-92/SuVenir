@@ -110,7 +110,7 @@ export function TerminalActionMenu({ groups, target, onDismiss, onSelect }: {
           onCompositionStart={() => { composing.current = true; afterKeyRelease.current = null; }}
           onCompositionEnd={() => { composing.current = false; }}
           onBlur={() => { composing.current = false; }} />
-        <IconButton ref={dismiss} size="sm" variant="ghost" icon="close" label="关闭命令搜索" onClick={close} />
+        <IconButton ref={dismiss} size="md" variant="ghost" icon="close" label="关闭命令搜索" onClick={close} />
       </div>
       {target && <p className="terminal-command-target" id="terminal-command-target">{target}</p>}
       <div className="terminal-command-results sk-scroll" role="listbox" id="terminal-command-results" aria-label={title}>

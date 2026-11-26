@@ -75,7 +75,7 @@
   .sk-input-wrap:has(input[type="file"]) {
     height: auto;
     min-height: var(--sk-h-md);
-    padding-block: 4px;
+    padding: 3px 10px 3px 4px;
   }
 
   .sk-input {
@@ -92,9 +92,28 @@
 
   .sk-input[type="file"] {
     height: auto;
-    padding: 2px 0;
+    padding: 0;
     font-size: var(--sk-text-xs);
     color: var(--sk-fg-secondary);
+    cursor: pointer;
+  }
+
+  .sk-input[type="file"]::file-selector-button {
+    margin-right: 10px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: var(--sk-radius-sm);
+    border: 1px solid var(--sk-border);
+    background: var(--sk-bg-subtle);
+    color: var(--sk-fg);
+    font: 500 var(--sk-text-xs)/1 var(--sk-font-sans);
+    cursor: pointer;
+    transition: background-color var(--sk-dur-fast) var(--sk-ease), border-color var(--sk-dur-fast) var(--sk-ease);
+  }
+
+  .sk-input[type="file"]::file-selector-button:hover {
+    background: var(--sk-bg-hover);
+    border-color: var(--sk-border-strong);
   }
 
   .sk-input::placeholder {

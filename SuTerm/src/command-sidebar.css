@@ -94,6 +94,7 @@
 
 .command-sidebar .command-sidebar-row {
   position: relative;
+  gap: 2px;
 }
 
 .command-sidebar .command-sidebar-row:not([data-command-drag-source]) {
@@ -168,8 +169,9 @@
   background: color-mix(in srgb, var(--app-accent) 4%, transparent);
 }
 
+.command-sidebar .command-group-heading > button[data-command-group-reorder],
 .command-sidebar .command-sidebar-row > button[data-shell-command-reorder] {
-  width: 20px;
+  width: 24px;
   height: 24px;
 }
 

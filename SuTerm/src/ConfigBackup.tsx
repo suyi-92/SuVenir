@@ -132,13 +132,13 @@ export function ConfigBackup({ open, onOpenChange, onRestored }: Props) {
     <div className="setting-actions">
       <Button variant="secondary" disabled={busy} onClick={() => { setFeedback(null); setPrepared(null); }}>返回</Button>
       <Button variant="secondary" disabled={busy} onClick={refreshPreview}>重新核对</Button>
-      <Button loading={busy} disabled={!prepared.preview.additions.length} onClick={restore}>确认新增主机</Button>
+      <Button variant="primary" loading={busy} disabled={!prepared.preview.additions.length} onClick={restore}>确认新增主机</Button>
     </div>
   </div>;
 
   return <Dialog open={open} onOpenChange={changeOpen} title="连接备份与迁移" dismissOnOutsidePointer={false}
     footer={<Button variant="secondary" disabled={busy} onClick={() => changeOpen(false)}>关闭</Button>}>
-    {open && <>
+    {open && <div className="config-backup-tabs">
       <Tabs label="连接备份与迁移操作" value={page} onValueChange={next => {
         if (!next || inFlight.current) return;
         setPage(next);
@@ -152,7 +152,7 @@ export function ConfigBackup({ open, onOpenChange, onRestored }: Props) {
               minLength={backupPassphraseMinimum} maxLength={backupPassphraseMaximum} disabled={busy} />
             <TextField label="确认备份口令" name="repeat" type="password" autoComplete="off" required
               minLength={backupPassphraseMinimum} maxLength={backupPassphraseMaximum} disabled={busy} />
-            <div className="setting-actions"><Button type="submit" loading={busy}>加密并下载</Button></div>
+            <div className="setting-actions"><Button type="submit" variant="primary" loading={busy}>加密并下载</Button></div>
           </form>,
         },
         { value: "import", label: "恢复备份", disabled: busy && page !== "import", content: preview ??
@@ -161,14 +161,14 @@ export function ConfigBackup({ open, onOpenChange, onRestored }: Props) {
             <TextField label="加密备份文件" name="backupFile" type="file" accept=".json,application/json" required disabled={busy} />
             <TextField label="备份口令" name="passphrase" type="password" autoComplete="off" required
               maxLength={backupPassphraseMaximum} disabled={busy} />
-            <div className="setting-actions"><Button type="submit" loading={busy}>解密并预览</Button></div>
+            <div className="setting-actions"><Button type="submit" variant="primary" loading={busy}>解密并预览</Button></div>
           </form>,
         },
         { value: "migrate", label: "迁移连接", disabled: busy && page !== "migrate", content: preview ??
           <form className="host-form" onSubmit={previewMigration}>
             <p className="ssh-hint">支持 PuTTY 会话导出（.reg）和 UTF-8 CSV。CSV 需要 name、address、user 三列，可选 port 和 group。</p>
             <TextField label="连接迁移文件" name="backupFile" type="file" accept=".reg,.csv,text/csv" required disabled={busy} />
-            <div className="setting-actions"><Button type="submit" loading={busy}>读取并预览</Button></div>
+            <div className="setting-actions"><Button type="submit" variant="primary" loading={busy}>读取并预览</Button></div>
           </form>,
         },
         { value: "webdav", label: "WebDAV 同步", disabled: busy && page !== "webdav", content:
@@ -176,6 +176,6 @@ export function ConfigBackup({ open, onOpenChange, onRestored }: Props) {
         },
       ]} />
       {feedback && <Notice tone={feedback.ok ? "positive" : "danger"} announce>{feedback.message}</Notice>}
-    </>}
+    </div>}
   </Dialog>;
 }

@@ -53,10 +53,10 @@ export function HostHome({ hosts, recentIds, disambiguators, browseRef, sidebarO
           </div>
           <div className="host-home-actions">
             <Button variant="primary" size="sm" icon="plus" onClick={onCreate}>新建连接</Button>
-            <Button variant="secondary" size="sm" icon={<Zap size={14} strokeWidth={1.8} />} disabled={browseBlocked} onClick={onQuickConnect}>快速连接 SSH</Button>
-            <Button variant="secondary" size="sm" icon={<Terminal size={14} strokeWidth={1.8} />} disabled={browseBlocked} onClick={() => onLocalShell()}>本地 PowerShell</Button>
+            <Button variant="secondary" size="sm" icon={<Zap size={14} strokeWidth={1.75} />} disabled={browseBlocked} onClick={onQuickConnect}>快速连接 SSH</Button>
+            <Button variant="secondary" size="sm" icon={<Terminal size={14} strokeWidth={1.75} />} disabled={browseBlocked} onClick={() => onLocalShell()}>本地 PowerShell</Button>
             <NewSessionMenu disabled={browseBlocked} onLocalShell={onLocalShell} />
-            <Button variant="secondary" size="sm" icon={<Monitor size={14} strokeWidth={1.8} />} disabled={browseBlocked} onClick={onRemoteDesktop}>远程桌面</Button>
+            <Button variant="secondary" size="sm" icon={<Monitor size={14} strokeWidth={1.75} />} disabled={browseBlocked} onClick={onRemoteDesktop}>远程桌面</Button>
             {!sidebarOpen && <Button ref={browseRef} disabled={browseBlocked} variant="secondary" size="sm" icon="folder" onClick={onBrowse}>浏览全部主机</Button>}
             {onRecover && <Button variant="secondary" size="sm" icon="clock" onClick={onRecover}>终端恢复</Button>}
           </div>
@@ -75,7 +75,7 @@ export function HostHome({ hosts, recentIds, disambiguators, browseRef, sidebarO
                   onClick={() => onConnect(host)}>
                   <span className="home-recent-row">
                     <span className="home-recent-icon" aria-hidden="true">
-                      <Server size={16} strokeWidth={1.8} />
+                      <Server size={16} strokeWidth={1.75} />
                     </span>
                     <span className="home-recent-host">
                       <span className="home-recent-head">

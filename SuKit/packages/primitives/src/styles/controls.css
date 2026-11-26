@@ -171,6 +171,14 @@
     background: var(--sk-bg-active);
   }
 
+  .sk-btn[data-variant="ghost"][data-danger="true"] {
+    color: var(--sk-danger);
+  }
+  .sk-btn[data-variant="ghost"][data-danger="true"]:hover:not(:disabled) {
+    background: var(--sk-danger-bg);
+    color: var(--sk-danger);
+  }
+
   .sk-btn[data-variant="danger"] {
     background: var(--sk-danger-solid, var(--sk-danger));
     color: #ffffff;
