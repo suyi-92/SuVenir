@@ -128,9 +128,8 @@ type SidebarDragState =
     };
 
 const commandRowSelector = "[data-command-id]";
-const commandHandleSelector = "button[data-shell-command-reorder]";
 const groupSelector = "[data-command-group]";
-const groupHandleSelector = "button[data-command-group-reorder]";
+const groupToggleButtonSelector = ".command-group-toggle button";
 const groupOffsetVar = "--group-drag-y";
 const headingOffsetVar = "--heading-drag-y";
 const rowOffsetVar = "--row-drag-y";
@@ -590,8 +589,6 @@ function CommandGroup({
   group,
   count,
   expanded,
-  reorderable,
-  reorderDisabled,
   createDisabled,
   onToggle,
   onCreateInGroup,
@@ -600,8 +597,6 @@ function CommandGroup({
   group: string;
   count: number;
   expanded: boolean;
-  reorderable: boolean;
-  reorderDisabled: boolean;
   createDisabled: boolean;
   onToggle(): void;
   onCreateInGroup(group: string, source: HTMLButtonElement): void;
@@ -613,19 +608,9 @@ function CommandGroup({
   const createLabel = `在「${name}」中新建命令`;
   return <li className="connection-host-group command-sidebar-group" data-command-group={group}>
     <div className="connection-group-heading command-group-heading">
-      {reorderable && (
-        <IconButton
-          icon="grip"
-          size="sm"
-          data-command-group-reorder=""
-          label={`调整分组「${name}」的顺序`}
-          aria-disabled={reorderDisabled || undefined}
-          aria-keyshortcuts="ArrowUp ArrowDown"
-          onClick={event => event.stopPropagation()}
-        />
-      )}
       <div className="command-group-toggle">
-        <Button variant="ghost" size="sm" fullWidth aria-expanded={expanded} aria-controls={listId} onClick={onToggle}>
+        <Button variant="ghost" size="sm" fullWidth aria-expanded={expanded} aria-controls={listId}
+          aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" onClick={onToggle}>
           <span className="connection-group-label">
             <Chevron size={13} aria-hidden="true" />
             <span>{name}</span><small aria-hidden="true">{count}</small>
@@ -654,8 +639,6 @@ function CommandRow({
   command,
   target,
   saving,
-  reorderable,
-  reorderDisabled,
   onSelect,
   onPin,
   onEdit,
@@ -663,8 +646,6 @@ function CommandRow({
   command: SavedCommand;
   target: QuickCommandTarget | null;
   saving: boolean;
-  reorderable: boolean;
-  reorderDisabled: boolean;
   onSelect(command: SavedCommand, target: QuickCommandTarget, source: HTMLButtonElement): void;
   onPin(command: SavedCommand): void;
   onEdit(command: SavedCommand, source: HTMLButtonElement): void;
@@ -678,19 +659,9 @@ function CommandRow({
     aria-description={!applicable ? fillLabel : undefined}
     onPointerDownCapture={event => { if (event.button !== 0) event.preventDefault(); }}
     onContextMenu={event => event.preventDefault()}>
-    {reorderable && (
-      <IconButton
-        icon="grip"
-        size="sm"
-        data-shell-command-reorder=""
-        label={`调整「${command.name}」的顺序`}
-        aria-disabled={reorderDisabled || undefined}
-        aria-keyshortcuts="ArrowUp ArrowDown"
-        onClick={event => event.stopPropagation()}
-      />
-    )}
     <div className="host-row-action" title={applicable ? command.name : `${command.name} · ${fillLabel}`}>
       {applicable ? <Button size="sm" variant="ghost" fullWidth aria-description={fillLabel}
+        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
         onBlur={() => { enterPressed.current = null; }} onKeyDown={event => {
           if (event.key !== "Enter") return;
           event.preventDefault();
@@ -813,8 +784,8 @@ export function CommandSidebar({ open, disabled, repository, target, onSelect, o
     if (!pending || !root || reorderDisabled) return;
     pendingKeyboardFocusRef.current = null;
     const selector = pending.kind === "command"
-      ? `[data-command-id="${CSS.escape(pending.id)}"] > ${commandHandleSelector}`
-      : `[data-command-group="${CSS.escape(pending.group)}"] > .command-group-heading > ${groupHandleSelector}`;
+      ? `[data-command-id="${CSS.escape(pending.id)}"] button`
+      : `[data-command-group="${CSS.escape(pending.group)}"] > .command-group-heading ${groupToggleButtonSelector}`;
     root.querySelector<HTMLButtonElement>(selector)?.focus({ preventScroll: true });
   }, [groups, reorderDisabled]);
 
@@ -1169,12 +1140,6 @@ export function CommandSidebar({ open, disabled, repository, target, onSelect, o
                   if (!canDragCommands) return;
                   const sourceId = cmdRow.dataset.commandId;
                   if (!sourceId) return;
-                  const handle = event.target.closest<HTMLButtonElement>(commandHandleSelector);
-                  const fromHandle = Boolean(handle && cmdRow.contains(handle));
-                  if (fromHandle) {
-                    event.preventDefault();
-                    handle!.focus({ preventScroll: true });
-                  }
                   const sourceGroup = cmdRow.closest<HTMLElement>(groupSelector)?.dataset.commandGroup ?? "";
                   dragRef.current = {
                     kind: "command",
@@ -1182,7 +1147,7 @@ export function CommandSidebar({ open, disabled, repository, target, onSelect, o
                     sourceGroup,
                     sourceEl: cmdRow,
                     pointerId: event.pointerId,
-                    fromHandle,
+                    fromHandle: false,
                     scope: reorderScope,
                     startX: event.clientX,
                     startY: event.clientY,
@@ -1200,18 +1165,12 @@ export function CommandSidebar({ open, disabled, repository, target, onSelect, o
                 const groupEl = heading?.closest<HTMLElement>(groupSelector);
                 if (groupEl && root.contains(groupEl)) {
                   if (!canDragGroups) return;
-                  const handle = event.target.closest<HTMLButtonElement>(groupHandleSelector);
-                  const fromHandle = Boolean(handle && groupEl.contains(handle));
-                  if (fromHandle) {
-                    event.preventDefault();
-                    handle!.focus({ preventScroll: true });
-                  }
                   dragRef.current = {
                     kind: "group",
                     sourceGroup: groupEl.dataset.commandGroup ?? "",
                     sourceEl: groupEl,
                     pointerId: event.pointerId,
-                    fromHandle,
+                    fromHandle: false,
                     scope: reorderScope,
                     startX: event.clientX,
                     startY: event.clientY,
@@ -1237,13 +1196,14 @@ export function CommandSidebar({ open, disabled, repository, target, onSelect, o
                 event.stopPropagation();
               }}
               onKeyDown={event => {
-                if (reorderDisabled || dragRef.current || landingRef.current || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+                if (reorderDisabled || dragRef.current || landingRef.current || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
                   || (event.key !== "ArrowUp" && event.key !== "ArrowDown")
-                  || !(event.target instanceof HTMLButtonElement)) return;
+                  || !(event.target instanceof HTMLElement)) return;
                 const up = event.key === "ArrowUp";
-                if (event.target.matches(commandHandleSelector)) {
-                  const row = event.target.closest<HTMLElement>(commandRowSelector);
-                  const sourceId = row?.dataset.commandId;
+                const row = event.target.closest<HTMLElement>(commandRowSelector);
+                if (row && event.currentTarget.contains(row)) {
+                  if (!canDragCommands) return;
+                  const sourceId = row.dataset.commandId;
                   if (!sourceId) return;
                   const groupIndex = groups.findIndex(section => section.commands.some(item => item.id === sourceId));
                   if (groupIndex < 0) return;
@@ -1272,7 +1232,8 @@ export function CommandSidebar({ open, disabled, repository, target, onSelect, o
                   }
                   return;
                 }
-                if (event.target.matches(groupHandleSelector)) {
+                if (event.target.closest(groupToggleButtonSelector)) {
+                  if (!canDragGroups) return;
                   const groupEl = event.target.closest<HTMLElement>(groupSelector);
                   const sourceGroup = groupEl?.dataset.commandGroup;
                   if (sourceGroup === undefined) return;
@@ -1294,8 +1255,6 @@ export function CommandSidebar({ open, disabled, repository, target, onSelect, o
                   group={group}
                   count={commands.length}
                   expanded={expanded}
-                  reorderable={canDragGroups}
-                  reorderDisabled={reorderDisabled}
                   createDisabled={!ready || saving}
                   onToggle={() => toggleGroup(group)}
                   onCreateInGroup={(targetGroup, source) => onEdit(undefined, source, targetGroup)}
@@ -1305,8 +1264,6 @@ export function CommandSidebar({ open, disabled, repository, target, onSelect, o
                     command={command}
                     target={target}
                     saving={saving}
-                    reorderable={canDragCommands}
-                    reorderDisabled={reorderDisabled}
                     onSelect={onSelect}
                     onPin={item => void togglePin(item)}
                     onEdit={(item, source) => onEdit(item, source)}

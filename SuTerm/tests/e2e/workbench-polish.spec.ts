@@ -66,7 +66,6 @@ test("host rows and their list frame have equal side spacing with and without ov
     expect(start).toBeCloseTo(overflowingRows[0][0]);
   }
 
-  await panel.getByRole("button", { name: "搜索主机", exact: true }).click();
   await panel.getByRole("searchbox").fill(longHostName);
   await expect(rows).toHaveCount(1);
   expect(await list.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(false);

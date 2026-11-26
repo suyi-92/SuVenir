@@ -7,11 +7,6 @@ use std::sync::OnceLock;
 use std::time::{Instant, SystemTime};
 use windows_core::PCWSTR;
 
-pub(super) fn shell_binary() -> Result<PathBuf, String> {
-    powershell7_binary().or_else(windows_powershell_binary)
-        .ok_or_else(|| "找不到本机 PowerShell。".into())
-}
-
 pub(super) fn windows_powershell_binary() -> Option<PathBuf> {
     std::env::var_os("SystemRoot").map(PathBuf::from)
         .map(|path| path.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
@@ -102,7 +97,7 @@ extern "system" {
     fn VerQueryValueW(data: *const c_void, key: *const u16, value: *mut *mut c_void, length: *mut u32) -> i32;
 }
 
-fn file_product_major(path: &Path) -> Option<u32> {
+fn file_product_version(path: &Path) -> Option<(u16, u16, u16, u16)> {
     // Store execution aliases are zero-byte stubs. A native PowerShell 7
     // selection must have a real executable that inherits this console and job.
     if !path.metadata().ok().is_some_and(|metadata| metadata.is_file() && metadata.len() > 0) {
@@ -120,11 +115,17 @@ fn file_product_major(path: &Path) -> Option<u32> {
     }
     let mut value = null_mut();
     let mut size = 0;
-    // The fixed file information's fifth DWORD is dwProductVersionMS.
-    if unsafe { VerQueryValueW(data.as_ptr().cast(), [b'\\' as u16, 0].as_ptr(), &mut value, &mut size) } == 0 || size < 20 {
+    // VS_FIXEDFILEINFO: dwProductVersionMS is DWORD[4], dwProductVersionLS is DWORD[5].
+    if unsafe { VerQueryValueW(data.as_ptr().cast(), [b'\\' as u16, 0].as_ptr(), &mut value, &mut size) } == 0 || size < 24 {
         return None;
     }
-    Some(unsafe { value.cast::<u32>().add(4).read_unaligned() } >> 16)
+    let ms = unsafe { value.cast::<u32>().add(4).read_unaligned() };
+    let ls = unsafe { value.cast::<u32>().add(5).read_unaligned() };
+    Some(((ms >> 16) as u16, (ms & 0xffff) as u16, (ls >> 16) as u16, (ls & 0xffff) as u16))
+}
+
+fn file_product_major(path: &Path) -> Option<u32> {
+    file_product_version(path).map(|(major, ..)| u32::from(major))
 }
 
 #[derive(PartialEq, Eq)]
@@ -135,15 +136,15 @@ struct EngineFile {
 }
 
 pub(super) fn engine_version(binary: &Path, stopped: &AtomicBool) -> Option<String> {
-    static LAST: OnceLock<Mutex<Option<(EngineFile, String)>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (EngineFile, String)>>> = OnceLock::new();
     let metadata = binary.metadata().ok()?;
     let identity = EngineFile {
         path: binary.to_owned(),
         modified: metadata.modified().ok()?,
         length: metadata.len(),
     };
-    let cache = LAST.get_or_init(Default::default);
-    if let Some((_, version)) = cache.lock().ok()?.as_ref().filter(|(file, _)| file == &identity) {
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some((_, version)) = cache.lock().ok()?.get(binary).filter(|(file, _)| file == &identity) {
         return Some(version.clone());
     }
     // Windows PowerShell's exe reports the OS version, and its registry value
@@ -166,7 +167,7 @@ pub(super) fn engine_version(binary: &Path, stopped: &AtomicBool) -> Option<Stri
                 {
                     return None;
                 }
-                *cache.lock().ok()? = Some((identity, version.to_owned()));
+                cache.lock().ok()?.insert(binary.to_owned(), (identity, version.to_owned()));
                 return Some(version.to_owned());
             }
             Some(_) => return None,
@@ -174,6 +175,27 @@ pub(super) fn engine_version(binary: &Path, stopped: &AtomicBool) -> Option<Stri
         }
     }
     None // The job handle owns the probe tree, including on cancellation.
+}
+
+pub(super) fn detect_powershell_version(shell: LocalSshShell, binary: &Path) -> Option<String> {
+    let stopped = AtomicBool::new(false);
+    if let Some(version) = engine_version(binary, &stopped) {
+        return Some(version);
+    }
+    let (major, minor, build, rev) = file_product_version(binary)?;
+    match shell {
+        LocalSshShell::PowerShell7 if major == 7 => Some(format!("{major}.{minor}.{build}")),
+        LocalSshShell::WindowsPowerShell => {
+            if major == 5 {
+                Some(format!("{major}.{minor}.{build}.{rev}"))
+            } else if build > 0 {
+                Some(format!("5.1.{build}.{rev}"))
+            } else {
+                Some("5.1".into())
+            }
+        }
+        _ => None,
+    }
 }
 
 #[derive(Clone)]
@@ -217,14 +239,9 @@ impl Drop for Running {
 pub(super) fn start(
     launch: LaunchReservation, size: PtySize, shell: Option<LocalSshShell>, events: Channel<SshEvent>,
 ) -> Result<(), String> {
-    let (binary, packaged) = match shell {
-        Some(shell) => {
-            let executable = shell.executable()?;
-            (executable.path, executable.packaged)
-        }
-        None => (shell_binary()?, false),
-    };
     let shell = shell.unwrap_or(LocalSshShell::PowerShell);
+    let executable = shell.executable()?;
+    let (binary, packaged) = (executable.path, executable.packaged);
     let (arguments, probe_engine): (&[&str], bool) = match shell {
         LocalSshShell::PowerShell | LocalSshShell::WindowsPowerShell | LocalSshShell::PowerShell7 => (&["-NoLogo"], true),
         LocalSshShell::Cmd => (&[], false),
@@ -382,14 +399,15 @@ mod tests {
                 "Remove-Module PSReadLine -ErrorAction SilentlyContinue; function prompt { 'PS> ' }; [Console]::WriteLine('LOCAL_READY_'+$PSVersionTable.PSVersion)"]
                 .map(OsString::from);
             let launch = fixture.sessions.reserve("local-test", 0).unwrap();
+            let executable = LocalSshShell::PowerShell.executable().unwrap();
             let command = ConsoleCommand {
-                binary: &shell_binary().unwrap(),
+                binary: &executable.path,
                 arguments: NativeArguments::Quoted(&arguments),
                 directory: fixture.directory.path(),
                 environment: None,
                 label: LocalSshShell::PowerShell.label(),
                 origin: "localShell",
-                keep_packaged_process_tree_in_job: false,
+                keep_packaged_process_tree_in_job: executable.packaged,
             };
             start_shell(launch, terminal_size(80, 24).unwrap(), channel, command, true).unwrap();
             fixture.expect_started();
@@ -500,5 +518,21 @@ mod tests {
         fixture.wait_for("SESSION_ENDED");
         assert_eq!(unsafe { WaitForSingleObject(child.as_raw_handle(), 0) }, 0);
         assert!(fixture.sessions.get("local-test").is_err());
+    }
+
+    #[test]
+    fn collect_local_shells_orders_powershell7_first_and_reports_concrete_versions() {
+        let shells = crate::ssh::collect_local_shells();
+        let json = serde_json::to_value(&shells).unwrap();
+        let arr = json.as_array().unwrap();
+        assert_eq!(arr[0]["id"], "powerShell7");
+        assert_eq!(arr[1]["id"], "windowsPowerShell");
+        println!("Detected local shells: {json}");
+        for item in &arr[..2] {
+            if item["available"] == true {
+                let ver = item["version"].as_str().expect("PowerShell entry must carry concrete version");
+                assert!(ver.contains('.'), "expected dotted concrete version, got {ver}");
+            }
+        }
     }
 }

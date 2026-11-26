@@ -274,6 +274,8 @@
   }
 
   .sk-select-content[data-state="closed"] {
+    animation: none;
+    display: none;
     pointer-events: none;
   }
 

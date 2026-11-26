@@ -60,14 +60,14 @@ test("the activity rail previews an IP and only forgets all ports after explicit
     return { borderTopWidth, borderTopStyle, borderTopColor, width: group.getBoundingClientRect().width };
   }));
   expect(dividers).toHaveLength(2);
-  expect(dividers[0]).toMatchObject({ borderTopWidth: "1px", borderTopStyle: "solid", width: 34 });
+  expect(dividers[0]).toMatchObject({ borderTopWidth: "1px", borderTopStyle: "solid", width: 22 });
   expect(dividers[1]).toEqual(dividers[0]);
   const [railBox, entryBox, themeBox, settingsBox] = await Promise.all([rail, entry, theme, settings].map(control => control.boundingBox()));
-  expect(railBox?.width).toBe(44);
+  expect(railBox?.width).toBe(48);
   expect(entryBox).toMatchObject({ x: themeBox!.x, width: themeBox!.width, height: themeBox!.height });
   expect(themeBox!.y).toBe(entryBox!.y + entryBox!.height + 15);
-  expect(settingsBox!.y).toBe(themeBox!.y + themeBox!.height + 3);
-  expect(settingsBox!.y + settingsBox!.height).toBe(railBox!.y + railBox!.height - 5);
+  expect(settingsBox!.y).toBe(themeBox!.y + themeBox!.height + 4);
+  expect(settingsBox!.y + settingsBox!.height).toBe(railBox!.y + railBox!.height - 8);
   const listBounds = await listArea.boundingBox();
   await entry.hover();
   await expect(tip).toBeVisible();
@@ -259,7 +259,7 @@ test("recording settings can be saved offline, compare the read revision and kee
   const center = page.getByRole("dialog", { name: "应用设置" });
   await center.getByRole("navigation", { name: "设置分类" }).getByRole("button", { name: "终端录制" }).click();
   const days = center.getByRole("spinbutton", { name: "保留天数" });
-  await expect(center.getByRole("spinbutton", { name: "单条录制限额，MiB" })).toHaveValue("64");
+  await expect(center.getByRole("spinbutton", { name: "单条录制限额 (MiB)" })).toHaveValue("64");
   await days.fill("22");
   await page.evaluate(() => { (window as any).__settingsPolicy.raw = "external-change"; });
   await center.getByRole("button", { name: "保存录制策略" }).click();
@@ -289,7 +289,7 @@ test("global search keeps global preferences and host-specific settings are edit
   await expect(center.getByRole("combobox", { name: "选择主机" })).toHaveCount(0);
   await search.fill("录制");
   await search.press("ArrowDown"); await search.press("Enter");
-  await expect(center.getByRole("spinbutton", { name: "全局录制限额，MiB" })).toBeFocused();
+  await expect(center.getByRole("spinbutton", { name: "全局录制限额 (MiB)" })).toBeFocused();
   await search.fill("重连");
   await expect(center.getByText("没有匹配设置")).toBeVisible();
   await search.press("Escape");
@@ -306,7 +306,6 @@ test("global search keeps global preferences and host-specific settings are edit
   expect(await sshCalls(page, "tool_start")).toHaveLength(0);
   expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
   expect((await sshCalls(page, "ssh_connect")).length).toBe(0);
-  await nav.getByRole("button", { name: "帮助", exact: true }).click();
   await center.getByRole("button", { name: "使用帮助" }).click();
   const help = page.getByRole("dialog", { name: "SuTerm 使用帮助" });
   await expect(help).toBeVisible(); await help.press("Escape");
@@ -383,4 +382,27 @@ test("terminal enhancements wait for the original connecting SSH attempt", async
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
   expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
   expect(await sshCalls(page, "tool_start")).toHaveLength(0);
+});
+
+test("switching theme mode repeatedly inside settings dialog keeps the dialog open", async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 880 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "应用设置", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "应用设置", exact: true });
+  await expect(settings).toBeVisible();
+  await settings.getByRole("radio", { name: /空气玻璃/u }).click();
+  const modeCombo = settings.getByRole("combobox", { name: "界面主题", exact: true });
+  for (const [label, expectedTheme] of [["深色", "dark"], ["浅色", "light"], ["深色", "dark"], ["浅色", "light"]] as const) {
+    await modeCombo.click();
+    const listbox = page.getByRole("listbox");
+    await expect(listbox).toBeVisible();
+    await listbox.getByRole("option", { name: label, exact: true }).click();
+    await expect(listbox).toBeHidden();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", expectedTheme);
+    await expect(settings).toBeVisible();
+  }
+  await settings.getByRole("radio", { name: /人文纸墨/u }).click();
+  await expect(settings).toBeVisible();
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(settings).toBeHidden();
 });

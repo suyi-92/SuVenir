@@ -78,24 +78,6 @@
   --sk-bg-hover: var(--app-soft);
 }
 
-.command-sidebar .command-group-heading > button[data-command-group-reorder],
-.command-sidebar .command-sidebar-row > button[data-shell-command-reorder] {
-  cursor: grab;
-  opacity: .32;
-  touch-action: none;
-  user-select: none;
-  transition: opacity 120ms ease;
-}
-
-.command-sidebar .command-group-heading:hover > button[data-command-group-reorder],
-.command-sidebar .command-sidebar-row:hover > button[data-shell-command-reorder],
-:root:not([data-ui-input-modality="pointer"]) .command-sidebar .command-group-heading > button[data-command-group-reorder]:focus-visible:not([data-pointer-focus]),
-.command-sidebar .command-sidebar-group[data-group-drag-source] > .command-group-heading > button[data-command-group-reorder],
-:root:not([data-ui-input-modality="pointer"]) .command-sidebar .command-sidebar-row > button[data-shell-command-reorder]:focus-visible:not([data-pointer-focus]),
-.command-sidebar .command-sidebar-row[data-command-drag-source] > button[data-shell-command-reorder] {
-  opacity: 0.9;
-}
-
 .command-sidebar .command-group-heading > button[data-command-group-add] {
   opacity: .45;
   transition: opacity 120ms ease;
@@ -187,12 +169,6 @@
 .command-sidebar .command-sidebar-group[data-group-drop="inside"] {
   border-radius: var(--sk-radius-md);
   background: color-mix(in srgb, var(--app-accent) 5%, transparent);
-}
-
-.command-sidebar .command-group-heading > button[data-command-group-reorder],
-.command-sidebar .command-sidebar-row > button[data-shell-command-reorder] {
-  width: 20px;
-  height: 22px;
 }
 
 .command-sidebar .command-sidebar-row > button[data-command-action] {

@@ -4,10 +4,12 @@ import {
   ChevronRight,
   Columns2,
   Folder,
+  FolderOpen,
   GitBranch,
   Plus,
   Search,
   Settings,
+  SquarePen,
   Trash2,
 } from 'lucide-react';
 import {
@@ -317,7 +319,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     }
   }, [client, releaseWorkspacePopoverFocus, toast]);
 
-  const scopeLabel = workspace.displayName ? `@${workspace.displayName}` : '@工作区';
+  const scopeLabel = workspace.displayName ? `@${workspace.displayName}` : '';
   const recentWorkspaces = workspace.recentWorkspaces ?? [];
   const activeWorkspaceKey = React.useMemo(
     () => normalizeWorkspaceKey(workspace.rootPath),
@@ -501,7 +503,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         }
         const targetScope = effectiveRoot
           ? `@${formatWorkspaceShortLabel(effectiveRoot)}`
-          : '@工作区';
+          : null;
         const created = await client.createThread({
           scopeLabel: targetScope,
           workspaceRoot: effectiveRoot ?? '',
@@ -567,10 +569,6 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         if (selectSeqRef.current !== reqSeq) return;
         setWorkspace(next);
         setWsDraftPath(next.rootPath ?? '');
-        toast(
-          `已自动切换工作区至 ${next.displayName ?? formatWorkspaceShortLabel(targetRoot)}`,
-          { tone: 'positive' },
-        );
       } catch (err) {
         if (selectSeqRef.current !== reqSeq) return;
         const msg = err instanceof Error ? err.message : String(err);
@@ -633,7 +631,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
 
     const triggerNode = (
       <Button
-        variant={workspace.rootPath ? 'secondary' : 'ghost'}
+        variant={!isRail && workspace.rootPath ? 'secondary' : 'ghost'}
         size="sm"
         icon={<Folder size={14} strokeWidth={1.7} />}
         data-testid="sudex-workspace-trigger"
@@ -917,7 +915,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
 
             <nav className="sudex-rail-actions" aria-label="主导航">
               <NavItem
-                leading={<Plus size={14} strokeWidth={1.8} />}
+                leading={<SquarePen size={14} strokeWidth={1.75} />}
                 label="新建对话"
                 onClick={() => void handleRailNewThread()}
                 data-testid="sudex-new-thread-btn"
@@ -934,12 +932,16 @@ function DesktopShell({ client }: { client: SuDexClient }) {
             </nav>
 
             <div className="sudex-rail-list sk-scroll" data-testid="sudex-rail-list">
+              {railGroups.some((g) => !g.isGeneral) ? (
+                <div className="sudex-rail-section-label">项目</div>
+              ) : null}
               {railGroups.map((group) => {
                 const isGroupCollapsed = Boolean(collapsedGroups[group.key]);
                 return (
                   <section
                     key={group.key}
                     className="sudex-rail-group"
+                    data-general={group.isGeneral ? 'true' : undefined}
                     data-active-workspace={group.isActiveWorkspace ? 'true' : undefined}
                     data-workspace-label={group.label}
                     data-testid={
@@ -959,14 +961,21 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                           }))
                         }
                       >
-                        {isGroupCollapsed ? (
-                          <ChevronRight size={12} strokeWidth={1.8} />
+                        {group.isGeneral ? (
+                          isGroupCollapsed ? (
+                            <ChevronRight size={12} strokeWidth={1.8} />
+                          ) : (
+                            <ChevronDown size={12} strokeWidth={1.8} />
+                          )
                         ) : (
-                          <ChevronDown size={12} strokeWidth={1.8} />
+                          <span className="sudex-rail-folder-icon" aria-hidden="true">
+                            {isGroupCollapsed ? (
+                              <Folder size={14} strokeWidth={1.7} />
+                            ) : (
+                              <FolderOpen size={14} strokeWidth={1.7} />
+                            )}
+                          </span>
                         )}
-                        {group.isActiveWorkspace ? (
-                          <span className="sudex-rail-active-dot" aria-hidden="true" />
-                        ) : null}
                         <span className="sudex-rail-group-title">{group.label}</span>
                       </button>
                       <span className="sudex-rail-group-add">
@@ -1018,7 +1027,11 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                                     compact
                                     active={isActive}
                                     label={th.title}
-                                    trailing={formatCompactTime(th.updatedAt)}
+                                    trailing={
+                                      <span className="sudex-rail-time">
+                                        {formatCompactTime(th.updatedAt)}
+                                      </span>
+                                    }
                                     title={th.title}
                                     onClick={() => void handleSelectRailThread(th)}
                                     data-testid={`sudex-rail-thread-${th.id}`}
@@ -1043,6 +1056,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                     variant={activeView === 'settings' ? 'secondary' : 'ghost'}
                     size="sm"
                     icon={<Settings size={14} strokeWidth={1.7} />}
+                    title={extensionsCount > 0 ? `设置（已启用 ${extensionsCount} 项扩展）` : '设置'}
                     onClick={() =>
                       navigateView((cur) => (cur === 'settings' ? 'chat' : 'settings'))
                     }
@@ -1050,15 +1064,6 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                   >
                     设置
                   </Button>
-                  {extensionsCount > 0 ? (
-                    <Badge
-                      tone="accent"
-                      title={`已启用 ${extensionsCount} 项扩展`}
-                      aria-label={`已启用 ${extensionsCount} 项扩展`}
-                    >
-                      {extensionsCount}
-                    </Badge>
-                  ) : null}
                 </div>
                 <div className="sudex-rail-theme-wrap" data-testid="sudex-theme-toggle">
                   <ThemeModeToggle size="sm" />
@@ -1108,7 +1113,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
             onSelectThreadWorkspace={handleSelectThreadWorkspaceFromPanel}
             onThreadsChanged={handleThreadsChanged}
             onExtensionsSummaryChange={handleExtensionsSummaryChange}
-            defaultScopeLabel={scopeLabel}
+            defaultScopeLabel=""
             defaultWorkspaceRoot={workspace.rootPath}
           />
         </div>

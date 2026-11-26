@@ -91,8 +91,8 @@ for (const theme of ["dark", "light"]) {
       expect(listBox.y - panelBox.y).toBeLessThanOrEqual(150);
       await expect(panel.getByRole("heading", { name: "主机", exact: true })).toBeVisible();
       await expectInViewport(panel.getByRole("button", { name: "添加主机连接", exact: true }), page);
-      await panel.getByRole("button", { name: "搜索主机", exact: true }).click();
       const search = panel.getByRole("searchbox", { name: "搜索主机", exact: true });
+      await search.focus();
       await expect(search).toHaveAttribute("placeholder", "搜索主机或输入 user@host");
       const count = panel.locator('[aria-label="主机数量"]');
       const matches = panel.getByRole("status", { name: "匹配主机数量", exact: true });
@@ -249,7 +249,6 @@ test("opening and switching tabs focuses their own terminal and preserves each c
 test("host search and editing retain focus while terminal output arrives", async ({ page }) => {
   await seed(page);
   const backendId = await activeBackendId(page);
-  await page.getByRole("button", { name: "搜索主机", exact: true }).click();
   const search = page.getByRole("searchbox", { name: "搜索主机", exact: true });
   await search.fill(otherHost.name);
   await outputSsh(page, backendId, "\r\nOUTPUT_DURING_HOST_SEARCH\r\n");
@@ -323,7 +322,6 @@ test("collapsing the connection panel retains the terminal DOM, output and split
 
 test("new-tab host selection clears filters without starting a connection", async ({ page }) => {
   await seed(page);
-  await page.getByRole("button", { name: "搜索主机", exact: true }).click();
   await page.getByRole("searchbox", { name: "搜索主机", exact: true }).fill("missing-host");
   await chooseHostScope(page, "已打开");
   await setConnectionPanelOpen(page, false);
@@ -511,10 +509,15 @@ test("long mixed-shell tabs move into and out of the overflow menu as space chan
   expect(createBox.x - firstTabBox.x - firstTabBox.width).toBeGreaterThanOrEqual(0);
   expect(createBox.x - firstTabBox.x - firstTabBox.width).toBeLessThanOrEqual(8);
   const switchTerminal = topbar.getByRole("button", { name: "切换终端", exact: true });
-  for (const shell of ["Windows PowerShell", "CMD", "PowerShell 7", "Git Bash"]) {
+  for (const [menuLabel, tabLabel] of [
+    ["PowerShell 7 (7.6.9)", "PowerShell 7"],
+    ["Windows PowerShell (5.1.22621.4111)", "Windows PowerShell"],
+    ["CMD", "CMD"],
+    ["Git Bash", "Git Bash"],
+  ] as const) {
     await switchTerminal.press("ArrowDown");
-    await page.getByRole("menuitem", { name: shell, exact: true }).click();
-    await expect(strip.getByRole("button", { name: `切换到 ${longHost.name} · ${shell} 会话`, exact: false }))
+    await page.getByRole("menuitem", { name: menuLabel, exact: true }).click();
+    await expect(strip.getByRole("button", { name: `切换到 ${longHost.name} · ${tabLabel} 会话`, exact: false }))
       .toHaveAttribute("aria-pressed", "true");
   }
   await expect(strip.locator(".session-tab:visible")).toHaveCount(5);
@@ -562,6 +565,7 @@ test("long mixed-shell tabs move into and out of the overflow menu as space chan
   await expect(last).toHaveAttribute("aria-pressed", "true");
 
   await overflow.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
   await expect(windowsPowerShell).toBeFocused();
   await page.keyboard.press("Enter");
@@ -611,7 +615,6 @@ test("arrow and boundary keys navigate tab controls before Enter selects a termi
     await page.getByRole("button", { name: "筛选主机", exact: true }).click();
     await page.getByRole("combobox", { name: "主机分组", exact: true }).click();
     await page.getByRole("option", { name: "开发环境", exact: true }).click();
-    await page.getByRole("button", { name: "搜索主机", exact: true }).click();
     await page.getByRole("searchbox", { name: "搜索主机", exact: true }).fill("no matching host");
     await chooseHostScope(page, "已打开");
     await showTerminal(page);

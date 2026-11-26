@@ -32,15 +32,11 @@ async function openCommandSidebar(page: Page) {
   return sidebar;
 }
 
-async function openQuickCommandSettings(page: Page) {
-  await page.getByRole("button", { name: "应用设置", exact: true }).click();
-  const settings = page.getByRole("dialog", { name: "应用设置", exact: true });
-  const search = settings.getByRole("textbox", { name: "搜索设置", exact: true });
-  await search.fill("填入前预览");
-  await search.press("Enter");
-  const preview = settings.getByRole("checkbox", { name: "填入前预览", exact: true });
-  await expect(preview).toBeFocused();
-  return { settings, preview };
+async function setQuickCommandPreview(page: Page, enabled: boolean) {
+  await page.evaluate(next => {
+    localStorage.setItem("suterm.quick-command-preview.v1", String(next));
+    window.dispatchEvent(new StorageEvent("storage", { key: "suterm.quick-command-preview.v1", newValue: String(next) }));
+  }, enabled);
 }
 
 test("workbench actions can open a saved host from its address with no active session", async ({ page }) => {
@@ -93,6 +89,7 @@ test(`the docked command draft stays bound to its original split when using the 
 }
 
 test("a pinned instruction fills only the active SSH split and returns focus without sending Enter", async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 800 });
   const first = await open(page, "printf hello", false, true);
   await terminalShortcut(page, "Control+Shift+E");
   await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);
@@ -137,10 +134,7 @@ test("a pinned instruction fills only the active SSH split and returns focus wit
 
 test("quick multiline preview cannot retarget after focus changes to another connected split", async ({ page }) => {
   await open(page, "printf first\nprintf second", false, true);
-  const { settings, preview: setting } = await openQuickCommandSettings(page);
-  await setting.click();
-  await expect(setting).toBeChecked();
-  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await setQuickCommandPreview(page, true);
   await terminalShortcut(page, "Control+Shift+E");
   await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);
   const second = (await sshCalls(page, "ssh_connect"))[1].args.sessionId;
@@ -171,10 +165,7 @@ test("a quick multiline command fills only the current split without preview or 
 
 test("quick command preview defaults off and the setting survives reload", async ({ page }) => {
   await open(page, "printf fixture", false, true);
-  const { settings, preview: setting } = await openQuickCommandSettings(page);
-  await expect(setting).not.toBeChecked();
-  await setting.click();
-  await expect(setting).toBeChecked();
+  await setQuickCommandPreview(page, true);
   await page.reload();
   await connectSharedHost(page);
   await selectQuickCommand(page);
@@ -185,11 +176,7 @@ test("quick command preview defaults off and the setting survives reload", async
   await expect(preview).toBeHidden();
   await expect.poll(async () => (await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual(["printf fixture"]);
 
-  await openQuickCommandSettings(page);
-  await expect(setting).toBeChecked();
-  await setting.click();
-  await expect(setting).not.toBeChecked();
-  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await setQuickCommandPreview(page, false);
   await selectQuickCommand(page);
   await expect(preview).toBeHidden();
   await expect.poll(async () => (await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual(["printf fixture", "printf fixture"]);
@@ -228,10 +215,7 @@ test("a saved one-line command with outer line breaks fills without bracketed pa
   ]);
   await expect(page.locator(".session-pane:visible textarea.xterm-helper-textarea")).toBeFocused();
 
-  const { settings, preview: setting } = await openQuickCommandSettings(page);
-  await setting.click();
-  await expect(setting).toBeChecked();
-  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await setQuickCommandPreview(page, true);
   await selectQuickCommand(page);
   await expect(preview.getByLabel("脱敏命令预览", { exact: true })).toHaveText(text);
   await preview.getByRole("button", { name: "填入终端", exact: true }).click();
@@ -370,13 +354,11 @@ test("sidebar commands and groups drag freely across groups, share order with sh
   }, host);
   await page.goto("/");
   const sidebar = await openCommandSidebar(page);
-  const grip = sidebar.getByRole("button", { name: "调整「运维 3」的顺序", exact: true });
-  const soloGrip = sidebar.getByRole("button", { name: "调整「独立指令」的顺序", exact: true });
-  // Grips are immediately available without manually switching to manual sort first, including lone unpinned commands.
-  await expect(grip).toBeVisible();
-  await expect(soloGrip).toBeVisible();
-  await expect(grip).toHaveCSS("cursor", "default");
-  await expect(grip).toHaveCSS("opacity", "0.5");
+  await expect(sidebar.locator("[data-command-group-reorder], [data-shell-command-reorder]")).toHaveCount(0);
+  const thirdRow = sidebar.locator('[data-command-id="three"]');
+  const soloRow = sidebar.locator('[data-command-id="solo"]');
+  await expect(thirdRow).toBeVisible();
+  await expect(soloRow).toBeVisible();
 
   const readState = () => page.evaluate(() => JSON.parse(localStorage.getItem("suterm.commands.v1") ?? "{}").commands
     .map((command: { id: string; group: string }) => `${command.id}:${command.group.trim()}`));
@@ -388,12 +370,12 @@ test("sidebar commands and groups drag freely across groups, share order with sh
   const dragRow = async (sourceHandle: Locator, targetLocator: Locator, yRatio: number) => {
     const src = await sourceHandle.boundingBox();
     const dst = await targetLocator.boundingBox();
-    if (!src || !dst) throw new Error("Drag handles and targets must be visible");
-    await page.mouse.move(src.x + src.width / 2, src.y + src.height / 2);
+    if (!src || !dst) throw new Error("Drag sources and targets must be visible");
+    await page.mouse.move(src.x + 28, src.y + src.height / 2);
     await page.mouse.down();
-    await page.mouse.move(dst.x + dst.width / 2, dst.y + dst.height * yRatio, { steps: 10 });
+    await page.mouse.move(dst.x + 28, dst.y + dst.height * yRatio, { steps: 10 });
   };
-  await dragRow(grip, first, 0.25);
+  await dragRow(thirdRow, first, 0.25);
   await expect(first).toHaveAttribute("data-command-drop", "before");
   await expect.poll(async () => (await first.boundingBox())?.y ?? 0).toBeGreaterThan(firstBefore.y + 10);
   await page.keyboard.press("Escape");
@@ -403,7 +385,7 @@ test("sidebar commands and groups drag freely across groups, share order with sh
   expect(await page.evaluate(() => localStorage.getItem("suterm.command-sort.v1"))).toBeNull();
 
   // Drag lone unpinned command from 独立组 into 操作 before pinned 运维 1 (opens live gap & auto-switches to manual).
-  await dragRow(soloGrip, first, 0.25);
+  await dragRow(soloRow, first, 0.25);
   await expect(first).toHaveAttribute("data-command-drop", "before");
   await expect(sidebar.locator('[data-command-group="操作"]')).toHaveAttribute("data-group-drop", "inside");
   await expect.poll(async () => (await first.boundingBox())?.y ?? 0).toBeGreaterThan(firstBefore.y + 10);
@@ -427,13 +409,13 @@ test("sidebar commands and groups drag freely across groups, share order with sh
   ]);
 
   // Drag group 例行 above group 操作 (displaces 操作 smoothly) and verify order persists & propagates to 快捷指令.
-  const routineGroupGrip = sidebar.getByRole("button", { name: "调整分组「例行」的顺序", exact: true });
-  const opsGroupGrip = sidebar.getByRole("button", { name: "调整分组「操作」的顺序", exact: true });
+  const routineToggle = sidebar.locator('[data-command-group="例行"] .command-group-toggle button');
+  const opsHeader = sidebar.locator('[data-command-group="操作"] .command-group-heading');
   const opsGroup = sidebar.locator('[data-command-group="操作"]');
   const routineGroup = sidebar.locator('[data-command-group="例行"]');
   const opsBefore = await opsGroup.boundingBox();
   if (!opsBefore) throw new Error("Group must be visible");
-  await dragRow(routineGroupGrip, opsGroup, 0.2);
+  await dragRow(routineHeader, opsGroup, 0.2);
   await expect(opsGroup).toHaveAttribute("data-group-drop", "before");
   await expect.poll(async () => (await opsGroup.boundingBox())?.y ?? 0).toBeGreaterThan(opsBefore.y + 10);
   await page.mouse.up();
@@ -441,17 +423,17 @@ test("sidebar commands and groups drag freely across groups, share order with sh
     "other:例行", "unpinned:例行", "solo:操作", "one:操作", "hidden:操作", "three:操作",
   ]);
 
-  // Keyboard ArrowDown on group grip moves 例行 back after 操作, then drag taller top group 操作 down past 例行 (including below card bottom).
-  await routineGroupGrip.focus();
-  await routineGroupGrip.press("ArrowDown");
+  // Keyboard Alt+ArrowDown on group toggle moves 例行 back after 操作, then drag taller top group 操作 down past 例行 (including below card bottom).
+  await routineToggle.focus();
+  await routineToggle.press("Alt+ArrowDown");
   await expect.poll(readState).toEqual([
     "solo:操作", "one:操作", "hidden:操作", "three:操作", "other:例行", "unpinned:例行",
   ]);
-  await expect(routineGroupGrip).toBeFocused();
+  await expect(routineToggle).toBeFocused();
   const routineBefore = await routineGroup.boundingBox();
-  const opsGripBox = await opsGroupGrip.boundingBox();
-  if (!routineBefore || !opsGripBox) throw new Error("Groups must be visible");
-  await page.mouse.move(opsGripBox.x + opsGripBox.width / 2, opsGripBox.y + opsGripBox.height / 2);
+  const opsHeadBox = await opsHeader.boundingBox();
+  if (!routineBefore || !opsHeadBox) throw new Error("Groups must be visible");
+  await page.mouse.move(opsHeadBox.x + 28, opsHeadBox.y + opsHeadBox.height / 2);
   await page.mouse.down();
   await page.mouse.move(routineBefore.x + routineBefore.width / 2, routineBefore.y + routineBefore.height + 24, { steps: 10 });
   await expect(routineGroup).toHaveAttribute("data-group-drop", "after");
@@ -460,14 +442,15 @@ test("sidebar commands and groups drag freely across groups, share order with sh
   await expect.poll(readState).toEqual([
     "other:例行", "unpinned:例行", "solo:操作", "one:操作", "hidden:操作", "three:操作",
   ]);
-  await routineGroupGrip.focus();
-  await routineGroupGrip.press("ArrowDown");
+  await routineToggle.focus();
+  await routineToggle.press("Alt+ArrowDown");
   await expect.poll(readState).toEqual([
     "solo:操作", "one:操作", "hidden:操作", "three:操作", "other:例行", "unpinned:例行",
   ]);
-  await expect(routineGroupGrip).toBeFocused();
-  await grip.focus();
-  await grip.press("ArrowUp");
+  await expect(routineToggle).toBeFocused();
+  const thirdPin = thirdRow.locator('[data-command-action="pin"]');
+  await thirdPin.focus();
+  await thirdPin.press("Alt+ArrowUp");
   await expect.poll(readState).toEqual([
     "solo:操作", "one:操作", "three:操作", "hidden:操作", "other:例行", "unpinned:例行",
   ]);

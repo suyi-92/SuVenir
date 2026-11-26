@@ -525,7 +525,15 @@
     display: flex;
     align-items: center;
     gap: 4px;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
     border-bottom: 1px solid var(--sk-border);
+  }
+
+  .sk-tabs-list::-webkit-scrollbar {
+    display: none;
   }
 
   .sk-tabs[data-variant="pill"] .sk-tabs-list {
@@ -539,6 +547,7 @@
   .sk-tabs-trigger {
     position: relative;
     display: inline-flex;
+    flex: none;
     align-items: center;
     gap: 6px;
     height: 36px;
@@ -548,6 +557,7 @@
     color: var(--sk-fg-muted);
     font-size: var(--sk-text-sm);
     font-weight: 500;
+    white-space: nowrap;
     cursor: pointer;
     transition: color var(--sk-dur-fast) var(--sk-ease), background-color var(--sk-dur-fast) var(--sk-ease);
   }

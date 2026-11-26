@@ -18,7 +18,11 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
     const channels = new Map<string, { id: number; index: number; sequence: number }>();
     const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
     const controls = { failAck: false, holdConnect: false, holdWrite: false, echoStringWrites: true, holdToolCancel: false,
-      localShells: ["windowsPowerShell", "powerShell7", "cmd", "gitBash"].map(id => ({ id, available: true })),
+      localShells: ["powerShell7", "windowsPowerShell", "cmd", "gitBash"].map(id => ({
+        id,
+        available: true,
+        ...(id === "powerShell7" ? { version: "7.6.9" } : id === "windowsPowerShell" ? { version: "5.1.22621.4111" } : {}),
+      })),
       configHosts, configComplete: true, configDefaults: { user: "inherited-user", port: 2217, identityFile: "~/.ssh/inherited-key" },
       targetRevisions: {} as Record<string, string> };
     const fixturePath = "C:\\fixture-user\\.ssh\\config";
@@ -209,7 +213,7 @@ export async function setConnectionPanelOpen(page: Page, open: boolean) {
 
 export async function chooseHostScope(page: Page, name: "全部" | "已打开" | "最近") {
   await page.getByRole("button", { name: "筛选主机", exact: true }).click();
-  await page.getByRole("group", { name: "主机范围" }).getByRole("button", { name, exact: true }).click();
+  await page.getByRole("radiogroup", { name: "主机范围" }).getByRole("radio", { name, exact: true }).click();
 }
 
 export function hostRowConnect(row: Locator) {
@@ -237,9 +241,12 @@ export async function chooseApplicationAction(page: Page, name: string) {
   }
   const center = page.getByRole("dialog", { name: "应用设置", exact: true });
   if (!await center.isVisible()) await page.getByRole("button", { name: "应用设置", exact: true }).click();
-  const section = name === "SSH 设置" ? "SSH 与主机" : name === "使用帮助" ? "帮助" : "终端外观";
+  if (name === "使用帮助") {
+    await center.getByRole("button", { name, exact: true }).click();
+    return;
+  }
+  const section = name === "SSH 设置" ? "SSH 与主机" : "终端外观";
   await center.getByRole("navigation", { name: "设置分类" }).getByRole("button", { name: section, exact: true }).click();
-  if (name === "使用帮助") await center.getByRole("button", { name, exact: true }).click();
 }
 
 export async function chooseTerminalAction(page: Page, name: string) {

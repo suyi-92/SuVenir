@@ -2,12 +2,22 @@ import type { Host } from "./hosts";
 
 export type SessionSource = "saved-ssh" | "temporary-ssh" | "local-powershell";
 
-export const localSshShells = ["windowsPowerShell", "powerShell7", "cmd", "gitBash"] as const;
+export const localSshShells = ["powerShell7", "windowsPowerShell", "cmd", "gitBash"] as const;
 export type DetectedLocalSshShell = typeof localSshShells[number];
 export type LocalSshShell = DetectedLocalSshShell | "powerShell";
 export const localSshShellLabels: Record<LocalSshShell, string> = {
   powerShell: "PowerShell", windowsPowerShell: "Windows PowerShell", powerShell7: "PowerShell 7", cmd: "CMD", gitBash: "Git Bash",
 };
+
+export function formatLocalShellVersionLabel(shell: LocalSshShell, version?: string): string {
+  const base = localSshShellLabels[shell];
+  const trimmed = version?.trim();
+  if (!trimmed) return base;
+  if (shell === "powerShell7" || shell === "windowsPowerShell" || shell === "powerShell") {
+    return `${base} (${trimmed})`;
+  }
+  return base;
+}
 
 export function isLocalSshShell(value: unknown): value is LocalSshShell {
   return value === "powerShell" || localSshShells.some(shell => shell === value);

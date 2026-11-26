@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Sparkles } from "lucide-react";
 import { IconButton } from "@sukit/primitives";
 import { foregroundShellLabels, inspectForegroundShell } from "./foreground-shell";
 import type { SessionManager, SessionRuntime } from "./session-runtime";
@@ -136,10 +137,11 @@ export function TerminalEnhancementButton({ runtime, sessions, tools, disabled, 
     else notice("当前增强没有可核对的前台 Shell 归属，请在应用设置中停用。");
   }
 
-  if (unavailable) return <UnavailableTerminalAction icon="sliders" label="终端增强" pressed={pressed}
+  const enhancementIcon = <Sparkles size={15} strokeWidth={1.75} />;
+  if (unavailable) return <UnavailableTerminalAction icon={enhancementIcon} label="终端增强" pressed={pressed}
     reason={requested ? `${status}，${unavailable}` : unavailable} />;
   return <Tooltip content={`终端增强 · ${help}`} side="bottom">
-    <IconButton icon="sliders" label="终端增强" size="sm" variant="ghost" aria-description={help}
+    <IconButton icon={enhancementIcon} label="终端增强" size="sm" variant="secondary" aria-description={help}
       aria-pressed={pressed} aria-disabled={checking || undefined} onClick={toggleEnhancement} />
   </Tooltip>;
 }

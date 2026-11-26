@@ -5,15 +5,28 @@
 .pane-drag-handle {
   position: absolute;
   left: 50%;
-  top: 0;
-  transform: translateX(-50%);
+  top: 50%;
+  transform: translate(-50%, -50%);
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
   touch-action: none;
   user-select: none;
   color: var(--terminal-muted);
   opacity: 0;
   pointer-events: none;
   transition: opacity 120ms ease;
+}
+.pane-drag-handle > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  line-height: 0;
+}
+.pane-drag-handle > button svg {
+  display: block;
+  margin: auto;
 }
 .pane-heading:hover .pane-drag-handle,
 .pane-drag-handle:focus-within,

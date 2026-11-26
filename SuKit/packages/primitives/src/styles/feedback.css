@@ -319,7 +319,13 @@
   }
 
   .sk-collapsible-content {
+    min-width: 0;
+    max-width: 100%;
     padding: 4px 0 4px 28px;
+  }
+
+  .sk-collapsible[data-flush="true"] > .sk-collapsible-content {
+    padding-left: 0;
   }
 
   .sk-progress-wrap {

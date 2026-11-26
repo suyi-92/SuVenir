@@ -56,10 +56,10 @@ export const terminalThemesByPreset: Readonly<Record<TerminalThemePreset, Readon
   paper: {
     light: {
       ...baseLightAnsi,
-      background: "#faf9f5",
+      background: "#f6f3ec",
       foreground: "#1c1917",
       cursor: "#c96442",
-      cursorAccent: "#faf9f5",
+      cursorAccent: "#f6f3ec",
       selectionBackground: "#c9644236",
       selectionInactiveBackground: "#c964421f",
       selectionForeground: "#1c1917",
@@ -124,10 +124,10 @@ export const terminalThemesByPreset: Readonly<Record<TerminalThemePreset, Readon
   silk: {
     light: {
       ...baseLightAnsi,
-      background: "#f6f7fb",
+      background: "#f3f5fa",
       foreground: "#141625",
       cursor: "#4f46e5",
-      cursorAccent: "#f6f7fb",
+      cursorAccent: "#f3f5fa",
       selectionBackground: "#4f46e533",
       selectionInactiveBackground: "#4f46e51c",
       selectionForeground: "#141625",
@@ -159,10 +159,10 @@ export const terminalThemesByPreset: Readonly<Record<TerminalThemePreset, Readon
   botanical: {
     light: {
       ...baseLightAnsi,
-      background: "#f5f2eb",
+      background: "#f3f0e8",
       foreground: "#1f241f",
       cursor: "#1d7a66",
-      cursorAccent: "#f5f2eb",
+      cursorAccent: "#f3f0e8",
       selectionBackground: "#1d7a6633",
       selectionInactiveBackground: "#1d7a661c",
       selectionForeground: "#1f241f",
@@ -195,10 +195,10 @@ export const terminalThemesByPreset: Readonly<Record<TerminalThemePreset, Readon
   glass: {
     light: {
       ...baseLightAnsi,
-      background: "#f1f5fb",
+      background: "#eef3fa",
       foreground: "#0f172a",
       cursor: "#0071e3",
-      cursorAccent: "#f1f5fb",
+      cursorAccent: "#eef3fa",
       selectionBackground: "#0071e333",
       selectionInactiveBackground: "#0071e31c",
       selectionForeground: "#0f172a",

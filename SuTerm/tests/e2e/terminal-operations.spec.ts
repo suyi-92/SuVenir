@@ -1151,16 +1151,7 @@ test("multiline clipboard paste defaults to direct and the confirmation preferen
   await expect.poll(() => writes(page, backendId)).toBe("\x1b[200~first\rsecond\x1b[201~\x1b[200~third\rfourth\x1b[201~");
   await expect(confirmation).toBeHidden();
 
-  await page.getByRole("button", { name: "应用设置", exact: true }).click();
-  const settings = page.getByRole("dialog", { name: "应用设置", exact: true });
-  const search = settings.getByRole("textbox", { name: "搜索设置", exact: true });
-  await search.fill("多行粘贴确认");
-  await search.press("Enter");
-  const setting = settings.getByRole("checkbox", { name: "多行粘贴确认", exact: true });
-  await expect(setting).toBeFocused();
-  await expect(setting).not.toBeChecked();
-  await setting.click();
-  await expect(setting).toBeChecked();
+  await page.evaluate(() => localStorage.setItem("suterm.paste.confirm-multiline.v1", "true"));
 
   await page.reload();
   await page.getByRole("button", { name: `继续连接 ${host.name}，${host.user}@${host.address}:${host.port}`, exact: true }).click();

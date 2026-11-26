@@ -151,6 +151,12 @@ pub fn run() {
                 tokio::time::sleep(Duration::from_millis(450)).await;
                 startup::reveal_main_window_once(&reveal_handle);
             });
+            std::thread::Builder::new()
+                .name("suterm-warm-shells".into())
+                .spawn(|| {
+                    let _ = ssh::collect_local_shells();
+                })
+                .ok();
             Ok(())
         })
         .invoke_handler(|invoke: tauri::ipc::Invoke<tauri::Wry>| {

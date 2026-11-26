@@ -230,7 +230,6 @@ function Workbench() {
   const [sessionManager] = useState(() => new SessionManager(theme, themePreset));
   const [toolManager] = useState(() => new ToolJobManager());
   const [commandRepository] = useState(() => new CommandRepositoryStore());
-  const previewBeforeFill = useSyncExternalStore(commandRepository.subscribe, commandRepository.getPreviewBeforeFill);
   const [terminalWorkflow] = useState(() => new TerminalWorkflow(sessionManager));
   const workflowState = useSyncExternalStore(terminalWorkflow.subscribe, terminalWorkflow.getSnapshot);
   const automationRunning = workflowState.broadcast || workflowState.triggersEnabled || workflowState.running > 0;
@@ -341,7 +340,6 @@ function Workbench() {
   const [terminalSettingsDraft, setTerminalSettingsDraft] = useState({ fontSize: "14", lineHeight: "1.55", scrollback: "3000", colorScheme: "follow" });
   const [terminalSettingsError, setTerminalSettingsError] = useState("");
   const [multilinePasteConfirmation, setMultilinePasteConfirmation] = useState(readMultilinePasteConfirmationPreference);
-  const [pastePreferenceError, setPastePreferenceError] = useState("");
   useEffect(() => {
     function updatePastePreference(event: StorageEvent) {
       if (event.key === null || event.key === multilinePasteConfirmationPreferenceKey) {
@@ -351,7 +349,6 @@ function Workbench() {
     window.addEventListener("storage", updatePastePreference);
     return () => window.removeEventListener("storage", updatePastePreference);
   }, []);
-  const [commandPreviewError, setCommandPreviewError] = useState("");
   const [reloadWorkspaceOpen, setReloadWorkspaceOpen] = useState(false);
   const [replacementId, setReplacementId] = useState<string | null>(null);
   const [replacementHostId, setReplacementHostId] = useState("");
@@ -1112,7 +1109,6 @@ function Workbench() {
     captureEnhancementTarget();
     setSettingsNavigation(current => ({ page: page ?? "终端外观", request: current.request + 1 }));
     setTerminalSettingsOpen(true);
-    setCommandPreviewError("");
     setHostHistoryMessage(null); setTerminalFeedback(""); setSshFeedback("");
     loadSshSettings();
     setTerminalInitializing(true);
@@ -2850,7 +2846,7 @@ function Workbench() {
             </div>}
             {active && <div className="workspace-terminal-actions" role="group" aria-label="终端工具">
               {tabsForActiveHost && <Tooltip content="当前主机范围 · 显示全部会话" side="bottom">
-                <IconButton icon="layers" label="显示全部会话" size="sm" variant="ghost" aria-pressed="true"
+                <IconButton icon="layers" label="显示全部会话" size="sm" variant="secondary" aria-pressed="true"
                   onClick={() => setTabsForActiveHost(false)} />
               </Tooltip>}
               <QuickCommandsMenu repository={commandRepository} target={quickCommandTarget} disabled={modalToolBlocked} workbenchInert={nativeWorkbenchBlocked}
@@ -3453,7 +3449,10 @@ function Workbench() {
 
       <Dialog nativeKind="terminal-settings" nativeBusy={settingsBusy} open={terminalSettingsOpen}
         onOpenChange={open => { if (!open) closeSettings(); }}
-        title="应用设置" size="wide" footer={<Button variant="secondary" disabled={settingsBusy} onClick={closeSettings}>关闭</Button>}>
+        title="应用设置" size="wide" footer={<div className="settings-dialog-footer">
+          <Button variant="ghost" size="sm" disabled={settingsBusy} onClick={() => setHelpOpen(true)}>使用帮助</Button>
+          <Button variant="secondary" disabled={settingsBusy} onClick={closeSettings}>关闭</Button>
+        </div>}>
         {terminalSettingsOpen && <SettingsCenter key={settingsNavigation.request} value={settingsNavigation.page} disabled={enhancements.installationBusy}>
           <div><p className="settings-scope">应用到全部终端</p><form id="terminal-settings-form" className="host-form" onSubmit={saveTerminalSettings}>
           <fieldset className="host-form-fields" disabled={terminalSaving || terminalInitializing}>
@@ -3461,7 +3460,7 @@ function Workbench() {
           <div data-setting-item="preset" tabIndex={-1}>
             <div className="settings-theme-header">
               <strong className="settings-theme-title">界面风格</strong>
-              <span className="settings-theme-subtitle">SuKit v2 · 5 套正交主题（与浅色 / 深色自由组合）</span>
+              <span className="settings-theme-subtitle">选择偏好的工作台视觉配色</span>
             </div>
             <ThemePicker showModeSwitch={false} value={themePreset} onValueChange={value => setThemePreset(value)} />
           </div>
@@ -3481,7 +3480,7 @@ function Workbench() {
           <div data-setting-item="font" tabIndex={-1}><SettingRow label="默认字号" description="修改后也更新已打开的面板。"><div className="settings-control"><TextField hideLabel label="默认字号" type="number" min={10} max={24} step={1} required value={terminalSettingsDraft.fontSize} onChange={event => setTerminalSettingsDraft(current => ({ ...current, fontSize: event.target.value }))} /></div></SettingRow></div>
           <div data-setting-item="height" tabIndex={-1}><SettingRow label="行距"><div className="settings-control"><TextField hideLabel label="行距" type="number" min={1} max={2} step={0.05} required value={terminalSettingsDraft.lineHeight} onChange={event => setTerminalSettingsDraft(current => ({ ...current, lineHeight: event.target.value }))} /></div></SettingRow></div>
           <div data-setting-item="scrollback" tabIndex={-1}><SettingRow label="回滚行数" description="每个面板保留的输出行数。"><div className="settings-control"><TextField hideLabel label="回滚行数" type="number" min={100} max={100000} step={1} required value={terminalSettingsDraft.scrollback} onChange={event => setTerminalSettingsDraft(current => ({ ...current, scrollback: event.target.value }))} /></div></SettingRow></div>
-          <p className="ssh-hint">减少回滚行数会移除超出上限的历史输出。工作区不保存终端输出或远端任务，重新启动后需主动连接。</p>
+          <p className="ssh-hint">减少回滚行数会移除超出上限的历史输出。</p>
           {workspaceStorage.message && <Notice tone="warning">工作区保存已暂停，本次设置草稿尚未应用。请处理工作区存储或冲突提示后重试保存。</Notice>}
           {terminalFeedback && <p role="status">{terminalFeedback}</p>}
           <div className="setting-actions"><ActionButton action="save" loading={terminalSaving} label="保存终端设置" type="submit" /></div>
@@ -3522,8 +3521,7 @@ function Workbench() {
             value={commonKeyDraft}
             onChange={(event) => setCommonKeyDraft(event.target.value)}
           /></div>
-          <p className="ssh-hint">选择“通用密钥”的主机使用此路径，留空可清除设置。专用密钥在各主机的连接配置中设置。修改设置后，新会话与重连会使用最新配置。</p>
-          <p className="ssh-hint">主机配置仅保存私钥路径。密码与私钥口令在统一 SSH 认证窗口输入。</p>
+          <p className="ssh-hint">选择“通用密钥”的主机使用此路径，留空可清除设置。专用密钥在各主机的连接配置中设置。</p>
           {sshFeedback && <p role="status">{sshFeedback}</p>}
           <div className="setting-actions"><ActionButton action="save" loading={sshSaving} label="保存设置" type="submit" /></div>
           </fieldset>
@@ -3536,30 +3534,7 @@ function Workbench() {
           </div>
           </div>
           {enhancements.view}
-          <div data-setting-item="multiline-paste-confirmation" tabIndex={-1}>
-            <SettingRow label="多行粘贴确认" description="默认关闭。开启后，含换行的文本会先显示确认。终端中的程序未启用括号粘贴时，直接粘贴的换行可能提交输入。">
-              <div className="settings-control"><Checkbox hideLabel label="多行粘贴确认" checked={multilinePasteConfirmation} onCheckedChange={value => {
-                const enabled = value === true;
-                try {
-                  localStorage.setItem(multilinePasteConfirmationPreferenceKey, String(enabled));
-                  setMultilinePasteConfirmation(enabled);
-                  setPastePreferenceError("");
-                } catch { setPastePreferenceError("无法保存粘贴确认设置，请检查存储权限后重试。"); }
-              }} /></div>
-            </SettingRow>
-            {pastePreferenceError && <Notice tone="danger">{pastePreferenceError}</Notice>}
-          </div>
-          <div data-setting-item="quick-command-preview" tabIndex={-1}>
-            <SettingRow label="填入前预览" description="开启后，从顶部菜单选择置顶指令时先显示预览。带参数的指令始终先填写参数。">
-              <div className="settings-control"><Checkbox hideLabel label="填入前预览" checked={previewBeforeFill} onCheckedChange={value => {
-                const saved = commandRepository.setPreviewBeforeFill(value === true);
-                setCommandPreviewError(saved ? "" : "无法保存预览设置，请检查存储权限后重试。");
-              }} /></div>
-            </SettingRow>
-            {commandPreviewError && <Notice tone="danger">{commandPreviewError}</Notice>}
-          </div>
           <div><p className="settings-scope">应用到全部录制</p>{recordingPolicy.view}</div>
-          <div data-setting-item="help" tabIndex={-1}><Button variant="secondary" onClick={() => setHelpOpen(true)}>使用帮助</Button></div>
         </SettingsCenter>}
       </Dialog>
 
@@ -3616,7 +3591,7 @@ function Workbench() {
           <details className="help-license-details"><summary>终端增强第三方许可</summary><pre>{terminalThirdPartyNotices}</pre></details>
           <h3>终端快捷键</h3>
           <p>点击顶部“工作台命令”或按 Alt+F10 搜索命令。聚焦主机或标签后，按 Shift+F10 打开操作菜单。广播或触发规则启用时，顶栏可直接停止。</p>
-          <p>Ctrl+Shift+F 打开浮动搜索框，Enter / Shift+Enter 查找下一项 / 上一项，Esc 关闭并返回原终端。Ctrl+C 有选择时复制，没有选择时发送中断，Ctrl+Shift+C 复制。右键有选区时复制并清除选区，无选区时粘贴。Ctrl+V、Ctrl+Shift+V 或 Shift+Insert 均可粘贴。“应用设置 → 终端输入”可开启多行粘贴确认。命令片段填入后由你按回车执行。</p>
+          <p>Ctrl+Shift+F 打开浮动搜索框，Enter / Shift+Enter 查找下一项 / 上一项，Esc 关闭并返回原终端。Ctrl+C 有选择时复制，没有选择时发送中断，Ctrl+Shift+C 复制。右键有选区时复制并清除选区，无选区时粘贴。Ctrl+V、Ctrl+Shift+V 或 Shift+Insert 均可粘贴。命令片段填入后由你按回车执行。</p>
           <p>Ctrl++ / Ctrl+- 调整当前面板字号，Ctrl+0 重置。Ctrl+Shift+E 左右分屏，Ctrl+Shift+O 上下分屏，Ctrl+Shift+W 关闭面板，Ctrl+Shift+R 重连，Ctrl+Tab / Ctrl+Shift+Tab 切换标签，Ctrl+Shift+T 选择主机。编辑表单时保留表单快捷键。</p>
           <p>
             主机资料与密钥路径保存在本机。终端显示远端 Shell 的实际输出，关闭会话或退出应用会断开连接。

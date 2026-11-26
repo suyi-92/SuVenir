@@ -197,17 +197,34 @@ export async function getSshEnvironment(): Promise<SshEnvironment> {
 export interface LocalSshShellAvailability {
   id: DetectedLocalSshShell;
   available: boolean;
+  version?: string;
   reason?: string;
 }
 
 export async function getLocalSshShells(): Promise<LocalSshShellAvailability[]> {
-  if (!isDesktop()) return localSshShells.map(id => ({ id, available: false, reason: "需要 Windows 桌面应用" }));
-  const options = await invoke<Array<{ id: string; available: boolean; reason?: string }>>("ssh_local_shells");
+  if (!isDesktop()) {
+    return localSshShells.map(id => ({
+      id,
+      available: false,
+      ...(id === "powerShell7" ? { version: "7.x" } : id === "windowsPowerShell" ? { version: "5.1" } : {}),
+      reason: "需要 Windows 桌面应用",
+    }));
+  }
+  const options = await invoke<Array<{ id: string; available: boolean; version?: string; reason?: string }>>("ssh_local_shells");
   if (!Array.isArray(options)) throw new Error("无法读取本机终端列表");
   return localSshShells.map(id => {
     const option = options.find(option => option?.id === id);
     const available = option?.available === true;
-    return { id, available, ...(!available ? { reason: option?.reason || "未检测到可启动的终端" } : {}) };
+    const rawVersion = typeof option?.version === "string" && option.version.trim() ? option.version.trim() : undefined;
+    const version = rawVersion ?? (available
+      ? (id === "powerShell7" ? "7.x" : id === "windowsPowerShell" ? "5.1" : undefined)
+      : undefined);
+    return {
+      id,
+      available,
+      ...(version ? { version } : {}),
+      ...(!available ? { reason: option?.reason || "未检测到可启动的终端" } : {}),
+    };
   });
 }
 

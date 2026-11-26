@@ -48,7 +48,7 @@ interface CommandDrag {
 }
 
 const commandCardSelector = "[data-command-id]";
-const reorderHandleSelector = "button[data-shell-command-reorder]";
+import { HORIZONTAL_GRIP_ICON } from "./HorizontalGripIcon";
 const dragOffsetProperty = "--shell-command-drag-offset";
 const CommandReorder = createContext<"absent" | "enabled" | "disabled">("absent");
 
@@ -383,10 +383,12 @@ export function ShellCommandLibrary({ children, onClick }: { children: ReactNode
     }}>{children}</div>;
 }
 
+const reorderHandleSelector = "button[data-shell-command-reorder]";
+
 export function ShellCommandReorderHandle({ name }: { name?: string }) {
   const reorder = useContext(CommandReorder);
   if (reorder === "absent") return null;
-  return <IconButton icon="grip" size="sm" data-shell-command-reorder
+  return <IconButton icon={HORIZONTAL_GRIP_ICON} size="sm" data-shell-command-reorder
     label={name ? `调整「${name}」的顺序` : "调整命令顺序"}
     aria-disabled={reorder === "disabled" || undefined} aria-keyshortcuts="ArrowUp ArrowDown"
     onClick={event => event.stopPropagation()} />;

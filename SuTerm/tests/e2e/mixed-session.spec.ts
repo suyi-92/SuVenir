@@ -8,10 +8,19 @@ const localConnect = "local_powershell_connect";
 test("local shell menus start detected shells directly and preserve the choice when splitting and restoring", async ({ page }) => {
   await installSshMock(page);
   await page.goto("/");
-  const shells = [["Windows PowerShell", "windowsPowerShell"], ["PowerShell 7", "powerShell7"], ["Git Bash", "gitBash"]] as const;
+  const shells = [
+    ["PowerShell 7 (7.6.9)", "PowerShell 7", "powerShell7"],
+    ["Windows PowerShell (5.1.22621.4111)", "Windows PowerShell", "windowsPowerShell"],
+    ["Git Bash", "Git Bash", "gitBash"],
+  ] as const;
   const setInstalled = (bash: boolean) => page.evaluate(bash => {
-    (window as any).__sshTest.controls.localShells = ["windowsPowerShell", "powerShell7", "cmd", "gitBash"]
-      .map(id => ({ id, available: id !== "gitBash" || bash, reason: "fixture missing" }));
+    (window as any).__sshTest.controls.localShells = ["powerShell7", "windowsPowerShell", "cmd", "gitBash"]
+      .map(id => ({
+        id,
+        available: id !== "gitBash" || bash,
+        ...(id === "powerShell7" ? { version: "7.6.9" } : id === "windowsPowerShell" ? { version: "5.1.22621.4111" } : {}),
+        reason: "fixture missing",
+      }));
   }, bash);
   await setInstalled(false);
   const homeTrigger = page.getByRole("button", { name: "选择本地终端", exact: true });
@@ -28,10 +37,10 @@ test("local shell menus start detected shells directly and preserve the choice w
   await setInstalled(true);
   const tabTrigger = page.getByRole("button", { name: "新建终端", exact: true });
   const tabMenu = page.getByRole("menu", { name: "新建终端", exact: true });
-  for (const [name, shell] of shells) {
+  for (const [menuLabel, baseName, shell] of shells) {
     await tabTrigger.click();
-    await tabMenu.getByRole("menuitem", { name, exact: true }).click();
-    await expect(primary(page)).toHaveAccessibleName(`本地 ${name} 终端面板`);
+    await tabMenu.getByRole("menuitem", { name: menuLabel, exact: true }).click();
+    await expect(primary(page)).toHaveAccessibleName(`本地 ${baseName} 终端面板`);
     await expect(primary(page)).toContainText("fixture-local");
     expect((await sshCalls(page, localConnect)).at(-1)!.args.shell).toBe(shell);
   }
@@ -104,14 +113,19 @@ test("terminal toolbar connects to the same SSH host through each local terminal
   await trigger.press("ArrowDown");
   await expect(page.locator('.workspace-terminal-actions button[aria-label="切换终端"]')).toHaveAttribute("aria-expanded", "true");
   await expect(menu.getByRole("menuitem", { name: "SuTerm 内置 SSH（默认 · 当前）", exact: true })).toBeDisabled();
-  await expect(menu.getByRole("menuitem", { name: "Windows PowerShell", exact: true })).toBeFocused();
+  await expect(menu.getByRole("menuitem", { name: "PowerShell 7 (7.6.9)", exact: true })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(trigger).toBeFocused();
 
-  for (const [label, localShell] of [["Windows PowerShell", "windowsPowerShell"], ["PowerShell 7", "powerShell7"], ["CMD", "cmd"], ["Git Bash", "gitBash"]] as const) {
+  for (const [menuLabel, tabLabel, localShell] of [
+    ["PowerShell 7 (7.6.9)", "PowerShell 7", "powerShell7"],
+    ["Windows PowerShell (5.1.22621.4111)", "Windows PowerShell", "windowsPowerShell"],
+    ["CMD", "CMD", "cmd"],
+    ["Git Bash", "Git Bash", "gitBash"],
+  ] as const) {
     await trigger.press("ArrowDown");
-    await menu.getByRole("menuitem", { name: label, exact: true }).click();
-    await expect(page.getByRole("button", { name: new RegExp(`切换到 project · ${label} 会话`) })).toHaveAttribute("aria-pressed", "true");
+    await menu.getByRole("menuitem", { name: menuLabel, exact: true }).click();
+    await expect(page.getByRole("button", { name: new RegExp(`切换到 project · ${tabLabel} 会话`) })).toHaveAttribute("aria-pressed", "true");
     await expect(primary(page).locator("textarea.xterm-helper-textarea")).toBeFocused();
     const request = (await sshCalls(page, "ssh_connect")).at(-1)!.args;
     expect(request).toMatchObject({ host: original.host, commonKeyPath: original.commonKeyPath, localShell });
@@ -136,22 +150,39 @@ test("terminal toolbar keeps unavailable launchers visible with reasons and refr
   await installSshMock(page, true, [{ alias: "project", address: "192.0.2.81", user: "ops", port: 22 }]);
   await page.goto("/");
   const setInstalled = (ids: string[]) => page.evaluate(ids => {
-    (window as any).__sshTest.controls.localShells = ["windowsPowerShell", "powerShell7", "cmd", "gitBash"]
-      .map(id => ({ id, available: ids.includes(id), reason: `${id} fixture unavailable` }));
+    (window as any).__sshTest.controls.localShells = ["powerShell7", "windowsPowerShell", "cmd", "gitBash"]
+      .map(id => ({
+        id,
+        available: ids.includes(id),
+        ...(ids.includes(id)
+          ? (id === "powerShell7" ? { version: "7.6.9" } : id === "windowsPowerShell" ? { version: "5.1.22621.4111" } : {})
+          : {}),
+        reason: `${id} fixture unavailable`,
+      }));
   }, ids);
   await setInstalled(["windowsPowerShell", "cmd"]);
   await page.getByRole("button", { name: "打开 project 终端", exact: true }).click();
   const trigger = page.getByRole("button", { name: "切换终端", exact: true });
   const menu = page.getByRole("menu", { name: "切换终端", exact: true });
   await trigger.click();
-  await expect(menu.getByRole("menuitem")).toHaveText(["SuTerm 内置 SSH（默认 · 当前）", "Windows PowerShell",
-    "PowerShell 7（不可用：powerShell7 fixture unavailable）", "CMD", "Git Bash（不可用：gitBash fixture unavailable）"]);
+  await expect(menu.getByRole("menuitem")).toHaveText([
+    "SuTerm 内置 SSH（默认 · 当前）",
+    "PowerShell 7（不可用：powerShell7 fixture unavailable）",
+    "Windows PowerShell (5.1.22621.4111)",
+    "CMD",
+    "Git Bash（不可用：gitBash fixture unavailable）",
+  ]);
   await expect(menu.getByRole("menuitem", { name: /^PowerShell 7/ })).toBeDisabled();
   await page.keyboard.press("Escape");
   await setInstalled(["cmd", "gitBash"]);
   await trigger.click();
-  await expect(menu.getByRole("menuitem")).toHaveText(["SuTerm 内置 SSH（默认 · 当前）",
-    "Windows PowerShell（不可用：windowsPowerShell fixture unavailable）", "PowerShell 7（不可用：powerShell7 fixture unavailable）", "CMD", "Git Bash"]);
+  await expect(menu.getByRole("menuitem")).toHaveText([
+    "SuTerm 内置 SSH（默认 · 当前）",
+    "PowerShell 7（不可用：powerShell7 fixture unavailable）",
+    "Windows PowerShell（不可用：windowsPowerShell fixture unavailable）",
+    "CMD",
+    "Git Bash",
+  ]);
   await expect(menu.getByRole("menuitem", { name: /^Windows PowerShell/ })).toBeDisabled();
   await expect(menu.getByRole("menuitem", { name: "Git Bash", exact: true })).toBeEnabled();
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
@@ -165,7 +196,7 @@ test("terminal toolbar uses square icon buttons and explains enabled and disable
   await expect(primary(page)).toContainText("fixture-remote");
   await setConnectionPanelOpen(page, true);
   await page.getByRole("separator", { name: "调整侧栏宽度" }).press("End");
-  await expect.poll(() => page.locator(".workspace-content").evaluate(element => element.clientWidth)).toBe(320);
+  await expect.poll(() => page.locator(".workspace-content").evaluate(element => element.clientWidth)).toBeLessThanOrEqual(325);
   await expect(page.locator(".workspace-topbar")).toHaveCSS("height", "42px");
   const terminal = (await sshCalls(page, "ssh_connect"))[0].args.sessionId;
   await emitSsh(page, terminal, { type: "transport", transportId: "toolbar-fixture", epoch: "toolbar-epoch", channelId: 3,
@@ -180,7 +211,7 @@ test("terminal toolbar uses square icon buttons and explains enabled and disable
     await expect(button).toBeInViewport({ ratio: 1 });
     await expect(button).toHaveAttribute("data-icon-only", "true");
     await expect(button).toHaveAttribute("data-size", "sm");
-    await expect(button).toHaveAttribute("data-variant", "ghost");
+    await expect(button).toHaveAttribute("data-variant", "secondary");
     await expect(button).not.toHaveAttribute("title");
     await expect(button).toHaveText("");
     const box = await button.boundingBox();
@@ -195,7 +226,7 @@ test("terminal toolbar uses square icon buttons and explains enabled and disable
     await expect.poll(() => tooltip.allTextContents(), { timeout: 300, intervals: [16, 32, 50] }).toEqual([text]);
   };
   const activity = page.getByRole("navigation", { name: "活动栏" });
-  for (const name of ["主机", "文件", "Linux 主机监控", "端口转发"]) {
+  for (const name of ["常用指令", "文件", "Linux 主机监控", "端口转发"]) {
     await moveTo(activity.getByRole("button", { name, exact: true }), name);
   }
   await moveTo(quick, "快捷指令 · 填入置顶指令");

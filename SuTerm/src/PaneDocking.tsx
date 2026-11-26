@@ -23,6 +23,8 @@ interface PaneDragHandleProps {
   onMove: (targetId: string, side: PaneDropSide) => void;
 }
 
+import { HORIZONTAL_GRIP_ICON } from "./HorizontalGripIcon";
+
 export function PaneDragHandle({ session, sessions, actions = [], dragging, detachError, moveError, onStart, onDetach, onMove }: PaneDragHandleProps) {
   const [open, setOpen] = useState(false);
   const pendingPlacement = useRef<"detach" | { targetId: string; side: PaneDropSide } | null>(null);
@@ -48,7 +50,7 @@ export function PaneDragHandle({ session, sessions, actions = [], dragging, deta
         items={items}
         trigger={
           <IconButton
-            icon="grip"
+            icon={HORIZONTAL_GRIP_ICON}
             size="sm"
             label={`拖动 ${session.host.name} 会话 ${session.number}`}
             aria-description="按住拖动到面板边缘或标签栏，点击可选择放置位置"

@@ -2,7 +2,7 @@ import { Children, useLayoutEffect, useRef, useState, type ReactNode } from "rea
 import { Button, TextField } from "@sukit/primitives";
 import "./settings-center.css";
 
-const categories = ["终端外观", "SSH 与主机", "终端增强", "终端输入", "常用指令", "终端录制", "帮助"] as const;
+const categories = ["终端外观", "SSH 与主机", "终端增强", "终端录制"] as const;
 const catalog = [
   ["终端外观", "界面风格", "风格 主题 纸墨 纯白 水银 青瓷 玻璃", "preset"],
   ["终端外观", "界面主题", "应用 外观 深色 浅色", "theme"],
@@ -13,16 +13,13 @@ const catalog = [
   ["SSH 与主机", "通用私钥路径", "通用密钥 认证 OpenSSH", "keypath"],
   ["SSH 与主机", "已保存的 SSH 密码", "记住密码 凭据 认证", "ssh-passwords"],
   ["SSH 与主机", "连接备份与迁移", "导入 导出 恢复 CSV PuTTY WebDAV 同步", "connection-backup"],
-  ["终端输入", "多行粘贴确认", "剪贴板 换行 括号粘贴 Ctrl+V", "multiline-paste-confirmation"],
   ["终端增强", "终端增强", "Shell 集成 执行历史 命令历史 SFTP 目录跟随 鼠标 粘贴", "terminal-enhancement"],
-  ["常用指令", "填入前预览", "命令 置顶 确认 多行 参数", "quick-command-preview"],
   ["终端录制", "单条录制限额", "容量 MiB", "file-cap"],
   ["终端录制", "全局录制限额", "容量 MiB", "total-cap"],
-  ["终端录制", "录制轮转", "容量 分段", "rotate"],
-  ["终端录制", "自动保留策略", "自动清理 录制", "prune"],
+  ["终端录制", "自动分段轮转", "容量 分段", "rotate"],
+  ["终端录制", "自动清理旧录制", "自动清理 录制", "prune"],
   ["终端录制", "保留天数", "清理 录制", "days"],
   ["终端录制", "保留数量", "清理 录制", "count"],
-  ["帮助", "使用帮助", "快捷键 说明 关于", "help"],
 ] as const;
 
 /** Runs in the displaying webview so search and focus never target the owner window. */

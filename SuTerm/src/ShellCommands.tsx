@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
 import { Badge, Button, Checkbox, IconButton, Notice, SearchField, SelectField, TextArea, TextField } from "@sukit/primitives";
 import * as Menu from "@radix-ui/react-dropdown-menu";
+import { SquareTerminal } from "lucide-react";
 import { NativeDownload } from "./native-view-protocol";
 import { NativeSecretField } from "./NativeSecretField";
 import { ShellCommandCard, ShellCommandEditorDialog, ShellCommandFillButton, ShellCommandLibrary, ShellCommandList } from "./ShellCommandLibrary";
@@ -94,7 +95,7 @@ export function QuickCommandsMenu({ repository, target, disabled, workbenchInert
     event.preventDefault();
     item.click();
   }
-  if (disabled && !workbenchInert) return <UnavailableTerminalAction icon="code" label="快捷指令" reason="请先完成当前认证或确认" />;
+  if (disabled && !workbenchInert) return <UnavailableTerminalAction icon={<SquareTerminal size={15} strokeWidth={1.75} />} label="快捷指令" reason="请先完成当前认证或确认" />;
   return <Menu.Root modal={false} open={menuOpen} onOpenChange={next => {
     if (next && blocked) return;
     if (next) returnTarget.current = null;
@@ -107,7 +108,7 @@ export function QuickCommandsMenu({ repository, target, disabled, workbenchInert
         returnTarget.current = null;
         if (destination) queueMicrotask(() => onReturnFocus(destination));
       }}>
-        <IconButton size="sm" variant="ghost" icon="code" label="快捷指令" />
+        <IconButton size="sm" variant="secondary" icon={<SquareTerminal size={15} strokeWidth={1.75} />} label="快捷指令" />
       </Menu.Trigger>
     </SuTermTooltip>
     <Menu.Portal>

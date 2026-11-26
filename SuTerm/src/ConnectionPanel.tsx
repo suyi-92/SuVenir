@@ -28,7 +28,7 @@ interface ConnectionPanelProps {
   search: string;
   onSearchChange: (value: string) => void;
   searchRef?: Ref<HTMLDivElement>;
-  onSearchFocus: () => void;
+  onSearchFocus?: () => void;
   groupFilter: string | null;
   onGroupChange: (value: string | null) => void;
   recentOnly: boolean;
@@ -200,6 +200,8 @@ export const ConnectionPanel = memo(function ConnectionPanel({
   const shownCollapsed = !filtering ? collapsed
     : filteredCollapse?.key === filterKey ? filteredCollapse.collapsed : noCollapsedGroups;
   const hostGroups = useMemo(() => recentOnly ? [] : [...groupHosts(listedHosts, sortOrder).values()], [listedHosts, recentOnly, sortOrder]);
+  const configHostCount = useMemo(() => hosts.filter(host => Boolean(host.sshAlias)).length, [hosts]);
+  const localHostCount = hosts.length - configHostCount;
 
   function changeSortOrder(value: string) {
     const option = hostSortOptions.find(item => item.value === value);
@@ -261,13 +263,13 @@ export const ConnectionPanel = memo(function ConnectionPanel({
         <span className="connection-host-count" aria-label="主机数量">
           {filtering ? `${listedHosts.length} / ${hosts.length}` : hosts.length}
         </span>
-        <IconButton icon="search" size="sm" label="搜索主机" aria-controls="connection-search" onClick={onSearchFocus} />
         <Popover
           open={open && groupOpen}
           onOpenChange={setGroupOpen}
           title="筛选主机"
           trigger={<IconButton icon="sliders" label="筛选主机" size="sm" aria-pressed={groupFilter !== null || recentOnly || openedOnly} />}
         >
+          <p className="connection-filter-summary">{localHostCount} 台本机 · {configHostCount} 台 config</p>
           <SegmentedControl
             label="主机范围"
             fullWidth

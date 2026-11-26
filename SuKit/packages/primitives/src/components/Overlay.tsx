@@ -134,12 +134,22 @@ export function Dialog({
                   onPointerDown={(event) => {
                     if (!owned.open) return;
                     const doc = event.currentTarget.ownerDocument;
-                    if (doc.querySelector('[data-sk-popover-content][data-state="open"],.sk-combobox-list[data-state="open"]')) {
+                    if (doc.querySelector(TRANSIENT_OPEN_SELECTOR)) {
                       popoverBackdropRef.current = event.nativeEvent;
                     }
-                    if (!dismissOnOutsidePointer) event.preventDefault();
+                    const panelRect = contentRef.current?.getBoundingClientRect();
+                    const insidePanel = Boolean(
+                      panelRect &&
+                        panelRect.width > 0 &&
+                        event.clientX >= panelRect.left &&
+                        event.clientX <= panelRect.right &&
+                        event.clientY >= panelRect.top &&
+                        event.clientY <= panelRect.bottom,
+                    );
+                    if (!dismissOnOutsidePointer || insidePanel) event.preventDefault();
                     if (
                       dismissOnOutsidePointer &&
+                      !insidePanel &&
                       event.target === event.currentTarget &&
                       event.button === 0 &&
                       !event.ctrlKey &&
@@ -204,11 +214,24 @@ export function Dialog({
                     e.detail.originalEvent.preventDefault();
                     e.preventDefault();
                   }
+                  const origEvent = e.detail.originalEvent;
+                  const panelRect = contentRef.current?.getBoundingClientRect();
+                  const insidePanel = Boolean(
+                    panelRect &&
+                      panelRect.width > 0 &&
+                      origEvent.clientX >= panelRect.left &&
+                      origEvent.clientX <= panelRect.right &&
+                      origEvent.clientY >= panelRect.top &&
+                      origEvent.clientY <= panelRect.bottom,
+                  );
                   if (
-                    e.detail.originalEvent === popoverBackdropRef.current ||
-                    contentRef.current?.ownerDocument.querySelector(
-                      '[data-sk-popover-content][data-state="open"],[data-sk-menu-content][data-state="open"],.sk-combobox-list[data-state="open"]',
-                    )
+                    insidePanel ||
+                    origEvent === popoverBackdropRef.current ||
+                    (e.target instanceof Element &&
+                      e.target.closest(
+                        '.sk-select-content,[data-sk-popover-content],[data-sk-menu-content],.sk-combobox-list,[data-radix-popper-content-wrapper]',
+                      )) ||
+                    contentRef.current?.ownerDocument.querySelector(TRANSIENT_OPEN_SELECTOR)
                   ) {
                     e.preventDefault();
                   }

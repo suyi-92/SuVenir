@@ -28,7 +28,7 @@ export function UnavailableTerminalAction({ icon, label, reason, pressed }: {
           event.currentTarget.removeAttribute("data-pointer-focus");
         }
       }}>
-      <IconButton icon={icon} label="" size="sm" variant="ghost" disabled aria-hidden="true" />
+      <IconButton icon={icon} label="" size="sm" variant="secondary" disabled aria-hidden="true" />
     </span>
   </Tooltip>;
 }

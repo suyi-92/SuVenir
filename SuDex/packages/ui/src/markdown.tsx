@@ -23,6 +23,15 @@ function renderInline(tokens: InlineToken[]): React.ReactNode {
   });
 }
 
+function cellPlainText(tokens: InlineToken[]): string {
+  return tokens.map((tok) => tok.value).join('').trim();
+}
+
+function isNumericCellText(raw: string): boolean {
+  if (!raw || raw === '-' || raw === '—') return true;
+  return /^[+-]?\d[\d,._]*(?:\s*(?:%|ms|s|秒|万|MiB|GiB|KB|MB|GB|x|×))?$/i.test(raw);
+}
+
 export function MarkdownContent({
   text,
   onCopyCode,
@@ -56,13 +65,19 @@ export function MarkdownContent({
         }
 
         if (block.type === 'table') {
+          const numericCols = block.headers.map((_, colIdx) => {
+            if (colIdx === 0 || block.rows.length === 0) return false;
+            return block.rows.every((row) => isNumericCellText(cellPlainText(row[colIdx] ?? [])));
+          });
           return (
             <div key={idx} className="sudex-md-table-wrap sk-scroll">
               <table className="sudex-md-table">
                 <thead>
                   <tr>
                     {block.headers.map((cell, ci) => (
-                      <th key={ci}>{renderInline(cell)}</th>
+                      <th key={ci} data-numeric={numericCols[ci] ? 'true' : undefined}>
+                        {renderInline(cell)}
+                      </th>
                     ))}
                   </tr>
                 </thead>
@@ -70,7 +85,9 @@ export function MarkdownContent({
                   {block.rows.map((row, ri) => (
                     <tr key={ri}>
                       {row.map((cell, ci) => (
-                        <td key={ci}>{renderInline(cell)}</td>
+                        <td key={ci} data-numeric={numericCols[ci] ? 'true' : undefined}>
+                          {renderInline(cell)}
+                        </td>
                       ))}
                     </tr>
                   ))}

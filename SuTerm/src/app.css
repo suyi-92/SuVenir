@@ -368,12 +368,17 @@ body:has(.workbench) {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 3px;
+  gap: 5px;
 }
-.workspace-terminal-actions > button[aria-pressed="true"] {
-  background: var(--app-selected);
-  color: var(--app-accent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sk-accent) 26%, transparent);
+.workspace-terminal-actions > button[aria-pressed="true"],
+.workspace-terminal-actions > button[aria-expanded="true"],
+.workspace-terminal-actions > button[data-state="open"] {
+  --sk-bg: var(--sk-accent-soft);
+  --sk-fg: var(--sk-accent-fg);
+  border-color: color-mix(in srgb, var(--sk-accent) 38%, var(--sk-border));
+  background: var(--sk-accent-soft);
+  color: var(--sk-accent-fg);
+  box-shadow: var(--sk-shadow-xs);
 }
 .workspace-terminal-action-unavailable { display: inline-flex; border-radius: var(--sk-radius-sm); }
 .workspace-terminal-action-unavailable:focus,
@@ -432,6 +437,7 @@ body:has(.workbench) {
   border-radius: 999px;
   background: currentColor;
 }
+.connection-filter-summary { margin: 0 0 8px; font-size: 11.5px; color: var(--app-muted); }
 .forget-host-form {
   display: grid;
   gap: 10px;
@@ -668,7 +674,7 @@ body:has(.workbench) {
   align-items: center;
   height: 32px;
   min-width: 0;
-  max-width: 184px;
+  max-width: 154px;
   padding: 0 4px 0 0;
   gap: 2px;
   border: 1px solid transparent;
@@ -942,7 +948,8 @@ body:has(.workbench) {
 .terminal-emulator .xterm {
   height: 100%;
 }
-.terminal-emulator .xterm .xterm-viewport {
+.terminal-emulator .xterm .xterm-viewport,
+.terminal-emulator .xterm .xterm-scrollable-element {
   background: var(--terminal-bg);
 }
 .terminal-connection-status {

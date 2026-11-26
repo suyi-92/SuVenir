@@ -203,7 +203,7 @@ export const LinuxHostMonitor = memo(function LinuxHostMonitor({ open, onOpenCha
         description={memory ? `${usedMemory === null ? "—" : bytes(usedMemory)} / ${bytes(memory.total)}` : "等待内存样本"} /></div>
     </div>
     {state.history.some(point => point.cpu !== null || point.memory !== null) && <Trend history={state.history} />}
-    <Collapsible title="网络与磁盘" open={detailsOpen} onOpenChange={setDetailsOpen}><div className="monitor-details">
+    <Collapsible flush title="网络与磁盘" open={detailsOpen} onOpenChange={setDetailsOpen}><div className="monitor-details">
     <section aria-label="网络接口速率">
       <div className="monitor-section-heading"><h3>网络接口</h3>{interfacePage.control}</div>
       {sample.interfaces.length ? <div className="monitor-table-frame sk-scroll" role="region" aria-label="网络接口列表" tabIndex={0}><table className="monitor-table monitor-network-table">
@@ -315,7 +315,7 @@ export const LinuxHostMonitor = memo(function LinuxHostMonitor({ open, onOpenCha
             }} disabled={!monitorActive(item) || item.status === "stopping"} aria-label={`停止 ${item.host!.name} 监控`}>停止</Button></div>
         </li>)}</ul>
       </section>}
-      {(state.diagnostic || state.protocolError) && <Collapsible title="采样诊断">
+      {(state.diagnostic || state.protocolError) && <Collapsible flush title="采样诊断">
         {state.protocolError && <Notice tone="warning">{state.protocolError}</Notice>}
         {state.diagnostic && <pre className="monitor-diagnostic" role="region" aria-label="采样诊断输出" tabIndex={0}>{state.diagnostic}</pre>}
       </Collapsible>}

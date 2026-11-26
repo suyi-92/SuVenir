@@ -8,6 +8,7 @@ import {
   Download,
   FileCode2,
   FileDiff,
+  Folder,
   Layers,
   Plus,
   RefreshCw,
@@ -352,7 +353,7 @@ export function SuDexPanel({
   onActiveThreadChange,
   onSelectThreadWorkspace,
   onThreadsChanged,
-  defaultScopeLabel = '@工作区',
+  defaultScopeLabel = '',
   defaultWorkspaceRoot = null,
   onContextChipChange,
   onClose,
@@ -965,7 +966,7 @@ export function SuDexPanel({
     if (presentation === 'sidebar') {
       return label.length > 16 ? `${label.slice(0, 15)}…` : label;
     }
-    return `${activeProvider.name} · ${label}`;
+    return label.length > 26 ? `${label.slice(0, 25)}…` : label;
   }, [activeProvider, presentation, snapshot?.activeModelId]);
 
   const handleNewThread = React.useCallback(async () => {
@@ -1682,10 +1683,8 @@ export function SuDexPanel({
 
   const reasoningButtonLabel = React.useMemo(() => {
     const found = REASONING_EFFORT_OPTIONS.find((o) => o.value === reasoningEffort);
-    if (!found) return '思考 · 自动';
-    return presentation === 'sidebar'
-      ? `推理:${found.shortLabel}`
-      : `思考 · ${found.label}`;
+    if (!found) return '自动';
+    return presentation === 'sidebar' ? found.shortLabel : found.label;
   }, [presentation, reasoningEffort]);
 
   const approvalButtonLabel = React.useMemo(() => {
@@ -2581,11 +2580,11 @@ export function SuDexPanel({
 
   const isEmptyThread = !snapshot || snapshot.items.length === 0;
   const isEmptyHero = presentation === 'workspace' && isEmptyThread && !pendingConsent;
+  const threadWorkspaceRoot = snapshot?.workspaceRoot?.trim() || defaultWorkspaceRoot?.trim() || '';
   const threadWorkspaceTag = React.useMemo(() => {
-    const root = snapshot?.workspaceRoot?.trim();
-    if (!root) return null;
-    return formatProjectBadge(root, null);
-  }, [snapshot?.workspaceRoot]);
+    if (!threadWorkspaceRoot) return null;
+    return formatProjectBadge(threadWorkspaceRoot, null);
+  }, [threadWorkspaceRoot]);
 
   const headerTitle =
     view === 'history'
@@ -2602,14 +2601,15 @@ export function SuDexPanel({
     <div className="sudex-composer-frame">
       {userPausedFollow && !isEmptyHero ? (
         <div className="sudex-follow-pill" data-testid="sudex-JumpToLatest">
-          <Button
-            variant="secondary"
-            size="sm"
-            icon={<ArrowDown size={13} strokeWidth={1.8} />}
-            onClick={handleResumeFollow}
-          >
-            回到最新
-          </Button>
+          <Tooltip content="回到最新" side="top">
+            <IconButton
+              icon={<ArrowDown size={15} strokeWidth={1.9} />}
+              label="回到最新"
+              variant="secondary"
+              size="sm"
+              onClick={handleResumeFollow}
+            />
+          </Tooltip>
         </div>
       ) : null}
 
@@ -2678,7 +2678,7 @@ export function SuDexPanel({
         <ComposerCard
           className="sudex-composer-card"
           header={
-            defaultScopeLabel || referencedFiles.length > 0 || pendingImages.length > 0 ? (
+            referencedFiles.length > 0 || pendingImages.length > 0 ? (
               <Stack gap={2} style={{ width: '100%' }}>
                 {pendingImages.length > 0 &&
                 activeProvider &&
@@ -2690,40 +2690,9 @@ export function SuDexPanel({
                   </div>
                 ) : null}
 
-                {defaultScopeLabel || referencedFiles.length > 0 ? (
+                {referencedFiles.length > 0 ? (
                   <div className="sudex-composer-context">
                     <Inline gap={1} wrap>
-                      {defaultScopeLabel ? (
-                        contextChipActive ? (
-                          <span className="sudex-scope-pill">
-                            <Badge tone="neutral">{defaultScopeLabel}</Badge>
-                            <Tooltip content="移除本轮上下文标签">
-                              <IconButton
-                                icon={<X size={12} strokeWidth={1.8} />}
-                                label="移除上下文标签"
-                                variant="ghost"
-                                size="xs"
-                                onClick={() => {
-                                  userDismissedContextRef.current = true;
-                                  setContextChipActive(false);
-                                }}
-                              />
-                            </Tooltip>
-                          </span>
-                        ) : (
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            icon={<Plus size={12} strokeWidth={1.8} />}
-                            onClick={() => {
-                              userDismissedContextRef.current = false;
-                              setContextChipActive(true);
-                            }}
-                          >
-                            附加上下文 {defaultScopeLabel}
-                          </Button>
-                        )
-                      ) : null}
                       {referencedFiles.map((relPath) => (
                         <span
                           key={relPath}
@@ -2831,53 +2800,10 @@ export function SuDexPanel({
                   ]}
                 />
               ) : null}
-              <div className="sudex-model-selector-wrap">
-                <DropdownMenu
-                  side="top"
-                  align="start"
-                  tooltip="切换模型或配置 API"
-                  onOpenChange={(open) => {
-                    if (open) {
-                      void refreshProvidersFromHost();
-                    }
-                  }}
-                  trigger={
-                    <Button
-                      variant="ghost"
-                      size={presentation === 'sidebar' ? 'xs' : 'sm'}
-                      icon={<Layers size={13} strokeWidth={1.7} />}
-                      data-testid="sudex-model-selector"
-                    >
-                      {currentModelDisplay}
-                    </Button>
-                  }
-                  items={modelMenuItems}
-                />
-              </div>
-              <DropdownMenu
-                side="top"
-                align={presentation === 'sidebar' ? 'end' : 'start'}
-                tooltip={
-                  isOpenAiResponses
-                    ? '调整模型思考强度'
-                    : '思考强度在 OpenAI Responses 协议生效（当前协议将保持默认）'
-                }
-                trigger={
-                  <Button
-                    variant="ghost"
-                    size={presentation === 'sidebar' ? 'xs' : 'sm'}
-                    icon={<SlidersHorizontal size={13} strokeWidth={1.7} />}
-                    data-testid="sudex-reasoning-selector"
-                  >
-                    {reasoningButtonLabel}
-                  </Button>
-                }
-                items={reasoningMenuItems}
-              />
               {supportsApprovalModeToggle ? (
                 <DropdownMenu
                   side="top"
-                  align={presentation === 'sidebar' ? 'end' : 'start'}
+                  align="start"
                   tooltip="写操作确认 / 工作区改文件自动批准（受保护路径与运行命令始终需确认）"
                   trigger={
                     <Button
@@ -2892,18 +2818,28 @@ export function SuDexPanel({
                   items={approvalModeMenuItems}
                 />
               ) : null}
+              {isAwaitingApproval ? (
+                <Badge tone="accent">等待审批确认</Badge>
+              ) : snapshot?.pendingModelSwitch ? (
+                <Badge tone="accent">下轮生效</Badge>
+              ) : null}
+            </>
+          }
+          footerRight={
+            <div className="sudex-composer-right-bar">
               {snapshot?.contextUsage ? (
                 client.compactThread ? (
                   <DropdownMenu
                     side="top"
-                    align={presentation === 'sidebar' ? 'end' : 'start'}
+                    align="end"
                     tooltip={`估算已用 ${snapshot.contextUsage.estimatedTokens.toLocaleString()} / ${snapshot.contextUsage.contextWindow.toLocaleString()} tokens（${snapshot.contextUsage.usagePercent}%）`}
                     trigger={
                       <Button
                         variant={
                           snapshot.contextUsage.usagePercent >= 75 ? 'secondary' : 'ghost'
                         }
-                        size={presentation === 'sidebar' ? 'xs' : 'sm'}
+                        size="xs"
+                        className="sudex-composer-context-btn"
                         loading={compacting}
                         disabled={isStreaming || isAwaitingApproval}
                         data-testid="sudex-context-usage"
@@ -2956,38 +2892,79 @@ export function SuDexPanel({
                   </span>
                 )
               ) : null}
-              {isAwaitingApproval ? (
-                <Badge tone="accent">等待审批确认</Badge>
-              ) : snapshot?.pendingModelSwitch ? (
-                <Badge tone="accent">下轮生效</Badge>
-              ) : null}
-            </>
-          }
-          footerRight={
-            isStreaming || isAwaitingApproval ? (
-              <Tooltip content="停止生成">
-                <IconButton
-                  icon={<Square size={12} fill="currentColor" strokeWidth={1.8} />}
-                  label="停止生成"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => void handleInterrupt()}
-                  data-testid="sudex-stop-btn"
+              <div className="sudex-model-selector-wrap">
+                <DropdownMenu
+                  side="top"
+                  align="end"
+                  tooltip={
+                    activeProvider
+                      ? `切换模型（当前：${activeProvider.name} · ${currentModelDisplay}）`
+                      : '切换模型或配置 API'
+                  }
+                  onOpenChange={(open) => {
+                    if (open) {
+                      void refreshProvidersFromHost();
+                    }
+                  }}
+                  trigger={
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      data-testid="sudex-model-selector"
+                    >
+                      {currentModelDisplay}
+                    </Button>
+                  }
+                  items={modelMenuItems}
                 />
-              </Tooltip>
-            ) : (
-              <Tooltip content="发送消息 (Enter)">
-                <IconButton
-                  icon={<ArrowUp size={15} strokeWidth={2} />}
-                  label="发送消息"
-                  variant="primary"
-                  size="sm"
-                  disabled={!canSendDraft || isAwaitingApproval || compacting}
-                  onClick={() => void submitPrompt(draft)}
-                  data-testid="sudex-send-btn"
-                />
-              </Tooltip>
-            )
+              </div>
+              <DropdownMenu
+                side="top"
+                align="end"
+                tooltip={
+                  isOpenAiResponses
+                    ? '调整模型思考强度'
+                    : '思考强度在 OpenAI Responses 协议生效（当前协议将保持默认）'
+                }
+                trigger={
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    className="sudex-composer-effort-btn"
+                    data-testid="sudex-reasoning-selector"
+                  >
+                    {reasoningButtonLabel}
+                  </Button>
+                }
+                items={reasoningMenuItems}
+              />
+              {isStreaming || isAwaitingApproval ? (
+                <Tooltip content="停止生成">
+                  <IconButton
+                    icon={<Square size={11} fill="currentColor" strokeWidth={1.8} />}
+                    label="停止生成"
+                    variant="secondary"
+                    size="sm"
+                    className="sudex-composer-submit-btn"
+                    onClick={() => void handleInterrupt()}
+                    data-testid="sudex-stop-btn"
+                  />
+                </Tooltip>
+              ) : (
+                <Tooltip content="发送消息 (Enter)">
+                  <IconButton
+                    icon={<ArrowUp size={15} strokeWidth={2.1} />}
+                    label="发送消息"
+                    variant="primary"
+                    size="sm"
+                    className="sudex-composer-submit-btn"
+                    disabled={!canSendDraft || isAwaitingApproval || compacting}
+                    onClick={() => void submitPrompt(draft)}
+                    data-testid="sudex-send-btn"
+                  />
+                </Tooltip>
+              )}
+            </div>
           }
         >
           <TextArea
@@ -2995,12 +2972,8 @@ export function SuDexPanel({
             autoResize
             maxAutoHeight={200}
             aria-label="输入对话消息"
-            placeholder={
-              client.listWorkspaceFiles
-                ? '输入问题、@ 引用文件或 / 使用命令，Enter 发送，Shift+Enter 换行…'
-                : '输入问题或 / 使用命令，Enter 发送，Shift+Enter 换行…'
-            }
-            rows={presentation === 'sidebar' ? 2 : 3}
+            placeholder="和 SuDex 一起工作…"
+            rows={2}
             value={draft}
             onBeforeInput={(e) => {
               const inputType = (e.nativeEvent as InputEvent).inputType;
@@ -3049,6 +3022,7 @@ export function SuDexPanel({
     >
       <header
         className="sudex-panel-header"
+        data-view={view}
         data-empty-hero={view === 'chat' && isEmptyHero ? 'true' : undefined}
       >
         <div className="sudex-panel-header-main">
@@ -3064,6 +3038,14 @@ export function SuDexPanel({
             >
               返回对话
             </Button>
+          ) : threadWorkspaceTag ? (
+            <span
+              className="sudex-header-folder-icon"
+              title={`工作区：${threadWorkspaceRoot || threadWorkspaceTag}`}
+              aria-hidden="true"
+            >
+              <Folder size={15} strokeWidth={1.7} />
+            </span>
           ) : null}
           <div
             className="sudex-header-title"
@@ -3096,16 +3078,7 @@ export function SuDexPanel({
           {headerExtra ? (
             <div className="sudex-panel-header-extra">{headerExtra}</div>
           ) : null}
-          {hideHeaderNavigation ? (
-            view === 'chat' && threadWorkspaceTag ? (
-              <span
-                className="sudex-header-workspace-pill"
-                title={snapshot?.workspaceRoot ?? undefined}
-              >
-                {threadWorkspaceTag}
-              </span>
-            ) : null
-          ) : (
+          {hideHeaderNavigation ? null : (
             <>
               <Tooltip content="新建对话">
                 <IconButton
@@ -4124,6 +4097,7 @@ function ActionItemRow({
       data-testid="sudex-action-row"
     >
       <Collapsible
+        flush
         title={actionTitle}
         open={effectiveOpen}
         onOpenChange={(nextOpen) => setUserOpenOverride(nextOpen)}
@@ -4229,12 +4203,9 @@ function ConversationItemRow({
         data-highlighted={highlighted ? 'true' : undefined}
       >
         <div className="sudex-user-bubble">
-          {item.contextLabel || refs.length > 0 ? (
+          {refs.length > 0 ? (
             <div className="sudex-user-context" data-testid="sudex-user-ref-files">
               <Inline gap={1} wrap>
-                {item.contextLabel ? (
-                  <Badge tone="neutral">{item.contextLabel}</Badge>
-                ) : null}
                 {refs.map((rel) => (
                   <Badge key={rel} tone="accent">{`@${rel}`}</Badge>
                 ))}
@@ -4262,7 +4233,23 @@ function ConversationItemRow({
               ))}
             </div>
           ) : null}
-          {item.text ? <div className="sudex-user-text">{item.text}</div> : null}
+          {item.text ? (
+            <div className="sudex-user-text">
+              {item.text.split(/((?:^|\s)[@$][A-Za-z0-9_./\\-]+)/g).map((seg, sIdx) => {
+                if (!seg) return null;
+                const match = seg.match(/^(\s*)([@$][A-Za-z0-9_./\\-]+)$/);
+                if (match) {
+                  return (
+                    <React.Fragment key={sIdx}>
+                      {match[1]}
+                      <span className="sudex-user-token">{match[2]}</span>
+                    </React.Fragment>
+                  );
+                }
+                return <React.Fragment key={sIdx}>{seg}</React.Fragment>;
+              })}
+            </div>
+          ) : null}
         </div>
       </div>
     );
@@ -4285,7 +4272,7 @@ function ConversationItemRow({
       >
         {hasReasoning ? (
           <div className="sudex-reasoning-wrap" data-testid="sudex-reasoning-block">
-            <Collapsible title={reasoningTitle} defaultOpen={false}>
+            <Collapsible flush title={reasoningTitle} defaultOpen={false}>
               <div className="sudex-reasoning-text">{item.reasoningText}</div>
             </Collapsible>
           </div>
@@ -4460,37 +4447,37 @@ function ConversationItemRow({
 
   return (
     <div className="sudex-item-wrap" data-sudex-item-id={item.id}>
-      <Notice tone={item.tone}>
-        <Stack gap={2}>
-          <div className="sudex-notice-text">{item.text}</div>
-          {failedRetryInfo ? (
-            <div data-testid="sudex-failed-turn-actions">
-              <Inline gap={2} wrap>
-                {failedRetryInfo.canShowRetry ? (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    icon={<RefreshCw size={13} strokeWidth={1.7} />}
-                    disabled={!canRetry}
-                    onClick={() => void onRetryTurn(failedRetryInfo)}
-                    data-testid="sudex-retry-turn-btn"
-                  >
-                    重试
-                  </Button>
-                ) : null}
+      <Notice
+        tone={item.tone}
+        action={
+          failedRetryInfo ? (
+            <div className="sudex-failed-actions-inline" data-testid="sudex-failed-turn-actions">
+              {failedRetryInfo.canShowRetry ? (
                 <Button
-                  variant="ghost"
-                  size="sm"
-                  icon={<Settings size={13} strokeWidth={1.7} />}
-                  onClick={() => onOpenProviderSettings(failedRetryInfo.providerId)}
-                  data-testid="sudex-check-api-settings-btn"
+                  variant="secondary"
+                  size="xs"
+                  icon={<RefreshCw size={12} strokeWidth={1.7} />}
+                  disabled={!canRetry}
+                  onClick={() => void onRetryTurn(failedRetryInfo)}
+                  data-testid="sudex-retry-turn-btn"
                 >
-                  检查 API 设置
+                  重试
                 </Button>
-              </Inline>
+              ) : null}
+              <Button
+                variant="secondary"
+                size="xs"
+                icon={<Settings size={12} strokeWidth={1.7} />}
+                onClick={() => onOpenProviderSettings(failedRetryInfo.providerId)}
+                data-testid="sudex-check-api-settings-btn"
+              >
+                检查 API 设置
+              </Button>
             </div>
-          ) : null}
-        </Stack>
+          ) : undefined
+        }
+      >
+        <div className="sudex-notice-text">{item.text}</div>
       </Notice>
     </div>
   );

@@ -168,6 +168,7 @@ export interface CollapsibleProps {
   onOpenChange?: (open: boolean) => void;
   title?: React.ReactNode;
   meta?: React.ReactNode;
+  flush?: boolean;
   className?: string;
   children: React.ReactNode;
 }
@@ -178,11 +179,18 @@ export function Collapsible({
   onOpenChange,
   title,
   meta,
+  flush = false,
   className,
   children,
 }: CollapsibleProps) {
   return (
-    <RadixCollapsible.Root open={open} defaultOpen={defaultOpen} onOpenChange={onOpenChange} className={cx('sk-collapsible', className)}>
+    <RadixCollapsible.Root
+      open={open}
+      defaultOpen={defaultOpen}
+      onOpenChange={onOpenChange}
+      data-flush={flush ? 'true' : undefined}
+      className={cx('sk-collapsible', className)}
+    >
       {title !== undefined ? (
         <>
           <RadixCollapsible.Trigger className="sk-collapsible-trigger">

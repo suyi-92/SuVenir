@@ -59,7 +59,6 @@ for (const closeAction of ["关闭弹窗", "知道了"]) {
     await expect(page.getByRole("tooltip", { name: "应用设置" })).toBeVisible();
     await help.click();
     const settings = page.getByRole("dialog", { name: "应用设置", exact: true });
-    await settings.getByRole("button", { name: "帮助", exact: true }).click();
     await settings.getByRole("button", { name: "使用帮助", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "SuTerm 使用帮助", exact: true });
     await expect(dialog).toBeFocused();
@@ -93,7 +92,6 @@ test("keyboard help dismissal restores a visible focus indicator without a hover
   await expect(page.getByRole("tooltip", { name: "应用设置" })).toBeVisible();
   await page.keyboard.press("Enter");
   const settings = page.getByRole("dialog", { name: "应用设置", exact: true });
-  await settings.getByRole("button", { name: "帮助", exact: true }).press("Enter");
   const helpItem = settings.getByRole("button", { name: "使用帮助", exact: true });
   await helpItem.focus();
   await helpItem.press("Enter");

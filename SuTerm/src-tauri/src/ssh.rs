@@ -1146,21 +1146,51 @@ pub enum LocalSshShell {
 pub struct LocalSshShellAvailability {
     id: LocalSshShell,
     available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
     reason: Option<String>,
+}
+
+pub fn collect_local_shells() -> Vec<LocalSshShellAvailability> {
+    let ids = [LocalSshShell::PowerShell7, LocalSshShell::WindowsPowerShell, LocalSshShell::Cmd, LocalSshShell::GitBash];
+    #[cfg(windows)]
+    {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = ids.into_iter().map(|id| {
+                scope.spawn(move || match id.executable() {
+                    Ok(executable) => {
+                        let version = matches!(id, LocalSshShell::PowerShell7 | LocalSshShell::WindowsPowerShell)
+                            .then(|| local_powershell::detect_powershell_version(id, &executable.path))
+                            .flatten();
+                        LocalSshShellAvailability { id, available: true, version, reason: None }
+                    }
+                    Err(reason) => LocalSshShellAvailability { id, available: false, version: None, reason: Some(reason) },
+                })
+            }).collect();
+            handles.into_iter().map(|handle| handle.join().unwrap_or(LocalSshShellAvailability {
+                id: LocalSshShell::PowerShell7,
+                available: false,
+                version: None,
+                reason: Some("检测本机终端失败".into()),
+            })).collect()
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        ids.into_iter().map(|id| LocalSshShellAvailability {
+            id,
+            available: false,
+            version: None,
+            reason: Some("需要 Windows 桌面应用".into()),
+        }).collect()
+    }
 }
 
 #[tauri::command]
 pub async fn ssh_local_shells() -> Result<Vec<LocalSshShellAvailability>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        [LocalSshShell::WindowsPowerShell, LocalSshShell::PowerShell7, LocalSshShell::Cmd, LocalSshShell::GitBash]
-            .into_iter().map(|id| {
-                #[cfg(windows)]
-                let reason = id.executable().err();
-                #[cfg(not(windows))]
-                let reason = Some("需要 Windows 桌面应用".into());
-                LocalSshShellAvailability { id, available: reason.is_none(), reason }
-            }).collect()
-    }).await.map_err(|error| error.to_string())
+    tauri::async_runtime::spawn_blocking(collect_local_shells)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(not(windows))]

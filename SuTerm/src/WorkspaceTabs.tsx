@@ -1,8 +1,9 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
+import { ArrowLeftRight } from "lucide-react";
 import { Button, DropdownMenu, IconButton, type DropdownMenuItem } from "@sukit/primitives";
 import { WorkbenchContextMenu, type WorkbenchMenuItem } from "./WorkbenchContextMenu";
 import { getLocalSshShells, isSessionActive, type LocalSshShellAvailability, type SshStatus } from "./ssh";
-import { localSshShellLabels, localSshShells, type DetectedLocalSshShell, type LocalSshShell } from "./session-source";
+import { formatLocalShellVersionLabel, localSshShellLabels, localSshShells, type DetectedLocalSshShell, type LocalSshShell } from "./session-source";
 import { UnavailableTerminalAction } from "./TerminalToolbarTooltip";
 import { SuTermTooltipMenu } from "./SuTermTooltip";
 
@@ -31,6 +32,11 @@ function unavailableShellReason(installed: LocalShellAvailability, shell: Detect
   return availability?.available ? undefined : `不可用：${availability?.reason || "未检测到可启动的终端"}`;
 }
 
+function shellInstalledVersion(installed: LocalShellAvailability, shell: DetectedLocalSshShell): string | undefined {
+  if (!Array.isArray(installed)) return undefined;
+  return installed.find(option => option.id === shell)?.version;
+}
+
 export const NewSessionMenu = memo(function NewSessionMenu({ disabled, workbenchInert, onChooseHost, onLocalShell }: {
   disabled: boolean;
   workbenchInert?: boolean;
@@ -50,8 +56,10 @@ export const NewSessionMenu = memo(function NewSessionMenu({ disabled, workbench
   }
   const items: DropdownMenuItem[] = localSshShells.map(shell => {
     const reason = unavailableShellReason(installed, shell);
+    const version = shellInstalledVersion(installed, shell);
+    const title = formatLocalShellVersionLabel(shell, version);
     return {
-      id: shell, label: `${localSshShellLabels[shell]}${reason ? `（${reason}）` : ""}`, disabled: Boolean(reason),
+      id: shell, label: `${title}${reason ? `（${reason}）` : ""}`, disabled: Boolean(reason),
       onSelect: () => { pending.current = () => onLocalShell(shell); },
     };
   });
@@ -103,18 +111,21 @@ export function LocalSshMenu({ target, current, blocked, disabledReason, onSelec
   const menuItems: DropdownMenuItem[] = modes.map(mode => {
     const active = mode === currentMode;
     const reason = mode === "builtin" || mode === "powerShell" ? undefined : unavailableShellReason(installed, mode);
+    const version = mode === "builtin" || mode === "powerShell" ? undefined : shellInstalledVersion(installed, mode);
+    const title = mode === "builtin" ? sshTerminalLabels[mode] : formatLocalShellVersionLabel(mode, version);
     const state = mode === "builtin" ? active ? "（默认 · 当前）" : "（默认）"
       : reason ? `（${active ? "当前 · " : ""}${reason}）` : active ? "（当前）" : "";
-    return { id: mode, label: `${sshTerminalLabels[mode]}${state}`, icon: active ? "check" : undefined, disabled: active || Boolean(reason),
+    return { id: mode, label: `${title}${state}`, icon: active ? "check" : undefined, disabled: active || Boolean(reason),
       onSelect: () => { if (open && latest.current.target === target) selection.current = { target, mode }; } };
   });
 
-  if (disabledReason) return <UnavailableTerminalAction icon="layers" label="切换终端" reason={disabledReason} />;
+  const switchIcon = <ArrowLeftRight size={15} strokeWidth={1.75} />;
+  if (disabledReason) return <UnavailableTerminalAction icon={switchIcon} label="切换终端" reason={disabledReason} />;
   return <SuTermTooltipMenu open={open} tooltip={`切换终端 · 当前为 ${sshTerminalLabels[currentMode]}，可为同一主机另开标签`} onOpenChange={next => {
     if (next && disabled) return;
     if (next) { selection.current = null; refresh(); }
     setOpenTarget(next ? target : null);
-  }} trigger={<IconButton size="sm" variant="ghost" icon="layers" label="切换终端" onFocus={() => {
+  }} trigger={<IconButton size="sm" variant="secondary" icon={switchIcon} label="切换终端" onFocus={() => {
     const chosen = selection.current;
     if (chosen) queueMicrotask(() => {
       if (selection.current !== chosen) return;
@@ -341,9 +352,11 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ tabs, activeTabId, bu
     const createSpan = create.current;
     const createWidth = createSpan ? createSpan.getBoundingClientRect().width
       + Number.parseFloat(getComputedStyle(createSpan).marginInlineEnd) + controlGap : 0;
-    const available = frame.getBoundingClientRect().width - createWidth;
+    const listStyle = getComputedStyle(list.current);
+    const listPadding = (Number.parseFloat(listStyle.paddingLeft) || 0) + (Number.parseFloat(listStyle.paddingRight) || 0);
+    const available = Math.max(0, frame.getBoundingClientRect().width - createWidth - listPadding);
     const menuWidth = overflow.current.getBoundingClientRect().width + controlGap;
-    const gap = Number.parseFloat(getComputedStyle(list.current).columnGap);
+    const gap = Number.parseFloat(listStyle.columnGap);
     const widths = new Map(Array.from(probes.children, child => [
       (child as HTMLElement).dataset.tabSize!,
       child.getBoundingClientRect().width,
