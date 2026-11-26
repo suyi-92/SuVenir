@@ -48,11 +48,11 @@ test("a saved system preference paints the startup screen in the current system 
     await page.goto("/", { waitUntil: "commit" });
     await expect(page.locator(".startup-placeholder")).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(250, 249, 245)");
+    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(246, 243, 236)");
   } finally {
     releaseImport();
   }
-  await expect(page.locator(".workbench")).toHaveCSS("background-color", "rgb(250, 249, 245)");
+  await expect(page.locator(".workbench")).toHaveCSS("background-color", "rgb(246, 243, 236)");
   await expect(page.locator("html")).not.toHaveAttribute("data-suterm-theme-transition");
 });
 

@@ -248,6 +248,23 @@ pub fn is_installed(hwnd: HWND) -> bool {
     unsafe { GetWindowSubclass(hwnd, Some(window_proc), SUBCLASS_ID, None).as_bool() }
 }
 
+pub fn refresh(window: &tauri::WebviewWindow) {
+    let Ok(parent) = window.hwnd() else { return };
+    if !is_installed(parent) {
+        return;
+    }
+    let parent_raw = parent.0 as usize;
+    let _ = window.with_webview(move |view| unsafe {
+        let hwnd = HWND(parent_raw as *mut _);
+        let mut child = HWND::default();
+        if view.controller().ParentWindow(&mut child).is_ok() {
+            let _ = extend(hwnd);
+            let _ = refresh_frame(hwnd);
+            let _ = clip_caption(hwnd, child);
+        }
+    });
+}
+
 pub fn caption_bounds(window: &tauri::WebviewWindow) -> Option<[i32; 3]> {
     let hwnd = window.hwnd().ok()?;
     if !is_installed(hwnd) {

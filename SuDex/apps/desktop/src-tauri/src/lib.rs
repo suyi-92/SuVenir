@@ -350,6 +350,29 @@ async fn sudex_test_mcp_server(
     runtime.test_mcp_server(&server_id).await
 }
 
+static SUDEX_MAIN_REVEALED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn reveal_sudex_main_once(app: &tauri::AppHandle) {
+    if SUDEX_MAIN_REVEALED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(main) = handle.get_webview_window("main") {
+            let _ = main.show();
+            let _ = main.set_focus();
+        }
+    });
+}
+
+#[tauri::command]
+fn sudex_window_ready(window: tauri::WebviewWindow) {
+    if window.label() == "main" {
+        reveal_sudex_main_once(window.app_handle());
+    }
+}
+
 #[tauri::command]
 fn sudex_import_codex_mcp(
     runtime: State<'_, Arc<SuDexRuntime>>,
@@ -397,9 +420,15 @@ pub fn run() {
             });
 
             app.manage(runtime);
+            let reveal_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                reveal_sudex_main_once(&reveal_handle);
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            sudex_window_ready,
             sudex_list_threads,
             sudex_history_overview,
             sudex_search_history,

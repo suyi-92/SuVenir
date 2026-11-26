@@ -32,6 +32,7 @@ import {
   type ResolvedThemeMode,
 } from '@sukit/primitives';
 import { WindowTitlebar } from '@sukit/workbench';
+import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   formatWorkspaceShortLabel,
@@ -1121,7 +1122,12 @@ export function App() {
 
   const handleResolvedModeChange = React.useCallback((resolvedMode: ResolvedThemeMode) => {
     if (!isTauriRuntime()) return;
-    void getCurrentWindow().setTheme(resolvedMode).catch(() => {});
+    void getCurrentWindow()
+      .setTheme(resolvedMode)
+      .catch(() => {})
+      .finally(() => {
+        void invoke('sudex_window_ready').catch(() => {});
+      });
   }, []);
 
   return (

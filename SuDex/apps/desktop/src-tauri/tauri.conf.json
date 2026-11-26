@@ -14,8 +14,9 @@
     "windows": [
       {
         "label": "main",
+        "visible": false,
         "title": "SuDex",
-        "backgroundColor": "#f6f3ec",
+        "backgroundColor": "#181715",
         "width": 1220,
         "height": 840,
         "minWidth": 360,

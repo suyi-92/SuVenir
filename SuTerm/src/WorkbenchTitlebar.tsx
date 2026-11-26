@@ -28,10 +28,12 @@ export function WorkbenchTitlebar({ children, dragEnabled }: { children: ReactNo
     }
     update();
     window.addEventListener("resize", update);
+    window.addEventListener("suterm-window-shown", update);
     return () => {
       active = false;
       cancelAnimationFrame(frame);
       window.removeEventListener("resize", update);
+      window.removeEventListener("suterm-window-shown", update);
     };
   }, []);
 

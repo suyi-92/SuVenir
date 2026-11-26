@@ -46,10 +46,16 @@ pub fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow
     let navigation_blank = blank_started.clone();
     let navigation_target = pending_target.clone();
 
-    WebviewWindowBuilder::from_config(app, config)?
-        .background_color(tauri::window::Color(0x18, 0x17, 0x15, 0xff))
+    let palette = cached_caption_palette();
+    let mut builder = WebviewWindowBuilder::from_config(app, config)?
+        .visible(false)
+        .background_color(cached_webview_bg_color())
         // WebView2 shares this setting with the native child windows in SuTerm's profile.
-        .general_autofill_enabled(false)
+        .general_autofill_enabled(false);
+    if let Some(theme) = palette.theme {
+        builder = builder.theme(Some(theme));
+    }
+    builder
         .on_navigation(move |url| {
             if url.as_str() == CLOSE_URL {
                 let handle = navigation_handle.clone();
@@ -63,6 +69,7 @@ pub fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow
                 navigation_blank.store(true, Ordering::Release);
             }
             if matches!(url.scheme(), "http" | "https")
+                && url.host_str() != Some("tauri.localhost")
                 && !navigation_intercepted.swap(true, Ordering::AcqRel)
             {
                 *navigation_target.lock().unwrap() = Some(url.clone());
@@ -97,7 +104,7 @@ pub fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow
         .build()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct CaptionPalette {
     pub theme: Option<tauri::Theme>,
     pub background: Option<u32>,
@@ -109,6 +116,48 @@ static CACHED_CAPTION: Mutex<CaptionPalette> = Mutex::new(CaptionPalette {
     background: Some(0x181715),
     foreground: Some(0xf3efe8),
 });
+
+static MAIN_REVEALED: AtomicBool = AtomicBool::new(false);
+
+fn caption_palette_path(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    app.path().app_data_dir().ok().map(|dir| dir.join("caption-palette-v1.json"))
+}
+
+pub fn load_persisted_caption_palette(app: &tauri::AppHandle) {
+    let Some(path) = caption_palette_path(app) else { return };
+    let Ok(bytes) = std::fs::read(path) else { return };
+    if let Ok(palette) = serde_json::from_slice::<CaptionPalette>(&bytes) {
+        *CACHED_CAPTION.lock().unwrap() = palette;
+    }
+}
+
+fn save_persisted_caption_palette(app: &tauri::AppHandle, palette: CaptionPalette) {
+    let Some(path) = caption_palette_path(app) else { return };
+    std::thread::spawn(move || {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(bytes) = serde_json::to_vec(&palette) {
+            let _ = std::fs::write(path, bytes);
+        }
+    });
+}
+
+pub fn reveal_main_window_once(app: &tauri::AppHandle) {
+    if MAIN_REVEALED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(main) = handle.get_webview_window("main") else { return };
+        let _ = apply_caption_palette(&main, cached_caption_palette());
+        let _ = main.show();
+        #[cfg(windows)]
+        crate::workbench_titlebar::refresh(&main);
+        let _ = main.set_focus();
+        let _ = main.eval("window.dispatchEvent(new Event('suterm-window-shown'))");
+    });
+}
 
 pub fn cached_caption_palette() -> CaptionPalette {
     *CACHED_CAPTION.lock().unwrap()
@@ -173,8 +222,13 @@ pub fn workbench_caption(window: tauri::WebviewWindow, theme: Option<tauri::Them
     let palette = CaptionPalette { theme, background, foreground };
     if window.label() == "main" {
         *CACHED_CAPTION.lock().unwrap() = palette;
+        save_persisted_caption_palette(window.app_handle(), palette);
     }
-    apply_caption_palette(&window, palette)
+    let result = apply_caption_palette(&window, palette);
+    if window.label() == "main" {
+        reveal_main_window_once(window.app_handle());
+    }
+    result
 }
 
 #[tauri::command]

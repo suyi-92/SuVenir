@@ -133,6 +133,7 @@ pub fn run() {
             let recording_path = std::env::var_os("SUTERM_RECORDING_PATH").map(std::path::PathBuf::from)
                 .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p|p.join("terminal-recordings-v1.sqlite3")).map_err(|e|e.to_string()));
             app.state::<terminal_recording::TerminalRecordings>().configure(recording_path);
+            startup::load_persisted_caption_palette(app.handle());
             let _main = startup::create_main_window(app.handle())?;
             #[cfg(windows)]
             context_menu::install(&_main);
@@ -140,10 +141,16 @@ pub fn run() {
             if let Err(error) = workbench_titlebar::install(&_main) {
                 eprintln!("无法扩展工作台标题栏：{error}");
             }
+            let _ = startup::apply_caption_palette(&_main, startup::cached_caption_palette());
             #[cfg(windows)]
             if let Err(error) = terminal_ime::install(&_main) {
                 eprintln!("无法读取终端输入法窗口状态：{error}");
             }
+            let reveal_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(450)).await;
+                startup::reveal_main_window_once(&reveal_handle);
+            });
             Ok(())
         })
         .invoke_handler(|invoke: tauri::ipc::Invoke<tauri::Wry>| {
