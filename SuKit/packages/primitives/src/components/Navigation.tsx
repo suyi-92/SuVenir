@@ -215,16 +215,15 @@ function TabsRoot({
         <>
           <RadixTabs.List aria-label={label} className="sk-tabs-list">
             {items.map((item) => (
-              <RadixTabs.Trigger
+              <TabsTrigger
                 key={item.value}
                 value={item.value}
                 disabled={item.disabled}
-                className="sk-tabs-trigger"
               >
                 {item.icon ? <span className="sk-tabs-icon" aria-hidden="true">{renderIcon(item.icon, 14)}</span> : null}
                 <span>{item.label}</span>
                 {item.badge ? <span className="sk-tabs-badge">{item.badge}</span> : null}
-              </RadixTabs.Trigger>
+              </TabsTrigger>
             ))}
           </RadixTabs.List>
           {items.map((item) => (
@@ -247,8 +246,21 @@ const TabsList = React.forwardRef<HTMLDivElement, React.ComponentPropsWithoutRef
 );
 
 const TabsTrigger = React.forwardRef<HTMLButtonElement, React.ComponentPropsWithoutRef<typeof RadixTabs.Trigger>>(
-  function TabsTrigger({ className, ...rest }, ref) {
-    return <RadixTabs.Trigger ref={ref} className={cx('sk-tabs-trigger', className)} {...rest} />;
+  function TabsTrigger({ className, disabled, onPointerDown, onFocus, onKeyDown, onBlur, ...rest }, ref) {
+    const pf = usePointerFocus(Boolean(disabled));
+    return (
+      <RadixTabs.Trigger
+        ref={ref}
+        disabled={disabled}
+        data-pointer-focus={pf.pointerFocus ? '' : undefined}
+        className={cx('sk-tabs-trigger', className)}
+        onPointerDown={composeHandlers(onPointerDown, pf.onPointerDown)}
+        onFocus={composeHandlers(onFocus, pf.onFocus)}
+        onKeyDown={composeHandlers(onKeyDown, pf.onKeyDown)}
+        onBlur={composeHandlers(onBlur, pf.onBlur)}
+        {...rest}
+      />
+    );
   },
 );
 

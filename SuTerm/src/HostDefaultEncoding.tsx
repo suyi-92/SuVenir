@@ -40,7 +40,7 @@ export function useHostDefaultEncoding(host: Host | null, validate: (id: string)
     <p className="ssh-hint">仅用于此主机的新终端。已打开终端的编码可在当前面板调整。</p>
     {error && <Notice tone="danger">{error}</Notice>}{message && <p role="status">{message}</p>}
     <div className="setting-actions">
-      <Button type="button" size="sm" disabled={!host || busy || base === undefined} onClick={() => void save()}>保存主机默认编码</Button>
+      <Button type="button" variant="primary" size="sm" disabled={!host || busy || base === undefined} onClick={() => void save()}>保存主机默认编码</Button>
       {error && <Button type="button" size="sm" variant="secondary" disabled={!host || busy} onClick={read}>重新读取编码</Button>}
     </div>
   </div>;

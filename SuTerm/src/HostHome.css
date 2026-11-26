@@ -88,6 +88,11 @@
   box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--sk-positive) 22%, transparent);
 }
 
+.host-home-stat-dot[data-empty="true"] {
+  background: var(--sk-border-strong);
+  box-shadow: none;
+}
+
 .host-home-launchpad {
   display: grid;
   gap: 12px;

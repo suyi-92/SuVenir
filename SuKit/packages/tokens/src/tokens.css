@@ -376,6 +376,7 @@
   [data-sukit-theme="silk"][data-sukit-mode="light"] {
     color-scheme: light;
     --sk-font-display: var(--sk-font-sans);
+    --sk-card-border-width: 0px;
 
     --sk-bg-canvas: #f6f7fb;
     --sk-bg-rail: #edf0f7;
@@ -386,7 +387,7 @@
     --sk-bg-hover: rgba(20, 22, 37, 0.05);
     --sk-bg-active: rgba(20, 22, 37, 0.09);
     --sk-bg-selected: rgba(79, 70, 229, 0.10);
-    --sk-bg-scrim: rgba(17, 18, 29, 0.42);
+    --sk-bg-scrim: rgba(17, 18, 29, 0.44);
     --sk-chrome-bg: #edf0f7;
     --sk-overlay-bg: #ffffff;
     --sk-tooltip-bg: var(--sk-fg);
@@ -400,9 +401,9 @@
     --sk-fg-on-accent: #ffffff;
     --sk-fg-on-ink: #ffffff;
 
-    --sk-border: rgba(20, 22, 37, 0.08);
-    --sk-border-strong: rgba(20, 22, 37, 0.16);
-    --sk-border-subtle: rgba(20, 22, 37, 0.045);
+    --sk-border: rgba(20, 22, 37, 0.09);
+    --sk-border-strong: rgba(20, 22, 37, 0.17);
+    --sk-border-subtle: rgba(20, 22, 37, 0.05);
     --sk-border-focus: #4f46e5;
 
     --sk-accent: #4f46e5;
@@ -428,8 +429,8 @@
     --sk-info: #3b5bdb;
     --sk-info-bg: #edf2ff;
 
-    --sk-shadow-xs: 0 1px 3px rgba(20, 22, 37, 0.05);
-    --sk-shadow-sm: 0 4px 12px rgba(20, 22, 37, 0.06), 0 1px 2px rgba(20, 22, 37, 0.03);
+    --sk-shadow-xs: 0 2px 6px rgba(20, 22, 37, 0.055), 0 1px 2px rgba(20, 22, 37, 0.035);
+    --sk-shadow-sm: 0 6px 18px rgba(20, 22, 37, 0.075), 0 1px 3px rgba(20, 22, 37, 0.04);
     --sk-shadow-md: 0 12px 32px rgba(20, 22, 37, 0.09), 0 2px 6px rgba(20, 22, 37, 0.04);
     --sk-shadow-lg: 0 24px 60px rgba(20, 22, 37, 0.15);
     --sk-ring-focus: 0 0 0 3px rgba(79, 70, 229, 0.22);
@@ -768,10 +769,10 @@
     --sk-bg-hover: rgba(241, 245, 255, 0.08);
     --sk-bg-active: rgba(241, 245, 255, 0.13);
     --sk-bg-selected: rgba(59, 158, 255, 0.18);
-    --sk-bg-scrim: rgba(3, 6, 12, 0.74);
-    --sk-chrome-bg: rgba(15, 20, 32, 0.80);
-    --sk-overlay-bg: rgba(18, 24, 38, 0.98);
-    --sk-tooltip-bg: rgba(20, 26, 40, 0.96);
+    --sk-bg-scrim: rgba(3, 6, 12, 0.80);
+    --sk-chrome-bg: rgba(15, 20, 32, 0.82);
+    --sk-overlay-bg: rgba(18, 24, 38, 0.99);
+    --sk-tooltip-bg: rgba(20, 26, 40, 0.97);
     --sk-tooltip-fg: #f1f5ff;
     --sk-tooltip-border: rgba(226, 236, 255, 0.20);
     --sk-chrome-blur: blur(16px);
@@ -783,7 +784,7 @@
     --sk-fg-secondary: #c3cfe4;
     --sk-fg-muted: #8a99b5;
     --sk-fg-subtle: #606f8c;
-    --sk-fg-on-accent: #ffffff;
+    --sk-fg-on-accent: #061322;
     --sk-fg-on-ink: #0d111a;
 
     --sk-border: rgba(226, 236, 255, 0.11);

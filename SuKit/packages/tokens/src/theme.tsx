@@ -24,7 +24,7 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     id: 'paper',
     name: 'Editorial Paper',
     label: '人文纸墨（默认）',
-    description: '温润暖米纸与暖炭暗黑，低噪护眼，陶橙单点强调',
+    description: '温润暖纸与暖炭暗黑，低噪护眼配陶橙色系',
     swatches: {
       lightCanvas: '#faf9f5',
       darkCanvas: '#181715',
@@ -38,7 +38,7 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     id: 'pure',
     name: 'Mintlify Pure',
     label: '无界纯白',
-    description: '100% 纯白画布与极净墨黑，极细发丝线 + 碧青强调',
+    description: '纯白画布与极净墨黑，发丝细线配碧青色系',
     swatches: {
       lightCanvas: '#ffffff',
       darkCanvas: '#0b0c0e',
@@ -240,6 +240,9 @@ export function ThemeProvider({
       const reduced =
         typeof window !== 'undefined' &&
         window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      if (doc && !reduced) {
+        doc.documentElement.dataset.themeChanging = 'true';
+      }
       if (enableViewTransition && doc?.startViewTransition && !reduced) {
         doc.startViewTransition(mutate);
       } else {

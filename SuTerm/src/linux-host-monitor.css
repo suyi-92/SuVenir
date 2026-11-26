@@ -176,12 +176,15 @@
 }
 .monitor-network-table { min-width: 18.5rem; }
 .monitor-filesystem-table { min-width: 31.5rem; }
-.monitor-process-table { min-width: 23rem; }
+.monitor-process-table { min-width: 100%; }
 .monitor-history-table { min-width: 54rem; }
 .monitor-col-percent { width: 4rem; }
 .monitor-col-type { width: 4.5rem; }
 .monitor-col-pid { width: 5rem; }
 .monitor-col-size, .monitor-col-process-cpu { width: 6rem; }
+.monitor-process-table .monitor-col-pid { width: 3.6rem; }
+.monitor-process-table .monitor-col-size,
+.monitor-process-table .monitor-col-process-cpu { width: 4.8rem; }
 .monitor-col-rate { width: 7rem; }
 .monitor-col-capacity { width: 12rem; }
 .monitor-col-traffic { width: 14rem; }
@@ -191,6 +194,11 @@
   padding: 9px 8px;
   border-bottom: 1px solid var(--sk-border);
   overflow-wrap: anywhere;
+}
+.monitor-process-table th,
+.monitor-process-table td {
+  padding: 7px 5px;
+  font-size: 12px;
 }
 .monitor-table tbody tr:last-child td { border-bottom: 0; }
 .monitor-table .monitor-number {
@@ -230,7 +238,8 @@
 }
 .monitor-process-heading {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 200px;
+  grid-template-columns: minmax(0, 1fr) minmax(118px, 168px);
+  gap: 8px;
   align-items: end;
   margin-bottom: 0;
 }

@@ -97,19 +97,30 @@ export class TerminalRecordingManager {
     const next = { ...this.snapshot, active: { ...this.snapshot.active, ...change } };
     if (notify) this.update(next); else this.snapshot = next;
   }
+  private readValidatedPolicy(policy: RecordingSettingsSnapshot | null | undefined): RecordingSettingsSnapshot {
+    if (!policy || typeof policy !== "object" || !policy.settings) {
+      throw new Error("当前环境未返回录制策略，请在 SuTerm 桌面应用中读取。");
+    }
+    validateRecordingSettings(policy.settings);
+    return policy;
+  }
   async refreshPolicy() {
     try {
-      const policy = await this.backend.settings();
-      validateRecordingSettings(policy.settings);
+      const policy = this.readValidatedPolicy(await this.backend.settings());
       this.update({ policy });
     } catch (error) {
-      this.update({ policy: { ...this.snapshot.policy, status: "invalid", message: `无法读取录制策略。${String(error)}` } });
+      const detail = error instanceof Error ? error.message : String(error);
+      this.update({ policy: { ...this.snapshot.policy, status: "invalid", message: `无法读取录制策略。${detail}` } });
     }
   }
   async refresh() {
     this.update({ loading: true, message: "" });
-    try { const [recordings, policy] = await Promise.all([this.backend.list(), this.backend.settings()]); validateRecordingSettings(policy.settings); this.update({ recordings, policy }); }
-    catch (error) { this.update({ message: String(error) }); }
+    try {
+      const [recordings, rawPolicy] = await Promise.all([this.backend.list(), this.backend.settings()]);
+      const policy = this.readValidatedPolicy(rawPolicy);
+      this.update({ recordings: Array.isArray(recordings) ? recordings : [], policy });
+    }
+    catch (error) { this.update({ message: error instanceof Error ? error.message : String(error) }); }
     finally { this.update({ loading: false }); }
   }
   async start(source: RecordingSource, title = source.getSnapshot().host.name) {

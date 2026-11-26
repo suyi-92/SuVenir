@@ -2,7 +2,7 @@ import React from 'react';
 import * as RadixContextMenu from '@radix-ui/react-context-menu';
 import * as RadixDropdownMenu from '@radix-ui/react-dropdown-menu';
 import { renderIcon, type IconInput, type IconName } from '../internal/icons.tsx';
-import { retainInputModality, shouldClearPointerFocus } from '../internal/input-modality.ts';
+import { isPointerInteraction, retainInputModality, shouldClearPointerFocus } from '../internal/input-modality.ts';
 import {
   captureReturnFocus,
   focusEnteredAnotherDialog,
@@ -190,6 +190,7 @@ export function DropdownMenu({
             ref={bindContent}
             data-sk-menu-content=""
             data-sk-primitive="dropdown-menu"
+            data-ui-primitive="dropdown-menu"
             side={side}
             align={align}
             sideOffset={6}
@@ -283,7 +284,9 @@ export function DropdownMenu({
                   data-sk-action={entry.action}
                   className="sk-menu-item"
                   onSelect={() => {
-                    if (owned.open) entry.onSelect();
+                    if (!owned.open) return;
+                    owned.changeOpen(false);
+                    entry.onSelect();
                   }}
                 >
                   {resolved.icon ? <span className="sk-menu-icon" aria-hidden="true">{renderIcon(resolved.icon, 15)}</span> : null}
@@ -324,6 +327,7 @@ export function ContextMenu({ trigger, children, label, items, disabled = false,
   );
   const triggerRef = React.useRef<HTMLElement | null>(null);
   const dismissedOutsideRef = React.useRef(false);
+  const openedByPointerRef = React.useRef(false);
   const scrollRef = useScrollArea<HTMLDivElement>();
   const bindPortal = useOwnedPortal();
   const returnFocusRef = React.useRef<ReturnType<typeof captureReturnFocus>>({ target: null, scope: null });
@@ -366,6 +370,7 @@ export function ContextMenu({ trigger, children, label, items, disabled = false,
           }
         }}
         onContextMenu={(event) => {
+          openedByPointerRef.current = event.button === 2 || isPointerInteraction(event.currentTarget.ownerDocument);
           returnFocusRef.current = captureReturnFocus(event.currentTarget);
         }}
       >
@@ -386,7 +391,9 @@ export function ContextMenu({ trigger, children, label, items, disabled = false,
             }}
             onCloseAutoFocus={(event) => {
               const dismissedOutside = dismissedOutsideRef.current;
+              const wasPointer = openedByPointerRef.current;
               dismissedOutsideRef.current = false;
+              openedByPointerRef.current = false;
               event.preventDefault();
               if (!owned.isActive() || dismissedOutside) return;
               const doc = triggerRef.current?.ownerDocument ?? document;
@@ -396,6 +403,9 @@ export function ContextMenu({ trigger, children, label, items, disabled = false,
               if (focusEnteredAnotherDialog(triggerRef.current, doc)) return;
               const scope = returnFocusRef.current.scope;
               if (scope && (!scope.isConnected || scope.dataset.state !== 'open')) return;
+              if (wasPointer && returnFocusRef.current.target) {
+                returnFocusRef.current.target.setAttribute('data-pointer-focus', '');
+              }
               restoreReturnFocus(returnFocusRef.current, doc);
             }}
           >
@@ -420,7 +430,9 @@ export function ContextMenu({ trigger, children, label, items, disabled = false,
                   data-sk-action={entry.action}
                   className="sk-menu-item"
                   onSelect={() => {
-                    if (owned.open) entry.onSelect();
+                    if (!owned.open) return;
+                    owned.changeOpen(false);
+                    entry.onSelect();
                   }}
                 >
                   {resolved.icon ? <span className="sk-menu-icon" aria-hidden="true">{renderIcon(resolved.icon, 15)}</span> : null}

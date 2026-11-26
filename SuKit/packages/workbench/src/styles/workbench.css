@@ -467,12 +467,17 @@
     color: var(--sk-fg);
   }
 
+  :root:not([data-ui-input-modality="pointer"]) .sk-code-copy:focus-visible,
+  :root:not([data-ui-input-modality="pointer"]) .sk-cmdk-item:focus-visible,
+  :root:not([data-ui-input-modality="pointer"]) .sk-win-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--sk-ring-focus);
+  }
+
   .sk-code-pre {
     margin: 0;
     padding: 10px 0;
     overflow-x: auto;
-    scrollbar-width: thin;
-    scrollbar-color: var(--sk-border-strong) transparent;
     font-family: var(--sk-font-mono);
     font-size: 12.5px;
     line-height: 1.55;
@@ -515,7 +520,20 @@
   .sk-diff-stat-del { color: var(--sk-diff-del-fg); }
 
   .sk-diff-line {
+    display: flex;
     padding: 0 12px;
+    white-space: pre;
+  }
+  .sk-diff-ln {
+    width: 30px;
+    padding-right: 10px;
+    text-align: right;
+    color: var(--sk-fg-subtle);
+    user-select: none;
+    flex: none;
+    font-variant-numeric: tabular-nums;
+  }
+  .sk-diff-text {
     white-space: pre;
   }
   .sk-diff-line[data-kind="add"] {

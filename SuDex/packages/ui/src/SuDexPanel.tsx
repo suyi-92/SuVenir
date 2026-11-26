@@ -970,6 +970,27 @@ export function SuDexPanel({
 
   const handleNewThread = React.useCallback(async () => {
     try {
+      if (
+        snapshot &&
+        snapshot.items.length === 0 &&
+        snapshot.turns.length === 0 &&
+        !pendingConsent
+      ) {
+        setStatusBanner(null);
+        setReferencedFiles([]);
+        setPendingImages([]);
+        setMentionItems([]);
+        setUserPausedFollow(false);
+        userPausedRef.current = false;
+        setView('chat');
+        requestAnimationFrame(() => {
+          const input = document.querySelector<HTMLTextAreaElement>(
+            '[data-testid="sudex-composer-input"]',
+          );
+          input?.focus();
+        });
+        return;
+      }
       const created = await client.createThread({
         scopeLabel: defaultScopeLabel || null,
         workspaceRoot: defaultWorkspaceRoot ?? undefined,
@@ -1004,9 +1025,9 @@ export function SuDexPanel({
     defaultWorkspaceRoot,
     onActiveThreadChange,
     onThreadsChanged,
+    pendingConsent,
     reasoningEffort,
-    snapshot?.activeModelId,
-    snapshot?.activeProviderId,
+    snapshot,
   ]);
 
   const handleCompactThread = React.useCallback(
@@ -1834,7 +1855,15 @@ export function SuDexPanel({
     if (programmaticScrollRef.current) return;
     const el = transcriptRef.current;
     if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const maxScroll = el.scrollHeight - el.clientHeight;
+    if (maxScroll <= 24) {
+      if (userPausedRef.current) {
+        userPausedRef.current = false;
+        setUserPausedFollow(false);
+      }
+      return;
+    }
+    const distanceFromBottom = maxScroll - el.scrollTop;
     if (distanceFromBottom > 40) {
       if (!userPausedRef.current) {
         userPausedRef.current = true;
@@ -1845,6 +1874,20 @@ export function SuDexPanel({
       setUserPausedFollow(false);
     }
   }, []);
+
+  React.useEffect(() => {
+    if (!userPausedFollow || view !== 'chat') return;
+    const el = transcriptRef.current;
+    if (!el) return;
+    const checkOverflow = () => {
+      if (el.scrollHeight - el.clientHeight <= 24 && userPausedRef.current) {
+        userPausedRef.current = false;
+        setUserPausedFollow(false);
+      }
+    };
+    const frame = requestAnimationFrame(checkOverflow);
+    return () => cancelAnimationFrame(frame);
+  }, [snapshot?.id, snapshot?.items.length, userPausedFollow, view]);
 
   const handleResumeFollow = React.useCallback(() => {
     userPausedRef.current = false;
@@ -3142,9 +3185,15 @@ export function SuDexPanel({
                       </div>
                       <h1 className="sudex-hero-title">今天想推进什么？</h1>
                       <div className="sudex-hero-sub">
-                        {threadWorkspaceTag ? <span>{threadWorkspaceTag}</span> : null}
-                        {threadWorkspaceTag ? <span aria-hidden="true">·</span> : null}
-                        <span>{currentModelDisplay}</span>
+                        {threadWorkspaceTag ? (
+                          <>
+                            <span>{`工作区 · ${threadWorkspaceTag}`}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>支持 @ 引用文件与受控原子改码</span>
+                          </>
+                        ) : (
+                          <span>绑定本地工程目录即可直接检索代码与受控改码</span>
+                        )}
                       </div>
                       {needsApiKeySetup ? (
                         <div className="sudex-hero-notice">
@@ -3178,7 +3227,9 @@ export function SuDexPanel({
                           <div className="sudex-sidebar-hero-copy">
                             <Text size="label">今天想推进什么？</Text>
                             <Text size="small" tone="muted">
-                              {currentModelDisplay}
+                              {threadWorkspaceTag
+                                ? `已关联 ${threadWorkspaceTag} · 支持 @ 引用文件`
+                                : '支持上下文检索与受控文件修改'}
                             </Text>
                           </div>
                         </div>
@@ -3292,7 +3343,11 @@ export function SuDexPanel({
             <footer className="sudex-composer-dock">
               {renderComposerFrame()}
               {isEmptyHero ? (
-                <div className="sudex-hero-starters" data-testid="sudex-starter-grid">
+                <div
+                  className="sudex-hero-starters"
+                  data-obscured={slashPopupOpen || mentionPopupOpen ? 'true' : undefined}
+                  data-testid="sudex-starter-grid"
+                >
                   {STARTER_PROMPTS.map((prompt) => (
                     <Button
                       key={prompt}
@@ -3514,7 +3569,7 @@ export function SuDexPanel({
 
                 {settingsTab === 'appearance' ? (
                   <PanelSectionCard
-                    title="外观与主题（SuKit v2）"
+                    title="外观与主题"
                     description="自由切换 5 套正交风格主题（人文纸墨默认 / 无界纯白 / 水银柔紫 / 大地青瓷 / 空气玻璃）与浅色、深色或跟随系统模式。"
                   >
                     <ThemePicker />
@@ -3749,8 +3804,9 @@ export function SuDexPanel({
                               {selectedSavedProvider?.hasApiKey && !formClearKey ? (
                                 <Inline gap={2}>
                                   <Button
-                                    variant="danger"
+                                    variant="ghost"
                                     size="sm"
+                                    style={{ color: 'var(--sk-danger)' }}
                                     onClick={() => {
                                       setFormClearKey(true);
                                       setFormApiKey('');

@@ -106,6 +106,11 @@
     cursor: not-allowed;
   }
 
+  .sk-btn[aria-busy="true"]:disabled {
+    opacity: 0.78;
+    cursor: progress;
+  }
+
   [data-sukit-mode="dark"] .sk-btn[data-variant="primary"]:disabled,
   [data-sukit-mode="dark"] .sk-icon-btn[data-variant="primary"]:disabled {
     opacity: 1;
@@ -113,6 +118,14 @@
     color: var(--sk-fg-muted);
     border-color: var(--sk-border);
     box-shadow: none;
+  }
+
+  [data-sukit-mode="dark"] .sk-btn[aria-busy="true"]:disabled {
+    opacity: 1;
+    background: var(--sk-bg-elevated);
+    color: var(--sk-fg-secondary);
+    border-color: var(--sk-border-strong);
+    box-shadow: var(--sk-shadow-xs);
   }
 
   [data-sukit-mode="dark"] .sk-btn[data-variant="secondary"]:disabled,
@@ -306,8 +319,19 @@
     cursor: not-allowed;
   }
 
-  .sk-theme-mode-toggle {
+  .sk-icon-btn.sk-theme-mode-toggle {
     color: var(--sk-fg);
+  }
+
+  [data-sukit-mode="dark"] .sk-icon-btn.sk-theme-mode-toggle {
+    color: var(--sk-fg);
+    background: var(--sk-bg-subtle);
+    border-color: var(--sk-border);
+  }
+
+  [data-sukit-mode="dark"] .sk-icon-btn.sk-theme-mode-toggle:hover:not(:disabled) {
+    background: var(--sk-bg-hover);
+    border-color: var(--sk-border-strong);
   }
 
   /* ===== NavItem (Desktop left-aligned row with optional hover actions) ===== */
@@ -413,6 +437,9 @@
   .sk-segmented {
     display: inline-flex;
     align-items: center;
+    align-self: flex-start;
+    width: fit-content;
+    max-width: 100%;
     padding: 3px;
     gap: 2px;
     border-radius: var(--sk-radius-md);
@@ -422,6 +449,7 @@
 
   .sk-segmented[data-full-width="true"] {
     display: flex;
+    align-self: stretch;
     width: 100%;
   }
 

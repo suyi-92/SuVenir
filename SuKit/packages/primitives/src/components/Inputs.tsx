@@ -865,7 +865,7 @@ export function Combobox({
               align="start"
               sideOffset={4}
               sticky="partial"
-              collisionPadding={6}
+              collisionPadding={{ top: 36, bottom: 8, left: 12, right: 12 }}
               tabIndex={-1}
               onOpenAutoFocus={(e) => e.preventDefault()}
               onCloseAutoFocus={(e) => e.preventDefault()}

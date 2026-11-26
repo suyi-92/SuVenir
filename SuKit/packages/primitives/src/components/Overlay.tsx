@@ -355,7 +355,8 @@ export function Popover({
   const contentRef = React.useRef<HTMLDivElement | null>(null);
   const triggerRef = React.useRef<HTMLElement | null>(null);
   const openedByPointerRef = React.useRef(false);
-  const dismissedByEscapeOrPointerRef = React.useRef(false);
+  const dismissedOutsideRef = React.useRef(false);
+  const escapedRef = React.useRef(false);
   const titleId = React.useId();
   const descId = React.useId();
   const owned = useOwnedOpen(requested, handleChange, true, contentRef);
@@ -364,7 +365,8 @@ export function Popover({
 
   React.useLayoutEffect(() => {
     if (owned.open) {
-      dismissedByEscapeOrPointerRef.current = false;
+      dismissedOutsideRef.current = false;
+      escapedRef.current = false;
     }
   }, [owned.open]);
 
@@ -409,20 +411,37 @@ export function Popover({
             collisionPadding={12}
             className={cx('sk-popover-content', className)}
             onPointerDownOutside={() => {
-              dismissedByEscapeOrPointerRef.current = true;
+              dismissedOutsideRef.current = true;
+            }}
+            onFocusOutside={(e) => {
+              // Do not prevent focus moving directly to another interactive control (e.g. DropdownMenu trigger)
+              if (e.target instanceof Element) {
+                dismissedOutsideRef.current = true;
+              }
             }}
             onEscapeKeyDown={(e) => {
               if (isImeComposingEvent(e)) {
                 e.preventDefault();
                 return;
               }
-              dismissedByEscapeOrPointerRef.current = true;
+              escapedRef.current = true;
               cancelPendingEscape(e);
             }}
             onCloseAutoFocus={(event) => {
-              const suppress = dismissedByEscapeOrPointerRef.current && openedByPointerRef.current;
-              dismissedByEscapeOrPointerRef.current = false;
-              if (suppress) {
+              const dismissedOutside = dismissedOutsideRef.current;
+              const escapedAfterPointer = escapedRef.current && openedByPointerRef.current;
+              dismissedOutsideRef.current = false;
+              escapedRef.current = false;
+              const doc = triggerRef.current?.ownerDocument ?? document;
+              if (dismissedOutside) {
+                event.preventDefault();
+                return;
+              }
+              if (doc.querySelector('[data-sk-menu-content][data-state="open"], [data-sk-popover-content][data-state="open"], .sk-select-content[data-state="open"]')) {
+                event.preventDefault();
+                return;
+              }
+              if (escapedAfterPointer) {
                 event.preventDefault();
                 triggerRef.current?.blur();
               }
@@ -465,12 +484,13 @@ export interface TooltipProps {
   content: React.ReactNode;
   side?: 'top' | 'right' | 'bottom' | 'left';
   align?: 'start' | 'center' | 'end';
+  sideOffset?: number;
   delayDuration?: number;
   disabled?: boolean;
   children: React.ReactElement;
 }
 
-export function Tooltip({ content, side = 'top', align = 'center', delayDuration, disabled = false, children }: TooltipProps) {
+export function Tooltip({ content, side = 'top', align = 'center', sideOffset = 6, delayDuration, disabled = false, children }: TooltipProps) {
   const [requestedOpen, setRequestedOpen] = React.useState(false);
   const owned = useOwnedOpen(requestedOpen, setRequestedOpen, true);
   const bindPortal = useOwnedPortal();
@@ -500,7 +520,7 @@ export function Tooltip({ content, side = 'top', align = 'center', delayDuration
       </RadixTooltip.Trigger>
       {owned.active ? (
         <RadixTooltip.Portal>
-          <RadixTooltip.Content ref={bindPortal} side={side} align={align} sideOffset={4} collisionPadding={4} className="sk-tooltip">
+          <RadixTooltip.Content ref={bindPortal} side={side} align={align} sideOffset={sideOffset} collisionPadding={4} className="sk-tooltip">
             {content}
           </RadixTooltip.Content>
         </RadixTooltip.Portal>

@@ -163,6 +163,8 @@ export function useShellCommandsView({ target, repository, history, integration,
   const [selectedId, setSelectedId] = useState("");
   const [draft, setDraft] = useState<SavedCommand | null>(null);
   const [editorOrigin, setEditorOrigin] = useState<"library" | "sidebar">("library");
+  const editorTriggerRef = useRef<HTMLElement | null>(null);
+  const newCommandBtnRef = useRef<HTMLButtonElement>(null);
   const editorOpen = libraryVisible && tab === "commands" && !quickFill && draft !== null && editorOrigin === "library";
   const [editingExisting, setEditingExisting] = useState(false);
   const [editorScope, setEditorScope] = useState({ hostIds: "", hostGroups: "" });
@@ -264,8 +266,23 @@ export function useShellCommandsView({ target, repository, history, integration,
       repository.setSortOrder("manual");
     });
   }
-  function edit(command?: SavedCommand, origin: "library" | "sidebar" = "library", raw = saved.raw, defaultGroup?: string) {
+  function restoreLibraryFocus() {
+    const targetEl = editorTriggerRef.current ?? newCommandBtnRef.current;
+    editorTriggerRef.current = null;
+    if (!targetEl) return;
+    requestAnimationFrame(() => {
+      if (targetEl.isConnected && !targetEl.matches(':disabled, [aria-disabled="true"]')) {
+        targetEl.focus({ preventScroll: true });
+      } else {
+        newCommandBtnRef.current?.focus({ preventScroll: true });
+      }
+    });
+  }
+  function edit(command?: SavedCommand, origin: "library" | "sidebar" = "library", raw = saved.raw, defaultGroup?: string, triggerEl?: HTMLElement | null) {
     if (draft) { setMessage("当前编辑稿已保留，请先保存或取消。 "); return; }
+    if (origin === "library") {
+      editorTriggerRef.current = triggerEl ?? (typeof document !== "undefined" && document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    }
     setEditingExisting(!!command);
     setEditorOrigin(origin);
     setEditorScope({ hostIds: command?.hostIds.join(", ") ?? "", hostGroups: command?.hostGroups.join(", ") ?? "" });
@@ -275,8 +292,10 @@ export function useShellCommandsView({ target, repository, history, integration,
   }
   function cancelEdit() {
     if (busy) return;
+    const wasLibrary = editorOrigin === "library";
     setDraft(null);
     setMessage("");
+    if (wasLibrary) restoreLibraryFocus();
   }
   function openSidebarEditor(command?: SavedCommand, defaultGroup?: string): string | undefined {
     if (busy) return "请等待当前命令操作完成。";
@@ -304,8 +323,10 @@ export function useShellCommandsView({ target, repository, history, integration,
         ? saved.commands.map(command => command.id === candidate.id ? candidate : command)
         : [...saved.commands, candidate];
       await commit(commands, sourceRaw);
+      const wasLibrary = editorOrigin === "library";
       setDraft(null);
       setSelectedId(candidate.id);
+      if (wasLibrary) restoreLibraryFocus();
     }, true);
   }
   function addParameter() {
@@ -426,8 +447,8 @@ export function useShellCommandsView({ target, repository, history, integration,
             items={commandSortOptions.map(([order, label]) => ({
               id: order, label, icon: sortOrder === order ? "check" : undefined, onSelect: () => { if (!editorOpen) repository.setSortOrder(order); },
             }))} />
-          <SuTermTooltip content="新建命令"><IconButton size="sm" variant="ghost" icon="plus" label="新建命令"
-            disabled={busy || saved.status !== "ready"} onClick={() => edit()} /></SuTermTooltip>
+          <SuTermTooltip content="新建命令"><IconButton ref={newCommandBtnRef} size="sm" variant="ghost" icon="plus" label="新建命令"
+            disabled={busy || saved.status !== "ready"} onClick={event => edit(undefined, "library", saved.raw, undefined, event.currentTarget)} /></SuTermTooltip>
           <SuTermTooltip content="重新读取"><IconButton size="sm" variant="ghost" icon="refresh" label="重新读取"
             disabled={busy} onClick={() => { if (!editorOpen) repository.reload(); }} /></SuTermTooltip>
           <SuTermTooltip content="导入命令"><IconButton size="sm" variant="ghost" icon="folder" label="导入命令"

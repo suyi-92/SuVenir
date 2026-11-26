@@ -48,13 +48,15 @@ function SampleTime({ label, value }: { label: string; value?: number }) {
 }
 
 function Trend({ history }: { history: readonly MonitorHistoryPoint[] }) {
+  const first = history[0]!.time;
   const last = history.at(-1)!.time;
+  const span = Math.max(30_000, Math.min(300_000, (last - first) * 1.15));
   function series(key: "cpu" | "memory") {
     let connected = false;
     return history.flatMap(point => {
       const value = point[key];
       if (value === null) { connected = false; return []; }
-      const x = 600 - (last - point.time) / 300_000 * 600;
+      const x = Math.max(0, 600 - (last - point.time) / span * 600);
       const y = 100 - Math.max(0, Math.min(100, value));
       const command = connected ? "L" : "M";
       connected = true;

@@ -77,8 +77,8 @@
 .sftp-history h3 { margin: 0; font-size: 14px; }
 .sftp-view-tabs { gap: 3px; padding-bottom: 8px; border-bottom: 1px solid var(--sk-border-subtle); }
 .sftp-view-tabs button { padding-inline: 6px; font-size: 11.5px; }
-.sftp-pagination { gap: 6px; }
-.sftp-pagination button { padding-inline: 8px; }
+.sftp-pagination { flex-wrap: nowrap; gap: 4px; overflow-x: auto; }
+.sftp-pagination button { flex: none; padding-inline: 6px; font-size: 11.5px; }
 .sftp-page-indicator { font-size: var(--sk-text-xs); color: var(--sk-fg-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sftp-read-status { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; min-width: 0; font-size: 12px; }
 .sftp-phase-progress { display: grid; gap: 6px; min-width: 0; }

@@ -41,7 +41,7 @@ export function HostHome({ hosts, recentIds, disambiguators, browseRef, sidebarO
             </div>
           </div>
           <div className="host-home-inventory" aria-hidden="true">
-            <span className="host-home-stat-dot" />
+            <span className="host-home-stat-dot" data-empty={hosts.length === 0 ? "true" : undefined} />
             <span>{hosts.length} 台已配置主机</span>
           </div>
         </header>
@@ -57,7 +57,7 @@ export function HostHome({ hosts, recentIds, disambiguators, browseRef, sidebarO
             <Button variant="secondary" size="sm" icon={<Terminal size={14} strokeWidth={1.75} />} disabled={browseBlocked} onClick={() => onLocalShell()}>本地 PowerShell</Button>
             <NewSessionMenu disabled={browseBlocked} onLocalShell={onLocalShell} />
             <Button variant="secondary" size="sm" icon={<Monitor size={14} strokeWidth={1.75} />} disabled={browseBlocked} onClick={onRemoteDesktop}>远程桌面</Button>
-            {!sidebarOpen && <Button ref={browseRef} disabled={browseBlocked} variant="secondary" size="sm" icon="folder" onClick={onBrowse}>浏览全部主机</Button>}
+            {(!sidebarOpen || hosts.length > suggested.length) && <Button ref={!sidebarOpen ? browseRef : undefined} disabled={browseBlocked} variant="secondary" size="sm" icon="folder" onClick={onBrowse}>浏览全部主机</Button>}
             {onRecover && <Button variant="secondary" size="sm" icon="clock" onClick={onRecover}>终端恢复</Button>}
           </div>
         </section>

@@ -4,6 +4,7 @@ import { Button, IconButton, TextField } from "@sukit/primitives";
 export interface TerminalCommand {
   id: string;
   label: string;
+  shortcut?: string;
   keywords?: string;
   disabled?: boolean;
   reason?: string;
@@ -120,11 +121,21 @@ export function TerminalActionMenu({ groups, target, onDismiss, onSelect }: {
             aria-label={item.label} aria-description={item.disabled ? item.reason ?? "当前终端不可用" : undefined}
             aria-selected={current?.id === item.id} disabled={item.disabled} tabIndex={-1}
             variant="ghost" size="sm" fullWidth onMouseDown={event => event.preventDefault()} onClick={() => execute(item)}>
-            {item.label}{item.disabled && item.reason && <small>{item.reason}</small>}
+            <span className="terminal-command-item-row">
+              <span className="terminal-command-item-label">{item.label}</span>
+              {item.disabled && item.reason
+                ? <small>{item.reason}</small>
+                : item.shortcut ? <kbd className="terminal-command-kbd" aria-hidden="true">{item.shortcut}</kbd> : null}
+            </span>
           </Button>)}
         </div>)}
       </div>
       {!entries.length && <p className="terminal-command-empty" role="status">没有匹配的命令</p>}
+      <div className="terminal-command-footer" aria-hidden="true">
+        <span>↑↓ 选择</span>
+        <span>Enter 执行</span>
+        <span>Esc 关闭</span>
+      </div>
     </div>
   </dialog>;
 }

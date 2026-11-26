@@ -93,7 +93,21 @@ function PlaygroundContent() {
   const { preset, mode, resolvedMode, setPreset, setMode } = useTheme();
   const { toast } = useToast();
   const [section, setSection] = React.useState<'overview' | 'forms' | 'overlays' | 'workbench'>('overview');
-  const [sidebarOpen, setSidebarOpen] = React.useState(true);
+  const [sidebarOpen, setSidebarOpen] = React.useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 900 : true,
+  );
+  const userToggledSidebarRef = React.useRef(false);
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => {
+      if (!userToggledSidebarRef.current) {
+        setSidebarOpen(window.innerWidth >= 900);
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
   const [search, setSearch] = React.useState('');
   const [model, setModel] = React.useState('codex-5');
   const [combo, setCombo] = React.useState('paper');
@@ -138,7 +152,10 @@ function PlaygroundContent() {
                   size="sm"
                   label="切换侧栏"
                   icon={<PanelLeft size={15} strokeWidth={1.7} />}
-                  onClick={() => setSidebarOpen((v) => !v)}
+                  onClick={() => {
+                    userToggledSidebarRef.current = true;
+                    setSidebarOpen((v) => !v);
+                  }}
                 />
               </Tooltip>
               <Text size="label">SuKit v2 Playground</Text>
@@ -461,7 +478,9 @@ function PlaygroundContent() {
                     { id: 'rm', label: '移除节点', icon: <Trash2 size={14} />, tone: 'danger', onSelect: () => toast('已移除节点', { tone: 'danger' }) },
                   ]}
                 >
-                  <Button variant="secondary">右键点击这里试试</Button>
+                  <Button variant="secondary" className="pg-context-zone" icon={<MoreHorizontal size={14} />}>
+                    右键点击区域 · ContextMenu
+                  </Button>
                 </ContextMenu>
               </Inline>
 

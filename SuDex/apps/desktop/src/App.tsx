@@ -307,6 +307,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     () => normalizeWorkspaceKey(workspace.rootPath),
     [workspace.rootPath],
   );
+  const groupOrderRef = React.useRef<string[]>([]);
 
   const railGroups = React.useMemo<WorkspaceThreadGroup[]>(() => {
     const map = new Map<string, WorkspaceThreadGroup>();
@@ -354,23 +355,71 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     for (const g of groups) {
       g.threads.sort((a, b) => b.updatedAt - a.updatedAt);
     }
+
+    // Seed initial order deterministically (active workspace first, then recency, general last),
+    // then preserve existing group order so clicking threads never reshuffles groups under the cursor.
+    const nextOrder = groupOrderRef.current.filter((k) => map.has(k));
+    const unseen = groups
+      .filter((g) => !g.isGeneral && !nextOrder.includes(g.key))
+      .sort((a, b) => {
+        if (a.isActiveWorkspace !== b.isActiveWorkspace) {
+          return a.isActiveWorkspace ? -1 : 1;
+        }
+        if (a.latestUpdatedAt !== b.latestUpdatedAt) {
+          return b.latestUpdatedAt - a.latestUpdatedAt;
+        }
+        return a.label.localeCompare(b.label);
+      });
+    for (const g of unseen) {
+      if (g.isActiveWorkspace) {
+        nextOrder.unshift(g.key);
+      } else {
+        nextOrder.push(g.key);
+      }
+    }
+    groupOrderRef.current = nextOrder;
+    const rankMap = new Map(nextOrder.map((k, idx) => [k, idx]));
+
     groups.sort((a, b) => {
-      if (a.isActiveWorkspace !== b.isActiveWorkspace) {
-        return a.isActiveWorkspace ? -1 : 1;
-      }
-      if (a.latestUpdatedAt !== b.latestUpdatedAt) {
-        return b.latestUpdatedAt - a.latestUpdatedAt;
-      }
       if (a.isGeneral !== b.isGeneral) {
         return a.isGeneral ? 1 : -1;
+      }
+      const rankA = rankMap.get(a.key) ?? Number.MAX_SAFE_INTEGER;
+      const rankB = rankMap.get(b.key) ?? Number.MAX_SAFE_INTEGER;
+      if (rankA !== rankB) {
+        return rankA - rankB;
       }
       return a.label.localeCompare(b.label);
     });
     return groups;
   }, [activeWorkspaceKey, threads, workspace.displayName, workspace.rootPath]);
 
+  const focusComposerInput = React.useCallback(() => {
+    if (typeof document === 'undefined') return;
+    requestAnimationFrame(() => {
+      const input = document.querySelector<HTMLTextAreaElement>(
+        '[data-testid="sudex-composer-input"]',
+      );
+      input?.focus();
+    });
+  }, []);
+
   const handleRailNewThread = React.useCallback(async () => {
     try {
+      const currentActive = threads.find((item) => item.id === activeThreadId);
+      if (
+        currentActive &&
+        currentActive.title === '新对话' &&
+        !currentActive.runningTurnId &&
+        normalizeWorkspaceKey(currentActive.workspaceRoot) === activeWorkspaceKey
+      ) {
+        const snap = await client.openThread(currentActive.id);
+        if (snap.items.length === 0 && snap.turns.length === 0) {
+          navigateView('chat');
+          focusComposerInput();
+          return;
+        }
+      }
       const created = await client.createThread({
         scopeLabel,
         workspaceRoot: workspace.rootPath ?? null,
@@ -378,13 +427,25 @@ function DesktopShell({ client }: { client: SuDexClient }) {
       setActiveThreadId(created.id);
       navigateView('chat');
       await refreshThreads();
+      focusComposerInput();
     } catch (err) {
       toast(
         `新建对话失败：${err instanceof Error ? err.message : String(err)}`,
         { tone: 'neutral' },
       );
     }
-  }, [client, navigateView, refreshThreads, scopeLabel, toast, workspace.rootPath]);
+  }, [
+    activeThreadId,
+    activeWorkspaceKey,
+    client,
+    focusComposerInput,
+    navigateView,
+    refreshThreads,
+    scopeLabel,
+    threads,
+    toast,
+    workspace.rootPath,
+  ]);
 
   const handleGroupNewThread = React.useCallback(
     async (groupRootPath: string | null) => {
@@ -407,6 +468,21 @@ function DesktopShell({ client }: { client: SuDexClient }) {
             return;
           }
         }
+        const currentActive = threads.find((item) => item.id === activeThreadId);
+        if (
+          currentActive &&
+          currentActive.title === '新对话' &&
+          !currentActive.runningTurnId &&
+          normalizeWorkspaceKey(currentActive.workspaceRoot) ===
+            normalizeWorkspaceKey(effectiveRoot)
+        ) {
+          const snap = await client.openThread(currentActive.id);
+          if (snap.items.length === 0 && snap.turns.length === 0) {
+            navigateView('chat');
+            focusComposerInput();
+            return;
+          }
+        }
         const targetScope = effectiveRoot
           ? `@${formatWorkspaceShortLabel(effectiveRoot)}`
           : '@工作区';
@@ -417,6 +493,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         setActiveThreadId(created.id);
         navigateView('chat');
         await refreshThreads();
+        focusComposerInput();
       } catch (err) {
         toast(
           `新建对话失败：${err instanceof Error ? err.message : String(err)}`,
@@ -424,7 +501,16 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         );
       }
     },
-    [activeWorkspaceKey, client, navigateView, refreshThreads, toast],
+    [
+      activeThreadId,
+      activeWorkspaceKey,
+      client,
+      focusComposerInput,
+      navigateView,
+      refreshThreads,
+      threads,
+      toast,
+    ],
   );
 
   const handleDeleteRailThread = React.useCallback(
@@ -990,9 +1076,11 @@ function DesktopShell({ client }: { client: SuDexClient }) {
             headerExtra={
               railCollapsed ? (
                 <div className="sudex-collapsed-header-tools">
-                  <div className="sudex-collapsed-ws-wrap">
-                    {renderWorkspacePopover('topbar')}
-                  </div>
+                  {activeView === 'chat' ? (
+                    <div className="sudex-collapsed-ws-wrap">
+                      {renderWorkspacePopover('topbar')}
+                    </div>
+                  ) : null}
                   <div className="sudex-rail-theme-wrap" data-testid="sudex-theme-toggle">
                     <ThemeModeToggle size="sm" />
                   </div>

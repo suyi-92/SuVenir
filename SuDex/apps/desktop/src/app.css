@@ -106,9 +106,17 @@
   gap: var(--sk-space-2);
   height: 46px;
   padding: 0 10px 0 14px;
-  border-bottom: 1px solid var(--sk-border-subtle);
+  border-bottom: 1px solid transparent;
   flex: none;
   min-width: 0;
+}
+
+.sudex-app-shell[data-tauri-frame="true"] .sudex-panel-header {
+  min-height: 40px;
+}
+
+.sudex-app-shell[data-tauri-frame="true"] .sudex-panel-header[data-empty-hero="true"] {
+  border-bottom-color: transparent;
 }
 
 .sudex-rail-brand {
@@ -183,6 +191,13 @@
 }
 
 .sudex-rail-group-toggle:hover {
+  color: var(--sk-fg);
+}
+
+:root:not([data-ui-input-modality="pointer"]) .sudex-rail-group-toggle:focus-visible {
+  outline: none;
+  border-radius: var(--sk-radius-xs);
+  box-shadow: var(--sk-ring-focus);
   color: var(--sk-fg);
 }
 
@@ -309,8 +324,33 @@
 .sudex-collapsed-ws-wrap {
   display: flex;
   align-items: center;
-  max-width: 180px;
+  max-width: 168px;
   min-width: 0;
+}
+
+.sudex-collapsed-ws-wrap > button {
+  max-width: 100%;
+  min-width: 0;
+}
+
+@media (max-width: 560px) {
+  .sudex-collapsed-header-tools {
+    gap: 2px;
+  }
+
+  .sudex-collapsed-ws-wrap {
+    max-width: 96px;
+  }
+}
+
+@media (max-width: 420px) {
+  .sudex-collapsed-ws-wrap {
+    max-width: 30px;
+  }
+
+  .sudex-collapsed-ws-wrap > button {
+    padding-inline: 7px;
+  }
 }
 
 .sudex-workspace-stage {

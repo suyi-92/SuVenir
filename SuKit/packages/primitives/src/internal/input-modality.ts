@@ -14,7 +14,7 @@ const nonTextInputTypes = new Set([
 const keyboardNavigationAndActivationKeys = new Set([
   'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
   'Home', 'End', 'PageUp', 'PageDown',
-  'Enter', ' ', 'Spacebar', 'Escape',
+  'Enter', ' ', 'Spacebar',
   'F6', 'F8', 'F10', 'ContextMenu',
 ]);
 

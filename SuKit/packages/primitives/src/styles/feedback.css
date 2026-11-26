@@ -76,6 +76,7 @@
     height: 22px;
     padding: 0 8px;
     border-radius: var(--sk-radius-xs);
+    border: 1px solid var(--sk-border);
     font-size: var(--sk-text-2xs);
     font-weight: 550;
     line-height: 1;
@@ -84,11 +85,11 @@
     color: var(--sk-fg-secondary);
   }
 
-  .sk-badge[data-tone="accent"] { background: var(--sk-accent-soft); color: var(--sk-accent-fg); }
-  .sk-badge[data-tone="positive"] { background: var(--sk-positive-bg); color: var(--sk-positive); }
-  .sk-badge[data-tone="warning"] { background: var(--sk-warning-bg); color: var(--sk-warning); }
-  .sk-badge[data-tone="danger"] { background: var(--sk-danger-bg); color: var(--sk-danger); }
-  .sk-badge[data-tone="info"] { background: var(--sk-info-bg); color: var(--sk-info); }
+  .sk-badge[data-tone="accent"] { background: var(--sk-accent-soft); color: var(--sk-accent-fg); border-color: color-mix(in srgb, var(--sk-accent) 24%, transparent); }
+  .sk-badge[data-tone="positive"] { background: var(--sk-positive-bg); color: var(--sk-positive); border-color: color-mix(in srgb, var(--sk-positive) 24%, transparent); }
+  .sk-badge[data-tone="warning"] { background: var(--sk-warning-bg); color: var(--sk-warning); border-color: color-mix(in srgb, var(--sk-warning) 26%, transparent); }
+  .sk-badge[data-tone="danger"] { background: var(--sk-danger-bg); color: var(--sk-danger); border-color: color-mix(in srgb, var(--sk-danger) 26%, transparent); }
+  .sk-badge[data-tone="info"] { background: var(--sk-info-bg); color: var(--sk-info); border-color: color-mix(in srgb, var(--sk-info) 24%, transparent); }
 
   .sk-badge-dot {
     width: 6px;
@@ -155,6 +156,12 @@
   .sk-notice-dismiss:hover {
     opacity: 1;
     background: var(--sk-bg-hover);
+  }
+
+  :root:not([data-ui-input-modality="pointer"]) .sk-notice-dismiss:focus-visible,
+  :root:not([data-ui-input-modality="pointer"]) .sk-collapsible-trigger:focus-visible {
+    outline: none;
+    box-shadow: var(--sk-ring-focus);
   }
 
   /* Spinner & Progress */

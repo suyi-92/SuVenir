@@ -1250,7 +1250,7 @@ function Workbench() {
       // A modeless tool leaves main-area shortcuts available. Its controls and
       // portaled popups still own their keys; a real modal blocks the whole page.
       if (event.defaultPrevented || nativeWindows.mainBlocked || !(target instanceof Element)
-        || target.closest('.terminal-emulator, [role="dialog"], [role="alertdialog"], [data-ui-popover-content], [role="listbox"], [role="option"], [role="menu"], [role="menuitem"]')) return;
+        || target.closest('.terminal-emulator, [role="dialog"], [role="alertdialog"], [data-sk-popover-content], [role="listbox"], [role="option"], [role="menu"], [role="menuitem"]')) return;
       const action = resolveTerminalShortcut(event);
       if (!action || action === "paste" || action === "copy") return;
       if (action !== "focus-actions" && target.closest('.tool-sidebar, .command-sidebar, input, textarea, select, [contenteditable="true"], [role="combobox"]')) return;
@@ -1491,9 +1491,7 @@ function Workbench() {
 
   function openLocalShell(shell?: DetectedLocalSshShell, sourceId?: string) {
     if (!isDesktop()) {
-      const msg = "本地终端需要使用 Windows 桌面应用。";
-      setConnectionError(msg);
-      toast(msg, { tone: "warning" });
+      setConnectionError("本地终端需要使用 Windows 桌面应用。");
       return;
     }
     const id = openSession(localShellDisplay(shell), null, undefined, "local-powershell",
@@ -1678,7 +1676,9 @@ function Workbench() {
     setRecentOnly(false);
     setOpenedOnly(false);
     scheduleFocus(() => {
-      hostSearch.current?.querySelector<HTMLInputElement>("input")?.focus();
+      const input = hostSearch.current?.querySelector<HTMLInputElement>("input");
+      input?.focus();
+      input?.select();
     });
   }
 
@@ -2655,9 +2655,9 @@ function Workbench() {
     } },
   ] }, { label: "字号与布局", items: [
     { id: "unsplit", label: "退出分屏", disabled: !isSplit, onSelect: separateSplit },
-    { id: "font-increase", label: "增大终端字号", disabled: !active || active.fontSize >= 24, onSelect: () => runTerminalAction("font-increase", activeId) },
-    { id: "font-decrease", label: "减小终端字号", disabled: !active || active.fontSize <= 10, onSelect: () => runTerminalAction("font-decrease", activeId) },
-    { id: "font-reset", label: "重置终端字号", onSelect: () => runTerminalAction("font-reset", activeId) },
+    { id: "font-increase", label: "增大终端字号", shortcut: "Ctrl++", disabled: !active || active.fontSize >= 24, onSelect: () => runTerminalAction("font-increase", activeId) },
+    { id: "font-decrease", label: "减小终端字号", shortcut: "Ctrl+-", disabled: !active || active.fontSize <= 10, onSelect: () => runTerminalAction("font-decrease", activeId) },
+    { id: "font-reset", label: "重置终端字号", shortcut: "Ctrl+0", onSelect: () => runTerminalAction("font-reset", activeId) },
     ...(terminalMenuOpen && activeTab ? sessions.filter(session => !visiblePanes.some(pane => pane.sessionId === session.id))
       .flatMap(target => paneDropPositions.map(({ side, label }) => ({
         id: `dock-tab-${target.id}-${side}`,
@@ -2685,7 +2685,7 @@ function Workbench() {
     id: `host-tool-${kind}`, label: toolNames[kind], disabled: modalToolBlocked,
     onSelect: () => openForegroundTool(kind, commandSource.current)
   })) }, { label: "工作台", items: [
-    { id: "workbench-quick", label: "快速连接 SSH", onSelect: () => chooseHost() },
+    { id: "workbench-quick", label: "快速连接 SSH", shortcut: "Ctrl+Shift+T", onSelect: () => chooseHost() },
     { id: "workbench-host", label: "新建主机", onSelect: () => openHost() },
     { id: "workbench-shell", label: "本地 PowerShell", onSelect: () => openLocalShell() },
     { id: "workbench-ssh-route", label: "SSH 连接路径与有效配置", keywords: "主机拓扑 ProxyJump ProxyCommand 跳板 代理",
@@ -3023,6 +3023,13 @@ function Workbench() {
                                   onDetach={() => { const error = detachPane(session.id); if (error) toast(error); }}
                                   onMove={(targetId, side) => { const error = movePane(session.id, targetId, side); if (error) toast(error); }}
                                 />
+                                {isSplit && (
+                                  <span className="pane-title" aria-hidden="true">
+                                    {sessions.filter(item => item.host.id === session.host.id).length > 1
+                                      ? `${session.host.name} · ${session.number}`
+                                      : session.host.name}
+                                  </span>
+                                )}
                                 {isSplit && !disconnected && connectionStatusView}
                                 <IconButton
                                   icon="close"
@@ -3459,7 +3466,7 @@ function Workbench() {
             <ThemePicker showModeSwitch={false} value={themePreset} onValueChange={value => setThemePreset(value)} />
           </div>
           <div data-setting-item="theme" tabIndex={-1}><SettingRow label="界面主题"><div className="settings-control"><SelectField
-            hideLabel label="界面主题" value={themeMode} onValueChange={value => setTheme(value === "dark" || value === "light" ? value : "system", null)}
+            hideLabel label="界面主题" value={themeMode} onValueChange={value => setTheme(value === "dark" || value === "light" ? value : "system", document.querySelector('.sk-dialog-content[data-state="open"]'))}
             options={[{ value: "system", label: "跟随系统" }, { value: "light", label: "浅色" }, { value: "dark", label: "深色" }]} /></div></SettingRow></div>
           <div data-setting-item="scheme" tabIndex={-1}><SettingRow label="终端配色"><div className="settings-control"><SelectField
             hideLabel label="终端配色"

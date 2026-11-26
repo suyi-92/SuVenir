@@ -98,19 +98,49 @@ export function CodeCard({
 export interface DiffViewProps extends React.HTMLAttributes<HTMLDivElement> {
   diff: string;
   filename?: string;
+  showLineNumbers?: boolean;
 }
 
-export function DiffView({ diff, filename, className, ...rest }: DiffViewProps) {
-  const lines = React.useMemo(() => diff.replace(/\r\n/g, '\n').split('\n'), [diff]);
+export function DiffView({ diff, filename, showLineNumbers = true, className, ...rest }: DiffViewProps) {
+  const parsedLines = React.useMemo(() => {
+    const raw = diff.replace(/\r\n/g, '\n').split('\n');
+    let oldLn = 0;
+    let newLn = 0;
+    let hasHunk = false;
+    return raw.map((line) => {
+      const hunkMatch = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/.exec(line);
+      if (hunkMatch) {
+        hasHunk = true;
+        oldLn = Number(hunkMatch[1]);
+        newLn = Number(hunkMatch[2]);
+        return { line, kind: 'hunk' as const, ln: '···' };
+      }
+      if (line.startsWith('+') && !line.startsWith('+++')) {
+        const cur = hasHunk ? String(newLn++) : '';
+        return { line, kind: 'add' as const, ln: cur };
+      }
+      if (line.startsWith('-') && !line.startsWith('---')) {
+        const cur = hasHunk ? String(oldLn++) : '';
+        return { line, kind: 'del' as const, ln: cur };
+      }
+      if (hasHunk && !line.startsWith('---') && !line.startsWith('+++') && !line.startsWith('\\')) {
+        oldLn++;
+        const cur = String(newLn++);
+        return { line, kind: 'ctx' as const, ln: cur };
+      }
+      return { line, kind: 'ctx' as const, ln: '' };
+    });
+  }, [diff]);
+
   const stats = React.useMemo(() => {
     let added = 0;
     let removed = 0;
-    for (const line of lines) {
-      if (line.startsWith('+') && !line.startsWith('+++')) added++;
-      else if (line.startsWith('-') && !line.startsWith('---')) removed++;
+    for (const item of parsedLines) {
+      if (item.kind === 'add') added++;
+      else if (item.kind === 'del') removed++;
     }
     return { added, removed };
-  }, [lines]);
+  }, [parsedLines]);
 
   return (
     <div className={cx('sk-code-card sk-diff-card', className)} {...rest}>
@@ -123,21 +153,12 @@ export function DiffView({ diff, filename, className, ...rest }: DiffViewProps) 
       </div>
       <pre className="sk-code-pre sk-scroll">
         <code>
-          {lines.map((line, i) => {
-            const kind =
-              line.startsWith('@@')
-                ? 'hunk'
-                : line.startsWith('+') && !line.startsWith('+++')
-                  ? 'add'
-                  : line.startsWith('-') && !line.startsWith('---')
-                    ? 'del'
-                    : 'ctx';
-            return (
-              <div key={i} className="sk-diff-line" data-kind={kind} data-diff-kind={kind}>
-                {line || ' '}
-              </div>
-            );
-          })}
+          {parsedLines.map((item, i) => (
+            <div key={i} className="sk-diff-line" data-kind={item.kind} data-diff-kind={item.kind}>
+              {showLineNumbers && item.ln !== '' ? <span className="sk-diff-ln">{item.ln}</span> : null}
+              <span className="sk-diff-text">{item.line || ' '}</span>
+            </div>
+          ))}
         </code>
       </pre>
     </div>

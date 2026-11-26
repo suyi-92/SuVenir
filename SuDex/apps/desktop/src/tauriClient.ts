@@ -203,13 +203,13 @@ export function createTauriSuDexClient(): SuDexClient {
 }
 
 export function createDefaultDesktopClient(): SuDexClient {
-  if (isTauriEnvironment()) {
-    return createTauriSuDexClient();
-  }
   const params =
     typeof window !== 'undefined'
       ? new URLSearchParams(window.location.search)
       : new URLSearchParams();
+  if (isTauriEnvironment() && params.get('mock') !== '1') {
+    return createTauriSuDexClient();
+  }
   const rawDelay = Number(params.get('streamDelay'));
   const chunkDelayMs = Number.isFinite(rawDelay) && rawDelay >= 5 ? rawDelay : 35;
   const initialWorkspacePath = params.get('workspace');
