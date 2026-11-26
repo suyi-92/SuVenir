@@ -119,7 +119,12 @@ function validateMockEndpoint(raw: string): { normalized: string; isLocalLoopbac
 }
 
 function buildSnippet(text: string, needle: string, radius = 28): string {
-  const clean = text.replace(/[\r\n\t]+/g, ' ');
+  const clean = text
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/[*_`~]+/g, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
   const lower = clean.toLowerCase();
   const idx = lower.indexOf(needle.toLowerCase());
   if (idx === -1) {
@@ -355,8 +360,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       hasApiKey: true,
       isLocalLoopback: false,
       models: [
-        { id: 'openai/gpt-5.4', label: 'OpenRouter · GPT-5.4' },
-        { id: 'anthropic/claude-sonnet-4.5', label: 'OpenRouter · Claude Sonnet 4.5' },
+        { id: 'openai/gpt-5.4', label: 'GPT-5.4' },
+        { id: 'anthropic/claude-sonnet-4.5', label: 'Claude Sonnet 4.5' },
       ],
       defaultModel: 'openai/gpt-5.4',
       externalConsentGranted: false,

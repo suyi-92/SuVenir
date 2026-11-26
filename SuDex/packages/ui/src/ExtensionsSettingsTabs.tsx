@@ -136,13 +136,14 @@ export function SkillsSettingsTab({
     setFeedback(null);
     try {
       await onReload();
+      toast('已刷新 Skills 与项目规则', { tone: 'neutral' });
     } catch (err) {
       setFeedback({
         tone: 'danger',
         text: err instanceof Error ? err.message : String(err),
       });
     }
-  }, [onReload]);
+  }, [onReload, toast]);
 
   const skills = overview?.skills ?? [];
   const rules = overview?.projectRules ?? [];

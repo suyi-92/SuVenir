@@ -128,12 +128,12 @@
   }
 
   .sk-btn[data-variant="danger"] {
-    background: var(--sk-danger);
+    background: var(--sk-danger-solid, var(--sk-danger));
     color: #ffffff;
     box-shadow: var(--sk-shadow-xs);
   }
   .sk-btn[data-variant="danger"]:hover:not(:disabled) {
-    background: var(--sk-danger-hover);
+    background: var(--sk-danger-solid-hover, var(--sk-danger-hover));
   }
 
   .sk-btn-icon {
@@ -252,6 +252,10 @@
   .sk-icon-btn:disabled {
     opacity: 0.45;
     cursor: not-allowed;
+  }
+
+  .sk-theme-mode-toggle {
+    color: var(--sk-fg);
   }
 
   /* ===== NavItem (Desktop left-aligned row with optional hover actions) ===== */

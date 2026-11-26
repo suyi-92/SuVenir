@@ -229,6 +229,7 @@
 
   .sk-menu-item[data-disabled] {
     opacity: 0.45;
+    cursor: default;
     pointer-events: none;
   }
 
@@ -271,8 +272,8 @@
   /* Toast */
   .sk-toast-viewport {
     position: fixed;
+    top: 50px;
     right: 18px;
-    bottom: 18px;
     z-index: var(--sk-z-toast);
     display: flex;
     flex-direction: column;
@@ -282,6 +283,7 @@
     padding: 0;
     list-style: none;
     outline: none;
+    pointer-events: none;
   }
 
   .sk-toast {
@@ -298,6 +300,7 @@
     font-size: var(--sk-text-sm);
     box-shadow: var(--sk-shadow-md);
     animation: sk-pop-in 150ms var(--sk-ease);
+    pointer-events: auto;
   }
 
   .sk-toast[data-tone="positive"] { border-color: var(--sk-positive); }

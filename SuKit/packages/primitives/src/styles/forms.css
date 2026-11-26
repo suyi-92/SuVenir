@@ -87,6 +87,15 @@
     color: var(--sk-fg-subtle);
   }
 
+  .sk-input[type="search"]::-webkit-search-cancel-button,
+  .sk-input[type="search"]::-webkit-search-decoration,
+  .sk-input[type="search"]::-webkit-search-results-button,
+  .sk-input[type="search"]::-webkit-search-results-decoration {
+    -webkit-appearance: none;
+    appearance: none;
+    display: none;
+  }
+
   .sk-input-affix {
     display: inline-flex;
     align-items: center;
@@ -251,6 +260,16 @@
     background: var(--sk-bg-selected);
     color: var(--sk-fg);
     font-weight: 550;
+  }
+
+  .sk-select-item[data-disabled] {
+    opacity: 0.48;
+    cursor: default;
+    pointer-events: none;
+  }
+
+  .sk-select-item[data-disabled] .sk-select-check {
+    visibility: hidden;
   }
 
   .sk-select-item-body {

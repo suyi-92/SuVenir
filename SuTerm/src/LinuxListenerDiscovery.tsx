@@ -98,7 +98,7 @@ export function LinuxListenerDiscovery({ hosts, hostOptions, hostScope, requestS
   return <section className="forward-discovery" aria-label="远端监听端口">
     <header className="forward-discovery-heading">
       <h2>远端监听端口</h2>
-      <ActionButton action="refresh" label="刷新监听端口" size="sm" disabled={!target} loading={visibleQuery?.running} onClick={() => void refresh()} />
+      <ActionButton action="refresh" label="刷新监听端口" size="sm" disabled={!target} title={!target ? (targetIssue || "请先选择可连接的 SSH 主机") : undefined} loading={visibleQuery?.running} onClick={() => void refresh()} />
     </header>
     <SelectField label="发现监听的 SSH 主机" value={host?.id ?? ""}
       onValueChange={id => {

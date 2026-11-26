@@ -200,7 +200,7 @@ export const Toggle = React.forwardRef<HTMLButtonElement, ToggleProps>(function 
       type="button"
       role="switch"
       aria-checked={checked}
-      aria-label={ariaLabel ?? (hideLabel && typeof label === 'string' ? label : undefined)}
+      aria-label={ariaLabel ?? (typeof label === 'string' ? label : undefined)}
       aria-labelledby={showLabel ? labelId : undefined}
       disabled={disabled}
       data-size={size}

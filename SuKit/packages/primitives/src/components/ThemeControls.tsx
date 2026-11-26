@@ -16,7 +16,7 @@ export function ThemeModeToggle({ size = 'sm', className }: ThemeModeToggleProps
     <IconButton
       size={size}
       variant="ghost"
-      className={className}
+      className={cx('sk-theme-mode-toggle', className)}
       label={resolvedMode === 'dark' ? '切换为浅色模式' : '切换为深色模式'}
       icon={resolvedMode === 'dark' ? <Sun size={15} strokeWidth={1.7} /> : <Moon size={15} strokeWidth={1.7} />}
       onClick={toggleMode}

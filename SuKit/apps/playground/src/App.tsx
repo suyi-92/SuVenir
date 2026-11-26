@@ -103,6 +103,7 @@ function PlaygroundContent() {
   const [draft, setDraft] = React.useState('请检查 @sukit/tokens 的 5 套主题对比度并生成 Diff 摘要');
   const [dialogOpen, setDialogOpen] = React.useState(false);
   const [confirmOpen, setConfirmOpen] = React.useState(false);
+  const [popoverOpen, setPopoverOpen] = React.useState(false);
   const [cmdOpen, setCmdOpen] = React.useState(false);
 
   React.useEffect(() => {
@@ -297,7 +298,12 @@ function PlaygroundContent() {
                 }
                 footerLeft={
                   <>
-                    <IconButton size="sm" label="添加附件" icon={<Paperclip size={15} />} />
+                    <IconButton
+                      size="sm"
+                      label="添加附件"
+                      icon={<Paperclip size={15} />}
+                      onClick={() => toast('已模拟附加 DESIGN.md', { tone: 'neutral' })}
+                    />
                     <Select
                       size="sm"
                       value={model}
@@ -420,13 +426,22 @@ function PlaygroundContent() {
                 <Button variant="primary" onClick={() => setDialogOpen(true)}>打开可拖拽 Dialog</Button>
                 <Button variant="danger" onClick={() => setConfirmOpen(true)}>打开 ConfirmDialog</Button>
                 <Popover
+                  open={popoverOpen}
+                  onOpenChange={setPopoverOpen}
                   title="快速上下文设置"
                   description="嵌套在页面或 Dialog 内均受 PresentationScope 保护"
                   trigger={<Button variant="secondary">打开 Popover</Button>}
                 >
                   <Stack gap={2}>
                     <TextField size="sm" placeholder="输入目录路径…" />
-                    <Button size="sm" variant="primary" onClick={() => toast('Popover 操作已提交', { tone: 'positive' })}>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => {
+                        setPopoverOpen(false);
+                        toast('Popover 操作已提交', { tone: 'positive' });
+                      }}
+                    >
                       保存
                     </Button>
                   </Stack>

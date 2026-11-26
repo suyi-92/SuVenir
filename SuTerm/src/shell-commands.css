@@ -11,7 +11,7 @@
 .shell-commands { display: grid; gap: 1rem; min-width: 0; container-type: inline-size; }
 .shell-command-library { align-content: start; min-height: 100%; }
 [role="dialog"] > div:has(> .shell-command-library) { padding: 0; }
-[role="dialog"] > div > .shell-command-library { padding: 24px; }
+[role="dialog"] > div > .shell-command-library { padding: 16px 20px; }
 .shell-command-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .shell-command-header, .shell-command-library-bar {
   display: flex;
@@ -59,7 +59,7 @@ div:has(> #shell-command-editor) { scrollbar-gutter: stable; }
   .shell-command-card[data-selected="true"], .shell-command-card[data-selected="true"]::before { border-color: Highlight; }
 }
 
-@container (max-width: 640px) {
+@container (max-width: 540px) {
   .shell-command-workspace { grid-template-columns: minmax(0, 1fr); }
 }
 

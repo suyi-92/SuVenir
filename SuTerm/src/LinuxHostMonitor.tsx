@@ -292,9 +292,11 @@ export const LinuxHostMonitor = memo(function LinuxHostMonitor({ open, onOpenCha
         { value: "processes", label: "进程", content: processView },
         { value: "history", label: "历史", content: historyContent },
         { value: "services", label: "服务", content: open && tab === "services"
-          ? <Suspense fallback={<p role="status" className="ssh-hint">服务工具加载中</p>}>
-            <LinuxServiceTools host={selected} tools={tools} configRevision={configRevision} hostMessage={hostMessage} />
-          </Suspense> : null },
+          ? (!isDesktop()
+            ? <p className="monitor-note">请使用 SuTerm Windows 桌面应用查看 Linux 服务工具。</p>
+            : <Suspense fallback={<p role="status" className="ssh-hint">服务工具加载中</p>}>
+              <LinuxServiceTools host={selected} tools={tools} configRevision={configRevision} hostMessage={hostMessage} />
+            </Suspense>) : null },
       ]} />
       {otherTargets.length > 0 && <section aria-label="后台监控总览" className="monitor-background">
         <div className="monitor-section-heading"><h3>其他监控主机</h3><Button size="sm" variant="secondary" onClick={() => manager.stopAll()} disabled={!allStates.some(item => monitorActive(item) && item.status !== "stopping")}>停止全部监控</Button></div>
@@ -347,10 +349,12 @@ function useMonitorHistoryView({open,host,manager}:{open:boolean;host:Host|null|
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
   const generation=useRef(0);
+  const desktop = isDesktop();
   const identity=host?manager.identityFor(host,host.auth==='common'?localStorage.getItem('suterm.ssh.common-key.v1')?.trim()||null:null):undefined;
-  useEffect(()=>{if(!open)return;let live=true;void monitorHistoryTargets().then(value=>{if(live)setTargets(value);}).catch(error=>{if(live)setError(String(error));});return()=>{live=false;};},[open]);
+  useEffect(()=>{if(!open||!desktop)return;let live=true;void monitorHistoryTargets().then(value=>{if(live)setTargets(value);}).catch(error=>{if(live)setError(String(error));});return()=>{live=false;};},[open,desktop]);
   useEffect(()=>{generation.current++;setResult(null);setError('');setBusy(false);},[identity,targetKey,range,step]);
   useEffect(()=>()=>{generation.current++;},[]);
+  if(!desktop)return <section className="monitor-history" aria-label="持久监控历史"><p className="monitor-note">请使用 SuTerm Windows 桌面应用查看持久监控历史。</p></section>;
   async function query(){
     if(!targetKey&&!host)return;
     const attempt=++generation.current;

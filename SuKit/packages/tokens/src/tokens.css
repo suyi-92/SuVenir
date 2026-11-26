@@ -184,6 +184,8 @@
     --sk-warning-bg: rgba(229, 179, 75, 0.14);
     --sk-danger: #f06a64;
     --sk-danger-hover: #e0524c;
+    --sk-danger-solid: #c93b35;
+    --sk-danger-solid-hover: #b4302a;
     --sk-danger-bg: rgba(240, 106, 100, 0.16);
     --sk-info: #6aa9f5;
     --sk-info-bg: rgba(106, 169, 245, 0.15);
@@ -238,13 +240,13 @@
     --sk-border: #e5e7eb;
     --sk-border-strong: #d1d5db;
     --sk-border-subtle: #f0f2f4;
-    --sk-border-focus: #0c8c5e;
+    --sk-border-focus: #0a7b52;
 
-    --sk-accent: #0c8c5e;
-    --sk-accent-hover: #09744d;
-    --sk-accent-active: #075f3f;
-    --sk-accent-soft: rgba(12, 140, 94, 0.10);
-    --sk-accent-fg: #09744d;
+    --sk-accent: #0a7b52;
+    --sk-accent-hover: #086845;
+    --sk-accent-active: #065437;
+    --sk-accent-soft: rgba(10, 123, 82, 0.10);
+    --sk-accent-fg: #086845;
 
     --sk-primary-bg: #0d1117;
     --sk-primary-hover: #1f2937;
@@ -326,6 +328,8 @@
     --sk-warning-bg: rgba(251, 191, 36, 0.14);
     --sk-danger: #f87171;
     --sk-danger-hover: #ef4444;
+    --sk-danger-solid: #c93434;
+    --sk-danger-solid-hover: #b22929;
     --sk-danger-bg: rgba(248, 113, 113, 0.15);
     --sk-info: #60a5fa;
     --sk-info-bg: rgba(96, 165, 250, 0.15);
@@ -468,6 +472,8 @@
     --sk-warning-bg: rgba(246, 195, 88, 0.14);
     --sk-danger: #fb7185;
     --sk-danger-hover: #f43f5e;
+    --sk-danger-solid: #cc314b;
+    --sk-danger-solid-hover: #b5253e;
     --sk-danger-bg: rgba(251, 113, 133, 0.16);
     --sk-info: #7aa2ff;
     --sk-info-bg: rgba(122, 162, 255, 0.15);
@@ -610,6 +616,8 @@
     --sk-warning-bg: rgba(224, 179, 90, 0.14);
     --sk-danger: #e87a6b;
     --sk-danger-hover: #d86252;
+    --sk-danger-solid: #bd3e2f;
+    --sk-danger-solid-hover: #a53325;
     --sk-danger-bg: rgba(232, 122, 107, 0.16);
     --sk-info: #63a4eb;
     --sk-info-bg: rgba(99, 164, 235, 0.15);
@@ -760,6 +768,8 @@
     --sk-warning-bg: rgba(251, 191, 36, 0.15);
     --sk-danger: #fb7185;
     --sk-danger-hover: #f43f5e;
+    --sk-danger-solid: #cc314b;
+    --sk-danger-solid-hover: #b5253e;
     --sk-danger-bg: rgba(251, 113, 133, 0.16);
     --sk-info: #58adff;
     --sk-info-bg: rgba(88, 173, 255, 0.16);

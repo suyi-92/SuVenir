@@ -537,12 +537,18 @@
 }
 
 .sudex-model-selector-wrap {
+  display: flex;
   min-width: 0;
   max-width: 100%;
 }
 
+.sudex-model-selector-wrap > button {
+  max-width: 100%;
+  min-width: 0;
+}
+
 .sudex-panel[data-presentation="sidebar"] .sudex-model-selector-wrap {
-  max-width: 162px;
+  max-width: 116px;
 }
 
 .sudex-composer-popup {
@@ -880,12 +886,14 @@
 
 .sudex-settings-sticky-bar {
   position: sticky;
-  bottom: -18px;
+  bottom: -20px;
   z-index: 4;
   margin: 4px -20px -18px;
   padding: 12px 20px;
   border-top: 1px solid var(--sk-border);
-  background: var(--sk-bg-surface);
+  background: var(--sk-bg-elevated);
+  backdrop-filter: var(--sk-overlay-blur);
+  box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.04), 0 24px 0 0 var(--sk-bg-canvas);
   border-radius: 0 0 var(--sk-radius-xl) var(--sk-radius-xl);
 }
 
@@ -921,6 +929,7 @@
 }
 
 .sudex-provider-nav-item {
+  --sk-bg-selected: transparent;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1088,7 +1097,7 @@
   border: 1px solid var(--sk-border);
   background: var(--sk-bg-subtle);
   overflow-wrap: anywhere;
-  word-break: break-all;
+  word-break: normal;
 }
 
 .sudex-fetched-models-box {

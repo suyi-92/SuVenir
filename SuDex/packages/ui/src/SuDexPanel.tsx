@@ -202,8 +202,8 @@ const PROVIDER_PRESETS: ReadonlyArray<ProviderPreset> = [
     protocol: 'openAiChatCompletions',
     endpoint: 'https://openrouter.ai/api/v1',
     models: [
-      { id: 'openai/gpt-5.4', label: 'OpenRouter · GPT-5.4' },
-      { id: 'anthropic/claude-sonnet-4.5', label: 'OpenRouter · Claude Sonnet 4.5' },
+      { id: 'openai/gpt-5.4', label: 'GPT-5.4' },
+      { id: 'anthropic/claude-sonnet-4.5', label: 'Claude Sonnet 4.5' },
     ],
     defaultModel: 'openai/gpt-5.4',
   },
@@ -1633,7 +1633,7 @@ export function SuDexPanel({
         { id: 'effort-proto-sep', type: 'separator' },
         {
           id: 'effort-proto-hint',
-          label: '注：思考强度在 OpenAI Responses 协议生效',
+          label: '仅 OpenAI Responses 协议生效',
           disabled: true,
           onSelect: () => {},
         },
@@ -2726,7 +2726,7 @@ export function SuDexPanel({
                       icon={<Plus size={15} strokeWidth={1.8} />}
                       label="附加图片或引用文件"
                       variant="ghost"
-                      size="sm"
+                      size={presentation === 'sidebar' ? 'xs' : 'sm'}
                       disabled={isStreaming || isAwaitingApproval || compacting}
                       data-testid="sudex-attach-menu"
                     />
@@ -2777,7 +2777,7 @@ export function SuDexPanel({
                   trigger={
                     <Button
                       variant="ghost"
-                      size="sm"
+                      size={presentation === 'sidebar' ? 'xs' : 'sm'}
                       icon={<Layers size={13} strokeWidth={1.7} />}
                       data-testid="sudex-model-selector"
                     >
@@ -2789,7 +2789,7 @@ export function SuDexPanel({
               </div>
               <DropdownMenu
                 side="top"
-                align="start"
+                align={presentation === 'sidebar' ? 'end' : 'start'}
                 tooltip={
                   isOpenAiResponses
                     ? '调整模型思考强度'
@@ -2798,7 +2798,7 @@ export function SuDexPanel({
                 trigger={
                   <Button
                     variant="ghost"
-                    size="sm"
+                    size={presentation === 'sidebar' ? 'xs' : 'sm'}
                     icon={<SlidersHorizontal size={13} strokeWidth={1.7} />}
                     data-testid="sudex-reasoning-selector"
                   >
@@ -2810,12 +2810,12 @@ export function SuDexPanel({
               {supportsApprovalModeToggle ? (
                 <DropdownMenu
                   side="top"
-                  align="start"
+                  align={presentation === 'sidebar' ? 'end' : 'start'}
                   tooltip="写操作确认 / 工作区改文件自动批准（受保护路径与运行命令始终需确认）"
                   trigger={
                     <Button
                       variant={approvalMode === 'workspaceAuto' ? 'secondary' : 'ghost'}
-                      size="sm"
+                      size={presentation === 'sidebar' ? 'xs' : 'sm'}
                       icon={<Check size={13} strokeWidth={1.8} />}
                       data-testid="sudex-approval-mode-selector"
                     >
@@ -2829,14 +2829,14 @@ export function SuDexPanel({
                 client.compactThread ? (
                   <DropdownMenu
                     side="top"
-                    align="start"
+                    align={presentation === 'sidebar' ? 'end' : 'start'}
                     tooltip={`估算已用 ${snapshot.contextUsage.estimatedTokens.toLocaleString()} / ${snapshot.contextUsage.contextWindow.toLocaleString()} tokens（${snapshot.contextUsage.usagePercent}%）`}
                     trigger={
                       <Button
                         variant={
                           snapshot.contextUsage.usagePercent >= 75 ? 'secondary' : 'ghost'
                         }
-                        size="sm"
+                        size={presentation === 'sidebar' ? 'xs' : 'sm'}
                         loading={compacting}
                         disabled={isStreaming || isAwaitingApproval}
                         data-testid="sudex-context-usage"
@@ -3881,7 +3881,15 @@ export function SuDexPanel({
                                     测试连接
                                   </Button>
                                 </Inline>
-                                {!isCreatingProvider && providers.length > 1 ? (
+                                {isCreatingProvider && providers.length > 0 ? (
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => syncSettingsDraftFromProvider(providers[0]!)}
+                                  >
+                                    取消
+                                  </Button>
+                                ) : !isCreatingProvider && providers.length > 1 ? (
                                   <Button
                                     variant="ghost"
                                     size="sm"

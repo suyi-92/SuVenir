@@ -166,15 +166,26 @@
   background: color-mix(in srgb, var(--app-accent) 4%, transparent);
 }
 
+.command-sidebar .command-sidebar-row > button[data-shell-command-reorder] {
+  width: 20px;
+  height: 24px;
+}
+
+.command-sidebar .command-sidebar-row > button[data-command-action] {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+}
+
 .command-sidebar-label {
   display: block;
-  padding-inline: 6px;
+  padding-inline: 4px;
   color: var(--app-text);
   user-select: none;
 }
 
 .command-sidebar .command-sidebar-row .host-row-action button {
-  padding-inline: 6px;
+  padding-inline: 4px;
 }
 
 .command-sidebar .command-sidebar-row > button[aria-pressed="true"] svg {
