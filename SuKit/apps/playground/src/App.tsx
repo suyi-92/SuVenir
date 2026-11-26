@@ -157,7 +157,7 @@ function PlaygroundContent() {
           trailing={
             <>
               <Button
-                size="xs"
+                size="sm"
                 variant="secondary"
                 icon={<Command size={13} />}
                 trailingIcon={<Kbd>Ctrl+K</Kbd>}

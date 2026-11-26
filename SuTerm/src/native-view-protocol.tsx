@@ -1,7 +1,7 @@
 import { Fragment, isValidElement, useState, type ReactNode } from "react";
 import {
   ActionButton, Badge, Button, Checkbox, Collapsible, Combobox, DropdownMenu, IconButton,
-  Notice, Progress, SelectField, SettingRow, TextField, TextArea, Tabs, Toggle, Tooltip,
+  Notice, Progress, SearchField, SelectField, SettingRow, TextField, TextArea, Tabs, Toggle, Tooltip,
 } from "@sukit/primitives";
 import { Command, Server, Terminal } from "lucide-react";
 import { TerminalRecordingPlayer } from "./TerminalRecordingPlayer";
@@ -17,7 +17,7 @@ import { SuTermTooltip, SuTermTooltipMenu } from "./SuTermTooltip";
  * components. Their operations use opaque capabilities and closed argument data. */
 export const nativeViewComponents = {
   ActionButton, Badge, Button, Checkbox, Collapsible, Combobox, DropdownMenu, IconButton,
-  Notice, Progress, SelectField, SettingRow, TextField, TextArea, Tabs, Toggle, Tooltip, Command, Server, Terminal,
+  Notice, Progress, SearchField, SelectField, SettingRow, TextField, TextArea, Tabs, Toggle, Tooltip, Command, Server, Terminal,
   TerminalRecordingPlayer, NativeSecretField, SettingsCenter, NativeAsyncAction, NativeClipboardCopy, NativeDownload, NativeSftpMaintenanceCancel, NativeSftpMaintenanceAction,
   ShellCommandCard, ShellCommandEditorDialog, ShellCommandFillButton, ShellCommandLibrary, ShellCommandList, SftpDirectoryTable, SftpTextEditor,
   SuTermTooltip, SuTermTooltipMenu,
@@ -195,7 +195,7 @@ function validateHandlerArgs(event: string, values: unknown[], component?: strin
   if (event === "onChange") {
     const value = single(); if (!narrowEvent(value)) invalid();
     const target = (value as { target: Record<string, unknown> }).target;
-    if (component === "TextField" || component === "TextArea" || component === "textarea" || component === "select" || component === "input" && inputType !== "checkbox" && inputType !== "radio") {
+    if (component === "TextField" || component === "SearchField" || component === "TextArea" || component === "textarea" || component === "select" || component === "input" && inputType !== "checkbox" && inputType !== "radio") {
       if (typeof target.value !== "string") invalid();
     } else if (component === "input" && (inputType === "checkbox" || inputType === "radio")) {
       if (typeof target.checked !== "boolean") invalid();

@@ -988,7 +988,9 @@ input {
 .host-editor-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--sk-border-subtle);
 }
 @container (max-width: 340px) {
   .host-editor-pair {
@@ -1131,7 +1133,7 @@ input {
 .terminal-command-search { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px; }
 .terminal-command-target, .terminal-command-empty { margin: 0 8px; color: var(--app-muted); font-size: 12px; }
 .terminal-command-target { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.terminal-command-results { display: grid; max-height: min(52vh, 340px); overflow-y: auto; }
+.terminal-command-results { display: grid; max-height: min(56vh, 380px); overflow-y: auto; padding-bottom: 12px; scroll-padding-bottom: 16px; }
 .terminal-command-results button { justify-content: flex-start; text-align: start; }
 .terminal-command-results [aria-selected="true"] { background: var(--app-selected); }
 .terminal-command-section + .terminal-command-section { margin-block-start: 8px; }

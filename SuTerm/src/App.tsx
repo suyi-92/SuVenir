@@ -413,6 +413,8 @@ function Workbench() {
   const [hostSourceError, setHostSourceError] = useState("");
   const pendingHostPreferences = useRef(false);
   const hostPreferencesButton = useRef<HTMLButtonElement>(null);
+  const hostConfigPreviewButton = useRef<HTMLButtonElement>(null);
+  const pendingConfigPreviewReturn = useRef(false);
   const [pendingHostDiagnostic, setPendingHostDiagnostic] = useState("");
   const [forgetHostTarget, setForgetHostTarget] = useState<ForgetHostTarget | null>(null);
   const [removingHost, setRemovingHost] = useState(false);
@@ -489,6 +491,14 @@ function Workbench() {
       hostPreferencesButton.current?.focus({ preventScroll: true });
       pendingHostPreferences.current = false;
       setHostDetails("preferences");
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [hostDialog]);
+  useEffect(() => {
+    if (!hostDialog || !pendingConfigPreviewReturn.current) return;
+    const frame = requestAnimationFrame(() => {
+      pendingConfigPreviewReturn.current = false;
+      hostConfigPreviewButton.current?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
   }, [hostDialog]);
@@ -2498,7 +2508,10 @@ function Workbench() {
   );
   const handleConfigPreviewOpenChange = useCallback((open: boolean) => {
     setConfigPreviewOpen(open);
-    if (!open && latestCallbacksRef.current.configPreviewFromDraft) setHostDialog(true);
+    if (!open && latestCallbacksRef.current.configPreviewFromDraft) {
+      pendingConfigPreviewReturn.current = true;
+      setHostDialog(true);
+    }
   }, []);
   const handleSelectPreviewHost = useCallback((id: string) => {
     setConfigPreviewHost(latestCallbacksRef.current.hosts.find(host => host.id === id) ?? null);
@@ -2708,11 +2721,11 @@ function Workbench() {
       <div className="workbench-body" ref={workbenchBody}>
         <nav className="activity-bar" aria-label="活动栏">
           <div className="activity-group">
-            <Tooltip content="主机" side="right">
+            <Tooltip content="主机" side="right" disabled={connectionsOpen}>
               <IconButton ref={connectionsTrigger} icon="layout" label="主机" aria-controls="connection-panel"
                 aria-expanded={connectionsOpen} aria-pressed={connectionsOpen} disabled={workbenchControlsDisabled} onClick={() => chooseSidebar(connectionsOpen ? null : "hosts")} />
             </Tooltip>
-            <Tooltip content="常用指令" side="right">
+            <Tooltip content="常用指令" side="right" disabled={commandSidebarOpen}>
               <IconButton ref={commandSidebarTrigger} icon="code" label="常用指令" aria-controls="commands-panel" aria-expanded={commandSidebarOpen}
                 aria-pressed={commandSidebarOpen} disabled={workbenchControlsDisabled} onClick={() => chooseSidebar(commandSidebarOpen ? null : "commands")} />
             </Tooltip>
@@ -2723,7 +2736,7 @@ function Workbench() {
           </div>
           <div className="activity-group activity-tools activity-group-divider">
             {(["sftp", "monitor", "forward"] as const).map(kind => (
-              <Tooltip key={kind} content={toolNames[kind]} side="right">
+              <Tooltip key={kind} content={toolNames[kind]} side="right" disabled={sidebar === kind}>
                 <IconButton icon={({ sftp: "folder", monitor: "monitor", forward: "link" } as const)[kind]} label={toolNames[kind]}
                   aria-controls={`${kind}-panel`} aria-expanded={sidebar === kind} aria-pressed={sidebar === kind}
                   disabled={workbenchControlsDisabled} onClick={event => {
@@ -2751,7 +2764,7 @@ function Workbench() {
               <Tooltip content={theme === "dark" ? "切换浅色模式" : "切换深色模式"} side="right">
                 <IconButton icon={theme === "dark" ? "sun" : "moon"} label={theme === "dark" ? "切换浅色模式" : "切换深色模式"}
                   size="sm" onClick={() => {
-                    const floating = document.querySelector(".ui-dialog, .ui-dialog-overlay, .ui-select-menu, .ui-action-menu, .ui-popover, .ui-toast, .native-window-recall");
+                    const floating = document.querySelector(".sk-dialog-content, .sk-dialog-overlay, .sk-select-content, .sk-menu-content, .sk-popover-content, .sk-toast, .native-window-recall");
                     toggleTheme(floating ? null : workbenchBody.current);
                   }} />
               </Tooltip>
@@ -3366,19 +3379,17 @@ function Workbench() {
           {removingHost && writeConfig && sourcePaths.length > 0 && <ul className="host-editor-sources">
             {sourcePaths.map(source => <li key={source}><code>{source}</code></li>)}
           </ul>}
-          {(configInfoAvailable || (editingHost && !removingHost)) && <div className="host-editor-support">
-            {configInfoAvailable && <Button type="button" size="sm" variant="ghost" icon="chevron" aria-haspopup="dialog"
-              onClick={() => { setHostSourceError(""); setHostDetails("sources"); }}>SSH 配置来源</Button>}
-            {editingHost && !removingHost && <Button type="button" size="sm" variant="ghost" icon="chevron" aria-haspopup="dialog"
-              ref={nativeWindows.desktop ? undefined : hostPreferencesButton} disabled={hostFieldsDisabled}
-              onClick={() => setHostDetails("preferences")}>主机编码与命令历史</Button>}
-          </div>}
-          {!removingHost && <div className="host-editor-actions">
-            <Button type="button" size="sm" variant="secondary" disabled={hostFieldsDisabled || (newConfigHost && !(draft.sshAlias || draft.name).trim())}
+          {!removingHost ? <div className="host-editor-actions">
+            <Button type="button" size="sm" variant="secondary" ref={hostConfigPreviewButton} disabled={hostFieldsDisabled || (newConfigHost && !(draft.sshAlias || draft.name).trim())}
               onClick={() => { setConfigPreviewOrigin("draft"); setHostDialog(false); setConfigPreviewOpen(true); }}>{newConfigHost ? "查看现有 SSH 配置" : "SSH 有效配置"}</Button>
             {editingHost && <Button type="button" size="sm" variant="secondary" disabled={hostFieldsDisabled} onClick={() => {
               setPendingHostDiagnostic(editingHost.id); setHostDialog(false);
             }}>主机诊断</Button>}
+            {editingHost && <Button type="button" size="sm" variant="secondary" aria-haspopup="dialog"
+              ref={nativeWindows.desktop ? undefined : hostPreferencesButton} disabled={hostFieldsDisabled}
+              onClick={() => setHostDetails("preferences")}>主机编码与命令历史</Button>}
+            {configInfoAvailable && <Button type="button" size="sm" variant="secondary" aria-haspopup="dialog"
+              onClick={() => { setHostSourceError(""); setHostDetails("sources"); }}>SSH 配置来源</Button>}
             {localAuthentication && isDesktop() && draft.id && <Button type="button" size="sm" variant="secondary" disabled={hostFieldsDisabled} onClick={() => {
               let key = draft.keyPath;
               if (draft.auth === "common") {
@@ -3388,6 +3399,9 @@ function Workbench() {
               setWriteConfig(true); setConfigBase({revision:sshEnvironment?.configRevision}); setIdentityIndex(null);
               setDraft({...draft,sshAlias:draft.sshAlias ?? draft.name,auth:"default",keyPath:key});
             }}>写入 SSH 配置</Button>}
+          </div> : configInfoAvailable && <div className="host-editor-support">
+            <Button type="button" size="sm" variant="ghost" icon="chevron" aria-haspopup="dialog"
+              onClick={() => { setHostSourceError(""); setHostDetails("sources"); }}>SSH 配置来源</Button>
           </div>}
         </form>}
       </Dialog>

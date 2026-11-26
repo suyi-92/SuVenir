@@ -58,11 +58,15 @@
   .sk-dialog-content[data-size="xl"] { width: min(860px, calc(100vw - 32px)); }
 
   .sk-dialog-header {
+    position: relative;
+    z-index: 1;
+    flex: none;
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
     gap: 12px;
     padding: 18px 20px 14px;
+    background: var(--sk-overlay-bg);
     border-bottom: 1px solid var(--sk-border-subtle);
   }
 
@@ -100,6 +104,8 @@
   .sk-dialog-close {
     width: 28px;
     height: 28px;
+    margin-top: -4px;
+    margin-right: -4px;
     border: none;
     border-radius: var(--sk-radius-sm);
     background: transparent;
@@ -120,6 +126,7 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 16px 20px;
   }
 
@@ -261,11 +268,12 @@
     max-width: 280px;
     padding: 5px 9px;
     border-radius: var(--sk-radius-sm);
-    background: var(--sk-fg);
-    color: var(--sk-fg-on-ink);
+    border: 1px solid var(--sk-tooltip-border, transparent);
+    background: var(--sk-tooltip-bg, var(--sk-fg));
+    color: var(--sk-tooltip-fg, var(--sk-fg-on-ink));
     font-size: var(--sk-text-xs);
     line-height: 1.35;
-    box-shadow: var(--sk-shadow-sm);
+    box-shadow: var(--sk-shadow-md);
     animation: sk-fade-in 90ms var(--sk-ease);
   }
 

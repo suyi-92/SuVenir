@@ -800,7 +800,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                   />
                   <span className="sudex-rail-brand-name">SuDex</span>
                 </div>
-                <Tooltip content="收起侧栏" side="right">
+                <Tooltip content="收起侧栏" side="bottom">
                   <IconButton
                     icon={<Columns2 size={15} strokeWidth={1.7} />}
                     size="sm"

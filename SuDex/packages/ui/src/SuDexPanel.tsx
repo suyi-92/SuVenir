@@ -447,6 +447,7 @@ export function SuDexPanel({
   // IME state
   const composingRef = React.useRef(false);
   const historyComposingRef = React.useRef(false);
+  const suppressNextNewlineRef = React.useRef(false);
 
   // History view state
   const [historyQuery, setHistoryQuery] = React.useState('');
@@ -1896,6 +1897,11 @@ export function SuDexPanel({
         }
         if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
           e.preventDefault();
+          e.stopPropagation();
+          suppressNextNewlineRef.current = true;
+          window.setTimeout(() => {
+            suppressNextNewlineRef.current = false;
+          }, 120);
           const chosen = slashMatches[Math.min(slashActiveIdx, slashMatches.length - 1)];
           if (chosen) {
             void executeSlashCommand(chosen.command);
@@ -1925,6 +1931,13 @@ export function SuDexPanel({
           e.key === 'Tab'
         ) {
           e.preventDefault();
+          e.stopPropagation();
+          if (e.key === 'Enter') {
+            suppressNextNewlineRef.current = true;
+            window.setTimeout(() => {
+              suppressNextNewlineRef.current = false;
+            }, 120);
+          }
           const chosen = mentionItems[Math.min(mentionActiveIdx, mentionItems.length - 1)];
           if (chosen) {
             selectMentionFile(chosen);
@@ -2935,8 +2948,23 @@ export function SuDexPanel({
             }
             rows={presentation === 'sidebar' ? 2 : 3}
             value={draft}
+            onBeforeInput={(e) => {
+              const inputType = (e.nativeEvent as InputEvent).inputType;
+              if (
+                suppressNextNewlineRef.current &&
+                (inputType === 'insertLineBreak' || (e.nativeEvent as InputEvent).data === '\n')
+              ) {
+                e.preventDefault();
+                suppressNextNewlineRef.current = false;
+              }
+            }}
             onChange={(e) => {
-              setDraft(e.target.value);
+              let nextValue = e.target.value;
+              if (suppressNextNewlineRef.current && nextValue.endsWith('\n')) {
+                nextValue = nextValue.slice(0, -1);
+                suppressNextNewlineRef.current = false;
+              }
+              setDraft(nextValue);
               setMentionDismissed(false);
               setSlashDismissed(false);
             }}
@@ -3346,6 +3374,10 @@ export function SuDexPanel({
                         <div
                           key={`${hit.threadId}-${hit.itemId ?? idx}`}
                           className="sudex-history-card"
+                          onClick={(e) => {
+                            if ((e.target as HTMLElement).closest('button')) return;
+                            void handleOpenHistoryHit(hit.threadId, hit.itemId);
+                          }}
                         >
                           <div className="sudex-history-card-top">
                             <div className="sudex-history-title-btn">
@@ -3836,7 +3868,7 @@ export function SuDexPanel({
                                 <div className="sudex-add-model-action">
                                   <Button
                                     variant="secondary"
-                                    size="sm"
+                                    size="md"
                                     icon={<Plus size={13} strokeWidth={1.8} />}
                                     disabled={!newModelId.trim()}
                                     onClick={handleAddModelOption}

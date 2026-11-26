@@ -68,7 +68,7 @@ export const HostRow = memo(function HostRow({ host, session, current, identityL
       <div className="host-row-action">
         {identityLabel ? <Tooltip side="right" content={`${host.name} · ${identityLabel}`}><span className="host-row-tooltip">{contextButton}</span></Tooltip> : contextButton}
       </div>
-      <Button size="sm" variant="ghost" aria-label={`编辑 ${host.name}${identityLabel ? ` · ${identityLabel}` : ""}`}
+      <Button size="sm" variant="ghost" data-icon-only aria-label={`编辑 ${host.name}${identityLabel ? ` · ${identityLabel}` : ""}`}
         onClick={event => onEdit(host, event.currentTarget)}>
         <Pencil size={14} aria-hidden="true" />
       </Button>

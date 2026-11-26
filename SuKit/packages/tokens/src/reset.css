@@ -38,6 +38,26 @@
   button, input, textarea, select {
     font: inherit;
     color: inherit;
+    color-scheme: inherit;
+  }
+
+  input[type="file"]::file-selector-button {
+    border: 1px solid var(--sk-border);
+    border-radius: var(--sk-radius-xs);
+    background: var(--sk-bg-subtle);
+    color: var(--sk-fg);
+    padding: 3px 10px;
+    margin-right: 10px;
+    font: inherit;
+    font-size: var(--sk-text-xs);
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color var(--sk-dur-fast) var(--sk-ease), border-color var(--sk-dur-fast) var(--sk-ease);
+  }
+
+  input[type="file"]::file-selector-button:hover {
+    background: var(--sk-bg-hover);
+    border-color: var(--sk-border-strong);
   }
 
   .sk-tabular {
@@ -69,6 +89,16 @@
   }
 
   .sk-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .sk-scroll::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  .sk-scroll::-webkit-scrollbar-corner {
     background: transparent;
   }
 

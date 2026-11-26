@@ -975,7 +975,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
   return <>
     <Surface panelId="sftp-panel" ref={dialogRef} open={open} blocked={blocked} onOpenChange={onOpenChange} title="文件"
       headerActions={!nativeSurface && <>{connectionBadge}
-        {onExpandChange && <Button size="sm" variant="ghost" aria-label={expanded ? "返回终端工作台" : "打开文件工作台"}
+        {onExpandChange && <Button size="sm" variant="ghost" data-icon-only aria-label={expanded ? "返回终端工作台" : "打开文件工作台"}
           title={expanded ? "返回终端工作台" : "打开文件工作台"}
           onClick={() => {
             if (!expanded) { setView("files"); setLocalWorkspaceOpen(true); }
@@ -1011,7 +1011,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
             {summary && <ul>{summary.details.map((detail, index) => <li key={index}>{detail}</li>)}</ul>}
           </div>)}
         </section>}
-        {view !== "files" && <div className="sftp-actions" role="group" aria-label="传输视图">
+        {view !== "files" && <div className="sftp-actions sftp-view-tabs" role="group" aria-label="传输视图">
           <Button size="sm" variant="ghost" onClick={() => setView("files")}>返回文件</Button>
           <Button size="sm" variant={queueOnly ? "secondary" : "ghost"} aria-pressed={queueOnly} onClick={showTransfers}>传输队列</Button>
           <Button size="sm" variant={historyVisible ? "secondary" : "ghost"} aria-pressed={historyVisible} onClick={showHistory}>操作历史</Button>
@@ -1026,11 +1026,11 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
             <Button size="sm" variant="secondary" disabled={!isDesktop() || historyLoading} onClick={refreshHistory}>刷新持久历史</Button><span role="status">{historyLoading ? "正在读取历史…" : `本页 ${historyPage?.records.length ?? 0} 条 · 每页最多 32 条`}</span></div>
           {!isDesktop() && <Notice tone="warning">请使用 Windows 桌面应用读取本地持久历史。</Notice>}
           {historyFeedback && <p role="status" className="sftp-path">{historyFeedback}</p>}
-          <div className="sftp-actions" role="group" aria-label="持久历史分页">
+          <div className="sftp-actions sftp-pagination" role="group" aria-label="持久历史分页">
             <Button size="sm" variant="secondary" disabled={historyLoading || historyQuery.cursors.length < 2} onClick={() => { setHistoryPage(null); setHistoryQuery(query => ({ ...query, cursors: query.cursors.slice(0, -1) })); }}>上一页历史</Button>
-            <span>第 {historyQuery.cursors.length} 页</span>
+            <span className="sftp-page-indicator">第 {historyQuery.cursors.length} 页</span>
             <Button size="sm" variant="secondary" disabled={historyLoading || historyPage?.next == null} onClick={() => { const next = historyPage?.next; if (next == null) return; setHistoryPage(null); setHistoryQuery(query => ({ ...query, cursors: [...query.cursors, next] })); }}>下一页历史</Button>
-            <Button size="sm" variant="ghost" disabled={historyLoading || historyQuery.cursors.length < 2} onClick={() => { setHistoryPage(null); setHistoryQuery(query => ({ ...query, cursors: [0] })); }}>回到历史首页</Button>
+            <Button size="sm" variant="secondary" disabled={historyLoading || historyQuery.cursors.length < 2} onClick={() => { setHistoryPage(null); setHistoryQuery(query => ({ ...query, cursors: [0] })); }}>回到历史首页</Button>
           </div>
           <div className="sftp-history-scroll sk-scroll" role="region" aria-label="持久历史当前页" tabIndex={0} aria-busy={historyLoading}>
             <ul>{historyPage?.records.map(historyRow)}</ul>{!historyPage?.records.length && !historyLoading && !historyError && <p className="ssh-hint">{historyQuery.attentionOnly ? "当前没有需关注的历史记录。" : "当前没有持久历史记录。"}</p>}

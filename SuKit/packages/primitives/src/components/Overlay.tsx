@@ -206,7 +206,9 @@ export function Dialog({
                   }
                   if (
                     e.detail.originalEvent === popoverBackdropRef.current ||
-                    contentRef.current?.ownerDocument.querySelector('[data-sk-popover-content][data-state="open"],.sk-combobox-list[data-state="open"]')
+                    contentRef.current?.ownerDocument.querySelector(
+                      '[data-sk-popover-content][data-state="open"],[data-sk-menu-content][data-state="open"],.sk-combobox-list[data-state="open"]',
+                    )
                   ) {
                     e.preventDefault();
                   }
@@ -352,11 +354,19 @@ export function Popover({
 
   const contentRef = React.useRef<HTMLDivElement | null>(null);
   const triggerRef = React.useRef<HTMLElement | null>(null);
+  const openedByPointerRef = React.useRef(false);
+  const dismissedByEscapeOrPointerRef = React.useRef(false);
   const titleId = React.useId();
   const descId = React.useId();
   const owned = useOwnedOpen(requested, handleChange, true, contentRef);
   const { scope, bindOwner } = usePresentationScope(owned.open);
   const bindPortal = useOwnedPortal();
+
+  React.useLayoutEffect(() => {
+    if (owned.open) {
+      dismissedByEscapeOrPointerRef.current = false;
+    }
+  }, [owned.open]);
 
   const bindContent = React.useCallback(
     (node: HTMLDivElement | null) => {
@@ -376,6 +386,12 @@ export function Popover({
           triggerRef.current = node;
           registerPopoverTrigger(contentRef.current, node);
         }}
+        onPointerDown={() => {
+          openedByPointerRef.current = true;
+        }}
+        onKeyDown={() => {
+          openedByPointerRef.current = false;
+        }}
       >
         {trigger}
       </RadixPopover.Trigger>
@@ -392,12 +408,24 @@ export function Popover({
             sideOffset={sideOffset}
             collisionPadding={12}
             className={cx('sk-popover-content', className)}
+            onPointerDownOutside={() => {
+              dismissedByEscapeOrPointerRef.current = true;
+            }}
             onEscapeKeyDown={(e) => {
               if (isImeComposingEvent(e)) {
                 e.preventDefault();
                 return;
               }
+              dismissedByEscapeOrPointerRef.current = true;
               cancelPendingEscape(e);
+            }}
+            onCloseAutoFocus={(event) => {
+              const suppress = dismissedByEscapeOrPointerRef.current && openedByPointerRef.current;
+              dismissedByEscapeOrPointerRef.current = false;
+              if (suppress) {
+                event.preventDefault();
+                triggerRef.current?.blur();
+              }
             }}
           >
             <PresentationScopeContext.Provider value={scope}>
@@ -462,6 +490,8 @@ export function Tooltip({ content, side = 'top', align = 'center', delayDuration
     >
       <RadixTooltip.Trigger
         asChild
+        onPointerDown={() => setRequestedOpen(false)}
+        onClick={() => setRequestedOpen(false)}
         onFocus={(event) => {
           if (isPointerInteraction(event.currentTarget.ownerDocument)) event.preventDefault();
         }}

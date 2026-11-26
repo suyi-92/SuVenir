@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
-import { Badge, Button, Checkbox, IconButton, Notice, SelectField, TextArea, TextField } from "@sukit/primitives";
+import { Badge, Button, Checkbox, IconButton, Notice, SearchField, SelectField, TextArea, TextField } from "@sukit/primitives";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { NativeDownload } from "./native-view-protocol";
 import { NativeSecretField } from "./NativeSecretField";
@@ -95,7 +95,7 @@ export function QuickCommandsMenu({ repository, target, disabled, workbenchInert
     item.click();
   }
   if (disabled && !workbenchInert) return <UnavailableTerminalAction icon="code" label="快捷指令" reason="请先完成当前认证或确认" />;
-  return <Menu.Root open={menuOpen} onOpenChange={next => {
+  return <Menu.Root modal={false} open={menuOpen} onOpenChange={next => {
     if (next && blocked) return;
     if (next) returnTarget.current = null;
     setOpening(next ? { target } : null);
@@ -111,7 +111,7 @@ export function QuickCommandsMenu({ repository, target, disabled, workbenchInert
       </Menu.Trigger>
     </SuTermTooltip>
     <Menu.Portal>
-      <Menu.Content className="ui-action-menu ui-dropdown-menu sk-scroll" data-ui-menu-content="" data-ui-primitive="dropdown-menu"
+      <Menu.Content className="sk-menu-content sk-scroll" data-sk-menu-content="" data-sk-primitive="dropdown-menu"
         align="end" sideOffset={6} collisionPadding={12} loop onBlur={() => { enterItem.current = null; }} onCloseAutoFocus={event => {
           // Preserve a command preview's own opening focus.
           if (document.activeElement?.closest(':is([role="dialog"], [role="alertdialog"])[data-state="open"]')) {
@@ -125,13 +125,13 @@ export function QuickCommandsMenu({ repository, target, disabled, workbenchInert
           const labelId = `${labelPrefix}-${index}`;
           return <Menu.Group key={section.key} aria-labelledby={labelId} className="quick-command-group">
             <Menu.Label id={labelId} className="quick-command-group-label">{section.group || "未分组"}</Menu.Label>
-            {section.commands.map(command => <Menu.Item key={command.id} className="ui-menu-item"
+            {section.commands.map(command => <Menu.Item key={command.id} className="sk-menu-item"
               onKeyDown={armMenuEnter} onKeyUp={releaseMenuEnter} onSelect={() => {
                 if (menuOpen && openedTarget && onSelect(command, openedTarget)) returnTarget.current = openedTarget;
               }}><span>{command.name}</span></Menu.Item>)}
           </Menu.Group>;
         })}
-        {!sections.length && <Menu.Item className="ui-menu-item" disabled><span>{emptyLabel}</span></Menu.Item>}
+        {!sections.length && <Menu.Item className="sk-menu-item" disabled><span>{emptyLabel}</span></Menu.Item>}
       </Menu.Content>
     </Menu.Portal>
   </Menu.Root>;
@@ -407,8 +407,8 @@ export function useShellCommandsView({ target, repository, history, integration,
           role="tab" aria-selected={tab === value} onClick={() => { if (!editorOpen) { setTab(value); setQuery(""); } }}>{value === "commands" ? "常用指令" : "执行历史"}</Button>)}
       </div>
       {tab === "commands" && <div className="shell-command-search">
-        <TextField label="搜索命令" hideLabel icon="search" placeholder="搜索命令" value={query}
-          onChange={event => { if (!editorOpen) setQuery(event.target.value); }} />
+        <SearchField label="搜索命令" hideLabel placeholder="搜索命令" value={query}
+          onValueChange={value => { if (!editorOpen) setQuery(value); }} />
       </div>}
     </div>
     {message && !draft && <Notice tone="warning">{message}</Notice>}
@@ -454,7 +454,7 @@ export function useShellCommandsView({ target, repository, history, integration,
             onClick={() => { if (!editorOpen) setSelectedId(command.id); }}>
             <div className="shell-command-toolbar shell-command-item-heading"><Button size="sm" variant="ghost" treatment="text" data-shell-command-select aria-pressed={selectedId === command.id}><span className="shell-command-title">{command.name}</span></Button>{command.pinned && <Badge>置顶</Badge>}{command.group && <span>{command.group}</span>}{target && !commandApplies(command, target) && <Badge>范围外</Badge>}</div>
             {command.description && <p>{command.description}</p>}<pre className="shell-command-summary">{command.template}</pre>
-            <div className="shell-command-toolbar"><Button size="sm" variant="ghost" disabled={busy || saved.status !== "ready"} onClick={() => edit(command)}>编辑</Button>
+            <div className="shell-command-toolbar shell-command-card-actions"><Button size="sm" variant="ghost" disabled={busy || saved.status !== "ready"} onClick={() => edit(command)}>编辑</Button>
               <Button size="sm" variant="ghost" disabled={busy || saved.status !== "ready"} onClick={() => void run(() => commit(saved.commands.map(item => item.id === command.id ? { ...item, pinned: !item.pinned } : item), saved.raw))}>{command.pinned ? "取消置顶" : "置顶"}</Button>
               <Button size="sm" variant="ghost" disabled={busy || saved.status !== "ready"} onClick={() => void run(async () => { await commit(saved.commands.filter(item => item.id !== command.id), saved.raw); if (selectedId === command.id) setSelectedId(""); })}>删除</Button></div>
           </ShellCommandCard>)}

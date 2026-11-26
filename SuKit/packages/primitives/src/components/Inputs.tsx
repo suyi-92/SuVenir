@@ -121,16 +121,25 @@ export const SearchField = React.forwardRef<HTMLInputElement, SearchFieldProps>(
   { value, onClear, onValueChange, onChange, shortcut, label = '搜索', hideLabel = true, placeholder = '搜索…', ...rest },
   ref,
 ) {
+  const innerRef = React.useRef<HTMLInputElement | null>(null);
   const hasValue = typeof value === 'string' && value.length > 0;
-  const handleClear = (event: React.MouseEvent<HTMLButtonElement>) => {
+  const handleClear = () => {
+    const input = innerRef.current;
     onClear?.();
     onValueChange?.('');
-    event.currentTarget.closest('.sk-input-wrap')?.querySelector('input')?.focus();
+    if (input) {
+      input.focus({ preventScroll: true });
+      queueMicrotask(() => {
+        if (input.isConnected && input.ownerDocument.activeElement !== input) {
+          input.focus({ preventScroll: true });
+        }
+      });
+    }
   };
 
   return (
     <TextField
-      ref={ref}
+      ref={mergeRefs(ref, innerRef)}
       type="search"
       label={label}
       hideLabel={hideLabel}
@@ -143,7 +152,15 @@ export const SearchField = React.forwardRef<HTMLInputElement, SearchFieldProps>(
       }}
       trailing={
         hasValue && (onClear || onValueChange) ? (
-          <button type="button" className="sk-input-clear" aria-label="清除搜索" onClick={handleClear}>
+          <button
+            type="button"
+            className="sk-input-clear"
+            aria-label="清除搜索"
+            onPointerDown={(e) => {
+              if (e.button === 0) e.preventDefault();
+            }}
+            onClick={handleClear}
+          >
             <X size={13} strokeWidth={1.8} />
           </button>
         ) : shortcut ? (
@@ -357,8 +374,13 @@ export function Select({
     const current = triggerRef.current;
     const scopes = getSelectPointerScopes(current, dialogScope?.current ?? null, current.ownerDocument);
     const dismissForAnotherSelect = (event: PointerEvent) => {
-      const next = event.target instanceof Element ? event.target.closest('[data-sk-primitive="select-trigger"]') : null;
-      if (next && next !== current && Array.from(scopes).some((scope) => scope.contains(next))) {
+      const next =
+        event.target instanceof Element
+          ? event.target.closest(
+              '[data-sk-primitive="select-trigger"],.sk-combobox,[aria-haspopup="menu"],[aria-haspopup="listbox"],[aria-haspopup="dialog"]',
+            )
+          : null;
+      if (next && next !== current && !current.contains(next) && Array.from(scopes).some((scope) => scope.contains(next))) {
         dismissedByPointer.current = true;
         setRequestedOpen(false);
       }

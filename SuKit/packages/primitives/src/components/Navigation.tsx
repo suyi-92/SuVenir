@@ -1,7 +1,7 @@
 import React from 'react';
 import * as RadixTabs from '@radix-ui/react-tabs';
 import { renderIcon, type IconInput } from '../internal/icons.tsx';
-import { usePointerFocus } from '../internal/input-modality.ts';
+import { retainInputModality, shouldClearPointerFocus, usePointerFocus } from '../internal/input-modality.ts';
 import { composeHandlers, cx } from '../internal/utils.ts';
 
 export interface NavItemProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'children'> {
@@ -87,10 +87,48 @@ export function SegmentedControl<T extends string = string>({
   className,
   'aria-label': ariaLabel,
 }: SegmentedControlProps<T>) {
+  React.useLayoutEffect(() => (typeof document !== 'undefined' ? retainInputModality(document) : undefined), []);
+  const buttonRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
   const handleSelect = (next: T) => {
     onChange?.(next);
     onValueChange?.(next);
   };
+  const enabledIndices = options.reduce<number[]>((acc, opt, idx) => {
+    if (!opt.disabled) acc.push(idx);
+    return acc;
+  }, []);
+  const selectedIndex = options.findIndex((opt) => opt.value === value && !opt.disabled);
+  const tabbableIndex = selectedIndex >= 0 ? selectedIndex : (enabledIndices[0] ?? -1);
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, currentIdx: number) => {
+    if (shouldClearPointerFocus(event.nativeEvent)) {
+      event.currentTarget.removeAttribute('data-pointer-focus');
+    }
+    if (enabledIndices.length === 0) return;
+    let targetIdx: number | undefined;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      const pos = enabledIndices.indexOf(currentIdx);
+      targetIdx = enabledIndices[(pos + 1) % enabledIndices.length];
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      const pos = enabledIndices.indexOf(currentIdx);
+      targetIdx = enabledIndices[(pos - 1 + enabledIndices.length) % enabledIndices.length];
+    } else if (event.key === 'Home') {
+      targetIdx = enabledIndices[0];
+    } else if (event.key === 'End') {
+      targetIdx = enabledIndices[enabledIndices.length - 1];
+    }
+    if (targetIdx === undefined || targetIdx === currentIdx) return;
+    event.preventDefault();
+    const nextOpt = options[targetIdx];
+    if (!nextOpt) return;
+    handleSelect(nextOpt.value);
+    const nextBtn = buttonRefs.current[targetIdx];
+    if (nextBtn) {
+      nextBtn.removeAttribute('data-pointer-focus');
+      nextBtn.focus();
+    }
+  };
+
   return (
     <div
       role="radiogroup"
@@ -99,18 +137,31 @@ export function SegmentedControl<T extends string = string>({
       data-full-width={fullWidth ? 'true' : undefined}
       className={cx('sk-segmented', className)}
     >
-      {options.map((opt) => {
+      {options.map((opt, idx) => {
         const selected = opt.value === value;
         return (
           <button
             key={opt.value}
+            ref={(el) => {
+              buttonRefs.current[idx] = el;
+            }}
             type="button"
             role="radio"
+            tabIndex={opt.disabled ? -1 : idx === tabbableIndex ? 0 : -1}
             aria-checked={selected}
             aria-pressed={selected}
             disabled={opt.disabled}
             data-selected={selected ? 'true' : undefined}
             className="sk-segmented-item"
+            onPointerDown={(e) => {
+              if (!opt.disabled) e.currentTarget.setAttribute('data-pointer-focus', '');
+            }}
+            onBlur={(e) => {
+              if (e.currentTarget.ownerDocument.activeElement !== e.currentTarget) {
+                e.currentTarget.removeAttribute('data-pointer-focus');
+              }
+            }}
+            onKeyDown={(e) => handleKeyDown(e, idx)}
             onClick={() => handleSelect(opt.value)}
           >
             {opt.icon ? <span className="sk-segmented-icon" aria-hidden="true">{renderIcon(opt.icon, 14)}</span> : null}

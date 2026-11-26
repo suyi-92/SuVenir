@@ -72,15 +72,29 @@
     border-color: var(--sk-danger);
   }
 
+  .sk-input-wrap:has(input[type="file"]) {
+    height: auto;
+    min-height: var(--sk-h-md);
+    padding-block: 4px;
+  }
+
   .sk-input {
     flex: 1;
     min-width: 0;
     width: 100%;
+    height: 100%;
     border: none;
     background: transparent;
     color: var(--sk-fg);
     font-size: var(--sk-text-sm);
     outline: none;
+  }
+
+  .sk-input[type="file"] {
+    height: auto;
+    padding: 2px 0;
+    font-size: var(--sk-text-xs);
+    color: var(--sk-fg-secondary);
   }
 
   .sk-input::placeholder {
@@ -268,8 +282,26 @@
     pointer-events: none;
   }
 
+  .sk-select-item[data-disabled][data-highlighted],
+  .sk-select-item[data-disabled][data-state="checked"] {
+    background: transparent;
+    color: var(--sk-fg-muted);
+    font-weight: 400;
+  }
+
   .sk-select-item[data-disabled] .sk-select-check {
     visibility: hidden;
+  }
+
+  [data-sk-select-pointer-scope] :is(
+    [data-sk-primitive="select-trigger"],
+    .sk-combobox,
+    .sk-combobox *,
+    [aria-haspopup="menu"],
+    [aria-haspopup="listbox"],
+    [aria-haspopup="dialog"]
+  ) {
+    pointer-events: auto;
   }
 
   .sk-select-item-body {

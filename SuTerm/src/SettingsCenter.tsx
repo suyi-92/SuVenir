@@ -79,7 +79,7 @@ export function SettingsCenter({ children, value, disabled }: { children?: React
         }
       }}>
         <TextField label="搜索设置" hideLabel placeholder="搜索设置" value={query} disabled={disabled} onChange={event => { setQuery(event.target.value); setSelected(0); }} />
-        {!disabled && term && <div className="settings-results" aria-label="设置搜索结果">
+        {!disabled && term && <div className="settings-results sk-scroll" aria-label="设置搜索结果">
           {results.length ? results.map(([section, label,, id], index) =>
             <button type="button" key={id} data-selected={index === selected || undefined}
               onPointerDown={event => event.currentTarget.setAttribute("data-pointer-focus", "")}
@@ -102,7 +102,7 @@ export function SettingsCenter({ children, value, disabled }: { children?: React
               onClick={() => jump(index)}>{label}{section !== label && <small>{section}</small>}</button>) : <span role="status">没有匹配设置</span>}
         </div>}
       </div>
-      <nav ref={categoriesRef} aria-label="设置分类" onKeyDown={event => {
+      <nav ref={categoriesRef} className="sk-scroll" aria-label="设置分类" onKeyDown={event => {
         if (disabled) return;
         const index = categories.findIndex(value => value === category);
         const next = event.key === "ArrowDown" ? (index + 1) % categories.length : event.key === "ArrowUp" ? (index + categories.length - 1) % categories.length : event.key === "Home" ? 0 : event.key === "End" ? categories.length - 1 : -1;
@@ -113,7 +113,7 @@ export function SettingsCenter({ children, value, disabled }: { children?: React
         {categories.map(name => <Button key={name} variant="ghost" size="sm" aria-current={category === name ? "page" : undefined} disabled={disabled} onClick={() => { setQuery(""); setCategory(name); }}>{name}</Button>)}
       </nav>
     </aside>
-    <div ref={panel} className="settings-content">
+    <div ref={panel} className="settings-content sk-scroll">
       {categories.map((name, index) => <section key={name} aria-label={name} hidden={category !== name}>
         <h2>{name}</h2>{content[index]}
       </section>)}

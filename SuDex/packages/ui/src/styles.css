@@ -536,6 +536,11 @@
   max-width: 100%;
 }
 
+.sudex-scope-pill > span {
+  background: transparent;
+  padding-right: 4px;
+}
+
 .sudex-model-selector-wrap {
   display: flex;
   min-width: 0;
@@ -594,8 +599,21 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  padding-left: 2px;
+  border-radius: var(--sk-radius-xs);
+  background: var(--sk-accent-soft);
+  border: 1px solid color-mix(in srgb, var(--sk-accent) 26%, transparent);
   min-width: 0;
   max-width: 100%;
+}
+
+.sudex-ref-chip > span {
+  background: transparent;
+  padding-right: 4px;
+}
+
+.sudex-ref-chip button {
+  color: var(--sk-accent-fg);
 }
 
 .sudex-pending-images {
@@ -741,6 +759,12 @@
   border-bottom-color: transparent;
 }
 
+:root:not([data-ui-input-modality="pointer"]) .sudex-history-row:has(:focus-visible:not([data-pointer-focus])) {
+  background: var(--sk-bg-hover);
+  border-radius: var(--sk-radius-md);
+  box-shadow: var(--sk-ring-focus);
+}
+
 .sudex-history-row:last-child {
   border-bottom-color: transparent;
 }
@@ -753,8 +777,22 @@
 }
 
 .sudex-history-title-btn {
+  --sk-bg-hover: transparent;
+  --sk-bg-selected: transparent;
   flex: 1;
   min-width: 0;
+}
+
+.sudex-history-title-btn > * {
+  width: 100%;
+}
+
+.sudex-history-title-btn button {
+  padding-left: 0;
+}
+
+.sudex-history-title-btn button:focus-visible {
+  box-shadow: none;
 }
 
 .sudex-history-row-meta {
@@ -765,8 +803,13 @@
 }
 
 .sudex-panel[data-presentation="sidebar"] .sudex-history-row {
-  flex-wrap: wrap;
-  row-gap: 4px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.sudex-panel[data-presentation="sidebar"] .sudex-history-row-meta {
+  justify-content: space-between;
 }
 
 .sudex-history-time {
@@ -783,6 +826,7 @@
   border-bottom: 1px solid var(--sk-border-subtle);
   background: transparent;
   min-width: 0;
+  cursor: pointer;
   transition: background 120ms ease, border-radius 120ms ease;
 }
 
@@ -790,6 +834,12 @@
   background: var(--sk-bg-hover);
   border-radius: var(--sk-radius-md);
   border-bottom-color: transparent;
+}
+
+:root:not([data-ui-input-modality="pointer"]) .sudex-history-card:has(:focus-visible:not([data-pointer-focus])) {
+  background: var(--sk-bg-hover);
+  border-radius: var(--sk-radius-md);
+  box-shadow: var(--sk-ring-focus);
 }
 
 .sudex-history-card:last-child {
@@ -838,6 +888,17 @@
   padding-bottom: 8px;
 }
 
+.sudex-panel[data-presentation="sidebar"] .sudex-settings-main-tabs {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 2px;
+}
+
+.sudex-panel[data-presentation="sidebar"] .sudex-settings-main-tabs::-webkit-scrollbar {
+  display: none;
+}
+
 .sudex-settings-tab-btn {
   display: inline-flex;
   align-items: center;
@@ -850,8 +911,17 @@
   color: var(--sk-fg-muted);
   font-size: var(--sk-text-sm);
   font-weight: 500;
+  white-space: nowrap;
+  flex: none;
   cursor: pointer;
   transition: background-color 110ms ease, color 110ms ease;
+}
+
+.sudex-panel[data-presentation="sidebar"] .sudex-settings-tab-btn {
+  height: 28px;
+  padding: 0 8px;
+  font-size: var(--sk-text-xs);
+  gap: 4px;
 }
 
 .sudex-settings-tab-btn:hover {
@@ -878,6 +948,10 @@
   min-width: 0;
 }
 
+.sudex-panel[data-presentation="sidebar"] .sudex-section-card {
+  padding: 14px;
+}
+
 .sudex-section-card-head {
   display: flex;
   flex-direction: column;
@@ -891,10 +965,25 @@
   margin: 4px -20px -18px;
   padding: 12px 20px;
   border-top: 1px solid var(--sk-border);
-  background: var(--sk-bg-elevated);
+  background: var(--sk-bg-surface);
   backdrop-filter: var(--sk-overlay-blur);
-  box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.04), 0 24px 0 0 var(--sk-bg-canvas);
+  box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.04);
   border-radius: 0 0 var(--sk-radius-xl) var(--sk-radius-xl);
+}
+
+.sudex-panel[data-presentation="sidebar"] .sudex-settings-sticky-bar {
+  bottom: -12px;
+  margin: 4px -14px -14px;
+  padding: 10px 12px;
+}
+
+.sudex-panel[data-presentation="sidebar"] .sudex-settings-sticky-bar > div {
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
+.sudex-panel[data-presentation="sidebar"] .sudex-settings-sticky-bar button {
+  padding-inline: 8px;
 }
 
 .sudex-provider-split {
@@ -929,20 +1018,30 @@
 }
 
 .sudex-provider-nav-item {
-  --sk-bg-selected: transparent;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 2px 8px 2px 2px;
   border-radius: var(--sk-radius-sm);
   min-width: 0;
+  transition: background-color 110ms ease;
+}
+
+.sudex-provider-nav-item:hover {
+  background: var(--sk-bg-hover);
 }
 
 .sudex-provider-nav-btn {
+  --sk-bg-hover: transparent;
+  --sk-bg-selected: transparent;
   display: flex;
   align-items: center;
   flex: 1;
   min-width: 0;
+}
+
+.sudex-provider-nav-btn > * {
+  width: 100%;
 }
 
 .sudex-provider-nav-item[data-active="true"] {
@@ -1030,7 +1129,6 @@
 .sudex-add-model-action {
   display: flex;
   align-items: center;
-  padding-bottom: 2px;
 }
 
 /* Diff, action output, approval & reasoning */
@@ -1179,8 +1277,8 @@
   font-family: var(--sk-font-mono);
   font-size: var(--sk-text-xs);
   color: var(--sk-fg-muted);
-  overflow-wrap: anywhere;
-  word-break: break-all;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .sudex-ext-rule-chip {

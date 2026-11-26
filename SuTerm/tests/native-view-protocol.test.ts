@@ -286,7 +286,7 @@ test("the command library previews live card collisions and Escape cancels drags
     assert.deepEqual(await cards.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON())), initialBounds);
     await argument.fill("draft");
     await page.getByLabel("脱敏命令预览", { exact: true }).click();
-    await page.getByRole("textbox", { name: "搜索命令" }).click();
+    await page.getByRole("searchbox", { name: "搜索命令" }).click();
     await expect(argument).toHaveValue("draft");
 
     const summary = await second.locator(".shell-command-summary").boundingBox();

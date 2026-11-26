@@ -84,6 +84,8 @@ export function DropdownMenu({
   const returningFocusRef = React.useRef(false);
   const [pointerFocus, setPointerFocus] = React.useState(false);
   const pointerInteractedRef = React.useRef(false);
+  const openedByPointerRef = React.useRef(false);
+  const escapedRef = React.useRef(false);
   const pointerDismissRef = React.useRef(false);
   const dismissedOutsideRef = React.useRef(false);
   const closeTimerRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -115,6 +117,7 @@ export function DropdownMenu({
   React.useLayoutEffect(() => {
     if (owned.open) {
       dismissedOutsideRef.current = false;
+      escapedRef.current = false;
       returnFocusRef.current = captureReturnFocus(triggerRef.current);
     }
   }, [owned.open]);
@@ -148,11 +151,13 @@ export function DropdownMenu({
       disabled={Boolean(triggerProps.disabled || triggerProps.loading)}
       onPointerDown={() => {
         pointerInteractedRef.current = true;
+        openedByPointerRef.current = true;
         setPointerFocus(true);
       }}
       onKeyDown={(e) => {
         if (shouldClearPointerFocus(e.nativeEvent)) {
           pointerInteractedRef.current = false;
+          openedByPointerRef.current = false;
           setPointerFocus(false);
         }
       }}
@@ -171,7 +176,7 @@ export function DropdownMenu({
   );
 
   return (
-    <RadixDropdownMenu.Root open={owned.open} onOpenChange={owned.changeOpen}>
+    <RadixDropdownMenu.Root modal={false} open={owned.open} onOpenChange={owned.changeOpen}>
       {tooltip ? (
         <Tooltip content={tooltip} disabled={owned.open}>
           {triggerNode}
@@ -196,10 +201,14 @@ export function DropdownMenu({
               setPointerFocus(true);
             }}
             onKeyDownCapture={(e) => {
-              if (shouldClearPointerFocus(e.nativeEvent)) {
+              if (e.key !== 'Escape' && shouldClearPointerFocus(e.nativeEvent)) {
                 pointerInteractedRef.current = false;
+                openedByPointerRef.current = false;
                 setPointerFocus(false);
               }
+            }}
+            onEscapeKeyDown={() => {
+              escapedRef.current = true;
             }}
             onPointerDownOutside={() => {
               pointerInteractedRef.current = true;
@@ -212,20 +221,28 @@ export function DropdownMenu({
             }}
             onCloseAutoFocus={(event) => {
               const dismissedOutside = dismissedOutsideRef.current;
+              const escapedAfterPointer = escapedRef.current && openedByPointerRef.current;
               dismissedOutsideRef.current = false;
+              escapedRef.current = false;
               if (!owned.isActive()) {
                 event.preventDefault();
                 return;
               }
-              if (dismissedOutside) {
+              if (dismissedOutside || escapedAfterPointer) {
                 event.preventDefault();
-                triggerRef.current?.blur();
+                if (!event.currentTarget || !(event.currentTarget as HTMLElement).ownerDocument.querySelector('[data-sk-menu-content][data-state="open"], [data-sk-popover-content][data-state="open"], .sk-select-content[data-state="open"]')) {
+                  triggerRef.current?.blur();
+                }
+                return;
+              }
+              const doc = event.target instanceof HTMLElement ? event.target.ownerDocument : document;
+              if (doc.querySelector('[data-sk-menu-content][data-state="open"], [data-sk-popover-content][data-state="open"], .sk-select-content[data-state="open"]')) {
+                event.preventDefault();
                 return;
               }
               if (pointerInteractedRef.current) {
                 setPointerFocus(true);
               }
-              const doc = event.target instanceof HTMLElement ? event.target.ownerDocument : document;
               const saved = returnFocusRef.current;
               if (saved.scope && (!saved.scope.isConnected || saved.scope.dataset.state !== 'open')) {
                 event.preventDefault();
@@ -306,9 +323,16 @@ export function ContextMenu({ trigger, children, label, items, disabled = false,
     true,
   );
   const triggerRef = React.useRef<HTMLElement | null>(null);
+  const dismissedOutsideRef = React.useRef(false);
   const scrollRef = useScrollArea<HTMLDivElement>();
   const bindPortal = useOwnedPortal();
   const returnFocusRef = React.useRef<ReturnType<typeof captureReturnFocus>>({ target: null, scope: null });
+
+  React.useLayoutEffect(() => {
+    if (owned.open) {
+      dismissedOutsideRef.current = false;
+    }
+  }, [owned.open]);
 
   const bindContent = React.useCallback(
     (node: HTMLDivElement | null) => {
@@ -328,7 +352,7 @@ export function ContextMenu({ trigger, children, label, items, disabled = false,
   const isDisabled = disabled || Boolean(targetProps.disabled || targetProps.loading);
 
   return (
-    <RadixContextMenu.Root open={owned.open} onOpenChange={owned.changeOpen}>
+    <RadixContextMenu.Root modal={false} open={owned.open} onOpenChange={owned.changeOpen}>
       <RadixContextMenu.Trigger
         asChild
         ref={triggerRef}
@@ -357,10 +381,18 @@ export function ContextMenu({ trigger, children, label, items, disabled = false,
             collisionPadding={12}
             loop
             className={cx('sk-menu-content sk-scroll', className)}
+            onPointerDownOutside={() => {
+              dismissedOutsideRef.current = true;
+            }}
             onCloseAutoFocus={(event) => {
+              const dismissedOutside = dismissedOutsideRef.current;
+              dismissedOutsideRef.current = false;
               event.preventDefault();
-              if (!owned.isActive()) return;
+              if (!owned.isActive() || dismissedOutside) return;
               const doc = triggerRef.current?.ownerDocument ?? document;
+              if (doc.querySelector('[data-sk-menu-content][data-state="open"], [data-sk-popover-content][data-state="open"], .sk-select-content[data-state="open"]')) {
+                return;
+              }
               if (focusEnteredAnotherDialog(triggerRef.current, doc)) return;
               const scope = returnFocusRef.current.scope;
               if (scope && (!scope.isConnected || scope.dataset.state !== 'open')) return;

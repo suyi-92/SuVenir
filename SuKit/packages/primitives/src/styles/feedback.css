@@ -55,7 +55,7 @@
   .sk-divider-v {
     display: inline-block;
     width: 1px;
-    height: 16px;
+    height: 22px;
     background: var(--sk-border);
     flex: none;
   }
@@ -110,11 +110,11 @@
     color: var(--sk-fg);
   }
 
-  .sk-notice[data-tone="info"] { background: var(--sk-info-bg); color: var(--sk-info); }
-  .sk-notice[data-tone="positive"] { background: var(--sk-positive-bg); color: var(--sk-positive); }
-  .sk-notice[data-tone="warning"] { background: var(--sk-warning-bg); color: var(--sk-warning); }
-  .sk-notice[data-tone="danger"] { background: var(--sk-danger-bg); color: var(--sk-danger); }
-  .sk-notice[data-tone="accent"] { background: var(--sk-accent-soft); color: var(--sk-accent-fg); }
+  .sk-notice[data-tone="info"] { background: var(--sk-info-bg); color: var(--sk-info); border: 1px solid color-mix(in srgb, var(--sk-info) 22%, transparent); }
+  .sk-notice[data-tone="positive"] { background: var(--sk-positive-bg); color: var(--sk-positive); border: 1px solid color-mix(in srgb, var(--sk-positive) 22%, transparent); }
+  .sk-notice[data-tone="warning"] { background: var(--sk-warning-bg); color: var(--sk-warning); border: 1px solid color-mix(in srgb, var(--sk-warning) 24%, transparent); }
+  .sk-notice[data-tone="danger"] { background: var(--sk-danger-bg); color: var(--sk-danger); border: 1px solid color-mix(in srgb, var(--sk-danger) 24%, transparent); }
+  .sk-notice[data-tone="accent"] { background: var(--sk-accent-soft); color: var(--sk-accent-fg); border: 1px solid color-mix(in srgb, var(--sk-accent) 22%, transparent); }
 
   .sk-notice-icon {
     display: inline-flex;
@@ -243,6 +243,12 @@
     font-weight: 500;
     line-height: 1;
     white-space: nowrap;
+  }
+
+  [data-sukit-mode="dark"] .sk-kbd {
+    border-color: var(--sk-border-strong);
+    background: var(--sk-bg-elevated);
+    color: var(--sk-fg-secondary);
   }
 
   .sk-btn[data-size="xs"] .sk-kbd {

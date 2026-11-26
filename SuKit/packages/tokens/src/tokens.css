@@ -85,6 +85,9 @@
     --sk-bg-scrim: rgba(24, 21, 18, 0.42);
     --sk-chrome-bg: #f2efe8;
     --sk-overlay-bg: #ffffff;
+    --sk-tooltip-bg: var(--sk-fg);
+    --sk-tooltip-fg: var(--sk-fg-on-ink);
+    --sk-tooltip-border: transparent;
 
     --sk-fg: #1c1917;
     --sk-fg-secondary: #44403c;
@@ -154,6 +157,9 @@
     --sk-bg-scrim: rgba(0, 0, 0, 0.64);
     --sk-chrome-bg: #121110;
     --sk-overlay-bg: #24211e;
+    --sk-tooltip-bg: #2c2924;
+    --sk-tooltip-fg: #f3efe8;
+    --sk-tooltip-border: rgba(243, 239, 232, 0.16);
 
     --sk-fg: #f3efe8;
     --sk-fg-secondary: #cbc4b9;
@@ -180,8 +186,8 @@
 
     --sk-positive: #4cc38a;
     --sk-positive-bg: rgba(76, 195, 138, 0.14);
-    --sk-warning: #e5b34b;
-    --sk-warning-bg: rgba(229, 179, 75, 0.14);
+    --sk-warning: #f0c05a;
+    --sk-warning-bg: rgba(229, 179, 75, 0.16);
     --sk-danger: #f06a64;
     --sk-danger-hover: #e0524c;
     --sk-danger-solid: #c93b35;
@@ -229,6 +235,9 @@
     --sk-bg-scrim: rgba(13, 17, 23, 0.42);
     --sk-chrome-bg: #ffffff;
     --sk-overlay-bg: #ffffff;
+    --sk-tooltip-bg: var(--sk-fg);
+    --sk-tooltip-fg: var(--sk-fg-on-ink);
+    --sk-tooltip-border: transparent;
 
     --sk-fg: #0d1117;
     --sk-fg-secondary: #374151;
@@ -298,6 +307,9 @@
     --sk-bg-scrim: rgba(0, 0, 0, 0.70);
     --sk-chrome-bg: #08090b;
     --sk-overlay-bg: #14171c;
+    --sk-tooltip-bg: #1c2026;
+    --sk-tooltip-fg: #f3f5f7;
+    --sk-tooltip-border: rgba(255, 255, 255, 0.16);
 
     --sk-fg: #f3f5f7;
     --sk-fg-secondary: #c2c8d0;
@@ -373,6 +385,9 @@
     --sk-bg-scrim: rgba(17, 18, 29, 0.42);
     --sk-chrome-bg: #edf0f7;
     --sk-overlay-bg: #ffffff;
+    --sk-tooltip-bg: var(--sk-fg);
+    --sk-tooltip-fg: var(--sk-fg-on-ink);
+    --sk-tooltip-border: transparent;
 
     --sk-fg: #141625;
     --sk-fg-secondary: #3c4059;
@@ -442,6 +457,9 @@
     --sk-bg-scrim: rgba(6, 7, 14, 0.70);
     --sk-chrome-bg: #0c0d16;
     --sk-overlay-bg: #1c1e30;
+    --sk-tooltip-bg: #24273b;
+    --sk-tooltip-fg: #f2f3fa;
+    --sk-tooltip-border: rgba(226, 229, 255, 0.17);
 
     --sk-fg: #f2f3fa;
     --sk-fg-secondary: #c5c8de;
@@ -517,6 +535,9 @@
     --sk-bg-scrim: rgba(22, 28, 23, 0.44);
     --sk-chrome-bg: #ebe6dc;
     --sk-overlay-bg: #fbfaf6;
+    --sk-tooltip-bg: var(--sk-fg);
+    --sk-tooltip-fg: var(--sk-fg-on-ink);
+    --sk-tooltip-border: transparent;
 
     --sk-fg: #1f241f;
     --sk-fg-secondary: #434a41;
@@ -586,6 +607,9 @@
     --sk-bg-scrim: rgba(6, 10, 7, 0.68);
     --sk-chrome-bg: #0e120f;
     --sk-overlay-bg: #1e251f;
+    --sk-tooltip-bg: #232b25;
+    --sk-tooltip-fg: #eff1ec;
+    --sk-tooltip-border: rgba(239, 241, 236, 0.16);
 
     --sk-fg: #eff1ec;
     --sk-fg-secondary: #c4ccc0;
@@ -612,8 +636,8 @@
 
     --sk-positive: #5ec28c;
     --sk-positive-bg: rgba(94, 194, 140, 0.14);
-    --sk-warning: #e0b35a;
-    --sk-warning-bg: rgba(224, 179, 90, 0.14);
+    --sk-warning: #ebbf66;
+    --sk-warning-bg: rgba(224, 179, 90, 0.16);
     --sk-danger: #e87a6b;
     --sk-danger-hover: #d86252;
     --sk-danger-solid: #bd3e2f;
@@ -660,9 +684,12 @@
     --sk-bg-selected: rgba(0, 113, 227, 0.12);
     --sk-bg-scrim: rgba(15, 23, 42, 0.36);
     --sk-chrome-bg: rgba(248, 251, 255, 0.78);
-    --sk-overlay-bg: rgba(255, 255, 255, 0.86);
+    --sk-overlay-bg: rgba(255, 255, 255, 0.95);
+    --sk-tooltip-bg: var(--sk-fg);
+    --sk-tooltip-fg: var(--sk-fg-on-ink);
+    --sk-tooltip-border: transparent;
     --sk-chrome-blur: blur(16px);
-    --sk-overlay-blur: blur(22px);
+    --sk-overlay-blur: blur(24px);
     --sk-scrim-blur: blur(4px);
     --sk-rim-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.92);
 
@@ -733,9 +760,12 @@
     --sk-bg-selected: rgba(59, 158, 255, 0.18);
     --sk-bg-scrim: rgba(4, 7, 14, 0.68);
     --sk-chrome-bg: rgba(15, 20, 32, 0.80);
-    --sk-overlay-bg: rgba(24, 31, 47, 0.86);
+    --sk-overlay-bg: rgba(20, 26, 40, 0.95);
+    --sk-tooltip-bg: rgba(20, 26, 40, 0.96);
+    --sk-tooltip-fg: #f1f5ff;
+    --sk-tooltip-border: rgba(226, 236, 255, 0.20);
     --sk-chrome-blur: blur(16px);
-    --sk-overlay-blur: blur(22px);
+    --sk-overlay-blur: blur(24px);
     --sk-scrim-blur: blur(4px);
     --sk-rim-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.12);
 

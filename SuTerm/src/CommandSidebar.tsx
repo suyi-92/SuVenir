@@ -1113,7 +1113,7 @@ export function CommandSidebar({ open, disabled, repository, target, onSelect, o
     {open && <>
       <header className="connection-browser-heading">
         <h1>常用指令</h1>
-        <Menu.Root open={!blocked && sortOpen} onOpenChange={setSortOpen}>
+        <Menu.Root modal={false} open={!blocked && sortOpen} onOpenChange={setSortOpen}>
           <SuTermTooltip content="排序命令" disabled={sortOpen}>
             <Menu.Trigger asChild data-ui-popup-trigger="">
               <Button size="sm" variant="ghost" data-icon-only aria-label="排序命令"
@@ -1124,10 +1124,10 @@ export function CommandSidebar({ open, disabled, repository, target, onSelect, o
             </Menu.Trigger>
           </SuTermTooltip>
           <Menu.Portal>
-            <Menu.Content className="ui-action-menu ui-dropdown-menu sk-scroll" data-ui-menu-content="" data-ui-primitive="dropdown-menu"
+            <Menu.Content className="sk-menu-content sk-scroll" data-sk-menu-content="" data-sk-primitive="dropdown-menu"
               align="end" sideOffset={6} collisionPadding={12} loop>
               <Menu.RadioGroup aria-label="命令排序方式" value={sortOrder} onValueChange={changeSort}>
-                {commandSortOptions.map(([value, label]) => <Menu.RadioItem key={value} value={value} className="ui-menu-item">
+                {commandSortOptions.map(([value, label]) => <Menu.RadioItem key={value} value={value} className="sk-menu-item">
                   <span className="command-sidebar-sort-indicator"><Menu.ItemIndicator><Check size={14} aria-hidden="true" /></Menu.ItemIndicator></span>
                   <span>{label}</span>
                 </Menu.RadioItem>)}

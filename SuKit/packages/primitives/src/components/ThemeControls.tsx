@@ -4,6 +4,7 @@ import { useTheme, type ThemeMode } from '@sukit/tokens';
 import { cx } from '../internal/utils.ts';
 import { IconButton } from './Button.tsx';
 import { SegmentedControl } from './Navigation.tsx';
+import { Tooltip } from './Overlay.tsx';
 
 export interface ThemeModeToggleProps {
   size?: 'xs' | 'sm' | 'md' | 'lg';
@@ -12,15 +13,18 @@ export interface ThemeModeToggleProps {
 
 export function ThemeModeToggle({ size = 'sm', className }: ThemeModeToggleProps) {
   const { resolvedMode, toggleMode } = useTheme();
+  const label = resolvedMode === 'dark' ? '切换为浅色模式' : '切换为深色模式';
   return (
-    <IconButton
-      size={size}
-      variant="ghost"
-      className={cx('sk-theme-mode-toggle', className)}
-      label={resolvedMode === 'dark' ? '切换为浅色模式' : '切换为深色模式'}
-      icon={resolvedMode === 'dark' ? <Sun size={15} strokeWidth={1.7} /> : <Moon size={15} strokeWidth={1.7} />}
-      onClick={toggleMode}
-    />
+    <Tooltip content={label} side="bottom">
+      <IconButton
+        size={size}
+        variant="ghost"
+        className={cx('sk-theme-mode-toggle', className)}
+        label={label}
+        icon={resolvedMode === 'dark' ? <Sun size={15} strokeWidth={1.7} /> : <Moon size={15} strokeWidth={1.7} />}
+        onClick={toggleMode}
+      />
+    </Tooltip>
   );
 }
 

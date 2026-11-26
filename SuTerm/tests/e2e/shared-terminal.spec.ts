@@ -681,7 +681,7 @@ test("command sorting persists across the library and quick menu while editing u
     await button.hover();
     await expect.poll(() => page.getByRole("tooltip").allTextContents(), { timeout: 750 }).toEqual([label]);
   }
-  const search = library.getByRole("textbox", { name: "搜索命令", exact: true });
+  const search = library.getByRole("searchbox", { name: "搜索命令", exact: true });
   await search.fill("Alpha");
   await expectLibraryOrder([2, 3, 12, 0]);
   const grip = library.getByRole("button", { name: "调整「指令 12」的顺序", exact: true });

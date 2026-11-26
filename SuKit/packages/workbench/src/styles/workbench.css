@@ -448,14 +448,18 @@
   .sk-code-copy {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 5px;
-    padding: 2px 7px;
+    min-height: 24px;
+    min-width: 68px;
+    padding: 3px 8px;
     border: none;
     border-radius: var(--sk-radius-xs);
     background: transparent;
     color: var(--sk-fg-muted);
     font-size: var(--sk-text-2xs);
     cursor: pointer;
+    flex: none;
   }
 
   .sk-code-copy:hover {

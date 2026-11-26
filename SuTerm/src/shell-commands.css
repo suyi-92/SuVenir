@@ -48,6 +48,8 @@ div:has(> #shell-command-editor) { scrollbar-gutter: stable; }
 .shell-command-item-heading > span, .shell-command-item > p, .shell-command-empty { color: var(--sk-fg-secondary, inherit); }
 .shell-command-item > p { overflow-wrap: anywhere; }
 .shell-command-workspace .shell-command-item > p { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shell-command-card-actions { margin-inline-start: -8px; gap: 2px; }
+.shell-command-card-actions button { padding-inline: 8px; }
 .shell-command-send, .shell-command-empty { min-width: 0; margin: 0; padding: 1rem; border: 1px solid var(--sk-border); border-radius: .625rem; }
 .shell-command-send h3, .shell-command-send p { margin: 0; }
 .shell-command-send [aria-label="脱敏命令预览"] { padding: .625rem .75rem; background: var(--sk-bg-canvas); border: 1px solid var(--sk-border); border-radius: .375rem; }

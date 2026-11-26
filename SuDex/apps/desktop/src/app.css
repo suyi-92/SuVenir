@@ -101,6 +101,7 @@
   gap: var(--sk-space-2);
   height: 46px;
   padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--sk-border-subtle);
   flex: none;
   min-width: 0;
 }
