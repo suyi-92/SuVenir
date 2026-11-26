@@ -14,6 +14,8 @@ export interface WindowTitlebarProps extends React.HTMLAttributes<HTMLElement> {
   onStartDrag?: () => void;
 }
 
+const NO_DRAG_SELECTOR = 'button, input, select, textarea, a, [role="button"], [data-no-drag="true"]';
+
 export function WindowTitlebar({
   leading,
   center,
@@ -25,38 +27,56 @@ export function WindowTitlebar({
   onClose,
   onStartDrag,
   className,
+  onMouseDown,
+  onDoubleClick,
   ...rest
 }: WindowTitlebarProps) {
-  const handleDoubleClick = (e: React.MouseEvent<HTMLElement>) => {
-    if (!onToggleMaximize) return;
-    if ((e.target as HTMLElement).closest('button, input, select, textarea, a, [data-no-drag="true"]')) return;
-    onToggleMaximize();
-  };
+  const useManagedDrag = Boolean(onStartDrag);
 
   const handleMouseDown = (e: React.MouseEvent<HTMLElement>) => {
-    if (e.button !== 0 || !onStartDrag) return;
-    if ((e.target as HTMLElement).closest('button, input, select, textarea, a, [data-no-drag="true"]')) return;
-    onStartDrag();
+    onMouseDown?.(e);
+    if (e.defaultPrevented || e.button !== 0) return;
+    if ((e.target as HTMLElement).closest(NO_DRAG_SELECTOR)) return;
+
+    if (e.detail >= 2) {
+      if (onToggleMaximize) {
+        e.preventDefault();
+        onToggleMaximize();
+      }
+      return;
+    }
+
+    if (onStartDrag) {
+      e.preventDefault();
+      onStartDrag();
+    }
+  };
+
+  const handleDoubleClick = (e: React.MouseEvent<HTMLElement>) => {
+    onDoubleClick?.(e);
+    if (e.defaultPrevented || useManagedDrag || !onToggleMaximize) return;
+    if ((e.target as HTMLElement).closest(NO_DRAG_SELECTOR)) return;
+    onToggleMaximize();
   };
 
   return (
     <header
       className={cx('sk-titlebar', className)}
-      data-tauri-drag-region=""
+      data-tauri-drag-region={useManagedDrag ? undefined : ''}
       onDoubleClick={handleDoubleClick}
       onMouseDown={handleMouseDown}
       {...rest}
     >
-      <div className="sk-titlebar-left" data-no-drag="true">
+      <div className="sk-titlebar-left">
         {leading}
       </div>
-      <div className="sk-titlebar-center" data-tauri-drag-region="">
+      <div className="sk-titlebar-center" data-tauri-drag-region={useManagedDrag ? undefined : ''}>
         {center}
       </div>
-      <div className="sk-titlebar-right" data-no-drag="true">
+      <div className="sk-titlebar-right">
         {trailing}
         {showWindowControls ? (
-          <div className="sk-win-controls" aria-label="窗口控制">
+          <div className="sk-win-controls" aria-label="窗口控制" data-no-drag="true">
             <button type="button" className="sk-win-btn" aria-label="最小化" title="最小化" onClick={onMinimize}>
               <Minus size={14} strokeWidth={1.6} />
             </button>

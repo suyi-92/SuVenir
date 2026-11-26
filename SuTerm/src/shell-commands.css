@@ -54,12 +54,11 @@ div:has(> #shell-command-editor) { scrollbar-gutter: stable; }
   padding: .75rem .875rem;
   border: 1px solid var(--sk-border);
   border-radius: var(--sk-radius-lg);
-  background: var(--sk-bg-surface);
-  box-shadow: var(--sk-shadow-xs);
+  background: var(--app-card);
   cursor: pointer;
   transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
 }
-.shell-command-card:hover { border-color: var(--sk-border-strong); box-shadow: var(--sk-shadow-sm); }
+.shell-command-card:hover { background: var(--app-card-hover); border-color: var(--sk-border-strong); box-shadow: var(--sk-shadow-sm); }
 .shell-command-card[data-selected="true"] { border-color: color-mix(in srgb, var(--sk-accent) 60%, var(--sk-border)); background: var(--app-selected); }
 .shell-command-card[data-selected="true"]::before { content: ""; position: absolute; inset-block: .625rem; inset-inline-start: 0; border-inline-start: 2.5px solid var(--sk-accent); border-radius: 999px; pointer-events: none; }
 .shell-command-item-heading { gap: .25rem .5rem; min-width: 0; min-height: var(--sk-h-sm); }
@@ -88,12 +87,11 @@ div:has(> #shell-command-editor) { scrollbar-gutter: stable; }
   padding: 1.125rem;
   border: 1px solid var(--sk-border);
   border-radius: var(--sk-radius-lg);
-  background: var(--sk-bg-surface);
-  box-shadow: var(--sk-shadow-xs);
+  background: var(--app-card);
 }
 .shell-command-send h3, .shell-command-send p { margin: 0; }
 .shell-command-send [aria-label="脱敏命令预览"] { padding: .75rem .875rem; background: var(--sk-bg-inset); border: 1px solid var(--sk-border); border-radius: var(--sk-radius-md); font-family: var(--sk-font-mono); }
-.shell-command-parameter { display: grid; gap: .625rem; min-width: 0; padding: 12px; border: 1px solid var(--sk-border); border-radius: var(--sk-radius-lg); background: var(--sk-bg-surface); }
+.shell-command-parameter { display: grid; gap: .625rem; min-width: 0; padding: 12px; border: 1px solid var(--sk-border); border-radius: var(--sk-radius-lg); background: var(--app-card); }
 .shell-command-parameter-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 4px; }
 .shell-commands pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
 .shell-commands .shell-command-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

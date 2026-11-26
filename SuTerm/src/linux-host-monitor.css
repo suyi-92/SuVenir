@@ -76,8 +76,7 @@
   padding: 24px 16px;
   border: 1px solid var(--sk-border);
   border-radius: var(--sk-radius-lg);
-  background: var(--sk-bg-surface);
-  box-shadow: var(--sk-shadow-xs);
+  background: var(--app-card);
   text-align: center;
 }
 .monitor-empty > svg, .monitor-empty p { color: var(--sk-fg-muted); }
@@ -106,8 +105,7 @@
   padding: 12px 14px;
   border: 1px solid var(--sk-border);
   border-radius: var(--sk-radius-lg);
-  background: var(--sk-bg-surface);
-  box-shadow: var(--sk-shadow-xs);
+  background: var(--app-card);
 }
 .monitor-trend svg {
   display: block;
@@ -152,8 +150,7 @@
   min-width: 0;
   border: 1px solid var(--sk-border);
   border-radius: var(--sk-radius-lg);
-  background: var(--sk-bg-surface);
-  box-shadow: var(--sk-shadow-xs);
+  background: var(--app-card);
 }
 .monitor-table-frame {
   overflow-x: auto;

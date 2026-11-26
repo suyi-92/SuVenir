@@ -1,4 +1,5 @@
 .connection-browser {
+  --sk-field-bg: color-mix(in srgb, var(--sk-bg-canvas) 66%, var(--sk-bg-inset));
   display: flex;
   flex-direction: column;
   width: var(--sidebar-width);
@@ -19,7 +20,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 44px;
+  min-height: 42px;
   padding: 0 8px 0 14px;
   border-bottom: 1px solid var(--sk-border-subtle);
 }

@@ -32,6 +32,7 @@ import {
   type ResolvedThemeMode,
 } from '@sukit/primitives';
 import { WindowTitlebar } from '@sukit/workbench';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   formatWorkspaceShortLabel,
   normalizeWorkspaceDisplayPath,
@@ -117,31 +118,45 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   React.useEffect(() => {
     if (!inTauri) return;
     let active = true;
-    void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
-      try {
-        const win = getCurrentWindow();
-        const max = await win.isMaximized();
+    const win = getCurrentWindow();
+    void win
+      .isMaximized()
+      .then((max) => {
         if (active) setIsMaximized(max);
-      } catch {
-        // Ignore in non-window context
-      }
-    });
+      })
+      .catch(() => {});
+    let unlistenResize: (() => void) | undefined;
+    void win
+      .onResized(async () => {
+        try {
+          const max = await win.isMaximized();
+          if (active) setIsMaximized(max);
+        } catch {
+          // Ignore in non-window context
+        }
+      })
+      .then((unlisten) => {
+        if (!active) unlisten();
+        else unlistenResize = unlisten;
+      })
+      .catch(() => {});
     return () => {
       active = false;
+      unlistenResize?.();
     };
   }, [inTauri]);
 
   const handleMinimize = React.useCallback(() => {
     if (!inTauri) return;
-    void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().minimize()).catch(() => {});
+    void getCurrentWindow().minimize().catch(() => {});
   }, [inTauri]);
 
   const handleToggleMaximize = React.useCallback(() => {
     if (!inTauri) return;
-    void import('@tauri-apps/api/window')
-      .then(async ({ getCurrentWindow }) => {
-        const win = getCurrentWindow();
-        await win.toggleMaximize();
+    const win = getCurrentWindow();
+    void win
+      .toggleMaximize()
+      .then(async () => {
         setIsMaximized(await win.isMaximized());
       })
       .catch(() => {});
@@ -149,12 +164,12 @@ function DesktopShell({ client }: { client: SuDexClient }) {
 
   const handleCloseWindow = React.useCallback(() => {
     if (!inTauri) return;
-    void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().close()).catch(() => {});
+    void getCurrentWindow().close().catch(() => {});
   }, [inTauri]);
 
   const handleStartDrag = React.useCallback(() => {
     if (!inTauri) return;
-    void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().startDragging()).catch(() => {});
+    void getCurrentWindow().startDragging().catch(() => {});
   }, [inTauri]);
 
   const navigateView = React.useCallback(
@@ -1106,9 +1121,7 @@ export function App() {
 
   const handleResolvedModeChange = React.useCallback((resolvedMode: ResolvedThemeMode) => {
     if (!isTauriRuntime()) return;
-    void import('@tauri-apps/api/window')
-      .then(({ getCurrentWindow }) => getCurrentWindow().setTheme(resolvedMode))
-      .catch(() => {});
+    void getCurrentWindow().setTheme(resolvedMode).catch(() => {});
   }, []);
 
   return (

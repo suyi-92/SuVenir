@@ -16,7 +16,7 @@
   gap: 10px;
 }
 .extension-card, .extension-import-preview, .extension-local-list {
-  background: var(--sk-bg-surface);
+  background: var(--app-card);
   border: 1px solid var(--sk-border);
   border-radius: var(--sk-radius-md);
   padding: 12px;

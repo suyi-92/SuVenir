@@ -1,6 +1,6 @@
 [role="dialog"] > div:has(> .settings-center) { overflow:clip; }
 .settings-center { display:grid; grid-template-columns:clamp(164px,24%,216px) minmax(0,1fr); font-size:var(--sk-text-sm,13px); height:min(580px,calc(100dvh - 172px)); min-height:360px; margin:-16px -20px; overflow:hidden; }
-.settings-index { display:flex; flex-direction:column; min-height:0; overflow:visible; background:var(--sk-bg-rail,var(--sk-bg-subtle)); border-right:1px solid var(--sk-border-subtle); padding:16px 12px; }
+.settings-index { --sk-field-bg:color-mix(in srgb,var(--sk-bg-canvas) 66%,var(--sk-bg-inset)); display:flex; flex-direction:column; min-height:0; overflow:visible; background:var(--sk-bg-rail,var(--sk-bg-subtle)); border-right:1px solid var(--sk-border-subtle); padding:16px 12px; }
 .settings-index nav { display:grid; align-content:start; gap:4px; margin-top:14px; flex:1; min-height:0; overflow-y:auto; }
 .settings-index nav button { width:100%; justify-content:flex-start; border-radius:var(--sk-radius-md); }
 .settings-index nav [aria-current="page"], .settings-results button[data-selected] { --sk-bg-hover:var(--sk-bg-selected); background:var(--sk-bg-selected); color:var(--sk-fg); font-weight:600; }
@@ -18,7 +18,7 @@
 .settings-content [data-setting-item="help"] { justify-items:start; }
 .settings-content .setting-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:16px; }
 .settings-content .settings-ssh-actions > [data-setting-item] { margin:0; }
-.saved-ssh-passwords { margin:0; padding:0; border:1px solid var(--sk-border); border-radius:var(--sk-radius-lg); background:var(--sk-bg-surface); box-shadow:var(--sk-shadow-xs); list-style:none; overflow:hidden; }
+.saved-ssh-passwords { margin:0; padding:0; border:1px solid var(--sk-border); border-radius:var(--sk-radius-lg); background:var(--app-card); list-style:none; overflow:hidden; }
 .saved-ssh-passwords > li { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 10px 6px 14px; }
 .saved-ssh-passwords > li + li { border-top:1px solid var(--sk-border-subtle); }
 .saved-ssh-passwords > li > span { min-width:0; overflow-wrap:anywhere; }

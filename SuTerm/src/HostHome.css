@@ -43,8 +43,8 @@
   flex: none;
   border-radius: var(--sk-radius-xl);
   border: 1px solid var(--sk-border);
-  background: var(--sk-bg-surface);
-  box-shadow: var(--sk-shadow-sm);
+  background: var(--app-card);
+  box-shadow: var(--sk-shadow-xs);
 }
 
 .host-home-emblem img {
@@ -73,11 +73,10 @@
   padding: 5px 11px;
   border-radius: 999px;
   border: 1px solid var(--sk-border);
-  background: var(--sk-bg-surface);
+  background: var(--app-card-muted);
   color: var(--sk-fg-secondary);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  box-shadow: var(--sk-shadow-xs);
 }
 
 .host-home-stat-dot {
@@ -99,8 +98,7 @@
   padding: 18px 20px;
   border-radius: var(--sk-radius-xl);
   border: 1px solid var(--sk-border);
-  background: var(--sk-bg-surface);
-  box-shadow: var(--sk-shadow-xs);
+  background: var(--app-card-muted);
 }
 
 .host-home-hosts {
@@ -154,12 +152,12 @@
   min-width: 0;
   border: 1px solid var(--sk-border);
   border-radius: var(--sk-radius-lg);
-  background: var(--sk-bg-surface);
-  box-shadow: var(--sk-shadow-xs);
+  background: var(--app-card);
   transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, background-color 140ms ease;
 }
 
 .home-recent-list > li:hover {
+  background: var(--app-card-hover);
   border-color: color-mix(in srgb, var(--sk-accent) 46%, var(--sk-border));
   box-shadow: var(--sk-shadow-sm);
   transform: translateY(-1px);

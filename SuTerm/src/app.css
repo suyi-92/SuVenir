@@ -107,6 +107,9 @@ body:has(.workbench) {
   --app-canvas: var(--sk-bg-canvas);
   --app-sidebar: var(--sk-bg-rail);
   --app-panel: var(--sk-bg-surface);
+  --app-card: color-mix(in srgb, var(--sk-bg-surface) 58%, var(--sk-bg-inset));
+  --app-card-hover: var(--sk-bg-surface);
+  --app-card-muted: color-mix(in srgb, var(--sk-bg-subtle) 52%, var(--sk-bg-canvas));
   --app-soft: var(--sk-bg-subtle);
   --app-border: var(--sk-border);
   --app-text: var(--sk-fg);
@@ -206,7 +209,7 @@ body:has(.workbench) {
 }
 .workbench-titlebar {
   --workbench-caption-top-inset: 0px;
-  --workbench-titlebar-height: calc(var(--workbench-caption-top-inset) + max(38px, var(--workbench-caption-height, 0px)));
+  --workbench-titlebar-height: calc(var(--workbench-caption-top-inset) + max(34px, var(--workbench-caption-height, 0px)));
   --workbench-caption-gutter: max(12px, var(--workbench-caption-reserve, 0px));
   --workbench-command-width: min(460px, calc(100vw - 2 * var(--workbench-caption-gutter)));
   position: relative;
@@ -239,17 +242,18 @@ body:has(.workbench) {
   width: var(--workbench-command-width);
   border: 1px solid var(--sk-border);
   border-radius: var(--sk-radius-md);
-  background: var(--sk-bg-surface);
-  box-shadow: var(--sk-shadow-xs);
+  background: color-mix(in srgb, var(--sk-bg-canvas) 62%, var(--sk-bg-subtle));
   transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
 .workbench-command-entry:hover {
+  background: var(--sk-bg-surface);
   border-color: var(--sk-border-strong);
-  box-shadow: var(--sk-shadow-sm);
+  box-shadow: var(--sk-shadow-xs);
 }
 .workbench-command-entry > button {
+  height: 26px;
   justify-content: flex-start;
   padding-inline: 10px 7px;
   color: var(--sk-fg-muted);
@@ -341,7 +345,7 @@ body:has(.workbench) {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 44px;
+  height: 42px;
   flex-shrink: 0;
   min-width: 0;
   padding: 0 12px;
@@ -551,7 +555,7 @@ body:has(.workbench) {
   color: var(--terminal-text);
 }
 .terminal-workspace[data-terminal-theme="light"] {
-  --terminal-bg: #faf9f5;
+  --terminal-bg: #f6f3ec;
   --terminal-text: #1c1917;
   --terminal-border: rgba(28, 25, 23, 0.14);
   --terminal-muted: #706a62;
@@ -579,7 +583,7 @@ body:has(.workbench) {
   --terminal-accent: #7c7aff;
 }
 :root[data-sukit-theme="silk"] .terminal-workspace[data-terminal-theme="light"] {
-  --terminal-bg: #f6f7fb;
+  --terminal-bg: #f3f5fa;
   --terminal-text: #141625;
   --terminal-border: rgba(20, 22, 37, 0.12);
   --terminal-muted: #656a85;
@@ -593,7 +597,7 @@ body:has(.workbench) {
   --terminal-accent: #4ec4a7;
 }
 :root[data-sukit-theme="botanical"] .terminal-workspace[data-terminal-theme="light"] {
-  --terminal-bg: #f5f2eb;
+  --terminal-bg: #f3f0e8;
   --terminal-text: #1f241f;
   --terminal-border: rgba(31, 36, 31, 0.14);
   --terminal-muted: #687065;
@@ -607,7 +611,7 @@ body:has(.workbench) {
   --terminal-accent: #3b9eff;
 }
 :root[data-sukit-theme="glass"] .terminal-workspace[data-terminal-theme="light"] {
-  --terminal-bg: #f1f5fb;
+  --terminal-bg: #eef3fa;
   --terminal-text: #0f172a;
   --terminal-border: rgba(15, 23, 42, 0.13);
   --terminal-muted: #64748b;
@@ -676,20 +680,12 @@ body:has(.workbench) {
   color: var(--app-text);
 }
 .session-tab[data-active] {
-  background: var(--sk-bg-surface);
+  background: var(--app-card);
   border-color: var(--sk-border);
-  box-shadow: var(--sk-shadow-xs);
+  border-bottom-width: 0;
+  box-shadow: inset 0 1.5px 0 color-mix(in srgb, var(--app-accent) 65%, transparent);
   color: var(--app-text);
   font-weight: 550;
-}
-.session-tab[data-active]::after {
-  content: "";
-  position: absolute;
-  inset: auto 10px -1px;
-  height: 2px;
-  border-radius: 999px;
-  background: var(--app-accent);
-  pointer-events: none;
 }
 .session-tab[data-tab-dragging] {
   opacity: 0.55;
@@ -1166,7 +1162,7 @@ body:has(.workbench) {
   padding: 8px 12px;
   border: 1px solid var(--sk-border);
   border-radius: var(--sk-radius-md);
-  background: var(--sk-bg-surface);
+  background: var(--app-card);
 }
 .host-editor-support,
 .host-editor-support-content {

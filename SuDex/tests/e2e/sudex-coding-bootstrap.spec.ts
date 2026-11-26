@@ -218,3 +218,62 @@ test('interrupting pending Approval via Stop button renders 已取消 receipt, u
   await expect(page.locator('.sudex-banner')).toHaveCount(0);
   await assertZeroOverflowAndCleanFocus(page, true);
 });
+
+test('inTauri WindowTitlebar starts dragging once synchronously on mousedown and toggles maximize on double-click without conflict', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.addInitScript(() => {
+    const winCalls: string[] = [];
+    (window as unknown as { __sudexWinCalls: string[] }).__sudexWinCalls = winCalls;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
+      invoke: async (cmd: string) => {
+        if (cmd.startsWith('plugin:window|')) {
+          winCalls.push(cmd);
+        }
+        return false;
+      },
+      transformCallback: () => 1,
+      unregisterCallback: () => {},
+    };
+  });
+
+  await page.goto('/?mock=1&streamDelay=15&workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuTerm');
+  const titlebar = page.locator('.sk-titlebar');
+  await expect(titlebar).toBeVisible();
+  await expect(titlebar).not.toHaveAttribute('data-tauri-drag-region');
+
+  const readCalls = () =>
+    page.evaluate(() => {
+      const w = window as unknown as { __sudexWinCalls: string[] };
+      const copy = w.__sudexWinCalls.slice();
+      w.__sudexWinCalls.length = 0;
+      return copy;
+    });
+  await readCalls();
+
+  // 1. Single mousedown on center titlebar triggers exactly 1 start_dragging IPC
+  const centerBox = (await titlebar.locator('.sk-titlebar-center').boundingBox())!;
+  await page.mouse.move(centerBox.x + centerBox.width / 2, centerBox.y + centerBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.up();
+  expect(await readCalls()).toEqual(['plugin:window|start_dragging']);
+
+  // 2. Single mousedown on brand text "SuDex" also drags cleanly
+  const brandBox = (await titlebar.locator('.sudex-rail-brand-name').boundingBox())!;
+  await page.mouse.move(brandBox.x + brandBox.width / 2, brandBox.y + brandBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.up();
+  expect(await readCalls()).toEqual(['plugin:window|start_dragging']);
+
+  // 3. Clicking sidebar toggle button inside titlebar does NOT trigger start_dragging
+  await titlebar.getByTestId('sudex-sidebar-toggle').click();
+  expect(await readCalls()).toEqual([]);
+
+  // 4. Double-clicking titlebar triggers start_dragging on 1st down and toggle_maximize on 2nd down (never double start_dragging)
+  await page.mouse.dblclick(centerBox.x + 40, centerBox.y + centerBox.height / 2);
+  const dblCalls = await readCalls();
+  expect(dblCalls.filter((c) => c === 'plugin:window|start_dragging')).toHaveLength(1);
+  expect(dblCalls.filter((c) => c === 'plugin:window|toggle_maximize')).toHaveLength(1);
+});

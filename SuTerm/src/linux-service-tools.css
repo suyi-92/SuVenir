@@ -28,7 +28,7 @@
   margin: 0;
   border: 1px solid var(--sk-border);
   border-radius: var(--sk-radius-md);
-  background: var(--sk-bg-surface);
+  background: var(--app-card);
 }
 .linux-service-list {
   list-style: none;

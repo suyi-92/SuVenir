@@ -42,7 +42,7 @@
     padding: 0 11px;
     border-radius: var(--sk-radius-md);
     border: 1px solid var(--sk-border);
-    background: var(--sk-bg-surface);
+    background: var(--sk-field-bg, var(--sk-bg-surface));
     color: var(--sk-fg);
     transition: border-color var(--sk-dur-fast) var(--sk-ease), box-shadow var(--sk-dur-fast) var(--sk-ease), background-color var(--sk-dur-fast) var(--sk-ease);
   }
@@ -64,6 +64,7 @@
   }
 
   .sk-input-wrap:focus-within {
+    background: var(--sk-bg-elevated, var(--sk-bg-surface));
     border-color: var(--sk-border-focus);
     box-shadow: var(--sk-ring-focus);
   }
@@ -168,7 +169,7 @@
     padding: 9px 11px;
     border-radius: var(--sk-radius-md);
     border: 1px solid var(--sk-border);
-    background: var(--sk-bg-surface);
+    background: var(--sk-field-bg, var(--sk-bg-surface));
     color: var(--sk-fg);
     font-size: var(--sk-text-sm);
     line-height: 1.55;
@@ -218,7 +219,7 @@
     padding: 0 11px;
     border-radius: var(--sk-radius-md);
     border: 1px solid var(--sk-border);
-    background: var(--sk-bg-surface);
+    background: var(--sk-field-bg, var(--sk-bg-surface));
     color: var(--sk-fg);
     font-size: var(--sk-text-sm);
     cursor: pointer;

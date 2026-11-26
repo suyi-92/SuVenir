@@ -44,7 +44,7 @@ test("the sidebar fades only the workbench surface and updates its native captio
   await openWorkbench(page);
   expect(await samples(page)).toEqual([]);
   await expect.poll(() => sshCalls(page, "workbench_caption")).toContainEqual({ command: "workbench_caption", args: {
-    theme: "dark", background: 0x181715, foreground: 0xf3efe8,
+    theme: "dark", background: 0x121110, foreground: 0xf3efe8,
   } });
   const button = themeButton(page);
   const workbench = page.locator(".workbench-body");
@@ -54,7 +54,7 @@ test("the sidebar fades only the workbench surface and updates its native captio
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   await expect.poll(() => samples(page)).toEqual([{ surface: "workbench-body", titlebar: "none", root: "none", duration: 140 }]);
   await expect.poll(() => sshCalls(page, "workbench_caption")).toContainEqual({ command: "workbench_caption", args: {
-    theme: "light", background: 0xfaf9f5, foreground: 0x1c1917,
+    theme: "light", background: 0xece6db, foreground: 0x1c1917,
   } });
   expect(await sshCalls(page, "plugin:window|set_theme")).toEqual([]);
   await expect(button).toBeFocused();
@@ -78,13 +78,13 @@ test("settings keeps the selected system preference and changes an open dialog i
   await expect.poll(() => samples(page)).toEqual([{ surface: "sk-dialog-content", titlebar: "none", root: "none", duration: 140 }]);
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   await expect.poll(() => sshCalls(page, "workbench_caption")).toContainEqual({ command: "workbench_caption", args: {
-    theme: null, background: 0xfaf9f5, foreground: 0x1c1917,
+    theme: null, background: 0xece6db, foreground: 0x1c1917,
   } });
   await expect(page.locator("html")).not.toHaveAttribute("data-suterm-theme-transition");
   await page.emulateMedia({ colorScheme: "dark" });
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await expect.poll(() => sshCalls(page, "workbench_caption")).toContainEqual({ command: "workbench_caption", args: {
-    theme: null, background: 0x181715, foreground: 0xf3efe8,
+    theme: null, background: 0x121110, foreground: 0xf3efe8,
   } });
   await expect(select).toHaveText("跟随系统");
   expect(await samples(page)).toHaveLength(1);

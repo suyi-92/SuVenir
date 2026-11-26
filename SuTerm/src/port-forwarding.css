@@ -22,8 +22,7 @@
   padding: 14px;
   border: 1px solid var(--sk-border);
   border-radius: var(--sk-radius-lg);
-  background: var(--sk-bg-surface);
-  box-shadow: var(--sk-shadow-xs);
+  background: var(--app-card);
 }
 .forward-form {
   display: grid;
@@ -66,8 +65,7 @@
   padding: 14px;
   border: 1px solid var(--sk-border);
   border-radius: var(--sk-radius-lg);
-  background: var(--sk-bg-surface);
-  box-shadow: var(--sk-shadow-xs);
+  background: var(--app-card);
 }
 .forward-discovery-heading, .forward-listener, .forward-listener-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .forward-discovery-heading, .forward-listener { justify-content: space-between; }
