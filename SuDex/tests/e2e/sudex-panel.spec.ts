@@ -331,15 +331,15 @@ test('medium viewports (820px & 900px) adapt settings via container queries with
     };
 
     await assertSettingsZeroOverflow();
-    await tabs.getByRole('button', { name: /Skills/ }).click();
+    await tabs.getByRole('tab', { name: /Skills/ }).click();
     await expect(page.getByTestId('sudex-skills-tab-panel')).toBeVisible();
     await assertSettingsZeroOverflow();
 
-    await tabs.getByRole('button', { name: /提示词/ }).click();
+    await tabs.getByRole('tab', { name: /提示词/ }).click();
     await expect(page.getByTestId('sudex-prompts-tab-panel')).toBeVisible();
     await assertSettingsZeroOverflow();
 
-    await tabs.getByRole('button', { name: /MCP 工具/ }).click();
+    await tabs.getByRole('tab', { name: /MCP 工具/ }).click();
     await expect(page.getByTestId('sudex-mcp-tab-panel')).toBeVisible();
     await assertSettingsZeroOverflow();
   }

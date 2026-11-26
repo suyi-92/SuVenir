@@ -7,11 +7,18 @@ import { WindowTheme } from "./WindowTheme";
 import { encodeNativeEventArgs, nativeElementType, type NativeWireValue, type NativeWireElement, type NativeWireHandler } from "./native-view-protocol";
 import { decodeNativeWindowPayload, type NativeWindowPayloadEncoding } from "./native-window-payload";
 import "./native-window.css";
+import "./ConnectionPanel.css";
+import "./settings-center.css";
+import "./terminal-recording.css";
 import "./sftp-files.css";
+import "./sftp-editor.css";
 import "./linux-host-monitor.css";
+import "./linux-service-tools.css";
 import "./port-forwarding.css";
 import "./tool-connection-check.css";
 import "./shell-commands.css";
+import "./extension-catalog.css";
+import "./scrollbars.css";
 
 export interface NativeWindowSession { ownerEpoch: number; clientEpoch: number; windowId: string }
 export interface NativeWindowView {
@@ -590,7 +597,7 @@ export function NativeWindowSurface({ view, revision, send, onClose, onDisplayed
   const initialLease = useRef(view.lease);
   const context = { send, revision, lease: view.lease, kind:view.kind, interactive:!disabled&&!view.blocked,
     entered: !awaitingEntry, requireExplicitOpen:initialLease.current!==view.lease };
-  const titleInCaption = view.kind === "host" || view.kind === "host-support" || view.kind === "sftp-properties";
+  const titleInCaption = view.kind === "host" || view.kind === "host-support" || view.kind === "sftp-properties" || view.kind === "settings";
   useLayoutEffect(() => { onDisplayed?.(view.lease, revision); }, [view, revision, onDisplayed]);
   focusCurrent.current = () => {
     const surface = root.current;

@@ -127,8 +127,11 @@ body:has(.workbench) {
   color: var(--app-text);
   background: var(--app-canvas);
 }
+.workbench[data-sidebar="commands"] {
+  --sidebar-default: clamp(236px, 22vw, 272px);
+}
 .workbench:is([data-sidebar="sftp"], [data-sidebar="monitor"], [data-sidebar="forward"]) {
-  --sidebar-default: clamp(290px, 26vw, 380px);
+  --sidebar-default: clamp(284px, 24vw, 336px);
 }
 .skip-link {
   position: fixed;
@@ -287,7 +290,7 @@ body:has(.workbench) {
   letter-spacing: .01em;
 }
 .workbench-body {
-  --sidebar-width: clamp(192px, var(--sidebar-preferred, var(--sidebar-default)), var(--sidebar-limit, 840px));
+  --sidebar-width: clamp(180px, var(--sidebar-preferred, var(--sidebar-default)), var(--sidebar-limit, 840px));
   border-block-start: 1px solid var(--sk-border-subtle);
   display: flex;
   flex: 1;
@@ -633,6 +636,7 @@ body:has(.workbench) {
   flex: 0 1 auto;
   height: 100%;
   min-width: 0;
+  padding-inline: 3px;
   overflow: clip;
   scrollbar-width: none;
   gap: 3px;
@@ -680,10 +684,10 @@ body:has(.workbench) {
   color: var(--app-text);
 }
 .session-tab[data-active] {
-  background: var(--app-card);
-  border-color: var(--sk-border);
+  background: var(--sk-bg-surface);
+  border-color: transparent;
   border-bottom-width: 0;
-  box-shadow: inset 0 1.5px 0 color-mix(in srgb, var(--app-accent) 65%, transparent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), inset 0 0 0 1px var(--sk-border-strong);
   color: var(--app-text);
   font-weight: 550;
 }
@@ -722,6 +726,8 @@ body:has(.workbench) {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  padding: 3px;
+  margin: -3px;
   overflow: hidden;
   white-space: nowrap;
   font-size: 12px;

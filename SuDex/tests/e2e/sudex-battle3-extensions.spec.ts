@@ -33,14 +33,14 @@ test('Battle 3 wide mode: 4-tab settings (Models/Skills/Prompts/MCP), per-tool d
   await page.getByTestId('sudex-settings-btn').click();
   const settingsTabs = page.getByTestId('sudex-settings-tabs');
   await expect(settingsTabs).toBeVisible();
-  await expect(settingsTabs.getByRole('button', { name: /模型与 API/ })).toBeVisible();
-  await expect(settingsTabs.getByRole('button', { name: /Skills/ })).toBeVisible();
-  await expect(settingsTabs.getByRole('button', { name: /提示词/ })).toBeVisible();
-  await expect(settingsTabs.getByRole('button', { name: /MCP 工具/ })).toBeVisible();
+  await expect(settingsTabs.getByRole('tab', { name: /模型与 API/ })).toBeVisible();
+  await expect(settingsTabs.getByRole('tab', { name: /Skills/ })).toBeVisible();
+  await expect(settingsTabs.getByRole('tab', { name: /提示词/ })).toBeVisible();
+  await expect(settingsTabs.getByRole('tab', { name: /MCP 工具/ })).toBeVisible();
   await assertZeroOverflow(page);
 
   // 1. Skills tab: project rules badge + toggle skill on/off + refresh scan
-  await settingsTabs.getByRole('button', { name: /Skills/ }).click();
+  await settingsTabs.getByRole('tab', { name: /Skills/ }).click();
   await expect(page.getByTestId('sudex-skills-tab-panel')).toBeVisible();
   await expect(page.getByTestId('sudex-project-rules-bar')).toContainText('AGENTS.md');
 
@@ -56,7 +56,7 @@ test('Battle 3 wide mode: 4-tab settings (Models/Skills/Prompts/MCP), per-tool d
   await assertZeroOverflow(page);
 
   // 2. Prompts tab: builtin presets read-only + create custom preset + activate + clear + delete
-  await settingsTabs.getByRole('button', { name: /提示词/ }).click();
+  await settingsTabs.getByRole('tab', { name: /提示词/ }).click();
   await expect(page.getByTestId('sudex-prompts-tab-panel')).toBeVisible();
   await expect(page.getByTestId('sudex-prompt-row-builtin-default')).toBeVisible();
   await expect(page.getByTestId('sudex-prompt-delete-builtin-default')).toHaveCount(0);
@@ -76,7 +76,7 @@ test('Battle 3 wide mode: 4-tab settings (Models/Skills/Prompts/MCP), per-tool d
   await assertZeroOverflow(page);
 
   // 3. MCP tab: import from Codex (defaults disabled), create & test Streamable HTTP server, disable individual tool
-  await settingsTabs.getByRole('button', { name: /MCP 工具/ }).click();
+  await settingsTabs.getByRole('tab', { name: /MCP 工具/ }).click();
   await expect(page.getByTestId('sudex-mcp-tab-panel')).toBeVisible();
 
   await page.getByTestId('sudex-mcp-import-codex-btn').click();
@@ -138,15 +138,15 @@ test('Battle 3 360x760 narrow sidebar mode: 4-tab settings navigation and dark t
   await expect(settingsTabs).toBeVisible();
   await assertZeroOverflow(page);
 
-  await settingsTabs.getByRole('button', { name: /Skills/ }).click();
+  await settingsTabs.getByRole('tab', { name: /Skills/ }).click();
   await expect(page.getByTestId('sudex-skills-tab-panel')).toBeVisible();
   await assertZeroOverflow(page);
 
-  await settingsTabs.getByRole('button', { name: /提示词/ }).click();
+  await settingsTabs.getByRole('tab', { name: /提示词/ }).click();
   await expect(page.getByTestId('sudex-prompts-tab-panel')).toBeVisible();
   await assertZeroOverflow(page);
 
-  await settingsTabs.getByRole('button', { name: /MCP 工具/ }).click();
+  await settingsTabs.getByRole('tab', { name: /MCP 工具/ }).click();
   await expect(page.getByTestId('sudex-mcp-tab-panel')).toBeVisible();
   await assertZeroOverflow(page);
 

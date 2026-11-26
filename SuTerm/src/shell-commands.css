@@ -148,7 +148,7 @@ button[data-shell-command-reorder]:hover,
 [data-command-reorder-list][data-command-dragging] > [data-command-drag-source] { transition: none; }
 [data-command-reorder-list] > [data-command-drag-source] {
   z-index: 2;
-  background: var(--sk-bg-surface);
+  background: color-mix(in srgb, var(--sk-overlay-bg) 96%, var(--sk-bg-canvas));
   border-color: var(--sk-border-strong);
   box-shadow: var(--sk-shadow-md);
 }

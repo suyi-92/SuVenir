@@ -68,10 +68,11 @@ export function WindowTheme() {
     }
     async function synchronize() {
       const isMain = win.label === "main";
+      const isChildApp = win.label.startsWith("app-");
       const surface = isMain
         ? document.querySelector(".workbench")
-        : win.label.startsWith("app-")
-          ? document.documentElement
+        : isChildApp
+          ? document.querySelector(".native-window-client") ?? document.body
           : null;
       if (!surface) {
         await win.setTheme(theme);
@@ -83,7 +84,9 @@ export function WindowTheme() {
         ? null
         : titlebar
           ? resolveElementRgb(titlebar, surface) ?? resolveTokenRgb(style, "--sk-chrome-bg")
-          : resolveElementRgb(surface, document.body) ?? resolveTokenRgb(style, isMain ? "--app-canvas" : "--sk-bg-canvas");
+          : isChildApp
+            ? resolveTokenRgb(style, "--sk-chrome-bg") ?? resolveElementRgb(surface, document.body) ?? resolveTokenRgb(style, "--sk-bg-canvas")
+            : resolveElementRgb(surface, document.body) ?? resolveTokenRgb(style, "--app-canvas");
       const foreground = contrast.matches
         ? null
         : resolveTokenRgb(style, isMain ? "--app-text" : "--sk-fg");

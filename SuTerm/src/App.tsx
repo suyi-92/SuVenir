@@ -2849,7 +2849,7 @@ function Workbench() {
               />
             </div>}
             {active && <div className="workspace-terminal-actions" role="group" aria-label="终端工具">
-              {tabsForActiveHost && <Tooltip content="当前主机范围 · 显示全部会话">
+              {tabsForActiveHost && <Tooltip content="当前主机范围 · 显示全部会话" side="bottom">
                 <IconButton icon="layers" label="显示全部会话" size="sm" variant="ghost" aria-pressed="true"
                   onClick={() => setTabsForActiveHost(false)} />
               </Tooltip>}

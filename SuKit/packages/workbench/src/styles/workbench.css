@@ -412,7 +412,7 @@
 
   .sk-cmdk-item-group {
     font-size: var(--sk-text-2xs);
-    color: var(--sk-fg-subtle);
+    color: var(--sk-fg-muted);
     padding: 2px 6px;
     border-radius: var(--sk-radius-xs);
     background: var(--sk-bg-subtle);
@@ -479,6 +479,7 @@
     padding: 10px 0;
     overflow-x: auto;
     font-family: var(--sk-font-mono);
+    font-variant-ligatures: none;
     font-size: 12.5px;
     line-height: 1.55;
     color: var(--sk-code-fg);
@@ -525,13 +526,18 @@
     white-space: pre;
   }
   .sk-diff-ln {
-    width: 30px;
+    display: inline-grid;
+    grid-template-columns: 24px 24px;
+    gap: 6px;
     padding-right: 10px;
     text-align: right;
     color: var(--sk-fg-subtle);
     user-select: none;
     flex: none;
     font-variant-numeric: tabular-nums;
+  }
+  .sk-diff-ln-col {
+    min-width: 0;
   }
   .sk-diff-text {
     white-space: pre;

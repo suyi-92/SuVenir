@@ -19,7 +19,23 @@
 }
 
 .command-sidebar .command-sidebar-group + .command-sidebar-group {
+  margin-top: 9px;
   border-block-start: 0;
+}
+
+.command-sidebar .command-sidebar-group + .command-sidebar-group::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  inset-inline: 4px;
+  height: 1px;
+  background: var(--sk-border-subtle);
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.command-sidebar .command-sidebar-tree:is([data-command-sidebar-dragging], [data-command-drag-landing]) .command-sidebar-group + .command-sidebar-group::before {
+  opacity: 0;
 }
 
 .command-sidebar .command-group-heading {
@@ -28,14 +44,9 @@
   align-items: center;
   min-width: 0;
   padding-inline: 1px 2px;
+  border-radius: var(--sk-radius-sm);
   touch-action: none;
   user-select: none;
-}
-
-.command-sidebar .command-sidebar-group + .command-sidebar-group > .command-group-heading {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-block-start: 1px solid var(--sk-border-subtle);
 }
 
 .command-sidebar .command-group-toggle {
@@ -55,6 +66,8 @@
 .command-sidebar .command-group-toggle .connection-group-label > span {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -67,23 +80,25 @@
 
 .command-sidebar .command-group-heading > button[data-command-group-reorder],
 .command-sidebar .command-sidebar-row > button[data-shell-command-reorder] {
-  cursor: default;
-  opacity: .5;
+  cursor: grab;
+  opacity: .32;
   touch-action: none;
   user-select: none;
+  transition: opacity 120ms ease;
 }
 
-.command-sidebar .command-group-heading > button[data-command-group-reorder]:hover,
+.command-sidebar .command-group-heading:hover > button[data-command-group-reorder],
+.command-sidebar .command-sidebar-row:hover > button[data-shell-command-reorder],
 :root:not([data-ui-input-modality="pointer"]) .command-sidebar .command-group-heading > button[data-command-group-reorder]:focus-visible:not([data-pointer-focus]),
 .command-sidebar .command-sidebar-group[data-group-drag-source] > .command-group-heading > button[data-command-group-reorder],
-.command-sidebar .command-sidebar-row > button[data-shell-command-reorder]:hover,
 :root:not([data-ui-input-modality="pointer"]) .command-sidebar .command-sidebar-row > button[data-shell-command-reorder]:focus-visible:not([data-pointer-focus]),
 .command-sidebar .command-sidebar-row[data-command-drag-source] > button[data-shell-command-reorder] {
-  opacity: 1;
+  opacity: 0.9;
 }
 
 .command-sidebar .command-group-heading > button[data-command-group-add] {
-  opacity: .65;
+  opacity: .45;
+  transition: opacity 120ms ease;
 }
 
 .command-sidebar .command-group-heading:hover > button[data-command-group-add],
@@ -94,7 +109,9 @@
 
 .command-sidebar .command-sidebar-row {
   position: relative;
-  gap: 2px;
+  gap: 1px;
+  min-height: 30px;
+  border-radius: var(--sk-radius-sm);
 }
 
 .command-sidebar .command-sidebar-row:not([data-command-drag-source]) {
@@ -113,7 +130,7 @@
 
 :root:has(.command-sidebar-tree[data-command-sidebar-dragging]),
 :root:has(.command-sidebar-tree[data-command-sidebar-dragging]) * {
-  cursor: default !important;
+  cursor: grabbing;
 }
 
 .command-sidebar .command-sidebar-tree:is([data-command-sidebar-dragging], [data-command-drag-landing]) .command-sidebar-group {
@@ -142,50 +159,72 @@
 
 .command-sidebar .command-sidebar-row[data-command-drag-source] {
   z-index: 4;
-  background: var(--sk-bg-surface);
+  background: color-mix(in srgb, var(--sk-overlay-bg) 96%, var(--sk-bg-canvas));
   box-shadow: var(--sk-shadow-md);
-  border-radius: 4px;
+  border-radius: var(--sk-radius-sm);
+  outline: 1px solid var(--sk-border-strong);
   pointer-events: none;
 }
 
 .command-sidebar .command-sidebar-group[data-group-drag-source] {
   z-index: 3;
-  background: var(--sk-bg-surface);
+  background: color-mix(in srgb, var(--sk-overlay-bg) 96%, var(--sk-bg-canvas));
   box-shadow: var(--sk-shadow-md);
-  border-radius: 6px;
-  outline: 1px solid var(--sk-border);
+  border-radius: var(--sk-radius-md);
+  outline: 1px solid var(--sk-border-strong);
   pointer-events: none;
 }
 
-.command-sidebar .command-sidebar-group[data-group-drag-source] > .command-group-heading {
-  border-block-start-color: transparent;
+.command-sidebar .command-sidebar-group[data-group-drag-source] .command-group-toggle button {
+  --sk-bg-hover: transparent;
+  background: transparent;
 }
 
 .command-sidebar .command-sidebar-group[data-group-drop="inside"] > .command-group-heading {
-  background: color-mix(in srgb, var(--app-accent) 10%, transparent);
+  background: color-mix(in srgb, var(--app-accent) 12%, transparent);
 }
 
 .command-sidebar .command-sidebar-group[data-group-drop="inside"] {
-  background: color-mix(in srgb, var(--app-accent) 4%, transparent);
+  border-radius: var(--sk-radius-md);
+  background: color-mix(in srgb, var(--app-accent) 5%, transparent);
 }
 
 .command-sidebar .command-group-heading > button[data-command-group-reorder],
 .command-sidebar .command-sidebar-row > button[data-shell-command-reorder] {
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 22px;
 }
 
 .command-sidebar .command-sidebar-row > button[data-command-action] {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   padding: 0;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.command-sidebar .command-sidebar-row > button[data-command-action][aria-pressed="true"],
+.command-sidebar .command-sidebar-row:hover > button[data-command-action],
+.command-sidebar .command-sidebar-row:focus-within > button[data-command-action],
+.command-sidebar .command-sidebar-row[data-command-drag-source] > button[data-command-action][aria-pressed="true"] {
+  opacity: 1;
+}
+
+.command-sidebar-label,
+.command-sidebar .command-sidebar-row .host-row-name {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 450;
+  line-height: 1.4;
+  color: var(--app-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: none;
 }
 
 .command-sidebar-label {
-  display: block;
   padding-inline: 4px;
-  color: var(--app-text);
-  user-select: none;
 }
 
 .command-sidebar .command-sidebar-row .host-row-action button {
@@ -208,6 +247,12 @@
   color: var(--sk-danger);
   font-size: 12px;
   overflow-wrap: anywhere;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .command-sidebar .command-sidebar-row > button[data-command-action] {
+    opacity: 0.85;
+  }
 }
 
 @media (forced-colors: active) {

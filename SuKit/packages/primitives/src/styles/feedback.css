@@ -319,7 +319,7 @@
   }
 
   .sk-collapsible-content {
-    padding: 4px 0 4px 20px;
+    padding: 4px 0 4px 28px;
   }
 
   .sk-progress-wrap {
@@ -327,6 +327,7 @@
     flex-direction: column;
     gap: 6px;
     min-width: 0;
+    flex: 1;
   }
 
   .sk-progress-head {
@@ -341,6 +342,7 @@
   .sk-progress-label {
     font-weight: 500;
     color: var(--sk-fg);
+    white-space: nowrap;
   }
 
   .sk-progress-pct {

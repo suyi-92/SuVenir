@@ -145,11 +145,9 @@ export function ThemePicker({
                 <span className="sk-theme-card-title">{item.label}</span>
                 {!compact ? <span className="sk-theme-card-desc">{item.description}</span> : null}
               </span>
-              {active ? (
-                <span className="sk-theme-card-check" aria-hidden="true">
-                  <Check size={14} strokeWidth={2.2} />
-                </span>
-              ) : null}
+              <span className="sk-theme-card-check" data-visible={active ? 'true' : undefined} aria-hidden="true">
+                <Check size={14} strokeWidth={2.2} />
+              </span>
             </button>
           );
         })}

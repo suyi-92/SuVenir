@@ -485,12 +485,24 @@ export interface TooltipProps {
   side?: 'top' | 'right' | 'bottom' | 'left';
   align?: 'start' | 'center' | 'end';
   sideOffset?: number;
+  collisionPadding?: number | Partial<Record<'top' | 'right' | 'bottom' | 'left', number>>;
   delayDuration?: number;
   disabled?: boolean;
   children: React.ReactElement;
 }
 
-export function Tooltip({ content, side = 'top', align = 'center', sideOffset = 6, delayDuration, disabled = false, children }: TooltipProps) {
+const DEFAULT_TOOLTIP_COLLISION_PADDING = { top: 40, right: 10, bottom: 8, left: 8 } as const;
+
+export function Tooltip({
+  content,
+  side = 'top',
+  align = 'center',
+  sideOffset = 6,
+  collisionPadding = DEFAULT_TOOLTIP_COLLISION_PADDING,
+  delayDuration,
+  disabled = false,
+  children,
+}: TooltipProps) {
   const [requestedOpen, setRequestedOpen] = React.useState(false);
   const owned = useOwnedOpen(requestedOpen, setRequestedOpen, true);
   const bindPortal = useOwnedPortal();
@@ -520,7 +532,14 @@ export function Tooltip({ content, side = 'top', align = 'center', sideOffset = 
       </RadixTooltip.Trigger>
       {owned.active ? (
         <RadixTooltip.Portal>
-          <RadixTooltip.Content ref={bindPortal} side={side} align={align} sideOffset={sideOffset} collisionPadding={4} className="sk-tooltip">
+          <RadixTooltip.Content
+            ref={bindPortal}
+            side={side}
+            align={align}
+            sideOffset={sideOffset}
+            collisionPadding={collisionPadding}
+            className="sk-tooltip"
+          >
             {content}
           </RadixTooltip.Content>
         </RadixTooltip.Portal>

@@ -3079,15 +3079,18 @@ export function SuDexPanel({
           ) : null}
         </div>
         <div className="sudex-panel-header-actions">
-          {presentation === 'workspace' && view === 'chat' && threadDiffActions.length > 0 ? (
+          {view === 'chat' && threadDiffActions.length > 0 ? (
             <Button
               variant={changesDrawerOpen ? 'secondary' : 'ghost'}
-              size="sm"
-              icon={<FileDiff size={14} strokeWidth={1.7} />}
+              size={presentation === 'sidebar' ? 'xs' : 'sm'}
+              icon={<FileDiff size={presentation === 'sidebar' ? 13 : 14} strokeWidth={1.7} />}
+              aria-label={`本会话变更 (${threadDiffActions.length})`}
               onClick={() => setChangesDrawerOpen((v) => !v)}
               data-testid="sudex-changes-drawer-toggle"
             >
-              {`变更 (${threadDiffActions.length})`}
+              {presentation === 'sidebar'
+                ? `${threadDiffActions.length}`
+                : `变更 (${threadDiffActions.length})`}
             </Button>
           ) : null}
           {headerExtra ? (
@@ -3363,7 +3366,7 @@ export function SuDexPanel({
             </footer>
           </div>
 
-          {presentation === 'workspace' && changesDrawerOpen && threadDiffActions.length > 0 ? (
+          {changesDrawerOpen && threadDiffActions.length > 0 ? (
             <aside className="sudex-changes-drawer" data-testid="sudex-changes-drawer" aria-label="本会话代码变更">
               <div className="sudex-changes-drawer-head">
                 <Inline gap={2}>
@@ -3541,7 +3544,7 @@ export function SuDexPanel({
                 <div
                   className="sudex-settings-main-tabs"
                   data-testid="sudex-settings-tabs"
-                  role="navigation"
+                  role="tablist"
                   aria-label="设置分类"
                 >
                   {settingsMainTabItems.map((tab) => {
@@ -3550,10 +3553,12 @@ export function SuDexPanel({
                       <button
                         key={tab.value}
                         type="button"
+                        role="tab"
                         className="sudex-settings-tab-btn"
                         data-active={active ? 'true' : undefined}
-                        aria-pressed={active}
-                        onClick={() => {
+                        aria-selected={active}
+                        onClick={(e) => {
+                          e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
                           setSettingsTab(tab.value);
                           if (tab.value === 'skills') void refreshSkills();
                           if (tab.value === 'prompts') void refreshPrompts();
@@ -3680,7 +3685,7 @@ export function SuDexPanel({
                         ))}
                         {client.importCodexConfig ? (
                           <Button
-                            variant="ghost"
+                            variant="secondary"
                             size="sm"
                             icon={<Download size={13} strokeWidth={1.7} />}
                             fullWidth
@@ -4371,7 +4376,17 @@ function ConversationItemRow({
             {item.steps.length > 0 ? (
               <ul className="sudex-md-list">
                 {item.steps.map((step, idx) => (
-                  <li key={idx}>{step}</li>
+                  <li key={idx}>
+                    {step.split(/(`[^`]+`)/g).map((seg, sIdx) =>
+                      seg.startsWith('`') && seg.endsWith('`') && seg.length > 2 ? (
+                        <code key={sIdx} className="sudex-md-inline-code">
+                          {seg.slice(1, -1)}
+                        </code>
+                      ) : (
+                        <React.Fragment key={sIdx}>{seg}</React.Fragment>
+                      ),
+                    )}
+                  </li>
                 ))}
               </ul>
             ) : null}

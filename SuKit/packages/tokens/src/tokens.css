@@ -154,6 +154,7 @@
     --sk-bg-elevated: #282521;
     --sk-bg-subtle: #25221f;
     --sk-bg-inset: #151412;
+    --sk-field-bg: #1c1a17;
     --sk-bg-hover: rgba(244, 241, 234, 0.07);
     --sk-bg-active: rgba(244, 241, 234, 0.12);
     --sk-bg-selected: rgba(224, 125, 89, 0.18);
@@ -232,6 +233,7 @@
     --sk-bg-elevated: #ffffff;
     --sk-bg-subtle: #f4f5f6;
     --sk-bg-inset: #f7f8f9;
+    --sk-field-bg: #ffffff;
     --sk-bg-hover: rgba(13, 17, 23, 0.048);
     --sk-bg-active: rgba(13, 17, 23, 0.085);
     --sk-bg-selected: rgba(15, 118, 110, 0.10);
@@ -306,6 +308,7 @@
     --sk-bg-elevated: #181b20;
     --sk-bg-subtle: #16191e;
     --sk-bg-inset: #0e1013;
+    --sk-field-bg: #101215;
     --sk-bg-hover: rgba(255, 255, 255, 0.065);
     --sk-bg-active: rgba(255, 255, 255, 0.11);
     --sk-bg-selected: rgba(45, 212, 191, 0.15);
@@ -460,6 +463,7 @@
     --sk-bg-elevated: #202336;
     --sk-bg-subtle: #1d2031;
     --sk-bg-inset: #0e101a;
+    --sk-field-bg: #151726;
     --sk-bg-hover: rgba(242, 243, 250, 0.07);
     --sk-bg-active: rgba(242, 243, 250, 0.12);
     --sk-bg-selected: rgba(124, 122, 255, 0.19);
@@ -613,6 +617,7 @@
     --sk-bg-elevated: #222923;
     --sk-bg-subtle: #1e251f;
     --sk-bg-inset: #101411;
+    --sk-field-bg: #161b17;
     --sk-bg-hover: rgba(239, 241, 236, 0.07);
     --sk-bg-active: rgba(239, 241, 236, 0.12);
     --sk-bg-selected: rgba(78, 196, 167, 0.17);
@@ -770,6 +775,7 @@
     --sk-bg-elevated: rgba(31, 40, 59, 0.88);
     --sk-bg-subtle: rgba(34, 44, 66, 0.66);
     --sk-bg-inset: rgba(10, 14, 22, 0.68);
+    --sk-field-bg: rgba(16, 22, 34, 0.76);
     --sk-bg-hover: rgba(241, 245, 255, 0.08);
     --sk-bg-active: rgba(241, 245, 255, 0.13);
     --sk-bg-selected: rgba(59, 158, 255, 0.18);

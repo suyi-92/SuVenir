@@ -1114,7 +1114,7 @@ export function CommandSidebar({ open, disabled, repository, target, onSelect, o
       <header className="connection-browser-heading">
         <h1>常用指令</h1>
         <Menu.Root modal={false} open={!blocked && sortOpen} onOpenChange={setSortOpen}>
-          <SuTermTooltip content="排序命令" side="top" disabled={sortOpen}>
+          <SuTermTooltip content="排序命令" side="bottom" disabled={sortOpen}>
             <Menu.Trigger asChild data-ui-popup-trigger="">
               <Button size="sm" variant="ghost" data-icon-only aria-label="排序命令"
                 aria-description="可拖动指令或分组调整顺序，拖动后自动切换为手动排序"
@@ -1135,10 +1135,10 @@ export function CommandSidebar({ open, disabled, repository, target, onSelect, o
             </Menu.Content>
           </Menu.Portal>
         </Menu.Root>
-        <SuTermTooltip content="新建命令" side="top">
+        <SuTermTooltip content="新建命令" side="bottom">
           <IconButton icon="plus" size="sm" label="新建命令" aria-haspopup="dialog" disabled={!ready || saving} onClick={event => onEdit(undefined, event.currentTarget)} />
         </SuTermTooltip>
-        <SuTermTooltip content="管理命令" side="top">
+        <SuTermTooltip content="管理命令" side="bottom">
           <IconButton icon="more" size="sm" label="管理命令" aria-haspopup="dialog" disabled={saving} onClick={event => onManage(event.currentTarget)} />
         </SuTermTooltip>
       </header>

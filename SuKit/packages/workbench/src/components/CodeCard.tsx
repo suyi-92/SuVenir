@@ -113,22 +113,22 @@ export function DiffView({ diff, filename, showLineNumbers = true, className, ..
         hasHunk = true;
         oldLn = Number(hunkMatch[1]);
         newLn = Number(hunkMatch[2]);
-        return { line, kind: 'hunk' as const, ln: '···' };
+        return { line, kind: 'hunk' as const, oldNum: '··', newNum: '··' };
       }
       if (line.startsWith('+') && !line.startsWith('+++')) {
-        const cur = hasHunk ? String(newLn++) : '';
-        return { line, kind: 'add' as const, ln: cur };
+        const curNew = hasHunk ? String(newLn++) : '';
+        return { line, kind: 'add' as const, oldNum: '', newNum: curNew };
       }
       if (line.startsWith('-') && !line.startsWith('---')) {
-        const cur = hasHunk ? String(oldLn++) : '';
-        return { line, kind: 'del' as const, ln: cur };
+        const curOld = hasHunk ? String(oldLn++) : '';
+        return { line, kind: 'del' as const, oldNum: curOld, newNum: '' };
       }
       if (hasHunk && !line.startsWith('---') && !line.startsWith('+++') && !line.startsWith('\\')) {
-        oldLn++;
-        const cur = String(newLn++);
-        return { line, kind: 'ctx' as const, ln: cur };
+        const curOld = String(oldLn++);
+        const curNew = String(newLn++);
+        return { line, kind: 'ctx' as const, oldNum: curOld, newNum: curNew };
       }
-      return { line, kind: 'ctx' as const, ln: '' };
+      return { line, kind: 'ctx' as const, oldNum: '', newNum: '' };
     });
   }, [diff]);
 
@@ -141,6 +141,11 @@ export function DiffView({ diff, filename, showLineNumbers = true, className, ..
     }
     return { added, removed };
   }, [parsedLines]);
+
+  const anyNumbered = React.useMemo(
+    () => parsedLines.some((item) => item.oldNum !== '' || item.newNum !== ''),
+    [parsedLines],
+  );
 
   return (
     <div className={cx('sk-code-card sk-diff-card', className)} {...rest}>
@@ -155,7 +160,12 @@ export function DiffView({ diff, filename, showLineNumbers = true, className, ..
         <code>
           {parsedLines.map((item, i) => (
             <div key={i} className="sk-diff-line" data-kind={item.kind} data-diff-kind={item.kind}>
-              {showLineNumbers && item.ln !== '' ? <span className="sk-diff-ln">{item.ln}</span> : null}
+              {showLineNumbers && anyNumbered ? (
+                <span className="sk-diff-ln" aria-hidden="true">
+                  <span className="sk-diff-ln-col">{item.oldNum}</span>
+                  <span className="sk-diff-ln-col">{item.newNum}</span>
+                </span>
+              ) : null}
               <span className="sk-diff-text">{item.line || ' '}</span>
             </div>
           ))}

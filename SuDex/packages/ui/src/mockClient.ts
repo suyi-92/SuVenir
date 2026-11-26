@@ -1354,7 +1354,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
 
           if (editAct) {
             editAct.state = 'succeeded';
-            editAct.detail = '+8 / -1 行 · 新 sha256 9f2c8d41b30a';
+            editAct.detail = '+7 / -1 行 · 新 sha256 9f2c8d41b30a';
             editAct.outputText = JSON.stringify(
               {
                 ok: true,
@@ -1525,7 +1525,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
             argumentsJson: '{"path":"src/SessionLatencyHint.tsx"}',
             verb: '修改文件',
             targetLabel: 'src/SessionLatencyHint.tsx',
-            detail: '+8 / -1 行 · 原摘要 4a18e0b2991c',
+            detail: '+7 / -1 行 · 原摘要 4a18e0b2991c',
             outputText: null,
             diffPreview: sampleDiff,
             exitCode: null,
@@ -1556,7 +1556,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
             title: '确认修改文件 src/SessionLatencyHint.tsx',
             scopeLabel: 'src/SessionLatencyHint.tsx',
             steps: [
-              `修改工作区文件 \`${stepTargetPath}\`（+8 / -1 行）`,
+              `修改工作区文件 \`${stepTargetPath}\`（+7 / -1 行）`,
               '写入前二次校验磁盘 SHA-256 仍为 `4a18e0b2991c`',
             ],
             planDigest,
