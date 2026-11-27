@@ -17,6 +17,7 @@ SuVenir 是桌面工程与共享 UI 系统的统一 npm Workspace 根目录（�
 | [SuKit/](SuKit/README.md) | **SuKit v2** 共享设计系统：`@sukit/tokens`、`@sukit/primitives`、`@sukit/workbench`、独立 Vite Playground、[DESIGN.md](SuKit/DESIGN.md) 与极简边界门禁 [check-ui-boundaries.mjs](SuKit/scripts/check-ui-boundaries.mjs)。 |
 | [SuDex/](SuDex/README.md) | 原生双协议智能对话与工作台助手（共享 UI 包 `@sudex/ui` + 无边框一体化标题栏 Windows 桌面端 `sudex.exe`），默认 `paper + light`，支持 5 套正交主题实时切换。 |
 | [SuTerm/](SuTerm/README.md) | SSH 桌面工作台（OpenSSH 终端、多会话分屏、SFTP、主机监控、端口转发与常用指令），默认 `paper + dark`，保留 Windows 原生标题栏，支持 5 套正交主题并实时同步至独立子窗口。 |
+| [SuMemo/](SuMemo/README.md) | Windows 原生桌面贴片便签、待办清单、日历排期与艾森豪威尔四象限工作台（`sumemo.exe`），默认 `pure + light`（无界纯白），支持无边框桌面贴片、Win32 贴桌面/置顶/穿透及 5×2 主题跨窗同步。 |
 | [awesome-design-md/](awesome-design-md/README.md) | Git 子模块，提供 `DESIGN.md` 视觉参考（无需安装运行依赖）。 |
 | `.local/<任务名>/` | 按需创建的本地临时验证材料与输出（Git 忽略）。 |
 
@@ -48,14 +49,22 @@ npm run suterm:typecheck
 npm run suterm:test
 npm run suterm:build
 
+# SuMemo
+npm run sumemo:dev
+npm run sumemo:typecheck
+npm run sumemo:test
+npm run sumemo:build
+
 # UI 边界门禁
 node SuKit/scripts/check-ui-boundaries.mjs --project SuDex
 node SuKit/scripts/check-ui-boundaries.mjs --project SuTerm
+node SuKit/scripts/check-ui-boundaries.mjs --project SuMemo
 ```
 
 ## 维护入口
 
-- [总根开发约定](AGENTS.md)：扫描/遍历硬约束、Workspace 协作、SuTerm `target/stable/` 稳定版封存与 Git 规范。
+- [总根开发约定](AGENTS.md)：扫描/遍历硬约束、Workspace 协作与 Git 规范。
 - [SuKit 入口](SuKit/README.md) · [SuKit 设计规范](SuKit/DESIGN.md) · [SuKit 约定](SuKit/AGENTS.md)
 - [SuDex 入口](SuDex/README.md) · [SuDex 约定](SuDex/AGENTS.md)
 - [SuTerm 入口](SuTerm/README.md) · [SuTerm 约定](SuTerm/AGENTS.md)
+- [SuMemo 入口](SuMemo/README.md) · [SuMemo 约定](SuMemo/AGENTS.md)

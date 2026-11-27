@@ -466,3 +466,55 @@ test("repeated 1Hz health polls and unchanged scans preserve snapshot identity a
     t.mock.timers.reset();
   }
 });
+
+test("transport recovery clears terminated epoch marker so later suspect expiry can still run", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 0 });
+  let transportState: "connected" | "suspect" = "suspect";
+  let graceRemainingMs: number | null = 0;
+  let terminateCalls = 0;
+
+  const listeners = new Set<() => void>();
+  const subscribe = (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); };
+  const coordinator = new SharedRecoveryCoordinator({
+    sessions: { subscribe, getSnapshot: () => [], get: () => undefined } as any,
+    tools: { subscribe, getSnapshot: () => [], cancel() {} } as any,
+    monitors: { subscribe, getAllSnapshot: () => [], start() {}, stop() {}, setTransportProbe() {} } as any,
+    sftp: { subscribe, getSnapshot: () => [], start() {}, disconnect() {} } as any,
+    forwards: { subscribe, getSnapshot: () => [], stop() {} } as any,
+    health: async () => [{
+      transportId: "transport-recover",
+      epoch: "epoch-recover",
+      pid: 4201,
+      state: transportState,
+      target: "fixture@127.0.0.1:2222",
+      consumerCount: 1,
+      graceRemainingMs,
+      securityContext: "ctx-recover",
+    }],
+    terminate: async () => { terminateCalls++; },
+  });
+  coordinator.configureContext([host], null, "revision");
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(terminateCalls, 1);
+
+    // Repeated expired polls on the same outage must not re-fire terminate.
+    await advanceRecoveryClock(t, 2000);
+    assert.equal(terminateCalls, 1);
+
+    // Transport recovers (e.g., backend ignored a stale expire because reply arrived).
+    transportState = "connected";
+    graceRemainingMs = null;
+    await advanceRecoveryClock(t, 1000);
+    assert.equal(terminateCalls, 1);
+
+    // A later genuine suspect expiry on the same epoch can expire cleanly again.
+    transportState = "suspect";
+    graceRemainingMs = 0;
+    await advanceRecoveryClock(t, 1000);
+    assert.equal(terminateCalls, 2);
+  } finally {
+    coordinator.dispose();
+    t.mock.timers.reset();
+  }
+});

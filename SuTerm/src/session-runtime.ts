@@ -2997,12 +2997,14 @@ export class SessionRuntime {
   private onWindowFocus = (): void => {
     this.windowFocused = true;
     if (!this.element.ownerDocument.hidden && this.visible) {
+      this.flushPausedSelectionRedraw();
       this.wakeThrottledOutput(this.connection, true);
     }
   };
 
   private onDocumentVisibilityChange = (): void => {
     if (!this.element.ownerDocument.hidden && this.visible) {
+      this.flushPausedSelectionRedraw();
       if (this.windowFocused) this.wakeThrottledOutput(this.connection, true);
       else if (this.connection) this.scheduleOutputDrain(this.connection);
     }

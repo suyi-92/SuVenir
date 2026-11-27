@@ -13,6 +13,37 @@ pub(super) fn forget_saved_password(id: &str) -> Result<(), String> { passwords:
 
 const MAX_TRANSPORTS: usize = 16;
 const MAX_CHANNELS: usize = 128;
+// OpenSSH increments keep_alive_timeouts from 0 -> 1 as soon as probe #1 is
+// transmitted (before waiting for a reply). Only treat the transport as suspect
+// after at least one full ServerAliveInterval has elapsed without a reply
+// (value >= 2), and grant a 60s grace window aligned with ServerAliveCountMax=6.
+const SUSPECT_KEEPALIVE_THRESHOLD: u32 = 2;
+const SUSPECT_GRACE_MS: u64 = 60_000;
+
+fn update_suspect_since(
+    since: &mut Option<std::time::Instant>,
+    keepalive_timeouts: u32,
+    now: std::time::Instant,
+) {
+    if keepalive_timeouts < SUSPECT_KEEPALIVE_THRESHOLD {
+        *since = None;
+    } else if since.is_none() {
+        *since = Some(now);
+    }
+}
+
+fn suspect_grace_remaining_ms(
+    since: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> Option<u64> {
+    since.map(|started| {
+        SUSPECT_GRACE_MS.saturating_sub(now.saturating_duration_since(started).as_millis() as u64)
+    })
+}
+
+fn is_suspect_expired(since: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    suspect_grace_remaining_ms(since, now) == Some(0)
+}
 static POOL: OnceLock<Mutex<HashMap<String, Weak<Transport>>>> = OnceLock::new();
 static GENERATIONS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 fn pool() -> &'static Mutex<HashMap<String, Weak<Transport>>> { POOL.get_or_init(Default::default) }
@@ -886,7 +917,7 @@ fn receive(transport: &Arc<Transport>, controller: &pipe::Pipe) -> Result<(), St
         }
         if op == 111 {
             if let Ok(mut since) = transport.suspect_since.lock() {
-                if value == 0 { *since = None; } else if since.is_none() { *since = Some(std::time::Instant::now()); }
+                update_suspect_since(&mut since, value, std::time::Instant::now());
             }
         }
         if op == 108 || op == 109 { transport.apply_source(op, value, &text)?; }
@@ -1101,8 +1132,9 @@ pub(super) fn transport_state() -> Vec<SharedTransportState> {
         Ok(pool) => pool.values().filter_map(Weak::upgrade).collect(),
         Err(_) => return Vec::new(),
     };
+    let now = std::time::Instant::now();
     transports.into_iter().map(|t| {
-        let remaining = t.suspect_since.lock().ok().and_then(|since| *since).map(|since| 30_000u64.saturating_sub(since.elapsed().as_millis() as u64));
+        let remaining = t.suspect_since.lock().ok().and_then(|since| suspect_grace_remaining_ms(*since, now));
         let state = if !t.alive.load(Ordering::Acquire) || t.closing.load(Ordering::Acquire) { "closed" }
             else if !t.authenticated.load(Ordering::Acquire) { "connecting" }
             else if remaining.is_some() { "suspect" } else { "connected" };
@@ -1111,6 +1143,29 @@ pub(super) fn transport_state() -> Vec<SharedTransportState> {
     }).collect()
 }
 
+pub(super) fn expire_suspect_transport(id: &str, epoch: &str) -> bool {
+    let targets: Vec<Arc<Transport>> = pool().lock()
+        .map(|pool| pool.values().filter_map(Weak::upgrade).filter(|t| t.id == id && t.epoch == epoch).collect())
+        .unwrap_or_default();
+    let now = std::time::Instant::now();
+    let mut stopped = false;
+    for transport in targets {
+        // Re-check suspect expiry atomically before stopping so a delayed or
+        // throttled IPC call cannot kill a transport that already recovered.
+        let expired = transport
+            .suspect_since
+            .lock()
+            .ok()
+            .is_some_and(|since| is_suspect_expired(*since, now));
+        if expired {
+            transport.stop();
+            stopped = true;
+        }
+    }
+    stopped
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn expire_transport(id: &str, epoch: &str) {
     let targets: Vec<Arc<Transport>> = pool().lock()
         .map(|pool| pool.values().filter_map(Weak::upgrade).filter(|t| t.id == id && t.epoch == epoch).collect())

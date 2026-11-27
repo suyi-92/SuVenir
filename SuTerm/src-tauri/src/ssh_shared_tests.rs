@@ -172,6 +172,101 @@ fn security_context_cache_matches_uncached_digest_and_invalidates_on_every_mutat
     assert_eq!(ctx6, transport.compute_security_context());
 }
 
+#[test]
+fn keepalive_suspect_threshold_ignores_initial_inflight_probe_and_grants_full_grace() {
+    let t0 = Instant::now();
+    let mut suspect = None;
+
+    // Probe #1 just sent (keep_alive_timeouts == 1) is normal on an idle link.
+    update_suspect_since(&mut suspect, 0, t0);
+    assert!(suspect.is_none());
+    update_suspect_since(&mut suspect, 1, t0 + Duration::from_secs(15));
+    assert!(suspect.is_none(), "in-flight probe #1 must not start suspect grace");
+
+    // Probe #1 missed for a full ServerAliveInterval -> probe #2 sent (value == 2).
+    let entered = t0 + Duration::from_secs(30);
+    update_suspect_since(&mut suspect, 2, entered);
+    assert_eq!(suspect, Some(entered));
+    assert_eq!(suspect_grace_remaining_ms(suspect, entered), Some(SUSPECT_GRACE_MS));
+    assert_eq!(
+        suspect_grace_remaining_ms(suspect, entered + Duration::from_secs(30)),
+        Some(SUSPECT_GRACE_MS - 30_000)
+    );
+    assert!(!is_suspect_expired(suspect, entered + Duration::from_secs(59)));
+
+    // Subsequent missed probes preserve the original suspect start timestamp.
+    update_suspect_since(&mut suspect, 3, entered + Duration::from_secs(15));
+    assert_eq!(suspect, Some(entered));
+    assert!(is_suspect_expired(suspect, entered + Duration::from_millis(SUSPECT_GRACE_MS)));
+
+    // Any server traffic resets keep_alive_timeouts to 0 and clears suspect immediately.
+    update_suspect_since(&mut suspect, 0, entered + Duration::from_secs(20));
+    assert!(suspect.is_none());
+    assert!(!is_suspect_expired(suspect, entered + Duration::from_secs(90)));
+}
+
+#[test]
+fn expire_suspect_transport_rechecks_live_suspect_state_before_stopping() {
+    let dir = tempfile::tempdir().unwrap();
+    let helper = dir.path().join("helper.exe");
+    std::fs::write(&helper, b"MZ-test-helper").unwrap();
+    let cache_dir = dir.path().join("runtime-cache");
+    let runtime_bundle = ssh::engine::prepare_shared_in(Some(&cache_dir), &helper).unwrap();
+    let id = "suspect-recheck-test";
+    let epoch = "suspect-recheck-epoch-1";
+    let pool_key = format!("test-key-{epoch}");
+    let transport = Arc::new(Transport {
+        id: id.into(),
+        epoch: epoch.into(),
+        capability: "cap".into(),
+        source_capability: "src-cap".into(),
+        source_state: Mutex::default(),
+        target: "tester@127.0.0.1:22".into(),
+        endpoint: "tester@127.0.0.1:22".into(),
+        process: Mutex::new(None),
+        pid: 4243,
+        controller: Mutex::new(Controller { writer: None, sequence: 0 }),
+        users: Mutex::default(),
+        prompt: Mutex::new(None),
+        prompt_ready: Condvar::new(),
+        password_auth: Mutex::new(PasswordAuth::default()),
+        alive: AtomicBool::new(true),
+        closing: AtomicBool::new(false),
+        connected: AtomicBool::new(true),
+        authenticated: AtomicBool::new(true),
+        suspect_since: Mutex::new(None),
+        next_channel: AtomicU32::new(1),
+        diagnostics: Mutex::default(),
+        security_sources: Mutex::default(),
+        scoped_revision: None,
+        effective_config: Mutex::default(),
+        proxy_configs: Mutex::default(),
+        security_context_generation: AtomicU64::new(0),
+        cached_security_context: Mutex::new(None),
+        local_proxy: None,
+        direct_route: false,
+        runtime_bundle,
+    });
+    pool().lock().unwrap().insert(pool_key.clone(), Arc::downgrade(&transport));
+
+    // 1) Recovered/healthy transport must never be stopped by a delayed expire call.
+    assert!(!expire_suspect_transport(id, epoch));
+    assert!(transport.alive.load(Ordering::Acquire));
+
+    // 2) Suspect transport still inside its grace window must remain alive.
+    *transport.suspect_since.lock().unwrap() = Some(Instant::now());
+    assert!(!expire_suspect_transport(id, epoch));
+    assert!(transport.alive.load(Ordering::Acquire));
+
+    // 3) Suspect transport whose grace has genuinely elapsed is stopped.
+    *transport.suspect_since.lock().unwrap() =
+        Instant::now().checked_sub(Duration::from_millis(SUSPECT_GRACE_MS + 1_000));
+    assert!(expire_suspect_transport(id, epoch));
+    assert!(!transport.alive.load(Ordering::Acquire));
+
+    pool().lock().unwrap().remove(&pool_key);
+}
+
 fn event(channel: &Arc<SharedChannel>, wanted: u32) -> BrokerEvent {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {

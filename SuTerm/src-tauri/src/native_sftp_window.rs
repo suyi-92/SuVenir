@@ -230,6 +230,10 @@ pub async fn native_sftp_show(window: WebviewWindow) -> Result<(), String> {
             .general_autofill_enabled(false)
             .title("SuTerm · SFTP 文件管理").inner_size(1200.0, 820.0)
             .min_inner_size(920.0, 620.0).visible(false);
+        #[cfg(windows)]
+        {
+            builder = builder.additional_browser_args(crate::startup::WEBVIEW_ADDITIONAL_BROWSER_ARGS);
+        }
         if let Some(theme) = palette.theme {
             builder = builder.theme(Some(theme));
         }

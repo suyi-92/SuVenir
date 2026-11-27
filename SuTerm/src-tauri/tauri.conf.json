@@ -18,10 +18,11 @@
         "visible": false,
         "title": "SuTerm",
         "backgroundColor": "#181715",
-        "width": 1400,
-        "height": 900,
+        "width": 1680,
+        "height": 1120,
         "minWidth": 920,
         "minHeight": 620,
+        "center": true,
         "resizable": true,
         "decorations": true
       }

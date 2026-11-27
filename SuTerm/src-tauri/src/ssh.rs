@@ -861,9 +861,11 @@ pub(crate) fn connection_arguments(
         "-o",
         "ConnectTimeout=20",
         "-o",
-        "ServerAliveInterval=30",
+        "ServerAliveInterval=15",
         "-o",
-        "ServerAliveCountMax=3",
+        "ServerAliveCountMax=6",
+        "-o",
+        "TCPKeepAlive=yes",
     ]
     .into_iter()
     .map(Into::into)
@@ -2023,6 +2025,18 @@ mod tests {
         if cfg!(windows) {
             assert!(json.contains("\"buildNumber\""));
         }
+    }
+
+    #[test]
+    fn connection_arguments_configure_keepalives_for_background_stability() {
+        let args: Vec<String> = connection_arguments(&host(), None)
+            .unwrap()
+            .into_iter()
+            .map(|value| value.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.contains(&"ServerAliveInterval=15".to_owned()));
+        assert!(args.contains(&"ServerAliveCountMax=6".to_owned()));
+        assert!(args.contains(&"TCPKeepAlive=yes".to_owned()));
     }
 
     #[test]

@@ -1,0 +1,11 @@
+[package]
+name = "sumemo-win32"
+version.workspace = true
+edition.workspace = true
+description = "Windows native sticky-window layering, click-through, opacity, and global hotkeys for SuMemo"
+
+[dependencies]
+sumemo-protocol = { path = "../protocol" }
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

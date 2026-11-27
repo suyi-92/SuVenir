@@ -6,6 +6,11 @@ use std::time::Duration;
 use tauri::{Manager, WebviewWindow, WebviewWindowBuilder};
 
 const CLOSE_URL: &str = "about:blank#suterm-close";
+// Keep backgrounded or occluded WebView2 windows from clamping timers/IPC
+// (which can stall SSH output ACKs and recovery polling) while preserving
+// Wry's default disabled WebView2 features across all windows in this profile.
+#[cfg(windows)]
+pub const WEBVIEW_ADDITIONAL_BROWSER_ARGS: &str = "--disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion";
 const LOADING_HTML: &str = r#"<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>SuTerm · 正在启动</title>
 <style>
@@ -50,8 +55,12 @@ pub fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow
     let mut builder = WebviewWindowBuilder::from_config(app, config)?
         .visible(false)
         .background_color(cached_webview_bg_color())
-        // WebView2 shares this setting with the native child windows in SuTerm's profile.
+        // WebView2 shares these environment settings with the native child windows in SuTerm's profile.
         .general_autofill_enabled(false);
+    #[cfg(windows)]
+    {
+        builder = builder.additional_browser_args(WEBVIEW_ADDITIONAL_BROWSER_ARGS);
+    }
     if let Some(theme) = palette.theme {
         builder = builder.theme(Some(theme));
     }
@@ -253,5 +262,24 @@ mod tests {
         assert!(script.contains("requestAnimationFrame(()=>requestAnimationFrame(go))"));
         assert!(script.contains("setTimeout(go,100)"));
         assert!(script.contains("data-suterm-startup"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn webview_args_disable_background_throttling_while_keeping_wry_defaults() {
+        for flag in [
+            "--disable-background-timer-throttling",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-renderer-backgrounding",
+            "msWebOOUI",
+            "msPdfOOUI",
+            "msSmartScreenProtection",
+            "CalculateNativeWinOcclusion",
+        ] {
+            assert!(
+                WEBVIEW_ADDITIONAL_BROWSER_ARGS.contains(flag),
+                "missing expected WebView2 browser arg: {flag}"
+            );
+        }
     }
 }

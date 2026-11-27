@@ -349,7 +349,7 @@
   }
 
   .sk-nav-row[data-active="true"] {
-    background: var(--sk-bg-selected);
+    background: var(--sk-nav-active-bg, var(--sk-bg-selected));
   }
 
   .sk-nav-btn {
@@ -398,7 +398,7 @@
   }
 
   .sk-nav-row[data-active="true"] .sk-nav-leading {
-    color: var(--sk-accent-fg);
+    color: var(--sk-nav-active-icon, var(--sk-accent-fg));
   }
 
   .sk-nav-label {

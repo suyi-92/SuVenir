@@ -1,8 +1,68 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::{c_void, OsStr, OsString};
 use std::io::{self, Read, Write};
+use std::mem::size_of;
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpStream};
+use std::os::windows::io::AsRawSocket;
 use std::path::Path;
+use std::ptr::null_mut;
 use std::time::Duration;
+
+#[repr(C)]
+struct TcpKeepalive {
+    onoff: u32,
+    keepalivetime: u32,
+    keepaliveinterval: u32,
+}
+
+#[link(name = "ws2_32")]
+extern "system" {
+    fn setsockopt(socket: usize, level: i32, optname: i32, optval: *const c_void, optlen: i32) -> i32;
+    fn WSAIoctl(
+        socket: usize,
+        code: u32,
+        in_buffer: *const c_void,
+        in_size: u32,
+        out_buffer: *mut c_void,
+        out_size: u32,
+        bytes_returned: *mut u32,
+        overlapped: *mut c_void,
+        completion: *mut c_void,
+    ) -> i32;
+}
+
+fn enable_tcp_keepalive(stream: &TcpStream) {
+    const SOL_SOCKET: i32 = 0xffff;
+    const SO_KEEPALIVE: i32 = 0x0008;
+    const SIO_KEEPALIVE_VALS: u32 = 0x9800_0004;
+    let socket = stream.as_raw_socket() as usize;
+    let enabled: u32 = 1;
+    let params = TcpKeepalive {
+        onoff: 1,
+        keepalivetime: 15_000,
+        keepaliveinterval: 5_000,
+    };
+    let mut returned: u32 = 0;
+    unsafe {
+        let _ = setsockopt(
+            socket,
+            SOL_SOCKET,
+            SO_KEEPALIVE,
+            &enabled as *const _ as *const c_void,
+            size_of::<u32>() as i32,
+        );
+        let _ = WSAIoctl(
+            socket,
+            SIO_KEEPALIVE_VALS,
+            &params as *const _ as *const c_void,
+            size_of::<TcpKeepalive>() as u32,
+            null_mut(),
+            0,
+            &mut returned,
+            null_mut(),
+            null_mut(),
+        );
+    }
+}
 
 pub(crate) const ENDPOINT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7890);
 const HELPER_MODE: &str = "--suterm-local-socks5";
@@ -72,6 +132,7 @@ fn helper_mode_at(endpoint: SocketAddr) -> Option<i32> {
     {
         return None;
     }
+    crate::tool_jobs::process::disable_current_process_power_throttling();
     let result = match target {
         (Some(host), Some(port), None) => match (
             host.to_str(),
@@ -146,6 +207,8 @@ fn socks_connect(endpoint: SocketAddr, host: &str, port: u16) -> io::Result<TcpS
             format!("无法连接代理，请确认代理已启动（{error}）"),
         )
     })?;
+    let _ = stream.set_nodelay(true);
+    enable_tcp_keepalive(&stream);
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
     stream.write_all(&[5, 1, 0])?;
@@ -290,6 +353,7 @@ mod tests {
         });
         let mut stream = socks_connect(endpoint, "lab.invalid", 2222).unwrap();
         assert_eq!(stream.read_timeout().unwrap(), None);
+        assert!(stream.nodelay().unwrap());
         let mut data = [0; 3];
         stream.read_exact(&mut data).unwrap();
         assert_eq!(data, [0, 0x80, 0xff]);

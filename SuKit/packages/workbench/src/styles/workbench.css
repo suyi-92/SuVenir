@@ -100,6 +100,7 @@
   }
 
   .sk-wb-sidebar {
+    position: relative;
     flex: none;
     min-width: 0;
     min-height: 0;
@@ -120,6 +121,7 @@
   }
 
   .sk-wb-inspector {
+    position: relative;
     flex: none;
     min-width: 0;
     min-height: 0;
@@ -127,6 +129,45 @@
     flex-direction: column;
     background: var(--sk-bg-rail);
     border-left: 1px solid var(--sk-border);
+  }
+
+  .sk-wb-resizer {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 8px;
+    cursor: col-resize;
+    z-index: var(--sk-z-sticky);
+    touch-action: none;
+  }
+
+  .sk-wb-resizer[data-side="sidebar"] {
+    right: -4px;
+  }
+
+  .sk-wb-resizer[data-side="inspector"] {
+    left: -4px;
+  }
+
+  .sk-wb-resizer::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 3px;
+    width: 2px;
+    background: transparent;
+    transition: background-color var(--sk-dur-fast) var(--sk-ease);
+  }
+
+  .sk-wb-resizer:hover::after,
+  .sk-wb-resizer:focus-visible::after,
+  .sk-wb-resizer[data-dragging="true"]::after {
+    background: var(--sk-border-strong);
+  }
+
+  .sk-wb-resizer:focus-visible {
+    outline: none;
   }
 
   .sk-wb-statusbar {

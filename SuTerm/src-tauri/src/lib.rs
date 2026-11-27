@@ -87,6 +87,8 @@ fn begin_shutdown(app: &tauri::AppHandle, started: &AtomicBool, complete: &Arc<A
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    tool_jobs::process::disable_current_process_power_throttling();
     let app = tauri::Builder::default()
         .manage(ssh::SshSessions::default())
         .manage(tool_jobs::ToolJobs::default())

@@ -30,6 +30,9 @@ interface XtermCore {
     triggerBinaryEvent(data: string): void;
   };
   coreMouseService: { triggerMouseEvent(event: unknown): boolean };
+  _inputHandler?: {
+    resetModePrivate?(params: { length: number; params: number[] }): boolean;
+  };
   _compositionHelper?: XtermCompositionHelper;
 }
 
@@ -117,6 +120,7 @@ export class TerminalInputAdapter implements IDisposable {
   private readonly data: XtermCore["coreService"]["triggerDataEvent"];
   private readonly binary: XtermCore["coreService"]["triggerBinaryEvent"];
   private readonly mouse: XtermCore["coreMouseService"]["triggerMouseEvent"];
+  private readonly redundantAltScreenExit: IDisposable;
   private current: TerminalInputOrigin | null = null;
   private captured: string[] | null = null;
   private discardComposition: (() => void) | undefined;
@@ -151,6 +155,33 @@ export class TerminalInputAdapter implements IDisposable {
       );
     core.coreMouseService.triggerMouseEvent = (event) =>
       this.run("mouse", () => this.mouse.call(core.coreMouseService, event));
+    // xterm.js 6.0 restores the saved cursor on CSI ? 1049 l even when already
+    // on the normal buffer. Tools like Debian `dialog` cancel smcup at startup
+    // and emit `CSI rows;1H CSI ? 1049 l` on exit; keep the cursor at the exit
+    // position instead of jumping back up into the middle of the dialog.
+    this.redundantAltScreenExit = terminal.parser.registerCsiHandler(
+      { prefix: "?", final: "l" },
+      (params) => {
+        if (terminal.buffer.active.type !== "normal") return false;
+        if (!params.includes(1049)) return false;
+        if (params.every((value) => value === 1049)) return true;
+        const remaining = params.filter(
+          (value): value is number =>
+            typeof value === "number" && value !== 1049,
+        );
+        if (
+          remaining.length > 0 &&
+          typeof core._inputHandler?.resetModePrivate === "function"
+        ) {
+          core._inputHandler.resetModePrivate({
+            length: remaining.length,
+            params: remaining,
+          });
+          return true;
+        }
+        return false;
+      },
+    );
   }
 
   bindComposition(): void {
@@ -328,6 +359,7 @@ export class TerminalInputAdapter implements IDisposable {
   }
 
   dispose(): void {
+    this.redundantAltScreenExit.dispose();
     this.restoreComposition?.();
     this.restoreComposition = undefined;
     this.discardComposition = undefined;

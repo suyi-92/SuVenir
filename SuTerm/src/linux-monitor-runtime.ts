@@ -103,6 +103,8 @@ export class LinuxMonitorManager {
     let lastWallAt: number | null = null;
     let gap = true;
     const startedAt = performance.now();
+    let lastTickAt = startedAt;
+    let resumeGraceUntil = 0;
     const stderr = new TextDecoder();
     const current = () => this.entries.get(host.id) === entry && !this.disposed;
     const parser = new MonitorFrameParser(id, frame => {
@@ -168,10 +170,22 @@ export class LinuxMonitorManager {
     };
     entry.timer = setInterval(() => {
       if (!current()) return;
-      const elapsed = performance.now() - (lastFrameAt ?? startedAt);
+      const now = performance.now();
+      if (now - lastTickAt > 10_000) {
+        // Give queued IPC frames or a fresh 5s sample time to arrive after OS
+        // sleep or timer clamping instead of terminating on the first wake tick.
+        resumeGraceUntil = now + 15_000;
+      }
+      lastTickAt = now;
+      const elapsed = now - (lastFrameAt ?? startedAt);
       if (lastFrameAt === null && elapsed >= 60_000) {
         this.stop("等待首帧已超时，请检查认证或远端采样能力后重试。", host.id, "watchdog");
-      } else if (lastFrameAt !== null && elapsed >= 30_000 && this.transportProbes.get(host.id) !== "suspect") {
+      } else if (
+        lastFrameAt !== null &&
+        elapsed >= 30_000 &&
+        now >= resumeGraceUntil &&
+        this.transportProbes.get(host.id) !== "suspect"
+      ) {
         this.stop("主指标已停更 30 秒，可手动重试。", host.id, "watchdog");
       } else if (lastFrameAt !== null && elapsed >= 15_000 && entry.snapshot.status !== "stale") {
         previous = null;

@@ -41,6 +41,7 @@ test("the default command retains system identities and verifies host keys", () 
   const command = sshCommand(host);
   assert.match(command, /-o StrictHostKeyChecking=ask/u);
   assert.match(command, /-o ConnectTimeout=20/u);
+  assert.match(command, /-o ServerAliveInterval=15 -o ServerAliveCountMax=6 -o TCPKeepAlive=yes/u);
   assert.match(command, /-p 2202 -l 'alice' -- '192\.0\.2\.10'$/u);
   assert.doesNotMatch(command, /IdentityAgent|IdentitiesOnly|IdentityFile| -F /u);
 });

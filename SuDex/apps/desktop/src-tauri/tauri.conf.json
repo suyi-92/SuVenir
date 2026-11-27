@@ -17,10 +17,11 @@
         "visible": false,
         "title": "SuDex",
         "backgroundColor": "#181715",
-        "width": 1220,
-        "height": 840,
+        "width": 1680,
+        "height": 1120,
         "minWidth": 360,
         "minHeight": 560,
+        "center": true,
         "resizable": true,
         "decorations": false
       }

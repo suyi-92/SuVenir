@@ -1,0 +1,9 @@
+[package]
+name = "sumemo-protocol"
+version.workspace = true
+edition.workspace = true
+description = "Shared protocol DTOs for SuMemo"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

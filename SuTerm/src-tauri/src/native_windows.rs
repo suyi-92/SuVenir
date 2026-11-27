@@ -1022,6 +1022,10 @@ pub async fn native_windows_show(window: WebviewWindow, state: State<'_, Broker>
             .on_navigation(move |_| allow_editor_navigation(&navigation_app,&navigation_label))
             .title(&title).inner_size(w.max(240.),h.max(180.)).min_inner_size(320.,220.)
             .decorations(true).resizable(true).visible(false);
+        #[cfg(windows)]
+        {
+            builder = builder.additional_browser_args(crate::startup::WEBVIEW_ADDITIONAL_BROWSER_ARGS);
+        }
         if let Some(theme) = palette.theme {
             builder = builder.theme(Some(theme));
         }

@@ -452,9 +452,16 @@ export class SharedRecoveryCoordinator {
       this.health.clear();
       for (const value of values) {
         this.health.set(value.epoch, value);
-        if (value.state === "suspect" && value.graceRemainingMs === 0 && !this.terminated.has(value.epoch)) {
+        if (value.state === "connected") {
+          this.terminated.delete(value.epoch);
+        } else if (value.state === "suspect" && value.graceRemainingMs === 0 && !this.terminated.has(value.epoch)) {
           this.terminated.add(value.epoch);
-          await (this.dependencies.terminate?.(value.transportId) ?? invoke("ssh_shared_transport_expire", { transportId: value.transportId, epoch: value.epoch }));
+          try {
+            await (this.dependencies.terminate?.(value.transportId) ?? invoke("ssh_shared_transport_expire", { transportId: value.transportId, epoch: value.epoch }));
+          } catch (error) {
+            this.terminated.delete(value.epoch);
+            throw error;
+          }
         }
       }
       for (const entry of this.entries.values()) if (entry.binding.kind === "monitor" && entry.binding.epoch) {

@@ -208,7 +208,7 @@ function quotePowerShell(value: string): string {
 
 export function sshCommand(host: Host, commonKeyPath?: string | null, configFile?: string | null): string {
   const args = ['ssh', '-tt', '-o', 'StrictHostKeyChecking=ask', '-o', 'ConnectTimeout=20',
-    '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3'];
+    '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=6', '-o', 'TCPKeepAlive=yes'];
   if (sshRoute(host) === 'direct') {
     // An existing external master may have connected through a proxy.
     args.push('-o', 'ProxyCommand=none', '-o', 'ProxyJump=none', '-o', 'ControlPath=none');

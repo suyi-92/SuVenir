@@ -89,8 +89,27 @@ struct FileIdentity {
     file_id: [u8; 16],
 }
 
+#[repr(C)]
+struct ProcessPowerThrottlingState {
+    version: u32,
+    control_mask: u32,
+    state_mask: u32,
+}
+
+const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
+const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x1;
+const PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION: u32 = 0x4;
+const PROCESS_POWER_THROTTLING_CLASS: u32 = 4;
+
 #[link(name = "kernel32")]
 extern "system" {
+    fn GetCurrentProcess() -> Handle;
+    fn SetProcessInformation(
+        process: Handle,
+        class: u32,
+        information: *const c_void,
+        size: u32,
+    ) -> i32;
     fn CreateJobObjectW(attributes: *const SecurityAttributes, name: *const u16) -> Handle;
     fn SetInformationJobObject(
         job: Handle,
@@ -234,6 +253,42 @@ fn pipe() -> io::Result<(File, OwnedHandle)> {
         checked(SetHandleInformation(read.as_raw_handle(), 1, 0))?;
         Ok((File::from(read), write))
     }
+}
+
+pub(crate) fn disable_power_throttling(process: Handle) {
+    let both = ProcessPowerThrottlingState {
+        version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        control_mask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+            | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        state_mask: 0,
+    };
+    let ok = unsafe {
+        SetProcessInformation(
+            process,
+            PROCESS_POWER_THROTTLING_CLASS,
+            &both as *const _ as *const c_void,
+            size_of::<ProcessPowerThrottlingState>() as u32,
+        )
+    };
+    if ok == 0 {
+        let execution_only = ProcessPowerThrottlingState {
+            version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            control_mask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            state_mask: 0,
+        };
+        unsafe {
+            let _ = SetProcessInformation(
+                process,
+                PROCESS_POWER_THROTTLING_CLASS,
+                &execution_only as *const _ as *const c_void,
+                size_of::<ProcessPowerThrottlingState>() as u32,
+            );
+        }
+    }
+}
+
+pub(crate) fn disable_current_process_power_throttling() {
+    disable_power_throttling(unsafe { GetCurrentProcess() });
 }
 
 pub fn capability() -> io::Result<String> {
@@ -395,6 +450,7 @@ impl NativeProcess {
                 WaitForSingleObject(process.as_raw_handle(), u32::MAX);
                 return Err(error);
             }
+            disable_power_throttling(process.as_raw_handle());
             if ResumeThread(thread.as_raw_handle()) == u32::MAX {
                 let error = io::Error::last_os_error();
                 TerminateJobObject(job.as_raw_handle(), 1);

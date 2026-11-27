@@ -787,3 +787,99 @@ test("9 concurrent sessions with 8 high-frequency dataBase64 background streams 
   expect(firstFrameRestore.domRowCount).toBe(firstFrameRestore.expectedRows);
   expect(firstFrameRestore.domText).toContain("HIDDEN_RESIZE_TAIL_READY");
 });
+
+test("alt-screen TUI popups clear cleanly on exit and redundant CSI ? 1049 l does not jump normal-screen cursor", async ({
+  page,
+}) => {
+  await setupPage(page);
+  await setConnectionPanelOpen(page, false);
+
+  const connects = await sshCalls(page, "ssh_connect");
+  const backend1 = connects[0]!.args.sessionId as string;
+  await emitSsh(page, backend1, {
+    type: "transport",
+    transportId: "raw-transport-alt-screen",
+    epoch: "1",
+    pid: 1009,
+    channelId: 1,
+    backend: "raw",
+    securityContext: "isolated",
+  });
+
+  // 1) Standard whiptail-style alternate-screen popup enters ?1049h, paints blue,
+  // and exits ?1049l: the popup must disappear completely from buffer and DOM.
+  await outputSsh(
+    page,
+    backend1,
+    "SHELL_PROMPT_BEFORE_WHIPTAIL\r\n" +
+      "\x1b[?1049h\x1b[22;0;0t\x1b[H\x1b[2J\x1b[44m\x1b[37mPackage configuration\r\nConfiguring iperf3\x1b[m" +
+      "\x1b[?1049l\x1b[23;0;0tSHELL_PROMPT_AFTER_WHIPTAIL\r\n",
+  );
+
+  await expect.poll(() => bufferText(page, 1)).toContain("SHELL_PROMPT_AFTER_WHIPTAIL");
+  const afterWhiptail = await page.evaluate(() => {
+    const pane = document.querySelector(`.session-pane[data-pane-number="1"] .terminal-emulator`)!;
+    const terminal = (window as unknown as ProbeWindow).__probeTerminals[
+      pane.getAttribute("data-session-id")!
+    ]!;
+    const domText = pane.querySelector(".xterm-rows")?.textContent ?? "";
+    const blueCells = pane.querySelectorAll(".xterm-rows .xterm-bg-4").length;
+    return {
+      bufferType: terminal.buffer.active.type,
+      domText,
+      blueCells,
+    };
+  });
+  expect(afterWhiptail.bufferType).toBe("normal");
+  expect(afterWhiptail.domText).toContain("SHELL_PROMPT_BEFORE_WHIPTAIL");
+  expect(afterWhiptail.domText).toContain("SHELL_PROMPT_AFTER_WHIPTAIL");
+  expect(afterWhiptail.domText).not.toContain("Configuring iperf3");
+  expect(afterWhiptail.blueCells).toBe(0);
+
+  // 2) Debian `dialog` without --keep-tite cancels smcup immediately (?1049h -> ?1049l),
+  // draws on the normal screen, then exits with `CSI rows;1H CSI ? 1049 l`.
+  // The redundant ?1049l on the normal buffer must NOT restore the pre-dialog cursor
+  // back up into the middle of the dialog.
+  const rows = await page.evaluate(() => {
+    const pane = document.querySelector(`.session-pane[data-pane-number="1"] .terminal-emulator`)!;
+    return (window as unknown as ProbeWindow).__probeTerminals[
+      pane.getAttribute("data-session-id")!
+    ]!.rows;
+  });
+  const bottomRow = Math.max(8, rows);
+  await outputSsh(
+    page,
+    backend1,
+    "\x1b[H\x1b[2J\x1b[3;1HPRE_DIALOG_LINE\r\n" +
+      "\x1b[?1049h\x1b[22;0;0t\x1b[H\x1b[2J\x1b[?1049l\x1b[23;0;0t" +
+      "\x1b[H\x1b[2J\x1b[44m\x1b[36m Package configuration\x1b[5;10HConfiguring iperf3\x1b[m" +
+      `\x1b[?1006;1000l\x1b[${bottomRow};1H\x1b[?1049l\x1b[23;0;0t\r` +
+      "Selecting previously unselected package libsctp1:amd64.\r\n",
+  );
+
+  await expect
+    .poll(() => bufferText(page, 1))
+    .toContain("Selecting previously unselected package libsctp1:amd64.");
+
+  const dialogLayout = await page.evaluate(() => {
+    const pane = document.querySelector(`.session-pane[data-pane-number="1"] .terminal-emulator`)!;
+    const terminal = (window as unknown as ProbeWindow).__probeTerminals[
+      pane.getAttribute("data-session-id")!
+    ]!;
+    const buffer = terminal.buffer.active;
+    const lines = Array.from({ length: buffer.length }, (_, row) =>
+      buffer.getLine(row)?.translateToString(true) ?? "",
+    );
+    return {
+      dialogBoxLine: lines.findIndex((line) => line.includes("Configuring iperf3")),
+      dpkgLine: lines.findIndex((line) =>
+        line.includes("Selecting previously unselected package libsctp1:amd64."),
+      ),
+      cursorY: buffer.cursorY,
+      rows: terminal.rows,
+    };
+  });
+  expect(dialogLayout.dialogBoxLine).toBeGreaterThanOrEqual(0);
+  expect(dialogLayout.dpkgLine).toBeGreaterThan(dialogLayout.dialogBoxLine);
+  expect(dialogLayout.cursorY).toBe(dialogLayout.rows - 1);
+});

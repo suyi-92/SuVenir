@@ -134,7 +134,7 @@ pub async fn ssh_shared_auth_cancel_consumer(transport_id: String, consumer_id: 
 pub async fn ssh_shared_transport_expire(transport_id: String, epoch: String) {
     #[cfg(windows)]
     {
-        let _ = tauri::async_runtime::spawn_blocking(move || native::expire_transport(&transport_id, &epoch)).await;
+        let _ = tauri::async_runtime::spawn_blocking(move || native::expire_suspect_transport(&transport_id, &epoch)).await;
     }
     #[cfg(not(windows))] { let _ = (transport_id, epoch); }
 }

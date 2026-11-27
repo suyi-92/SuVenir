@@ -228,7 +228,7 @@
     --sk-font-display: var(--sk-font-sans);
 
     --sk-bg-canvas: #ffffff;
-    --sk-bg-rail: #f6f7f9;
+    --sk-bg-rail: #fafafa;
     --sk-bg-surface: #ffffff;
     --sk-bg-elevated: #ffffff;
     --sk-bg-subtle: #f4f5f6;
@@ -237,6 +237,8 @@
     --sk-bg-hover: rgba(13, 17, 23, 0.048);
     --sk-bg-active: rgba(13, 17, 23, 0.085);
     --sk-bg-selected: rgba(15, 118, 110, 0.10);
+    --sk-nav-active-bg: rgba(13, 17, 23, 0.068);
+    --sk-nav-active-icon: #0d1117;
     --sk-bg-scrim: rgba(13, 17, 23, 0.42);
     --sk-chrome-bg: #ffffff;
     --sk-overlay-bg: #ffffff;
@@ -312,6 +314,8 @@
     --sk-bg-hover: rgba(255, 255, 255, 0.065);
     --sk-bg-active: rgba(255, 255, 255, 0.11);
     --sk-bg-selected: rgba(45, 212, 191, 0.15);
+    --sk-nav-active-bg: rgba(255, 255, 255, 0.09);
+    --sk-nav-active-icon: #f3f5f7;
     --sk-bg-scrim: rgba(0, 0, 0, 0.70);
     --sk-chrome-bg: #08090b;
     --sk-overlay-bg: #14171c;
