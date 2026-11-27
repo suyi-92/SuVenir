@@ -1,4 +1,7 @@
+mod window_state;
+
 use std::sync::Arc;
+use window_state::WindowStateManager;
 use sudex_local_tools::LocalCodingToolProvider;
 use sudex_protocol::{
     CompactThreadInput, CompactThreadResult, CreateThreadInput, FetchModelsResult,
@@ -354,14 +357,20 @@ static SUDEX_MAIN_REVEALED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 fn reveal_sudex_main_once(app: &tauri::AppHandle) {
-    if SUDEX_MAIN_REVEALED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+    if SUDEX_MAIN_REVEALED.load(std::sync::atomic::Ordering::Acquire) {
         return;
     }
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
+        if SUDEX_MAIN_REVEALED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
         if let Some(main) = handle.get_webview_window("main") {
             let _ = main.show();
             let _ = main.set_focus();
+            if let Some(win_mgr) = handle.try_state::<Arc<WindowStateManager>>() {
+                win_mgr.seed_if_empty(&main);
+            }
         }
     });
 }
@@ -382,11 +391,45 @@ fn sudex_import_codex_mcp(
 
 pub fn run() {
     let app = tauri::Builder::default()
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            if !SUDEX_MAIN_REVEALED.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
+            let app_handle = window.app_handle();
+            let Some(win_mgr) = app_handle.try_state::<Arc<WindowStateManager>>() else {
+                return;
+            };
+            let Some(main) = app_handle.get_webview_window("main") else {
+                return;
+            };
+            match event {
+                tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_) => {
+                    if win_mgr.capture_from_window(&main) {
+                        win_mgr.schedule_debounced_save();
+                    }
+                }
+                tauri::WindowEvent::CloseRequested { .. } => {
+                    let _ = win_mgr.capture_from_window(&main);
+                    win_mgr.flush_sync();
+                }
+                _ => {}
+            }
+        })
         .setup(|app| {
             let data_dir = app
                 .path()
                 .app_local_data_dir()
                 .map_err(|e| format!("无法获取应用本地数据目录：{e}"))?;
+            let window_state_mgr =
+                Arc::new(WindowStateManager::load(data_dir.join("window-state-v1.json")));
+            if let Some(main) = app.get_webview_window("main") {
+                window_state_mgr.restore_to_window(&main);
+            }
+            app.manage(window_state_mgr);
+
             let db_path = data_dir.join("sudex-history.sqlite3");
             let shared_root = data_dir
                 .parent()
@@ -473,6 +516,14 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
+            if let Some(win_mgr) = app_handle.try_state::<Arc<WindowStateManager>>() {
+                if SUDEX_MAIN_REVEALED.load(std::sync::atomic::Ordering::Acquire) {
+                    if let Some(main) = app_handle.get_webview_window("main") {
+                        let _ = win_mgr.capture_from_window(&main);
+                    }
+                }
+                win_mgr.flush_sync();
+            }
             if let Some(runtime) = app_handle.try_state::<Arc<SuDexRuntime>>() {
                 runtime.interrupt_all_running_turns();
                 runtime.shutdown_mcp_servers();
