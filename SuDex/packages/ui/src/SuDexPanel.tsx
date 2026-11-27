@@ -40,6 +40,7 @@ import {
   Inline,
   NavItem,
   Notice,
+  SegmentedControl,
   Select,
   Spinner,
   Stack,
@@ -48,8 +49,11 @@ import {
   TextField,
   ThemePicker,
   Tooltip,
+  useTheme,
   useToast,
+  Kbd,
   type MenuItemEntry,
+  type ThemeMode,
 } from '@sukit/primitives';
 import { ComposerCard, DiffView } from '@sukit/workbench';
 import { resolveEndpointPreview, sanitizeUrlForDisplay } from './endpointPreview.ts';
@@ -89,8 +93,21 @@ import type {
   WireProtocol,
 } from './types.ts';
 
-export type SuDexView = 'chat' | 'history' | 'settings';
-export type SettingsTabKey = 'models' | 'appearance' | 'skills' | 'prompts' | 'mcp';
+export type SuDexView = 'chat' | 'history' | 'settings' | 'customize';
+export type SettingsTabKey =
+  | 'models'
+  | 'general'
+  | 'appearance'
+  | 'prompts'
+  | 'shortcuts'
+  | 'skills'
+  | 'mcp';
+export type CustomizeTabKey = 'mcp' | 'skills';
+
+export interface ExtensionsCatalogSummary {
+  mcpServers: Array<{ id: string; name: string; enabled: boolean }>;
+  skills: Array<{ id: string; name: string; enabled: boolean }>;
+}
 
 function PanelSectionCard({
   title,
@@ -119,12 +136,22 @@ function PanelSectionCard({
 export interface SuDexPanelProps {
   client: SuDexClient;
   presentation?: 'sidebar' | 'workspace';
-  /** Controlled active view (`chat` | `history` | `settings`). Falls back to internal state when omitted. */
+  /** Controlled active view (`chat` | `history` | `settings` | `customize`). Falls back to internal state when omitted. */
   view?: SuDexView;
   onViewChange?: (next: SuDexView) => void;
   /** Controlled active settings tab when `view === 'settings'`. */
   settingsTab?: SettingsTabKey;
   onSettingsTabChange?: (next: SettingsTabKey) => void;
+  /** Controlled active customize tab (`mcp` | `skills`) when `view === 'customize'`. */
+  customizeTab?: CustomizeTabKey;
+  onCustomizeTabChange?: (next: CustomizeTabKey) => void;
+  /** Optional external MCP server id clicked from the Customize sidebar's Installed list. */
+  externalSelectedMcpId?: string | null;
+  onExternalSelectMcpHandled?: () => void;
+  /** Hide subview header chrome & horizontal tab strip when an external 2nd-column Settings/Customize sidebar owns navigation. */
+  hideSubViewChrome?: boolean;
+  /** Optional callback reporting installed MCP servers and scanned Skills for external Customize sidebar lists. */
+  onExtensionsCatalogChange?: (catalog: ExtensionsCatalogSummary) => void;
   /** Optional host callback when clicking the folder icon in the stage header to bind/switch project. */
   onRequestWorkspacePicker?: () => void;
   /** Optional leading slot in panel header (e.g. expand-sidebar toggle in desktop workspace mode). */
@@ -448,6 +475,12 @@ export function SuDexPanel({
   onViewChange,
   settingsTab: controlledSettingsTab,
   onSettingsTabChange,
+  customizeTab: controlledCustomizeTab,
+  onCustomizeTabChange,
+  externalSelectedMcpId = null,
+  onExternalSelectMcpHandled,
+  hideSubViewChrome = false,
+  onExtensionsCatalogChange,
   onRequestWorkspacePicker,
   headerLeading,
   headerExtra,
@@ -468,6 +501,7 @@ export function SuDexPanel({
   onClose,
 }: SuDexPanelProps) {
   const { toast } = useToast();
+  const { mode: themeMode, setMode: setThemeMode } = useTheme();
   const [internalView, setInternalView] = React.useState<SuDexView>('chat');
   const view: SuDexView = controlledView ?? internalView;
   const viewRef = React.useRef<SuDexView>(view);
@@ -582,6 +616,24 @@ export function SuDexPanel({
         setInternalSettingsTab(resolved);
       }
       onSettingsTabChangeRef.current?.(resolved);
+    },
+    [],
+  );
+  const [internalCustomizeTab, setInternalCustomizeTab] = React.useState<CustomizeTabKey>('mcp');
+  const customizeTab: CustomizeTabKey = controlledCustomizeTab ?? internalCustomizeTab;
+  const customizeTabRef = React.useRef<CustomizeTabKey>(customizeTab);
+  customizeTabRef.current = customizeTab;
+  const controlledCustomizeTabRef = React.useRef(controlledCustomizeTab);
+  controlledCustomizeTabRef.current = controlledCustomizeTab;
+  const onCustomizeTabChangeRef = React.useRef(onCustomizeTabChange);
+  onCustomizeTabChangeRef.current = onCustomizeTabChange;
+  const setCustomizeTab = React.useCallback(
+    (next: CustomizeTabKey | ((prev: CustomizeTabKey) => CustomizeTabKey)) => {
+      const resolved = typeof next === 'function' ? next(customizeTabRef.current) : next;
+      if (controlledCustomizeTabRef.current === undefined) {
+        setInternalCustomizeTab(resolved);
+      }
+      onCustomizeTabChangeRef.current?.(resolved);
     },
     [],
   );
@@ -1930,11 +1982,15 @@ export function SuDexPanel({
   const handleOpenSettingsForProvider = React.useCallback(
     async (providerId?: string | null, initialTab: SettingsTabKey = 'models') => {
       pendingSettingsProviderIdRef.current = providerId ?? null;
-      setSettingsTab(
-        initialTab === 'models' || initialTab === 'appearance' || hasExtensionsTabs
-          ? initialTab
-          : 'models',
-      );
+    setSettingsTab(
+      initialTab === 'models' ||
+        initialTab === 'general' ||
+        initialTab === 'appearance' ||
+        initialTab === 'shortcuts' ||
+        hasExtensionsTabs
+        ? initialTab
+        : 'models',
+    );
       if (viewRef.current === 'settings') {
         const capturedEpoch = ++settingsDraftEpochRef.current;
         const fresh = (await refreshProvidersFromHost()) ?? providersRef.current;
@@ -2744,10 +2800,31 @@ export function SuDexPanel({
     });
   }, [enabledMcpCount, enabledSkillsCount, onExtensionsSummaryChange]);
 
+  React.useEffect(() => {
+    onExtensionsCatalogChange?.({
+      mcpServers: mcpServers.map((s) => ({
+        id: s.id,
+        name: s.name,
+        enabled: s.enabled,
+      })),
+      skills: (skillsOverview?.skills ?? []).map((s) => ({
+        id: s.id,
+        name: s.name,
+        enabled: s.enabled,
+      })),
+    });
+  }, [mcpServers, onExtensionsCatalogChange, skillsOverview]);
+
   const prevViewRef = React.useRef<SuDexView>(view);
   React.useEffect(() => {
     const prev = prevViewRef.current;
     prevViewRef.current = view;
+    if (view === 'customize' && prev !== 'customize') {
+      if (hasExtensionsTabs) {
+        void refreshAllExtensions();
+      }
+      return undefined;
+    }
     if (view === 'settings' && prev !== 'settings') {
       let cancelled = false;
       const explicitProviderId = pendingSettingsProviderIdRef.current;
@@ -2993,11 +3070,18 @@ export function SuDexPanel({
   const headerTitle =
     view === 'history'
       ? '历史对话与搜索'
-      : view === 'settings'
-        ? hasExtensionsTabs
-          ? '设置'
-          : '模型与 API 设置'
-        : snapshot?.title || '新对话';
+      : view === 'customize'
+        ? customizeTab === 'skills'
+          ? '技能'
+          : '插件'
+        : view === 'settings'
+          ? hasExtensionsTabs
+            ? '设置'
+            : '模型与 API 设置'
+          : snapshot?.title || '新对话';
+
+  const isSubViewChromeless =
+    hideSubViewChrome && (view === 'settings' || view === 'customize');
 
   const composerPopupPlacement = isEmptyHero ? 'bottom' : 'top';
 
@@ -3456,254 +3540,259 @@ export function SuDexPanel({
       aria-label="SuDex 智能助手面板"
       onKeyDown={handlePanelKeyDown}
     >
-      <header
-        className="sudex-panel-header"
-        data-view={view}
-        data-empty-hero={view === 'chat' && isEmptyHero ? 'true' : undefined}
-        data-has-window-controls={windowControls ? 'true' : undefined}
-        onMouseDown={onHeaderMouseDown}
-        onDoubleClick={onHeaderDoubleClick}
-      >
-        <div className="sudex-panel-header-main">
-          {headerLeading ? (
-            <div className="sudex-panel-header-leading">{headerLeading}</div>
-          ) : null}
-          {view !== 'chat' ? (
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => setView('chat')}
-              data-testid="sudex-back-to-chat"
-            >
-              返回对话
-            </Button>
-          ) : onRequestWorkspacePicker ? (
-            <Tooltip
-              content={
-                threadWorkspaceRoot
-                  ? `工作区：${threadWorkspaceRoot}（点击切换）`
-                  : '关联本地项目文件夹'
-              }
-              side="bottom"
-            >
-              <button
-                type="button"
-                className="sudex-header-folder-btn"
-                aria-label={
-                  threadWorkspaceRoot
-                    ? `当前项目 ${threadWorkspaceTag ?? ''}，点击切换`
-                    : '关联本地项目文件夹'
-                }
-                onClick={onRequestWorkspacePicker}
-                data-testid="sudex-header-folder-btn"
+      {!isSubViewChromeless || headerLeading || headerExtra || windowControls ? (
+        <header
+          className="sudex-panel-header"
+          data-view={view}
+          data-chromeless={isSubViewChromeless ? 'true' : undefined}
+          data-empty-hero={view === 'chat' && isEmptyHero ? 'true' : undefined}
+          data-has-window-controls={windowControls ? 'true' : undefined}
+          onMouseDown={onHeaderMouseDown}
+          onDoubleClick={onHeaderDoubleClick}
+        >
+          <div className="sudex-panel-header-main">
+            {headerLeading ? (
+              <div className="sudex-panel-header-leading">{headerLeading}</div>
+            ) : null}
+            {isSubViewChromeless ? null : view !== 'chat' ? (
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => setView('chat')}
+                data-testid="sudex-back-to-chat"
               >
-                {threadWorkspaceTag ? (
-                  <FolderOpen size={14} strokeWidth={1.7} />
-                ) : (
-                  <Folder size={14} strokeWidth={1.7} />
-                )}
-              </button>
-            </Tooltip>
-          ) : (
-            <span
-              className="sudex-header-folder-icon"
-              title={
-                threadWorkspaceRoot
-                  ? `工作区：${threadWorkspaceRoot}`
-                  : '通用会话'
-              }
-              aria-hidden="true"
-            >
-              {threadWorkspaceTag ? (
-                <FolderOpen size={14} strokeWidth={1.7} />
-              ) : (
-                <Folder size={14} strokeWidth={1.7} />
-              )}
-            </span>
-          )}
-          <div
-            className="sudex-header-title"
-            data-muted={view === 'chat' && isEmptyHero ? 'true' : undefined}
-            title={headerTitle}
-          >
-            {headerTitle}
-          </div>
-          {view === 'chat' && isAwaitingApproval ? (
-            <Badge tone="accent">等待审批确认</Badge>
-          ) : view === 'chat' && isStreaming ? (
-            <Spinner size={13} />
-          ) : null}
-        </div>
-        <div className="sudex-panel-header-actions">
-          {view === 'chat' && presentation === 'workspace' && !isEmptyThread ? (
-            <div className="sudex-header-tool-strip">
-              <DropdownMenu
-                side="bottom"
-                align="end"
-                tooltip="更多会话操作"
-                trigger={
-                  <IconButton
-                    icon={<MoreHorizontal size={14} strokeWidth={1.75} />}
-                    label="更多会话操作"
-                    variant="ghost"
-                    size="xs"
-                    data-testid="sudex-header-more-btn"
-                  />
-                }
-                items={[
-                  ...(client.compactThread
-                    ? [
-                        {
-                          id: 'header-compact',
-                          label: '压缩历史上下文 (/compact)',
-                          icon: <Layers size={13} strokeWidth={1.7} />,
-                          disabled: isStreaming || isAwaitingApproval || compacting,
-                          onSelect: () => {
-                            void handleCompactThread();
-                          },
-                        },
-                      ]
-                    : []),
-                  {
-                    id: 'header-export-md',
-                    label: '导出会话 Markdown',
-                    icon: <Share size={13} strokeWidth={1.7} />,
-                    onSelect: handleExportThreadMarkdown,
-                  },
-                  {
-                    id: 'header-api-settings',
-                    label: '模型与 API 设置…',
-                    icon: <Settings size={13} strokeWidth={1.7} />,
-                    onSelect: () => {
-                      void handleOpenSettingsForProvider(activeProvider?.id, 'models');
-                    },
-                  },
-                ]}
-              />
-              <Tooltip content="导出会话 Markdown" side="bottom">
-                <IconButton
-                  icon={<Share size={14} strokeWidth={1.7} />}
-                  label="导出会话 Markdown"
-                  variant="ghost"
-                  size="xs"
-                  onClick={handleExportThreadMarkdown}
-                  data-testid="sudex-header-export-btn"
-                />
-              </Tooltip>
-              <Tooltip content="切换输出内容与子智能体概览" side="bottom">
-                <IconButton
-                  icon={<ListTodo size={14} strokeWidth={1.75} />}
-                  label="输出内容与子智能体概览"
-                  variant="ghost"
-                  size="xs"
-                  active={inspectorCardOpen && !changesDrawerOpen}
-                  className="sudex-header-pill-toggle"
-                  onClick={() => {
-                    if (changesDrawerOpen) {
-                      setChangesDrawerOpen(false);
-                      userToggledInspectorRef.current = true;
-                      setInspectorCardOpen(true);
-                    } else {
-                      setInspectorCardOpen((v) => {
-                        const next = !v;
-                        userToggledInspectorRef.current = next;
-                        return next;
-                      });
-                    }
-                  }}
-                  data-testid="sudex-inspector-card-toggle"
-                />
-              </Tooltip>
+                返回对话
+              </Button>
+            ) : onRequestWorkspacePicker ? (
               <Tooltip
                 content={
-                  threadDiffActions.length > 0
-                    ? `变更侧栏 (${threadDiffActions.length})`
-                    : '展开/收起变更侧栏'
+                  threadWorkspaceRoot
+                    ? `工作区：${threadWorkspaceRoot}（点击切换）`
+                    : '关联本地项目文件夹'
                 }
                 side="bottom"
               >
-                <IconButton
-                  icon={<PanelRight size={14} strokeWidth={1.7} />}
-                  label={
+                <button
+                  type="button"
+                  className="sudex-header-folder-btn"
+                  aria-label={
+                    threadWorkspaceRoot
+                      ? `当前项目 ${threadWorkspaceTag ?? ''}，点击切换`
+                      : '关联本地项目文件夹'
+                  }
+                  onClick={onRequestWorkspacePicker}
+                  data-testid="sudex-header-folder-btn"
+                >
+                  {threadWorkspaceTag ? (
+                    <FolderOpen size={16} strokeWidth={1.75} />
+                  ) : (
+                    <Folder size={16} strokeWidth={1.75} />
+                  )}
+                </button>
+              </Tooltip>
+            ) : (
+              <span
+                className="sudex-header-folder-icon"
+                title={
+                  threadWorkspaceRoot
+                    ? `工作区：${threadWorkspaceRoot}`
+                    : '通用会话'
+                }
+                aria-hidden="true"
+              >
+                {threadWorkspaceTag ? (
+                  <FolderOpen size={16} strokeWidth={1.75} />
+                ) : (
+                  <Folder size={16} strokeWidth={1.75} />
+                )}
+              </span>
+            )}
+            {isSubViewChromeless ? null : (
+              <div
+                className="sudex-header-title"
+                data-muted={view === 'chat' && isEmptyHero ? 'true' : undefined}
+                title={headerTitle}
+              >
+                {headerTitle}
+              </div>
+            )}
+            {view === 'chat' && isAwaitingApproval ? (
+              <Badge tone="accent">等待审批确认</Badge>
+            ) : view === 'chat' && isStreaming ? (
+              <Spinner size={14} />
+            ) : null}
+          </div>
+          <div className="sudex-panel-header-actions">
+            {view === 'chat' && presentation === 'workspace' && !isEmptyThread ? (
+              <div className="sudex-header-tool-strip">
+                <DropdownMenu
+                  side="bottom"
+                  align="end"
+                  tooltip="更多会话操作"
+                  trigger={
+                    <IconButton
+                      icon={<MoreHorizontal size={16} strokeWidth={1.75} />}
+                      label="更多会话操作"
+                      variant="ghost"
+                      size="sm"
+                      data-testid="sudex-header-more-btn"
+                    />
+                  }
+                  items={[
+                    ...(client.compactThread
+                      ? [
+                          {
+                            id: 'header-compact',
+                            label: '压缩历史上下文 (/compact)',
+                            icon: <Layers size={14} strokeWidth={1.7} />,
+                            disabled: isStreaming || isAwaitingApproval || compacting,
+                            onSelect: () => {
+                              void handleCompactThread();
+                            },
+                          },
+                        ]
+                      : []),
+                    {
+                      id: 'header-export-md',
+                      label: '导出会话 Markdown',
+                      icon: <Share size={14} strokeWidth={1.7} />,
+                      onSelect: handleExportThreadMarkdown,
+                    },
+                    {
+                      id: 'header-api-settings',
+                      label: '模型与 API 设置…',
+                      icon: <Settings size={14} strokeWidth={1.7} />,
+                      onSelect: () => {
+                        void handleOpenSettingsForProvider(activeProvider?.id, 'models');
+                      },
+                    },
+                  ]}
+                />
+                <Tooltip content="导出会话 Markdown" side="bottom">
+                  <IconButton
+                    icon={<Share size={15} strokeWidth={1.75} />}
+                    label="导出会话 Markdown"
+                    variant="ghost"
+                    size="sm"
+                    onClick={handleExportThreadMarkdown}
+                    data-testid="sudex-header-export-btn"
+                  />
+                </Tooltip>
+                <Tooltip content="切换输出内容与子智能体概览" side="bottom">
+                  <IconButton
+                    icon={<ListTodo size={16} strokeWidth={1.75} />}
+                    label="输出内容与子智能体概览"
+                    variant="ghost"
+                    size="sm"
+                    active={inspectorCardOpen && !changesDrawerOpen}
+                    className="sudex-header-pill-toggle"
+                    onClick={() => {
+                      if (changesDrawerOpen) {
+                        setChangesDrawerOpen(false);
+                        userToggledInspectorRef.current = true;
+                        setInspectorCardOpen(true);
+                      } else {
+                        setInspectorCardOpen((v) => {
+                          const next = !v;
+                          userToggledInspectorRef.current = next;
+                          return next;
+                        });
+                      }
+                    }}
+                    data-testid="sudex-inspector-card-toggle"
+                  />
+                </Tooltip>
+                <Tooltip
+                  content={
                     threadDiffActions.length > 0
-                      ? `本会话变更 (${threadDiffActions.length})`
-                      : '展开变更侧栏'
+                      ? `变更侧栏 (${threadDiffActions.length})`
+                      : '展开/收起变更侧栏'
                   }
+                  side="bottom"
+                >
+                  <IconButton
+                    icon={<PanelRight size={16} strokeWidth={1.75} />}
+                    label={
+                      threadDiffActions.length > 0
+                        ? `本会话变更 (${threadDiffActions.length})`
+                        : '展开变更侧栏'
+                    }
+                    variant="ghost"
+                    size="sm"
+                    active={changesDrawerOpen}
+                    className="sudex-header-pill-toggle"
+                    onClick={() => setChangesDrawerOpen((v) => !v)}
+                    data-testid="sudex-changes-drawer-toggle"
+                  />
+                </Tooltip>
+              </div>
+            ) : view === 'chat' && presentation === 'sidebar' && threadDiffActions.length > 0 ? (
+              <Button
+                variant={changesDrawerOpen ? 'secondary' : 'ghost'}
+                size="xs"
+                icon={<FileDiff size={13} strokeWidth={1.7} />}
+                aria-label={`本会话变更 (${threadDiffActions.length})`}
+                onClick={() => setChangesDrawerOpen((v) => !v)}
+                data-testid="sudex-changes-drawer-toggle"
+              >
+                {`${threadDiffActions.length}`}
+              </Button>
+            ) : null}
+            {headerExtra ? (
+              <div className="sudex-panel-header-extra">{headerExtra}</div>
+            ) : null}
+            {hideHeaderNavigation ? null : (
+              <>
+                <Tooltip content="新建对话">
+                  <IconButton
+                    icon={<Plus size={15} strokeWidth={1.8} />}
+                    label="新建对话"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void handleNewThread()}
+                    data-testid="sudex-new-thread-btn"
+                  />
+                </Tooltip>
+                <Tooltip content="历史对话与搜索 (Ctrl+H)">
+                  <IconButton
+                    icon={<Clock size={15} strokeWidth={1.7} />}
+                    label="历史对话与搜索"
+                    variant={view === 'history' ? 'secondary' : 'ghost'}
+                    size="sm"
+                    onClick={openHistoryView}
+                    data-testid="sudex-history-btn"
+                  />
+                </Tooltip>
+                <Tooltip content={settingsTooltip}>
+                  <IconButton
+                    icon={<Settings size={15} strokeWidth={1.7} />}
+                    label={hasExtensionsTabs ? '设置' : '模型与 API 设置'}
+                    variant={view === 'settings' ? 'secondary' : 'ghost'}
+                    size="sm"
+                    onClick={() =>
+                      setView((cur) => (cur === 'settings' ? 'chat' : 'settings'))
+                    }
+                    data-testid="sudex-settings-btn"
+                  />
+                </Tooltip>
+              </>
+            )}
+            {onClose ? (
+              <Tooltip content="收起 SuDex 助手 (Ctrl+Shift+I)">
+                <IconButton
+                  icon={<X size={15} strokeWidth={1.8} />}
+                  label="收起 SuDex 助手"
                   variant="ghost"
-                  size="xs"
-                  active={changesDrawerOpen}
-                  className="sudex-header-pill-toggle"
-                  onClick={() => setChangesDrawerOpen((v) => !v)}
-                  data-testid="sudex-changes-drawer-toggle"
-                />
-              </Tooltip>
-            </div>
-          ) : view === 'chat' && presentation === 'sidebar' && threadDiffActions.length > 0 ? (
-            <Button
-              variant={changesDrawerOpen ? 'secondary' : 'ghost'}
-              size="xs"
-              icon={<FileDiff size={13} strokeWidth={1.7} />}
-              aria-label={`本会话变更 (${threadDiffActions.length})`}
-              onClick={() => setChangesDrawerOpen((v) => !v)}
-              data-testid="sudex-changes-drawer-toggle"
-            >
-              {`${threadDiffActions.length}`}
-            </Button>
-          ) : null}
-          {headerExtra ? (
-            <div className="sudex-panel-header-extra">{headerExtra}</div>
-          ) : null}
-          {hideHeaderNavigation ? null : (
-            <>
-              <Tooltip content="新建对话">
-                <IconButton
-                  icon={<Plus size={15} strokeWidth={1.8} />}
-                  label="新建对话"
-                  variant="ghost"
                   size="sm"
-                  onClick={() => void handleNewThread()}
-                  data-testid="sudex-new-thread-btn"
+                  onClick={onClose}
+                  data-testid="sudex-close-btn"
                 />
               </Tooltip>
-              <Tooltip content="历史对话与搜索 (Ctrl+H)">
-                <IconButton
-                  icon={<Clock size={15} strokeWidth={1.7} />}
-                  label="历史对话与搜索"
-                  variant={view === 'history' ? 'secondary' : 'ghost'}
-                  size="sm"
-                  onClick={openHistoryView}
-                  data-testid="sudex-history-btn"
-                />
-              </Tooltip>
-              <Tooltip content={settingsTooltip}>
-                <IconButton
-                  icon={<Settings size={15} strokeWidth={1.7} />}
-                  label={hasExtensionsTabs ? '设置' : '模型与 API 设置'}
-                  variant={view === 'settings' ? 'secondary' : 'ghost'}
-                  size="sm"
-                  onClick={() =>
-                    setView((cur) => (cur === 'settings' ? 'chat' : 'settings'))
-                  }
-                  data-testid="sudex-settings-btn"
-                />
-              </Tooltip>
-            </>
-          )}
-          {onClose ? (
-            <Tooltip content="收起 SuDex 助手 (Ctrl+Shift+I)">
-              <IconButton
-                icon={<X size={15} strokeWidth={1.8} />}
-                label="收起 SuDex 助手"
-                variant="ghost"
-                size="sm"
-                onClick={onClose}
-                data-testid="sudex-close-btn"
-              />
-            </Tooltip>
-          ) : null}
-          {windowControls}
-        </div>
-      </header>
+            ) : null}
+            {windowControls}
+          </div>
+        </header>
+      ) : null}
 
       {view === 'chat' ? (
         <div className="sudex-chat-body-split">
@@ -4229,49 +4318,370 @@ export function SuDexPanel({
         </div>
       ) : null}
 
+      {view === 'customize' ? (
+        <div className="sudex-subview" data-testid="sudex-customize-view">
+          <div className="sudex-settings-body sk-scroll" data-flat-stage="true">
+            <div className="sudex-settings-inner" data-flat-stage="true">
+              <Stack gap={5}>
+                {!hideSubViewChrome ? (
+                  <div
+                    className="sudex-settings-main-tabs"
+                    data-testid="sudex-customize-tabs"
+                    role="tablist"
+                    aria-label="自定义扩展分类"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      className="sudex-settings-tab-btn"
+                      data-active={customizeTab === 'mcp' ? 'true' : undefined}
+                      aria-selected={customizeTab === 'mcp'}
+                      onClick={() => {
+                        setCustomizeTab('mcp');
+                        void refreshMcpServers();
+                      }}
+                      data-testid="sudex-customize-tab-mcp"
+                    >
+                      <span>插件</span>
+                      {enabledMcpCount > 0 ? <Badge tone="neutral">{enabledMcpCount}</Badge> : null}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      className="sudex-settings-tab-btn"
+                      data-active={customizeTab === 'skills' ? 'true' : undefined}
+                      aria-selected={customizeTab === 'skills'}
+                      onClick={() => {
+                        setCustomizeTab('skills');
+                        void refreshSkills();
+                      }}
+                      data-testid="sudex-customize-tab-skills"
+                    >
+                      <span>技能</span>
+                      {enabledSkillsCount > 0 ? (
+                        <Badge tone="neutral">{enabledSkillsCount}</Badge>
+                      ) : null}
+                    </button>
+                  </div>
+                ) : null}
+
+                {customizeTab === 'mcp' && client.listMcpServers ? (
+                  <McpSettingsTab
+                    client={client}
+                    servers={mcpServers}
+                    onReload={refreshMcpServers}
+                    flatStage
+                    externalSelectedServerId={externalSelectedMcpId}
+                    onExternalSelectHandled={onExternalSelectMcpHandled}
+                  />
+                ) : null}
+
+                {customizeTab === 'skills' && client.listSkills ? (
+                  <SkillsSettingsTab
+                    client={client}
+                    overview={skillsOverview}
+                    loading={loadingSkills}
+                    onReload={() => refreshSkills({ throwOnError: true })}
+                    onOverviewChange={setSkillsOverview}
+                    flatStage
+                  />
+                ) : null}
+              </Stack>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {view === 'settings' ? (
         <div className="sudex-subview" data-testid="sudex-settings-view">
-          <div className="sudex-settings-body sk-scroll">
-            <div className="sudex-settings-inner">
+          <div
+            className="sudex-settings-body sk-scroll"
+            data-flat-stage={hideSubViewChrome ? 'true' : undefined}
+          >
+            <div
+              className="sudex-settings-inner"
+              data-flat-stage={hideSubViewChrome ? 'true' : undefined}
+            >
               <Stack gap={5}>
-                <div
-                  className="sudex-settings-main-tabs"
-                  data-testid="sudex-settings-tabs"
-                  role="tablist"
-                  aria-label="设置分类"
-                >
-                  {settingsMainTabItems.map((tab) => {
-                    const active = settingsTab === tab.value;
-                    return (
-                      <button
-                        key={tab.value}
-                        type="button"
-                        role="tab"
-                        className="sudex-settings-tab-btn"
-                        data-active={active ? 'true' : undefined}
-                        aria-selected={active}
-                        onClick={(e) => {
-                          e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-                          setSettingsTab(tab.value);
-                          if (tab.value === 'skills') void refreshSkills();
-                          if (tab.value === 'prompts') void refreshPrompts();
-                          if (tab.value === 'mcp') void refreshMcpServers();
-                        }}
-                      >
-                        <span>{tab.label}</span>
-                        {tab.count ? <Badge tone="neutral">{tab.count}</Badge> : null}
-                      </button>
-                    );
-                  })}
-                </div>
+                {!hideSubViewChrome ? (
+                  <div
+                    className="sudex-settings-main-tabs"
+                    data-testid="sudex-settings-tabs"
+                    role="tablist"
+                    aria-label="设置分类"
+                  >
+                    {settingsMainTabItems.map((tab) => {
+                      const active = settingsTab === tab.value;
+                      return (
+                        <button
+                          key={tab.value}
+                          type="button"
+                          role="tab"
+                          className="sudex-settings-tab-btn"
+                          data-active={active ? 'true' : undefined}
+                          aria-selected={active}
+                          onClick={(e) => {
+                            e.currentTarget.scrollIntoView({
+                              block: 'nearest',
+                              inline: 'nearest',
+                            });
+                            setSettingsTab(tab.value);
+                            if (tab.value === 'skills') void refreshSkills();
+                            if (tab.value === 'prompts') void refreshPrompts();
+                            if (tab.value === 'mcp') void refreshMcpServers();
+                          }}
+                        >
+                          <span>{tab.label}</span>
+                          {tab.count ? <Badge tone="neutral">{tab.count}</Badge> : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+
+                {settingsTab === 'general' ? (
+                  <div className="sudex-codex-flat-page" data-testid="sudex-general-tab-panel">
+                    <div className="sudex-codex-page-head">
+                      <div className="sudex-codex-page-head-main">
+                        <h1 className="sudex-codex-page-title">常规</h1>
+                        <p className="sudex-codex-page-desc">
+                          管理工作区文件写入审批策略、模型默认推理强度与工程目录关联
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="sudex-codex-flat-group">
+                      <div className="sudex-codex-section-heading">执行与安全</div>
+                      <div className="sudex-codex-flat-rows">
+                        {supportsApprovalModeToggle ? (
+                          <div className="sudex-codex-flat-row">
+                            <div className="sudex-codex-flat-meta">
+                              <div className="sudex-codex-flat-label">默认文件修改审批策略</div>
+                              <div className="sudex-codex-flat-hint">
+                                运行终端命令与调用外部 MCP 工具始终需要显式确认
+                              </div>
+                            </div>
+                            <div className="sudex-codex-flat-control">
+                              <Select
+                                aria-label="默认文件修改审批策略"
+                                value={approvalMode}
+                                onValueChange={(val) =>
+                                  void handleSelectApprovalMode(val as ApprovalMode)
+                                }
+                                options={APPROVAL_MODE_OPTIONS.map((o) => ({
+                                  value: o.value,
+                                  label: o.label,
+                                }))}
+                              />
+                            </div>
+                          </div>
+                        ) : null}
+
+                        <div className="sudex-codex-flat-row">
+                          <div className="sudex-codex-flat-meta">
+                            <div className="sudex-codex-flat-label">默认思考强度</div>
+                            <div className="sudex-codex-flat-hint">
+                              支持推理的模型将按此档位自动协商思考深度
+                            </div>
+                          </div>
+                          <div className="sudex-codex-flat-control">
+                            <Select
+                              aria-label="默认思考强度"
+                              value={effectiveReasoningEffort}
+                              onValueChange={(val) =>
+                                void handleSelectReasoningEffort(val as ReasoningEffort)
+                              }
+                              options={
+                                allowedReasoningOptions.length > 0
+                                  ? allowedReasoningOptions.map((o) => ({
+                                      value: o.value,
+                                      label: o.label,
+                                    }))
+                                  : [{ value: 'auto', label: '自动（随所选模型启用）' }]
+                              }
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="sudex-codex-flat-group">
+                      <div className="sudex-codex-section-heading">本地工作区</div>
+                      <div className="sudex-codex-flat-rows">
+                        <div className="sudex-codex-flat-row">
+                          <div className="sudex-codex-flat-meta">
+                            <div className="sudex-codex-flat-label">当前关联项目目录</div>
+                            <div className="sudex-codex-flat-hint">
+                              {threadWorkspaceRoot || '未关联本地工程目录（当前为通用对话）'}
+                            </div>
+                          </div>
+                          {onRequestWorkspacePicker ? (
+                            <div className="sudex-codex-flat-control">
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                icon={<Folder size={14} strokeWidth={1.7} />}
+                                onClick={onRequestWorkspacePicker}
+                              >
+                                {threadWorkspaceRoot ? '切换目录…' : '选择目录…'}
+                              </Button>
+                            </div>
+                          ) : null}
+                        </div>
+
+                        <div className="sudex-codex-flat-row">
+                          <div className="sudex-codex-flat-meta">
+                            <div className="sudex-codex-flat-label">当前活跃模型</div>
+                            <div className="sudex-codex-flat-hint">
+                              {activeProvider
+                                ? `${activeProvider.name} · ${currentModelDisplay}`
+                                : '未选择服务商'}
+                            </div>
+                          </div>
+                          <div className="sudex-codex-flat-control">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setSettingsTab('models')}
+                            >
+                              配置模型与 API
+                            </Button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
 
                 {settingsTab === 'appearance' ? (
-                  <PanelSectionCard
-                    title="外观与主题"
-                    description="自由切换 5 套正交风格主题（人文纸墨默认 / 无界纯白 / 水银柔紫 / 大地青瓷 / 空气玻璃）与浅色、深色或跟随系统模式。"
-                  >
-                    <ThemePicker />
-                  </PanelSectionCard>
+                  hideSubViewChrome ? (
+                    <div className="sudex-codex-flat-page" data-testid="sudex-appearance-tab-panel">
+                      <div className="sudex-codex-page-head">
+                        <div className="sudex-codex-page-head-main">
+                          <h1 className="sudex-codex-page-title">外观</h1>
+                          <p className="sudex-codex-page-desc">
+                            调整界面日夜明暗模式与 5 套正交桌面风格主题
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="sudex-codex-flat-group">
+                        <div className="sudex-codex-section-heading">明暗与色彩</div>
+                        <div className="sudex-codex-flat-rows">
+                          <div className="sudex-codex-flat-row">
+                            <div className="sudex-codex-flat-meta">
+                              <div className="sudex-codex-flat-label">明暗模式</div>
+                              <div className="sudex-codex-flat-hint">
+                                支持浅色、深色或跟随系统日夜自动切换
+                              </div>
+                            </div>
+                            <div className="sudex-codex-flat-control">
+                              <SegmentedControl
+                                size="sm"
+                                aria-label="明暗模式"
+                                value={themeMode}
+                                onValueChange={(next) => setThemeMode(next as ThemeMode)}
+                                options={[
+                                  { value: 'light', label: '浅色' },
+                                  { value: 'dark', label: '深色' },
+                                  { value: 'system', label: '跟随系统' },
+                                ]}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="sudex-codex-flat-group">
+                        <div className="sudex-codex-section-heading">界面风格预设</div>
+                        <ThemePicker showModeSwitch={false} />
+                      </div>
+                    </div>
+                  ) : (
+                    <PanelSectionCard
+                      title="外观与主题"
+                      description="自由切换 5 套正交风格主题（人文纸墨默认 / 无界纯白 / 水银柔紫 / 大地青瓷 / 空气玻璃）与浅色、深色或跟随系统模式。"
+                    >
+                      <ThemePicker />
+                    </PanelSectionCard>
+                  )
+                ) : null}
+
+                {settingsTab === 'shortcuts' ? (
+                  <div className="sudex-codex-flat-page" data-testid="sudex-shortcuts-tab-panel">
+                    <div className="sudex-codex-page-head">
+                      <div className="sudex-codex-page-head-main">
+                        <h1 className="sudex-codex-page-title">键盘快捷键</h1>
+                        <p className="sudex-codex-page-desc">
+                          对话输入、全文搜索与快捷指令键盘操作速查
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="sudex-codex-flat-group">
+                      <div className="sudex-codex-section-heading">对话与导航</div>
+                      <div className="sudex-codex-flat-rows">
+                        <div className="sudex-codex-flat-row">
+                          <div className="sudex-codex-flat-meta">
+                            <div className="sudex-codex-flat-label">发送消息</div>
+                            <div className="sudex-codex-flat-hint">在输入框中直接提交当前提问</div>
+                          </div>
+                          <Kbd>Enter</Kbd>
+                        </div>
+                        <div className="sudex-codex-flat-row">
+                          <div className="sudex-codex-flat-meta">
+                            <div className="sudex-codex-flat-label">输入换行</div>
+                            <div className="sudex-codex-flat-hint">在多行提问或代码片段中插入换行</div>
+                          </div>
+                          <Inline gap={1}>
+                            <Kbd>Shift</Kbd>
+                            <Kbd>Enter</Kbd>
+                          </Inline>
+                        </div>
+                        <div className="sudex-codex-flat-row">
+                          <div className="sudex-codex-flat-meta">
+                            <div className="sudex-codex-flat-label">历史对话与全文检索</div>
+                            <div className="sudex-codex-flat-hint">打开本地 SQLite 历史记录与中文短词搜索</div>
+                          </div>
+                          <Inline gap={1}>
+                            <Kbd>Ctrl</Kbd>
+                            <Kbd>H</Kbd>
+                          </Inline>
+                        </div>
+                        <div className="sudex-codex-flat-row">
+                          <div className="sudex-codex-flat-meta">
+                            <div className="sudex-codex-flat-label">打开设置</div>
+                            <div className="sudex-codex-flat-hint">快速进入模型与工作台设置</div>
+                          </div>
+                          <Inline gap={1}>
+                            <Kbd>Ctrl</Kbd>
+                            <Kbd>,</Kbd>
+                          </Inline>
+                        </div>
+                        <div className="sudex-codex-flat-row">
+                          <div className="sudex-codex-flat-meta">
+                            <div className="sudex-codex-flat-label">斜杠快捷命令</div>
+                            <div className="sudex-codex-flat-hint">行首输入唤起 /compact、/new、/clear</div>
+                          </div>
+                          <Kbd>/</Kbd>
+                        </div>
+                        <div className="sudex-codex-flat-row">
+                          <div className="sudex-codex-flat-meta">
+                            <div className="sudex-codex-flat-label">引用工作区文件</div>
+                            <div className="sudex-codex-flat-hint">检索并附加当前工程内代码文件上下文</div>
+                          </div>
+                          <Kbd>@</Kbd>
+                        </div>
+                        <div className="sudex-codex-flat-row">
+                          <div className="sudex-codex-flat-meta">
+                            <div className="sudex-codex-flat-label">关闭弹层或返回对话</div>
+                            <div className="sudex-codex-flat-hint">收起补全菜单、清空搜索词或退出子页面</div>
+                          </div>
+                          <Kbd>Esc</Kbd>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 ) : null}
 
                 {settingsTab === 'skills' && client.listSkills ? (
@@ -4281,15 +4691,28 @@ export function SuDexPanel({
                     loading={loadingSkills}
                     onReload={() => refreshSkills({ throwOnError: true })}
                     onOverviewChange={setSkillsOverview}
+                    flatStage={hideSubViewChrome}
                   />
                 ) : null}
 
                 {settingsTab === 'prompts' && client.listPrompts ? (
-                  <PromptsSettingsTab
-                    client={client}
-                    overview={promptsOverview}
-                    onOverviewChange={setPromptsOverview}
-                  />
+                  <div className="sudex-codex-flat-page">
+                    {hideSubViewChrome ? (
+                      <div className="sudex-codex-page-head">
+                        <div className="sudex-codex-page-head-main">
+                          <h1 className="sudex-codex-page-title">个性化</h1>
+                          <p className="sudex-codex-page-desc">
+                            配置系统提示词预设，定制代码审阅规范与回复风格
+                          </p>
+                        </div>
+                      </div>
+                    ) : null}
+                    <PromptsSettingsTab
+                      client={client}
+                      overview={promptsOverview}
+                      onOverviewChange={setPromptsOverview}
+                    />
+                  </div>
                 ) : null}
 
                 {settingsTab === 'mcp' && client.listMcpServers ? (
@@ -4297,11 +4720,23 @@ export function SuDexPanel({
                     client={client}
                     servers={mcpServers}
                     onReload={refreshMcpServers}
+                    flatStage={hideSubViewChrome}
                   />
                 ) : null}
 
                 {settingsTab === 'models' ? (
-                  <div className="sudex-provider-split">
+                  <div className="sudex-codex-flat-page">
+                    {hideSubViewChrome ? (
+                      <div className="sudex-codex-page-head">
+                        <div className="sudex-codex-page-head-main">
+                          <h1 className="sudex-codex-page-title">模型与 API</h1>
+                          <p className="sudex-codex-page-desc">
+                            配置模型服务商、接口地址与凭据箱密钥，支持一键拉取模型与导入本机 Codex 配置
+                          </p>
+                        </div>
+                      </div>
+                    ) : null}
+                    <div className="sudex-provider-split">
                     <aside className="sudex-provider-nav" aria-label="模型服务商列表">
                       <div className="sudex-provider-nav-heading">
                         <Text size="small" tone="muted">
@@ -4710,6 +5145,7 @@ export function SuDexPanel({
                           </Stack>
                         </PanelSectionCard>
                       </Stack>
+                    </div>
                     </div>
                   </div>
                 ) : null}

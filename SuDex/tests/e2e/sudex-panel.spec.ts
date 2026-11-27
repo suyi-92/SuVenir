@@ -327,17 +327,13 @@ test('Codex composer controls (reasoning effort, approval mode), collapsible rea
   await assertNoHorizontalOverflow(page);
 });
 
-test('medium viewports (820px & 900px) adapt settings via container queries with zero horizontal overflow across all 4 tabs', async ({
+test('medium viewports (820px & 900px) adapt dedicated settings & customize views via container queries with zero horizontal overflow', async ({
   page,
 }) => {
   for (const width of [820, 900]) {
     await page.setViewportSize({ width, height: 800 });
     await page.goto('/?workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuTerm');
     await expect(page.locator('aside.sudex-thread-rail')).toBeVisible();
-
-    await page.getByTestId('sudex-settings-btn').click();
-    const tabs = page.getByTestId('sudex-settings-tabs');
-    await expect(tabs).toBeVisible();
 
     const assertSettingsZeroOverflow = async () => {
       await assertNoHorizontalOverflow(page);
@@ -348,30 +344,50 @@ test('medium viewports (820px & 900px) adapt settings via container queries with
       expect(settingsOverflow).toBeLessThanOrEqual(0);
     };
 
-    await assertSettingsZeroOverflow();
-    await tabs.getByRole('tab', { name: /Skills/ }).click();
-    await expect(page.getByTestId('sudex-skills-tab-panel')).toBeVisible();
+    await page.getByTestId('sudex-settings-btn').click();
+    const tabs = page.getByTestId('sudex-settings-tabs');
+    await expect(tabs).toBeVisible();
     await assertSettingsZeroOverflow();
 
-    await tabs.getByRole('tab', { name: /提示词/ }).click();
+    await tabs.getByRole('tab', { name: /常规/ }).click();
+    await expect(page.getByTestId('sudex-general-tab-panel')).toBeVisible();
+    await assertSettingsZeroOverflow();
+
+    await tabs.getByRole('tab', { name: /外观/ }).click();
+    await expect(page.getByTestId('sudex-appearance-tab-panel')).toBeVisible();
+    await assertSettingsZeroOverflow();
+
+    await tabs.getByRole('tab', { name: /个性化/ }).click();
     await expect(page.getByTestId('sudex-prompts-tab-panel')).toBeVisible();
     await assertSettingsZeroOverflow();
 
-    await tabs.getByRole('tab', { name: /MCP 工具/ }).click();
+    await page.getByTestId('sudex-activity-mcp').click();
     await expect(page.getByTestId('sudex-mcp-tab-panel')).toBeVisible();
+    await expect(page.getByTestId('sudex-skills-tab-panel')).toHaveCount(0);
+    await assertSettingsZeroOverflow();
+
+    await page.getByTestId('sudex-activity-skills').click();
+    await expect(page.getByTestId('sudex-skills-tab-panel')).toBeVisible();
+    await expect(page.getByTestId('sudex-mcp-tab-panel')).toHaveCount(0);
     await assertSettingsZeroOverflow();
   }
 });
 
-test('rail navigation returns cleanly from settings/history to chat, responsive collapse closes popover and preserves topbar controls, and short viewport empty hero keeps starters and slash menu unclipped', async ({
+test('rail navigation returns cleanly from settings/customize/history to chat, responsive collapse closes popover and preserves topbar controls, and short viewport empty hero keeps starters and slash menu unclipped', async ({
   page,
 }) => {
-  // 1. From settings & history, clicking rail thread or group '+' returns to chat with synced active rail state
+  // 1. From settings & customize, back/chat button restores thread rail; from history, clicking rail thread or group '+' returns to chat
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/?workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuTerm');
 
   await page.getByTestId('sudex-settings-btn').click();
   await expect(page.getByTestId('sudex-settings-view')).toBeVisible();
+  await expect(page.getByTestId('sudex-settings-rail')).toBeVisible();
+  await page.getByTestId('sudex-back-to-chat').click();
+  await expect(page.getByTestId('sudex-transcript')).toBeVisible();
+
+  await page.getByTestId('sudex-history-btn').click();
+  await expect(page.getByTestId('sudex-history-view')).toBeVisible();
   await page.getByTestId('sudex-rail-thread-thread-seed-lock').click();
   await expect(page.getByTestId('sudex-transcript')).toBeVisible();
   await expect(

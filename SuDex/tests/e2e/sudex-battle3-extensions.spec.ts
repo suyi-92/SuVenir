@@ -23,40 +23,26 @@ async function assertZeroOverflow(page: Page) {
   expect(metrics.transcriptOverflow).toBeLessThanOrEqual(0);
 }
 
-test('Battle 3 wide mode: 4-tab settings (Models/Skills/Prompts/MCP), per-tool disable, Codex MCP import disabled by default, and mandatory MCP approval under WorkspaceAuto', async ({
+test('Battle 3 wide mode: dedicated Settings rail vs standalone Customize (Plugins/Skills) view, per-tool disable, Codex MCP import disabled by default, and mandatory MCP approval under WorkspaceAuto', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/?streamDelay=15&workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuDex');
 
-  // Open Settings and verify 4 tabs
+  // Open Settings and verify dedicated Settings sidebar (without mixing Plugins/Skills into Settings)
   await page.getByTestId('sudex-settings-btn').click();
   const settingsTabs = page.getByTestId('sudex-settings-tabs');
   await expect(settingsTabs).toBeVisible();
   await expect(settingsTabs.getByRole('tab', { name: /模型与 API/ })).toBeVisible();
-  await expect(settingsTabs.getByRole('tab', { name: /Skills/ })).toBeVisible();
-  await expect(settingsTabs.getByRole('tab', { name: /提示词/ })).toBeVisible();
-  await expect(settingsTabs.getByRole('tab', { name: /MCP 工具/ })).toBeVisible();
+  await expect(settingsTabs.getByRole('tab', { name: /常规/ })).toBeVisible();
+  await expect(settingsTabs.getByRole('tab', { name: /外观/ })).toBeVisible();
+  await expect(settingsTabs.getByRole('tab', { name: /个性化/ })).toBeVisible();
+  await expect(settingsTabs.getByRole('tab', { name: /键盘快捷键/ })).toBeVisible();
+  await expect(settingsTabs.getByRole('tab', { name: /MCP 工具|插件/ })).toHaveCount(0);
   await assertZeroOverflow(page);
 
-  // 1. Skills tab: project rules badge + toggle skill on/off + refresh scan
-  await settingsTabs.getByRole('tab', { name: /Skills/ }).click();
-  await expect(page.getByTestId('sudex-skills-tab-panel')).toBeVisible();
-  await expect(page.getByTestId('sudex-project-rules-bar')).toContainText('AGENTS.md');
-
-  const meshSkillRow = page.getByTestId('sudex-skill-row-project:mesh-check');
-  await expect(meshSkillRow).toBeVisible();
-  const meshToggle = meshSkillRow.getByRole('switch');
-  await expect(meshToggle).toBeChecked();
-  await meshToggle.click();
-  await expect(meshToggle).not.toBeChecked();
-
-  await page.getByTestId('sudex-skills-refresh-btn').click();
-  await expect(meshToggle).not.toBeChecked();
-  await assertZeroOverflow(page);
-
-  // 2. Prompts tab: builtin presets read-only + create custom preset + activate + clear + delete
-  await settingsTabs.getByRole('tab', { name: /提示词/ }).click();
+  // 1. Prompts (个性化) in Settings: builtin presets read-only + create custom preset + activate + clear
+  await settingsTabs.getByRole('tab', { name: /个性化/ }).click();
   await expect(page.getByTestId('sudex-prompts-tab-panel')).toBeVisible();
   await expect(page.getByTestId('sudex-prompt-row-builtin-default')).toBeVisible();
   await expect(page.getByTestId('sudex-prompt-delete-builtin-default')).toHaveCount(0);
@@ -75,9 +61,30 @@ test('Battle 3 wide mode: 4-tab settings (Models/Skills/Prompts/MCP), per-tool d
   await expect(page.getByText('未附加预设')).toBeVisible();
   await assertZeroOverflow(page);
 
-  // 3. MCP tab: import from Codex (defaults disabled), create & test Streamable HTTP server, disable individual tool
-  await settingsTabs.getByRole('tab', { name: /MCP 工具/ }).click();
+  // 2. Standalone Customize -> Skills: project rules badge + toggle skill on/off + refresh scan (shows ONLY Skills!)
+  await page.getByTestId('sudex-activity-skills').click();
+  await expect(page.getByTestId('sudex-customize-rail')).toBeVisible();
+  await expect(page.getByTestId('sudex-skills-tab-panel')).toBeVisible();
+  await expect(page.getByTestId('sudex-mcp-tab-panel')).toHaveCount(0);
+  await expect(page.getByTestId('sudex-settings-view')).toHaveCount(0);
+  await expect(page.getByTestId('sudex-project-rules-bar')).toContainText('AGENTS.md');
+
+  const meshSkillRow = page.getByTestId('sudex-skill-row-project:mesh-check');
+  await expect(meshSkillRow).toBeVisible();
+  const meshToggle = meshSkillRow.getByRole('switch');
+  await expect(meshToggle).toBeChecked();
+  await meshToggle.click();
+  await expect(meshToggle).not.toBeChecked();
+
+  await page.getByTestId('sudex-skills-refresh-btn').click();
+  await expect(meshToggle).not.toBeChecked();
+  await assertZeroOverflow(page);
+
+  // 3. Standalone Customize -> Plugins (MCP): shows ONLY Plugins! Import from Codex (defaults disabled), test Streamable HTTP server, disable individual tool
+  await page.getByTestId('sudex-customize-tab-mcp').click();
   await expect(page.getByTestId('sudex-mcp-tab-panel')).toBeVisible();
+  await expect(page.getByTestId('sudex-skills-tab-panel')).toHaveCount(0);
+  await expect(page.getByTestId('sudex-settings-view')).toHaveCount(0);
 
   await page.getByTestId('sudex-mcp-import-codex-btn').click();
   const codexImportedRow = page.getByTestId('sudex-mcp-server-row-codex-github-docs');

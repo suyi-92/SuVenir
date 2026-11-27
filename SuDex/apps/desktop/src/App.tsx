@@ -1,6 +1,8 @@
 import React from 'react';
 import {
+  ArrowLeft,
   AtSign,
+  Blocks,
   Check,
   CheckSquare,
   ChevronDown,
@@ -11,8 +13,10 @@ import {
   FolderPlus,
   GitBranch,
   House,
+  Keyboard,
   LayoutGrid,
   ListFilter,
+  MessageSquareQuote,
   Minus,
   MoreHorizontal,
   PanelLeft,
@@ -20,9 +24,11 @@ import {
   Plus,
   Search,
   Settings,
+  SlidersHorizontal,
   Sparkles,
   Square,
   SquarePen,
+  Sun,
   Trash2,
   X,
 } from 'lucide-react';
@@ -56,6 +62,8 @@ import {
   normalizeWorkspaceDisplayPath,
   normalizeWorkspaceKey,
   SuDexPanel,
+  type CustomizeTabKey,
+  type ExtensionsCatalogSummary,
   type SettingsTabKey,
   type SuDexClient,
   type SuDexView,
@@ -131,6 +139,16 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   activeThreadIdRef.current = activeThreadId;
   const [activeView, setActiveView] = React.useState<SuDexView>('chat');
   const [activeSettingsTab, setActiveSettingsTab] = React.useState<SettingsTabKey>('models');
+  const [activeCustomizeTab, setActiveCustomizeTab] = React.useState<CustomizeTabKey>('mcp');
+  const [settingsSearchQuery, setSettingsSearchQuery] = React.useState('');
+  const [customizeFilterOpen, setCustomizeFilterOpen] = React.useState(false);
+  const [customizeSearchQuery, setCustomizeSearchQuery] = React.useState('');
+  const [externalSelectedMcpId, setExternalSelectedMcpId] = React.useState<string | null>(null);
+  const [extensionsCatalog, setExtensionsCatalog] = React.useState<ExtensionsCatalogSummary>({
+    mcpServers: [],
+    skills: [],
+  });
+  const [avatarPopoverOpen, setAvatarPopoverOpen] = React.useState(false);
   const [railCollapsed, setRailCollapsed] = React.useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 800 : false,
   );
@@ -264,7 +282,21 @@ function DesktopShell({ client }: { client: SuDexClient }) {
 
   React.useEffect(() => {
     setWsPopoverOpen(false);
+    setAvatarPopoverOpen(false);
   }, [railCollapsed]);
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || layoutMode !== 'workspace') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === ',') {
+        e.preventDefault();
+        setActiveSettingsTab('models');
+        navigateView('settings');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [layoutMode, navigateView]);
 
   const releaseWorkspacePopoverFocus = React.useCallback(() => {
     suppressTriggerFocusRef.current = true;
@@ -506,14 +538,19 @@ function DesktopShell({ client }: { client: SuDexClient }) {
 
     const generalList: ThreadSummary[] = [];
     for (const th of visibleThreads) {
+      const isPinned = pinnedSet.has(th.id);
       const wsKey = normalizeWorkspaceKey(th.workspaceRoot);
       if (!wsKey || !th.workspaceRoot) {
-        generalList.push(th);
+        if (!isPinned) {
+          generalList.push(th);
+        }
         continue;
       }
       const entry = ensureProjectEntry(th.workspaceRoot);
       if (entry) {
-        entry.threads.push(th);
+        if (!isPinned) {
+          entry.threads.push(th);
+        }
         if (th.updatedAt > entry.latestUpdatedAt) {
           entry.latestUpdatedAt = th.updatedAt;
         }
@@ -562,6 +599,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     };
   }, [
     activeWorkspaceKey,
+    pinnedSet,
     recentWorkspaces,
     visibleThreads,
     workspace.displayName,
@@ -1167,9 +1205,10 @@ function DesktopShell({ client }: { client: SuDexClient }) {
               >
                 <Tooltip content="收起侧栏" side="right">
                   <IconButton
-                    icon={<PanelLeft size={15} strokeWidth={1.7} />}
-                    size="xs"
+                    icon={<PanelLeft size={17.5} strokeWidth={1.75} />}
+                    size="sm"
                     variant="ghost"
+                    className="sudex-activity-btn"
                     label="收起侧栏"
                     onClick={() => handleToggleRail(true)}
                     data-testid="sudex-sidebar-toggle"
@@ -1180,7 +1219,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
               <div className="sudex-activity-stack">
                 <Tooltip content="对话工作台" side="right">
                   <IconButton
-                    icon={<House size={15} strokeWidth={1.8} />}
+                    icon={<House size={18} strokeWidth={1.8} />}
                     size="sm"
                     variant="ghost"
                     active={activeView === 'chat'}
@@ -1192,7 +1231,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                 </Tooltip>
                 <Tooltip content="历史对话与搜索 (Ctrl+H)" side="right">
                   <IconButton
-                    icon={<Clock size={15} strokeWidth={1.7} />}
+                    icon={<Clock size={18} strokeWidth={1.75} />}
                     size="sm"
                     variant="ghost"
                     active={activeView === 'history'}
@@ -1204,34 +1243,34 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                     data-testid="sudex-history-btn"
                   />
                 </Tooltip>
-                <Tooltip content="Skills 技能规则" side="right">
+                <Tooltip content="技能 (Skills)" side="right">
                   <IconButton
-                    icon={<CheckSquare size={15} strokeWidth={1.7} />}
+                    icon={<CheckSquare size={18} strokeWidth={1.75} />}
                     size="sm"
                     variant="ghost"
-                    active={activeView === 'settings' && activeSettingsTab === 'skills'}
+                    active={activeView === 'customize' && activeCustomizeTab === 'skills'}
                     className="sudex-activity-btn"
-                    label="Skills 技能规则"
+                    label="技能 (Skills)"
                     onClick={() => {
-                      setActiveSettingsTab('skills');
-                      navigateView('settings');
+                      setActiveCustomizeTab('skills');
+                      navigateView('customize');
                     }}
                     data-testid="sudex-activity-skills"
                   />
                 </Tooltip>
-                <Tooltip content="提示词预设" side="right">
+                <Tooltip content="插件 (MCP)" side="right">
                   <IconButton
-                    icon={<AtSign size={15} strokeWidth={1.7} />}
+                    icon={<Blocks size={18} strokeWidth={1.75} />}
                     size="sm"
                     variant="ghost"
-                    active={activeView === 'settings' && activeSettingsTab === 'prompts'}
+                    active={activeView === 'customize' && activeCustomizeTab === 'mcp'}
                     className="sudex-activity-btn"
-                    label="提示词预设"
+                    label="插件 (MCP)"
                     onClick={() => {
-                      setActiveSettingsTab('prompts');
-                      navigateView('settings');
+                      setActiveCustomizeTab('mcp');
+                      navigateView('customize');
                     }}
-                    data-testid="sudex-activity-prompts"
+                    data-testid="sudex-activity-mcp"
                   />
                 </Tooltip>
                 <DropdownMenu
@@ -1240,7 +1279,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                   tooltip="更多快捷操作"
                   trigger={
                     <IconButton
-                      icon={<MoreHorizontal size={15} strokeWidth={1.75} />}
+                      icon={<MoreHorizontal size={18} strokeWidth={1.8} />}
                       size="sm"
                       variant="ghost"
                       className="sudex-activity-btn"
@@ -1252,19 +1291,28 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                     {
                       id: 'act-new-chat',
                       label: '新建对话',
-                      icon: <SquarePen size={13} strokeWidth={1.7} />,
+                      icon: <SquarePen size={14} strokeWidth={1.75} />,
                       onSelect: () => void handleRailNewThread(),
                     },
                     {
                       id: 'act-add-ws',
                       label: '添加或切换项目…',
-                      icon: <Folder size={13} strokeWidth={1.7} />,
+                      icon: <Folder size={14} strokeWidth={1.75} />,
                       onSelect: () => setWsPopoverOpen(true),
+                    },
+                    {
+                      id: 'act-prompts',
+                      label: '个性化与提示词…',
+                      icon: <MessageSquareQuote size={14} strokeWidth={1.75} />,
+                      onSelect: () => {
+                        setActiveSettingsTab('prompts');
+                        navigateView('settings');
+                      },
                     },
                     {
                       id: 'act-appearance',
                       label: '外观与主题…',
-                      icon: <Sparkles size={13} strokeWidth={1.7} />,
+                      icon: <Sun size={14} strokeWidth={1.75} />,
                       onSelect: () => {
                         setActiveSettingsTab('appearance');
                         navigateView('settings');
@@ -1274,7 +1322,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                 />
                 <Tooltip content="切换项目目录" side="right">
                   <IconButton
-                    icon={<GitBranch size={15} strokeWidth={1.7} />}
+                    icon={<GitBranch size={18} strokeWidth={1.75} />}
                     size="sm"
                     variant="ghost"
                     active={wsPopoverOpen}
@@ -1284,177 +1332,600 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                     data-testid="sudex-activity-projects"
                   />
                 </Tooltip>
-                <Tooltip content="MCP 工具与扩展" side="right">
+                <Tooltip content="自定义插件与技能" side="right">
                   <IconButton
-                    icon={<LayoutGrid size={15} strokeWidth={1.7} />}
+                    icon={<LayoutGrid size={18} strokeWidth={1.75} />}
                     size="sm"
                     variant="ghost"
-                    active={activeView === 'settings' && activeSettingsTab === 'mcp'}
+                    active={activeView === 'customize'}
                     className="sudex-activity-btn"
-                    label="MCP 工具与扩展"
+                    label="自定义插件与技能"
                     onClick={() => {
-                      setActiveSettingsTab('mcp');
-                      navigateView('settings');
+                      setActiveCustomizeTab('mcp');
+                      navigateView('customize');
                     }}
-                    data-testid="sudex-activity-mcp"
+                    data-testid="sudex-activity-customize"
                   />
                 </Tooltip>
               </div>
 
               <div className="sudex-activity-bottom">
                 <div className="sudex-rail-theme-wrap" data-testid="sudex-theme-toggle">
-                  <ThemeModeToggle size="xs" />
+                  <ThemeModeToggle size="sm" />
                 </div>
                 <Tooltip
                   content={
-                    extensionsCount > 0 ? `设置（已启用 ${extensionsCount} 项扩展）` : '设置'
+                    extensionsCount > 0 ? `设置 (Ctrl+, · 已启用 ${extensionsCount} 项扩展)` : '设置 (Ctrl+,)'
                   }
                   side="right"
                 >
                   <IconButton
-                    icon={<Settings size={15} strokeWidth={1.7} />}
+                    icon={<Settings size={18.5} strokeWidth={1.75} />}
                     size="sm"
                     variant="ghost"
-                    active={activeView === 'settings' && activeSettingsTab === 'models'}
+                    active={activeView === 'settings'}
                     className="sudex-activity-btn"
                     label="设置"
                     onClick={() => {
-                      if (activeView === 'settings' && activeSettingsTab === 'models') {
+                      if (activeView === 'settings') {
                         navigateView('chat');
                       } else {
-                        setActiveSettingsTab('models');
+                        if (activeSettingsTab === 'skills' || activeSettingsTab === 'mcp') {
+                          setActiveSettingsTab('models');
+                        }
                         navigateView('settings');
                       }
                     }}
                     data-testid="sudex-settings-btn"
                   />
                 </Tooltip>
-                <Tooltip content="外观与主题" side="right">
-                  <button
-                    type="button"
-                    className="sudex-activity-avatar"
-                    aria-label="外观与主题"
-                    onClick={() => {
-                      setActiveSettingsTab('appearance');
-                      navigateView('settings');
-                    }}
-                    data-testid="sudex-activity-appearance"
-                  >
-                    <img src="/sudex.png" alt="" width={18} height={18} />
-                  </button>
-                </Tooltip>
+                <Popover
+                  open={avatarPopoverOpen}
+                  onOpenChange={setAvatarPopoverOpen}
+                  side="top"
+                  align="start"
+                  trigger={
+                    <button
+                      type="button"
+                      className="sudex-activity-avatar"
+                      aria-label="工作台与偏好菜单"
+                      data-testid="sudex-activity-appearance"
+                    >
+                      <img src="/sudex.png" alt="" width={20} height={20} />
+                    </button>
+                  }
+                >
+                  <div className="sudex-avatar-menu" data-testid="sudex-avatar-menu">
+                    <div className="sudex-avatar-menu-head">
+                      <img src="/sudex.png" alt="" width={26} height={26} />
+                      <div className="sudex-avatar-menu-id">
+                        <span className="sudex-avatar-menu-name">SuDex</span>
+                        <span className="sudex-avatar-menu-sub">
+                          {workspace.displayName ? `工作区 · ${workspace.displayName}` : '本地桌面智能工作台'}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="sudex-avatar-menu-sep" role="separator" />
+                    <button
+                      type="button"
+                      className="sudex-avatar-menu-item"
+                      onClick={() => {
+                        setAvatarPopoverOpen(false);
+                        setActiveSettingsTab('appearance');
+                        navigateView('settings');
+                      }}
+                    >
+                      <Sun size={15} strokeWidth={1.75} />
+                      <span>外观</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="sudex-avatar-menu-item"
+                      onClick={() => {
+                        setAvatarPopoverOpen(false);
+                        setActiveSettingsTab('prompts');
+                        navigateView('settings');
+                      }}
+                    >
+                      <MessageSquareQuote size={15} strokeWidth={1.75} />
+                      <span>个性化</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="sudex-avatar-menu-item"
+                      onClick={() => {
+                        setAvatarPopoverOpen(false);
+                        setActiveCustomizeTab('mcp');
+                        navigateView('customize');
+                      }}
+                    >
+                      <Blocks size={15} strokeWidth={1.75} />
+                      <span>插件与技能</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="sudex-avatar-menu-item"
+                      onClick={() => {
+                        setAvatarPopoverOpen(false);
+                        setActiveSettingsTab('shortcuts');
+                        navigateView('settings');
+                      }}
+                    >
+                      <Keyboard size={15} strokeWidth={1.75} />
+                      <span>键盘快捷键</span>
+                    </button>
+                    <div className="sudex-avatar-menu-sep" role="separator" />
+                    <button
+                      type="button"
+                      className="sudex-avatar-menu-item"
+                      onClick={() => {
+                        setAvatarPopoverOpen(false);
+                        setActiveSettingsTab('models');
+                        navigateView('settings');
+                      }}
+                    >
+                      <Settings size={15} strokeWidth={1.75} />
+                      <span>设置</span>
+                      <span className="sudex-avatar-menu-kbd">Ctrl+,</span>
+                    </button>
+                  </div>
+                </Popover>
               </div>
             </nav>
 
-            <aside className="sudex-thread-rail" aria-label="侧栏导航">
-              <div
-                className="sudex-rail-header"
-                onMouseDown={inTauri ? handleChromeMouseDown : undefined}
+            {activeView === 'settings' ? (
+              <aside
+                className="sudex-thread-rail sudex-settings-rail"
+                aria-label="设置导航"
+                data-testid="sudex-settings-rail"
               >
-                <div className="sudex-rail-brand">
-                  <span className="sudex-rail-brand-name">SuDex</span>
-                  <DropdownMenu
-                    side="bottom"
-                    align="start"
-                    tooltip="工作台菜单"
-                    trigger={
+                <div
+                  className="sudex-rail-header"
+                  onMouseDown={inTauri ? handleChromeMouseDown : undefined}
+                >
+                  <div className="sudex-rail-brand">
+                    <span className="sudex-rail-brand-name">设置</span>
+                  </div>
+                  <div className="sudex-rail-header-tools">
+                    <Tooltip content="返回对话" side="bottom">
                       <IconButton
-                        icon={<ChevronDown size={12} strokeWidth={1.8} />}
-                        size="xs"
+                        icon={<ArrowLeft size={16} strokeWidth={1.8} />}
+                        size="sm"
                         variant="ghost"
-                        label="工作台菜单"
-                        className="sudex-rail-brand-chevron"
+                        label="返回对话"
+                        onClick={() => navigateView('chat')}
+                        data-testid="sudex-back-to-chat"
                       />
-                    }
-                    items={[
-                      {
-                        id: 'brand-new-thread',
-                        label: '新建对话',
-                        icon: <SquarePen size={13} strokeWidth={1.7} />,
-                        onSelect: () => void handleRailNewThread(),
-                      },
-                      {
-                        id: 'brand-open-ws',
-                        label: '添加或切换项目…',
-                        icon: <Folder size={13} strokeWidth={1.7} />,
-                        onSelect: () => setWsPopoverOpen(true),
-                      },
-                      {
-                        id: 'brand-appearance',
-                        label: '外观与主题…',
-                        icon: <Sparkles size={13} strokeWidth={1.7} />,
-                        onSelect: () => {
-                          setActiveSettingsTab('appearance');
-                          navigateView('settings');
-                        },
-                      },
-                      {
-                        id: 'brand-settings',
-                        label: '模型与 API 设置…',
-                        icon: <Settings size={13} strokeWidth={1.7} />,
-                        onSelect: () => {
-                          setActiveSettingsTab('models');
-                          navigateView('settings');
-                        },
-                      },
-                    ]}
-                  />
+                    </Tooltip>
+                  </div>
                 </div>
-                <div className="sudex-rail-header-tools">
-                  <Tooltip
-                    content={railProjectOnlyFilter ? '显示全部会话' : '仅看当前关联项目会话'}
-                    side="bottom"
-                  >
-                    <IconButton
-                      icon={<ListFilter size={13} strokeWidth={1.75} />}
-                      size="xs"
-                      variant="ghost"
-                      active={railProjectOnlyFilter}
-                      label={railProjectOnlyFilter ? '显示全部会话' : '仅看当前项目会话'}
-                      onClick={() => setRailProjectOnlyFilter((v) => !v)}
-                      data-testid="sudex-rail-filter-btn"
-                    />
-                  </Tooltip>
-                  <Tooltip content="筛选侧栏会话" side="bottom">
-                    <IconButton
-                      icon={<Search size={13} strokeWidth={1.75} />}
-                      size="xs"
-                      variant="ghost"
-                      active={railFilterOpen}
-                      label="筛选侧栏会话"
-                      onClick={() => {
-                        setRailFilterOpen((v) => {
-                          if (v) setRailFilterQuery('');
-                          return !v;
-                        });
-                      }}
-                      data-testid="sudex-rail-inline-search-btn"
-                    />
-                  </Tooltip>
-                </div>
-              </div>
 
-              <nav className="sudex-rail-actions" aria-label="主导航">
-                <NavItem
-                  compact
-                  leading={<SquarePen size={13} strokeWidth={1.75} />}
-                  label="新建对话"
-                  onClick={() => void handleRailNewThread()}
-                  data-testid="sudex-new-thread-btn"
-                />
-                <NavItem
-                  compact
-                  active={activeView === 'settings' && activeSettingsTab === 'skills'}
-                  leading={<Sparkles size={13} strokeWidth={1.75} />}
-                  label="Skills 与自动化"
-                  trailing={extensionsCount > 0 ? `${extensionsCount}` : undefined}
-                  onClick={() => {
-                    setActiveSettingsTab('skills');
-                    navigateView('settings');
-                  }}
-                  data-testid="sudex-rail-skills-shortcut"
-                />
-              </nav>
+                <div className="sudex-rail-search-pill-wrap">
+                  <div className="sudex-rail-search-pill">
+                    <Search size={14} strokeWidth={1.75} aria-hidden="true" />
+                    <input
+                      type="search"
+                      aria-label="搜索设置"
+                      placeholder="搜索"
+                      value={settingsSearchQuery}
+                      onChange={(e) => setSettingsSearchQuery(e.target.value)}
+                    />
+                    {settingsSearchQuery ? (
+                      <button
+                        type="button"
+                        aria-label="清空设置搜索"
+                        onClick={() => setSettingsSearchQuery('')}
+                      >
+                        <X size={12} strokeWidth={1.8} />
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div
+                  className="sudex-rail-list sk-scroll"
+                  role="tablist"
+                  aria-label="设置分类"
+                  data-testid="sudex-settings-tabs"
+                >
+                  {[
+                    {
+                      groupLabel: '连接与模型',
+                      items: [
+                        {
+                          key: 'models' as SettingsTabKey,
+                          label: '模型与 API',
+                          keywords: 'api key baseurl openai claude ollama codex 模型 密钥 服务商',
+                          icon: <SlidersHorizontal size={16} strokeWidth={1.75} />,
+                        },
+                      ],
+                    },
+                    {
+                      groupLabel: '应用',
+                      items: [
+                        {
+                          key: 'general' as SettingsTabKey,
+                          label: '常规',
+                          keywords: '常规 审批 思考 强度 工作区 目录 general',
+                          icon: <Settings size={16} strokeWidth={1.75} />,
+                        },
+                        {
+                          key: 'appearance' as SettingsTabKey,
+                          label: '外观',
+                          keywords: '外观 主题 浅色 深色 纯白 纸墨 theme dark light',
+                          icon: <Sun size={16} strokeWidth={1.75} />,
+                        },
+                        {
+                          key: 'prompts' as SettingsTabKey,
+                          label: '个性化',
+                          keywords: '个性化 提示词 预设 系统角色 prompts',
+                          icon: <MessageSquareQuote size={16} strokeWidth={1.75} />,
+                        },
+                        {
+                          key: 'shortcuts' as SettingsTabKey,
+                          label: '键盘快捷键',
+                          keywords: '快捷键 键盘 enter ctrl esc shortcuts',
+                          icon: <Keyboard size={16} strokeWidth={1.75} />,
+                        },
+                      ],
+                    },
+                  ].map((group) => {
+                    const q = settingsSearchQuery.trim().toLowerCase();
+                    const matched = q
+                      ? group.items.filter(
+                          (it) =>
+                            it.label.toLowerCase().includes(q) ||
+                            it.keywords.toLowerCase().includes(q),
+                        )
+                      : group.items;
+                    if (matched.length === 0) return null;
+                    return (
+                      <section key={group.groupLabel} className="sudex-rail-section">
+                        <div className="sudex-rail-section-row">
+                          <span className="sudex-rail-section-label">{group.groupLabel}</span>
+                        </div>
+                        <div className="sudex-rail-recent-items">
+                          {matched.map((item) => {
+                            const isActive = activeSettingsTab === item.key;
+                            return (
+                              <button
+                                key={item.key}
+                                type="button"
+                                role="tab"
+                                aria-selected={isActive}
+                                className="sudex-rail-nav-pill"
+                                data-active={isActive ? 'true' : undefined}
+                                onClick={() => setActiveSettingsTab(item.key)}
+                                data-testid={`sudex-settings-nav-${item.key}`}
+                              >
+                                <span className="sudex-rail-nav-pill-icon" aria-hidden="true">
+                                  {item.icon}
+                                </span>
+                                <span className="sudex-rail-nav-pill-label">{item.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    );
+                  })}
+
+                  {!settingsSearchQuery.trim() ||
+                  '历史对话与搜索归档记录'.includes(settingsSearchQuery.trim().toLowerCase()) ? (
+                    <section className="sudex-rail-section">
+                      <div className="sudex-rail-section-row">
+                        <span className="sudex-rail-section-label">数据与历史</span>
+                      </div>
+                      <div className="sudex-rail-recent-items">
+                        <button
+                          type="button"
+                          className="sudex-rail-nav-pill"
+                          onClick={() => navigateView('history')}
+                        >
+                          <span className="sudex-rail-nav-pill-icon" aria-hidden="true">
+                            <Clock size={16} strokeWidth={1.75} />
+                          </span>
+                          <span className="sudex-rail-nav-pill-label">历史对话管理</span>
+                        </button>
+                      </div>
+                    </section>
+                  ) : null}
+                </div>
+              </aside>
+            ) : activeView === 'customize' ? (
+              <aside
+                className="sudex-thread-rail sudex-customize-rail"
+                aria-label="自定义导航"
+                data-testid="sudex-customize-rail"
+              >
+                <div
+                  className="sudex-rail-header"
+                  onMouseDown={inTauri ? handleChromeMouseDown : undefined}
+                >
+                  <div className="sudex-rail-brand">
+                    <span className="sudex-rail-brand-name">自定义</span>
+                  </div>
+                  <div className="sudex-rail-header-tools">
+                    <Tooltip content="筛选已安装项" side="bottom">
+                      <IconButton
+                        icon={<Search size={15.5} strokeWidth={1.75} />}
+                        size="sm"
+                        variant="ghost"
+                        active={customizeFilterOpen}
+                        label="筛选已安装项"
+                        onClick={() => {
+                          setCustomizeFilterOpen((v) => {
+                            if (v) setCustomizeSearchQuery('');
+                            return !v;
+                          });
+                        }}
+                      />
+                    </Tooltip>
+                    <Tooltip content="返回对话" side="bottom">
+                      <IconButton
+                        icon={<ArrowLeft size={16} strokeWidth={1.8} />}
+                        size="sm"
+                        variant="ghost"
+                        label="返回对话"
+                        onClick={() => navigateView('chat')}
+                        data-testid="sudex-back-to-chat"
+                      />
+                    </Tooltip>
+                  </div>
+                </div>
+
+                {customizeFilterOpen ? (
+                  <div className="sudex-rail-search-pill-wrap">
+                    <div className="sudex-rail-search-pill">
+                      <Search size={14} strokeWidth={1.75} aria-hidden="true" />
+                      <input
+                        type="search"
+                        aria-label="筛选已安装扩展"
+                        placeholder="筛选已安装…"
+                        value={customizeSearchQuery}
+                        autoFocus
+                        onChange={(e) => setCustomizeSearchQuery(e.target.value)}
+                      />
+                      {customizeSearchQuery ? (
+                        <button
+                          type="button"
+                          aria-label="清空筛选"
+                          onClick={() => setCustomizeSearchQuery('')}
+                        >
+                          <X size={12} strokeWidth={1.8} />
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+
+                <div
+                  className="sudex-rail-actions"
+                  role="tablist"
+                  aria-label="自定义扩展分类"
+                  data-testid="sudex-customize-tabs"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeCustomizeTab === 'mcp'}
+                    className="sudex-rail-nav-pill"
+                    data-active={activeCustomizeTab === 'mcp' ? 'true' : undefined}
+                    onClick={() => setActiveCustomizeTab('mcp')}
+                    data-testid="sudex-customize-tab-mcp"
+                  >
+                    <span className="sudex-rail-nav-pill-icon" aria-hidden="true">
+                      <AtSign size={16} strokeWidth={1.75} />
+                    </span>
+                    <span className="sudex-rail-nav-pill-label">插件</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeCustomizeTab === 'skills'}
+                    className="sudex-rail-nav-pill"
+                    data-active={activeCustomizeTab === 'skills' ? 'true' : undefined}
+                    onClick={() => setActiveCustomizeTab('skills')}
+                    data-testid="sudex-customize-tab-skills"
+                  >
+                    <span className="sudex-rail-nav-pill-icon" aria-hidden="true">
+                      <Sparkles size={16} strokeWidth={1.75} />
+                    </span>
+                    <span className="sudex-rail-nav-pill-label">技能</span>
+                  </button>
+                </div>
+
+                <div className="sudex-rail-list sk-scroll">
+                  <section className="sudex-rail-section">
+                    <div className="sudex-rail-section-row">
+                      <span className="sudex-rail-section-label">已安装</span>
+                    </div>
+                    <div className="sudex-rail-recent-items">
+                      {activeCustomizeTab === 'mcp' ? (
+                        extensionsCatalog.mcpServers.filter((s) =>
+                          s.name.toLowerCase().includes(customizeSearchQuery.trim().toLowerCase()),
+                        ).length > 0 ? (
+                          extensionsCatalog.mcpServers
+                            .filter((s) =>
+                              s.name
+                                .toLowerCase()
+                                .includes(customizeSearchQuery.trim().toLowerCase()),
+                            )
+                            .map((srv) => (
+                              <button
+                                key={srv.id}
+                                type="button"
+                                className="sudex-rail-nav-pill"
+                                onClick={() => setExternalSelectedMcpId(srv.id)}
+                                data-testid={`sudex-customize-installed-mcp-${srv.id}`}
+                              >
+                                <span className="sudex-rail-nav-pill-icon" aria-hidden="true">
+                                  <Blocks size={15.5} strokeWidth={1.75} />
+                                </span>
+                                <span className="sudex-rail-nav-pill-label">{srv.name}</span>
+                              </button>
+                            ))
+                        ) : (
+                          <div className="sudex-rail-installed-empty">暂无已配置插件</div>
+                        )
+                      ) : extensionsCatalog.skills.filter(
+                          (s) =>
+                            s.enabled &&
+                            s.name
+                              .toLowerCase()
+                              .includes(customizeSearchQuery.trim().toLowerCase()),
+                        ).length > 0 ? (
+                        extensionsCatalog.skills
+                          .filter(
+                            (s) =>
+                              s.enabled &&
+                              s.name
+                                .toLowerCase()
+                                .includes(customizeSearchQuery.trim().toLowerCase()),
+                          )
+                          .map((sk) => (
+                            <button
+                              key={sk.id}
+                              type="button"
+                              className="sudex-rail-nav-pill"
+                              onClick={() => {
+                                const row = document.querySelector<HTMLElement>(
+                                  `[data-testid="sudex-skill-row-${CSS.escape(sk.id)}"]`,
+                                );
+                                row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                              }}
+                            >
+                              <span className="sudex-rail-nav-pill-icon" aria-hidden="true">
+                                <Sparkles size={15.5} strokeWidth={1.75} />
+                              </span>
+                              <span className="sudex-rail-nav-pill-label">{sk.name}</span>
+                            </button>
+                          ))
+                      ) : (
+                        <div className="sudex-rail-installed-empty">暂无已启用技能</div>
+                      )}
+                    </div>
+                  </section>
+                </div>
+              </aside>
+            ) : (
+              <aside className="sudex-thread-rail" aria-label="侧栏导航">
+                <div
+                  className="sudex-rail-header"
+                  onMouseDown={inTauri ? handleChromeMouseDown : undefined}
+                >
+                  <div className="sudex-rail-brand">
+                    <span className="sudex-rail-brand-name">SuDex</span>
+                    <DropdownMenu
+                      side="bottom"
+                      align="start"
+                      tooltip="工作台菜单"
+                      trigger={
+                        <IconButton
+                          icon={<ChevronDown size={13.5} strokeWidth={1.85} />}
+                          size="xs"
+                          variant="ghost"
+                          label="工作台菜单"
+                          className="sudex-rail-brand-chevron"
+                        />
+                      }
+                      items={[
+                        {
+                          id: 'brand-new-thread',
+                          label: '新建对话',
+                          icon: <SquarePen size={14} strokeWidth={1.75} />,
+                          onSelect: () => void handleRailNewThread(),
+                        },
+                        {
+                          id: 'brand-open-ws',
+                          label: '添加或切换项目…',
+                          icon: <Folder size={14} strokeWidth={1.75} />,
+                          onSelect: () => setWsPopoverOpen(true),
+                        },
+                        {
+                          id: 'brand-customize',
+                          label: '自定义插件与技能…',
+                          icon: <Blocks size={14} strokeWidth={1.75} />,
+                          onSelect: () => {
+                            setActiveCustomizeTab('mcp');
+                            navigateView('customize');
+                          },
+                        },
+                        {
+                          id: 'brand-appearance',
+                          label: '外观与主题…',
+                          icon: <Sun size={14} strokeWidth={1.75} />,
+                          onSelect: () => {
+                            setActiveSettingsTab('appearance');
+                            navigateView('settings');
+                          },
+                        },
+                        {
+                          id: 'brand-settings',
+                          label: '模型与 API 设置…',
+                          icon: <Settings size={14} strokeWidth={1.75} />,
+                          onSelect: () => {
+                            setActiveSettingsTab('models');
+                            navigateView('settings');
+                          },
+                        },
+                      ]}
+                    />
+                  </div>
+                  <div className="sudex-rail-header-tools">
+                    <Tooltip
+                      content={railProjectOnlyFilter ? '显示全部会话' : '仅看当前关联项目会话'}
+                      side="bottom"
+                    >
+                      <IconButton
+                        icon={<ListFilter size={15.5} strokeWidth={1.75} />}
+                        size="sm"
+                        variant="ghost"
+                        active={railProjectOnlyFilter}
+                        label={railProjectOnlyFilter ? '显示全部会话' : '仅看当前项目会话'}
+                        onClick={() => setRailProjectOnlyFilter((v) => !v)}
+                        data-testid="sudex-rail-filter-btn"
+                      />
+                    </Tooltip>
+                    <Tooltip content="筛选侧栏会话" side="bottom">
+                      <IconButton
+                        icon={<Search size={15.5} strokeWidth={1.75} />}
+                        size="sm"
+                        variant="ghost"
+                        active={railFilterOpen}
+                        label="筛选侧栏会话"
+                        onClick={() => {
+                          setRailFilterOpen((v) => {
+                            if (v) setRailFilterQuery('');
+                            return !v;
+                          });
+                        }}
+                        data-testid="sudex-rail-inline-search-btn"
+                      />
+                    </Tooltip>
+                  </div>
+                </div>
+
+                <nav className="sudex-rail-actions" aria-label="主导航">
+                  <NavItem
+                    compact
+                    leading={<SquarePen size={16} strokeWidth={1.75} />}
+                    label="新建对话"
+                    onClick={() => void handleRailNewThread()}
+                    data-testid="sudex-new-thread-btn"
+                  />
+                  <NavItem
+                    compact
+                    leading={<Sparkles size={16} strokeWidth={1.75} />}
+                    label="插件与技能"
+                    trailing={extensionsCount > 0 ? `${extensionsCount}` : undefined}
+                    onClick={() => {
+                      setActiveCustomizeTab('skills');
+                      navigateView('customize');
+                    }}
+                    data-testid="sudex-rail-skills-shortcut"
+                  />
+                </nav>
 
               {railFilterOpen ? (
                 <div className="sudex-rail-filter-box">
@@ -1550,7 +2021,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                       onClick={() => setWsPopoverOpen(true)}
                       data-testid="sudex-rail-empty-add-project"
                     >
-                      <Folder size={13} strokeWidth={1.7} aria-hidden="true" />
+                      <Folder size={16} strokeWidth={1.75} aria-hidden="true" />
                       <span>添加项目文件夹</span>
                     </button>
                   ) : (
@@ -1579,7 +2050,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                                 {
                                   id: 'new-in-project',
                                   label: `在 ${group.label} 中新建对话`,
-                                  icon: <Plus size={13} strokeWidth={1.8} />,
+                                  icon: <Plus size={14} strokeWidth={1.8} />,
                                   onSelect: () => void handleGroupNewThread(group.rootPath),
                                 },
                                 ...(group.isActiveWorkspace
@@ -1587,7 +2058,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                                       {
                                         id: 'unlink-project',
                                         label: '不关联当前项目',
-                                        icon: <X size={13} strokeWidth={1.7} />,
+                                        icon: <X size={14} strokeWidth={1.75} />,
                                         onSelect: () => void handleClearWorkspace(),
                                       },
                                     ]
@@ -1615,9 +2086,9 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                                 >
                                   <span className="sudex-rail-folder-icon" aria-hidden="true">
                                     {showOpenFolderIcon ? (
-                                      <FolderOpen size={13} strokeWidth={1.7} />
+                                      <FolderOpen size={16} strokeWidth={1.75} />
                                     ) : (
-                                      <Folder size={13} strokeWidth={1.7} />
+                                      <Folder size={16} strokeWidth={1.75} />
                                     )}
                                   </span>
                                   <span className="sudex-rail-group-title">{group.label}</span>
@@ -1625,7 +2096,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                                 <span className="sudex-rail-group-add">
                                   <Tooltip content={`在 ${group.label} 中新建对话`} side="right">
                                     <IconButton
-                                      icon={<Plus size={13} strokeWidth={1.8} />}
+                                      icon={<Plus size={14} strokeWidth={1.8} />}
                                       size="xs"
                                       variant="ghost"
                                       label={`在 ${group.label} 中新建对话`}
@@ -1788,7 +2259,8 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                   </section>
                 ) : null}
               </div>
-            </aside>
+              </aside>
+            )}
           </div>
         ) : null}
 
@@ -1800,6 +2272,12 @@ function DesktopShell({ client }: { client: SuDexClient }) {
             onViewChange={navigateView}
             settingsTab={activeSettingsTab}
             onSettingsTabChange={setActiveSettingsTab}
+            customizeTab={activeCustomizeTab}
+            onCustomizeTabChange={setActiveCustomizeTab}
+            externalSelectedMcpId={externalSelectedMcpId}
+            onExternalSelectMcpHandled={() => setExternalSelectedMcpId(null)}
+            hideSubViewChrome={!railCollapsed}
+            onExtensionsCatalogChange={setExtensionsCatalog}
             onRequestWorkspacePicker={() => {
               if (railCollapsed) {
                 handleToggleRail(false);
@@ -1814,8 +2292,8 @@ function DesktopShell({ client }: { client: SuDexClient }) {
               railCollapsed ? (
                 <Tooltip content="展开侧栏" side="bottom">
                   <IconButton
-                    icon={<PanelLeft size={15} strokeWidth={1.7} />}
-                    size="xs"
+                    icon={<PanelLeft size={17} strokeWidth={1.75} />}
+                    size="sm"
                     variant="ghost"
                     label="展开侧栏"
                     onClick={() => handleToggleRail(false)}
