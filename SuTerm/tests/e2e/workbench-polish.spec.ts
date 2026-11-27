@@ -444,7 +444,10 @@ for (const theme of ["dark", "light"] as const) {
     const second = panes.last();
     const activeTab = page.locator(".session-tab[data-active]");
     expect(await activeTab.evaluate(element => getComputedStyle(element, "::after").content)).toBe("none");
+    await expect(activeTab).toHaveCSS("border-top-width", "0px");
+    await expect(activeTab).toHaveCSS("border-right-width", "0px");
     await expect(activeTab).toHaveCSS("border-bottom-width", "0px");
+    await expect(activeTab).toHaveCSS("border-left-width", "0px");
     const firstHandle = first.getByRole("button", { name: `拖动 ${hosts[0].name} 会话 1`, exact: true });
     const firstGrip = first.locator(".pane-drag-handle");
     await list.hover();
