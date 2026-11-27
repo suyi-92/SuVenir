@@ -478,3 +478,58 @@ test('rail navigation returns cleanly from settings/customize/history to chat, r
   await expect(composer).toBeFocused();
   await assertNoHorizontalOverflow(page);
 });
+
+test('P0 gateway compat presets, per-model capability overrides, pure-delta rAF streaming, and provider-anchored usage/cache/speed popover', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await page.goto('/?streamDelay=15');
+
+  // 1. Seeded Anthropic thread exposes API-anchored ContextUsage + KV cache hit rate + TTFT/tok/s in Popover
+  const ctxBtn = page.getByTestId('sudex-context-usage');
+  await expect(ctxBtn).toBeVisible();
+  await ctxBtn.click();
+  const usagePopover = page.getByTestId('sudex-usage-popover');
+  await expect(usagePopover).toBeVisible();
+  await expect(usagePopover).toContainText('API 真值锚定');
+  await expect(usagePopover).toContainText('KV 缓存命中');
+  await expect(usagePopover).toContainText('80%');
+  await page.keyboard.press('Escape');
+  await expect(usagePopover).toHaveCount(0);
+
+  // 2. Send a pure-delta rAF-coalesced turn and verify completion + hover telemetry
+  const composer = page.getByTestId('sudex-composer-input');
+  await composer.fill('[think] 验证纯增量 rAF 合帧流与真值计量');
+  await composer.press('Enter');
+  await expect(page.locator('.sudex-item-assistant').last()).toContainText('portable-items-only');
+  await expect(page.getByTestId('sudex-stop-btn')).toHaveCount(0);
+  await expect(page.getByTestId('sudex-assistant-telemetry').last()).toContainText('tok/s');
+
+  // 3. Open Settings -> Models & API: apply DeepSeek preset, customize per-model capability & compat fields, and save
+  await page.getByTestId('sudex-settings-btn').click();
+  await expect(page.getByTestId('sudex-settings-view')).toBeVisible();
+
+  await page.getByTestId('sudex-provider-presets-menu').click();
+  await page.getByRole('menuitem', { name: /DeepSeek 官方/ }).click();
+  await expect(page.getByTestId('sudex-provider-endpoint-input')).toHaveValue(
+    'https://api.deepseek.com/v1',
+  );
+  // DeepSeek preset auto-opens compat section with non-default compat settings
+  await expect(page.getByTestId('sudex-compat-max-output-tokens')).toBeVisible();
+  await page.getByTestId('sudex-compat-max-output-tokens').fill('8192');
+  await page.getByTestId('sudex-compat-effort-map').fill('xhigh=max');
+
+  // Open per-model capability editor on deepseek-chat and enable Vision override
+  await page.getByTestId('sudex-model-cap-toggle-deepseek-chat').click();
+  const capEditor = page.getByTestId('sudex-model-cap-editor-deepseek-chat');
+  await expect(capEditor).toBeVisible();
+  await capEditor.getByText('视觉识图').click();
+  await expect(
+    page.locator('.sudex-model-item-row', { hasText: 'DeepSeek V3' }),
+  ).toContainText('视觉');
+
+  await page.getByTestId('sudex-provider-apikey-input').fill('sk-deepseek-p0-test');
+  await page.getByTestId('sudex-save-provider-btn').click();
+  await expect(page.getByTestId('sudex-settings-feedback')).toContainText('已保存服务商');
+  await assertNoHorizontalOverflow(page);
+});

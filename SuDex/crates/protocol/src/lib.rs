@@ -125,6 +125,49 @@ pub struct ModelOption {
     pub label: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MaxTokensFieldMode {
+    #[default]
+    Auto,
+    MaxCompletionTokens,
+    MaxTokens,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThinkingWireFormat {
+    #[default]
+    Auto,
+    OpenAiReasoningEffort,
+    DeepSeekThinking,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderCompatConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_developer_role: Option<bool>,
+    #[serde(default)]
+    pub max_tokens_field: MaxTokensFieldMode,
+    #[serde(default)]
+    pub thinking_format: ThinkingWireFormat,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub effort_wire_map: BTreeMap<String, String>,
+}
+
+impl ProviderCompatConfig {
+    pub fn is_default(&self) -> bool {
+        self.supports_developer_role.is_none()
+            && self.max_tokens_field == MaxTokensFieldMode::Auto
+            && self.thinking_format == ThinkingWireFormat::Auto
+            && self.max_output_tokens.is_none()
+            && self.effort_wire_map.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelCapabilities {
@@ -134,6 +177,8 @@ pub struct ModelCapabilities {
     pub context_window: Option<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_model: BTreeMap<String, PerModelCapability>,
+    #[serde(default, skip_serializing_if = "ProviderCompatConfig::is_default")]
+    pub compat: ProviderCompatConfig,
 }
 
 impl Default for ModelCapabilities {
@@ -144,6 +189,7 @@ impl Default for ModelCapabilities {
             supports_reasoning: false,
             context_window: Some(128_000),
             per_model: BTreeMap::new(),
+            compat: ProviderCompatConfig::default(),
         }
     }
 }
@@ -680,6 +726,31 @@ pub struct ImageAttachmentMeta {
     pub preview_data_url: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepUsageStats {
+    pub input_tokens: u32,
+    #[serde(default)]
+    pub cache_read_tokens: u32,
+    #[serde(default)]
+    pub cache_write_tokens: u32,
+    pub output_tokens: u32,
+    #[serde(default)]
+    pub reasoning_tokens: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+impl StepUsageStats {
+    pub fn total_prompt_tokens(&self) -> u32 {
+        self.input_tokens
+            .saturating_add(self.cache_read_tokens)
+            .saturating_add(self.cache_write_tokens)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextUsage {
@@ -688,6 +759,20 @@ pub struct ContextUsage {
     pub usage_percent: u8,
     pub active_message_count: u32,
     pub has_compaction_summary: bool,
+    #[serde(default)]
+    pub anchored_to_provider_usage: bool,
+    #[serde(default)]
+    pub session_input_tokens: u64,
+    #[serde(default)]
+    pub session_cache_read_tokens: u64,
+    #[serde(default)]
+    pub session_output_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ttft_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_output_tokens: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -738,6 +823,8 @@ pub enum ConversationItem {
         model_id: String,
         streaming: bool,
         interrupted: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<StepUsageStats>,
         created_at: i64,
     },
     Action {
@@ -1010,13 +1097,15 @@ pub enum RuntimeEventPayload {
         turn_id: String,
         item_id: String,
         delta: String,
-        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
     },
     AssistantReasoningDelta {
         turn_id: String,
         item_id: String,
         delta: String,
-        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
     },
     ActionOutputDelta {
         turn_id: String,
@@ -1333,6 +1422,15 @@ mod tests {
             model_id: "gpt-5.4".into(),
             streaming: false,
             interrupted: false,
+            usage: Some(StepUsageStats {
+                input_tokens: 120,
+                cache_read_tokens: 480,
+                cache_write_tokens: 0,
+                output_tokens: 64,
+                reasoning_tokens: 16,
+                ttft_ms: Some(310),
+                duration_ms: Some(1250),
+            }),
             created_at: 1234,
         };
         let json = serde_json::to_value(&item).unwrap();
@@ -1342,6 +1440,7 @@ mod tests {
         assert_eq!(json["modelId"], "gpt-5.4");
         assert_eq!(json["createdAt"], 1234);
         assert_eq!(json["reasoningText"], "内部推理内容不应被全文检索");
+        assert_eq!(json["usage"]["cacheReadTokens"], 480);
         assert_eq!(item.search_body(), "你好");
         assert!(!item.search_body().contains("内部推理"));
     }

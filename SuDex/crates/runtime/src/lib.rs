@@ -16,8 +16,9 @@ use crate::codex_import::{
     default_codex_dir, parse_codex_config_dir, parse_codex_mcp_servers_from_dir,
 };
 use crate::context::{
-    compile_provider_request_full, compute_portable_history_hash, estimate_context_usage,
-    filter_pure_failed_turn_items, StoredContinuation, ADAPTER_VERSION,
+    compile_provider_request_full, compute_portable_history_hash,
+    estimate_context_usage_for_route, filter_pure_failed_turn_items, StoredContinuation,
+    ADAPTER_VERSION,
 };
 use crate::credentials::{resolve_request_url, validate_endpoint, SecretStore};
 use crate::extensions::{
@@ -335,12 +336,14 @@ impl RuntimeCoordState {
                 filter_pure_failed_turn_items(&snapshot.items, &snapshot.turns)
             };
 
-        snapshot.context_usage = Some(estimate_context_usage(
+        snapshot.context_usage = Some(estimate_context_usage_for_route(
             system_instructions,
             summary,
             &active_items,
+            &snapshot.items,
             turn_contexts.as_ref(),
             context_window,
+            Some((&snapshot.active_provider_id, &snapshot.active_model_id)),
         ));
     }
 }
@@ -1927,6 +1930,7 @@ impl SuDexRuntime {
                 model_id: row.active_model_id.clone(),
                 streaming: true,
                 interrupted: false,
+                usage: None,
                 created_at: now_ms + 1,
             };
             guard.store.upsert_item(&row.id, &assistant_item)?;
@@ -2782,6 +2786,7 @@ impl SuDexRuntime {
                     model_id: model_id.clone(),
                     streaming: true,
                     interrupted: false,
+                    usage: None,
                     created_at,
                 };
                 if let Ok(mut buf) = live_text.lock() {
@@ -2914,36 +2919,30 @@ impl SuDexRuntime {
                 &compiled.body,
                 &mut cancel_rx,
                 |delta| {
-                    let updated = if let Ok(mut buf) = live_text.lock() {
+                    if let Ok(mut buf) = live_text.lock() {
                         buf.push_str(delta);
-                        buf.clone()
-                    } else {
-                        String::new()
-                    };
+                    }
                     self.emit_event(
                         &thread_id,
                         RuntimeEventPayload::AssistantDelta {
                             turn_id: turn_id.clone(),
                             item_id: delta_item_id.clone(),
                             delta: delta.to_string(),
-                            text: updated,
+                            text: None,
                         },
                     );
                 },
                 |rdelta| {
-                    let updated = if let Ok(mut buf) = live_reasoning.lock() {
+                    if let Ok(mut buf) = live_reasoning.lock() {
                         buf.push_str(rdelta);
-                        buf.clone()
-                    } else {
-                        String::new()
-                    };
+                    }
                     self.emit_event(
                         &thread_id,
                         RuntimeEventPayload::AssistantReasoningDelta {
                             turn_id: turn_id.clone(),
                             item_id: reasoning_item_id.clone(),
                             delta: rdelta.to_string(),
-                            text: updated,
+                            text: None,
                         },
                     );
                 },
@@ -2964,6 +2963,7 @@ impl SuDexRuntime {
                             model_id: model_id.clone(),
                             streaming: false,
                             interrupted: false,
+                            usage: res.usage,
                             created_at: assistant_created_at,
                         };
                         if let Ok(mut guard) = self.state.lock() {
@@ -3909,6 +3909,7 @@ impl SuDexRuntime {
                             model_id,
                             streaming: false,
                             interrupted: true,
+                            usage: res.usage,
                             created_at: assistant_created_at,
                         };
                         let mut updated_turn_opt = None;
@@ -3950,6 +3951,7 @@ impl SuDexRuntime {
                             model_id,
                             streaming: false,
                             interrupted: true,
+                            usage: res.usage,
                             created_at: assistant_created_at,
                         };
                         let notice = ConversationItem::SystemNotice {
@@ -4008,6 +4010,7 @@ impl SuDexRuntime {
                         model_id,
                         streaming: false,
                         interrupted: true,
+                        usage: None,
                         created_at: assistant_created_at,
                     };
                     let notice = ConversationItem::SystemNotice {
@@ -6026,6 +6029,7 @@ mod tests {
                         model_id: "qwen2.5-coder:14b".into(),
                         streaming: true,
                         interrupted: false,
+                        usage: None,
                         created_at: 1_015,
                     },
                 )
@@ -6183,6 +6187,7 @@ mod tests {
                     streaming: false,
                     interrupted: false,
                     created_at: 10_020,
+                    usage: None,
                 },
             )
             .unwrap();

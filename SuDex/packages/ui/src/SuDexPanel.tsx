@@ -40,6 +40,7 @@ import {
   Inline,
   NavItem,
   Notice,
+  Popover,
   SegmentedControl,
   Select,
   Spinner,
@@ -78,17 +79,20 @@ import type {
   HistorySearchResult,
   ImageAttachmentInput,
   ImageAttachmentMeta,
+  MaxTokensFieldMode,
   McpServerProfile,
   ModelCapabilities,
   ModelOption,
   NoticeTone,
   PerModelCapability,
   PromptsOverview,
+  ProviderCompatConfig,
   ProviderProfile,
   ReasoningEffort,
   RuntimeEvent,
   SkillsOverview,
   SuDexClient,
+  ThinkingWireFormat,
   ThreadSnapshot,
   WireProtocol,
 } from './types.ts';
@@ -239,6 +243,7 @@ interface ProviderPreset {
   endpoint: string;
   models: ModelOption[];
   defaultModel: string;
+  capabilities?: ModelCapabilities;
 }
 
 const PROVIDER_PRESETS: ReadonlyArray<ProviderPreset> = [
@@ -250,6 +255,117 @@ const PROVIDER_PRESETS: ReadonlyArray<ProviderPreset> = [
     endpoint: 'https://api.openai.com/v1',
     models: [{ id: 'gpt-5.4', label: 'GPT-5.4' }],
     defaultModel: 'gpt-5.4',
+  },
+  {
+    id: 'deepseek-preset',
+    buttonLabel: 'DeepSeek 官方',
+    name: 'DeepSeek 官方',
+    protocol: 'openAiChatCompletions',
+    endpoint: 'https://api.deepseek.com/v1',
+    models: [
+      { id: 'deepseek-chat', label: 'DeepSeek V3' },
+      { id: 'deepseek-reasoner', label: 'DeepSeek R1' },
+    ],
+    defaultModel: 'deepseek-chat',
+    capabilities: {
+      supportsTools: true,
+      supportsVision: false,
+      supportsReasoning: true,
+      contextWindow: 128_000,
+      compat: {
+        supportsDeveloperRole: false,
+        maxTokensField: 'maxTokens',
+        thinkingFormat: 'deepSeekThinking',
+      },
+    },
+  },
+  {
+    id: 'moonshot-preset',
+    buttonLabel: 'Kimi / Moonshot',
+    name: 'Kimi (Moonshot)',
+    protocol: 'openAiChatCompletions',
+    endpoint: 'https://api.moonshot.cn/v1',
+    models: [
+      { id: 'kimi-k2-0905-preview', label: 'Kimi K2' },
+      { id: 'kimi-k2-thinking', label: 'Kimi K2 Thinking' },
+    ],
+    defaultModel: 'kimi-k2-0905-preview',
+    capabilities: {
+      supportsTools: true,
+      supportsVision: false,
+      supportsReasoning: true,
+      contextWindow: 256_000,
+      compat: {
+        supportsDeveloperRole: false,
+        maxTokensField: 'maxTokens',
+      },
+    },
+  },
+  {
+    id: 'zhipu-preset',
+    buttonLabel: '智谱 GLM',
+    name: '智谱清言 GLM',
+    protocol: 'openAiChatCompletions',
+    endpoint: 'https://open.bigmodel.cn/api/paas/v4',
+    models: [
+      { id: 'glm-4.5', label: 'GLM-4.5' },
+      { id: 'glm-4.5-air', label: 'GLM-4.5 Air' },
+    ],
+    defaultModel: 'glm-4.5',
+    capabilities: {
+      supportsTools: true,
+      supportsVision: false,
+      supportsReasoning: true,
+      contextWindow: 128_000,
+      compat: {
+        supportsDeveloperRole: false,
+        maxTokensField: 'maxTokens',
+      },
+    },
+  },
+  {
+    id: 'qwen-preset',
+    buttonLabel: '通义百炼 (Qwen)',
+    name: '阿里云百炼 Qwen',
+    protocol: 'openAiChatCompletions',
+    endpoint: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    models: [
+      { id: 'qwen3-coder-plus', label: 'Qwen3 Coder Plus' },
+      { id: 'qwq-plus', label: 'QwQ Plus' },
+    ],
+    defaultModel: 'qwen3-coder-plus',
+    capabilities: {
+      supportsTools: true,
+      supportsVision: false,
+      supportsReasoning: true,
+      contextWindow: 128_000,
+      compat: {
+        supportsDeveloperRole: false,
+        maxTokensField: 'maxTokens',
+      },
+    },
+  },
+  {
+    id: 'siliconflow-preset',
+    buttonLabel: '硅基流动 SiliconFlow',
+    name: '硅基流动 SiliconFlow',
+    protocol: 'openAiChatCompletions',
+    endpoint: 'https://api.siliconflow.cn/v1',
+    models: [
+      { id: 'deepseek-ai/DeepSeek-V3', label: 'DeepSeek V3' },
+      { id: 'deepseek-ai/DeepSeek-R1', label: 'DeepSeek R1' },
+    ],
+    defaultModel: 'deepseek-ai/DeepSeek-V3',
+    capabilities: {
+      supportsTools: true,
+      supportsVision: false,
+      supportsReasoning: true,
+      contextWindow: 128_000,
+      compat: {
+        supportsDeveloperRole: false,
+        maxTokensField: 'maxTokens',
+      },
+    },
   },
   {
     id: 'openrouter-preset',
@@ -264,6 +380,58 @@ const PROVIDER_PRESETS: ReadonlyArray<ProviderPreset> = [
     defaultModel: 'openai/gpt-5.4',
   },
 ];
+
+const CONTEXT_WINDOW_SELECT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: 'auto', label: '自动按模型推断' },
+  { value: '32768', label: '32K (32,768)' },
+  { value: '65536', label: '64K (65,536)' },
+  { value: '128000', label: '128K (128,000)' },
+  { value: '200000', label: '200K (200,000)' },
+  { value: '256000', label: '256K (256,000)' },
+  { value: '400000', label: '400K (400,000)' },
+  { value: '1000000', label: '1M (1,000,000)' },
+];
+
+function formatEffortWireMapInput(map?: Record<string, string> | null): string {
+  if (!map) return '';
+  return Object.entries(map)
+    .filter(([k, v]) => k.trim() && v.trim())
+    .map(([k, v]) => `${k.trim()}=${v.trim()}`)
+    .join(', ');
+}
+
+function parseEffortWireMapInput(raw: string): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  for (const part of raw.split(/[,;\n]+/)) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim().toLowerCase();
+    const val = trimmed.slice(eq + 1).trim();
+    if (key && val) {
+      out[key] = val;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function hasNonDefaultCompat(compat?: ProviderCompatConfig | null): boolean {
+  if (!compat) return false;
+  return Boolean(
+    compat.supportsDeveloperRole != null ||
+      (compat.maxTokensField && compat.maxTokensField !== 'auto') ||
+      (compat.thinkingFormat && compat.thinkingFormat !== 'auto') ||
+      (compat.maxOutputTokens && compat.maxOutputTokens > 0) ||
+      (compat.effortWireMap && Object.keys(compat.effortWireMap).length > 0),
+  );
+}
+
+function formatCompactTokenCount(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}K`;
+  return n.toLocaleString();
+}
 
 const ALLOWED_IMAGE_MIMES = new Set([
   'image/png',
@@ -683,6 +851,10 @@ export function SuDexPanel({
     React.useState<ModelCapabilities | null>(null);
   const [newModelId, setNewModelId] = React.useState('');
   const [newModelLabel, setNewModelLabel] = React.useState('');
+  const [editingModelCapId, setEditingModelCapId] = React.useState<string | null>(null);
+  const [compatSectionOpen, setCompatSectionOpen] = React.useState(false);
+  const [effortWireMapDraft, setEffortWireMapDraft] = React.useState('');
+  const [contextPopoverOpen, setContextPopoverOpen] = React.useState(false);
   const [settingsFeedback, setSettingsFeedback] = React.useState<{
     tone: NoticeTone;
     text: string;
@@ -804,7 +976,11 @@ export function SuDexPanel({
     setFormClearKey(false);
     setFormModels(p.models.map((m) => ({ ...m })));
     setFormDefaultModel(p.defaultModel);
-    setFormCapabilities(p.capabilities ? structuredClone(p.capabilities) : null);
+    const clonedCaps = p.capabilities ? structuredClone(p.capabilities) : null;
+    setFormCapabilities(clonedCaps);
+    setEffortWireMapDraft(formatEffortWireMapInput(clonedCaps?.compat?.effortWireMap));
+    setCompatSectionOpen(hasNonDefaultCompat(clonedCaps?.compat));
+    setEditingModelCapId(null);
     setNewModelId('');
     setNewModelLabel('');
     setFetchedModels(null);
@@ -973,6 +1149,128 @@ export function SuDexPanel({
     });
   }, []);
 
+  // Coalesce high-frequency streaming deltas onto requestAnimationFrame (`publication: 'animation-frame'`)
+  const pendingStreamRef = React.useRef<{
+    threadId: string | null;
+    latestSeq: number;
+    assistantText: Map<string, { append: string; full: string | null }>;
+    assistantReasoning: Map<string, { append: string; full: string | null }>;
+    actionOutput: Map<string, { append: string; full: string | null }>;
+  }>({
+    threadId: null,
+    latestSeq: 0,
+    assistantText: new Map(),
+    assistantReasoning: new Map(),
+    actionOutput: new Map(),
+  });
+  const streamRafIdRef = React.useRef<number | null>(null);
+
+  const clearPendingStreamBuffer = React.useCallback(() => {
+    if (streamRafIdRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(streamRafIdRef.current);
+      streamRafIdRef.current = null;
+    }
+    pendingStreamRef.current.threadId = null;
+    pendingStreamRef.current.latestSeq = 0;
+    pendingStreamRef.current.assistantText.clear();
+    pendingStreamRef.current.assistantReasoning.clear();
+    pendingStreamRef.current.actionOutput.clear();
+  }, []);
+
+  const flushPendingStreamDeltas = React.useCallback(() => {
+    if (streamRafIdRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(streamRafIdRef.current);
+      streamRafIdRef.current = null;
+    }
+    const buf = pendingStreamRef.current;
+    if (
+      !buf.threadId ||
+      buf.threadId !== activeThreadIdRef.current ||
+      (buf.assistantText.size === 0 &&
+        buf.assistantReasoning.size === 0 &&
+        buf.actionOutput.size === 0)
+    ) {
+      buf.assistantText.clear();
+      buf.assistantReasoning.clear();
+      buf.actionOutput.clear();
+      return;
+    }
+
+    const targetTid = buf.threadId;
+    const targetSeq = buf.latestSeq;
+    const textUpdates = new Map(buf.assistantText);
+    const reasonUpdates = new Map(buf.assistantReasoning);
+    const actionUpdates = new Map(buf.actionOutput);
+    buf.assistantText.clear();
+    buf.assistantReasoning.clear();
+    buf.actionOutput.clear();
+
+    setSnapshot((prev) => {
+      if (!prev || prev.id !== targetTid) return prev;
+      let mutated = false;
+      const nextItems = prev.items.map((item) => {
+        if (item.kind === 'assistantMessage') {
+          const tPatch = textUpdates.get(item.id);
+          const rPatch = reasonUpdates.get(item.id);
+          if (!tPatch && !rPatch) return item;
+          mutated = true;
+          const nextText = tPatch
+            ? tPatch.full !== null
+              ? `${tPatch.full}${tPatch.append}`
+              : `${item.text}${tPatch.append}`
+            : item.text;
+          const nextReasoning = rPatch
+            ? rPatch.full !== null
+              ? `${rPatch.full}${rPatch.append}`
+              : `${item.reasoningText ?? ''}${rPatch.append}`
+            : item.reasoningText;
+          return {
+            ...item,
+            text: nextText,
+            reasoningText: nextReasoning,
+            streaming: true,
+          };
+        }
+        if (item.kind === 'action' && item.state === 'running') {
+          const aPatch = actionUpdates.get(item.id);
+          if (!aPatch) return item;
+          mutated = true;
+          const nextOut =
+            aPatch.full !== null
+              ? `${aPatch.full}${aPatch.append}`
+              : `${item.outputText ?? ''}${aPatch.append}`;
+          return {
+            ...item,
+            outputText: nextOut,
+          };
+        }
+        return item;
+      });
+      if (!mutated) return prev;
+      return {
+        ...prev,
+        items: nextItems,
+        latestSeq: Math.max(prev.latestSeq, targetSeq),
+      };
+    });
+
+    if (!userPausedRef.current) {
+      scrollToBottomImmediate();
+    }
+  }, [scrollToBottomImmediate]);
+
+  const scheduleStreamDeltaFlush = React.useCallback(() => {
+    if (streamRafIdRef.current !== null) return;
+    if (typeof requestAnimationFrame === 'function') {
+      streamRafIdRef.current = requestAnimationFrame(() => {
+        streamRafIdRef.current = null;
+        flushPendingStreamDeltas();
+      });
+    } else {
+      flushPendingStreamDeltas();
+    }
+  }, [flushPendingStreamDeltas]);
+
   // Subscribe to runtime streaming events
   React.useEffect(() => {
     const unsubscribe = client.subscribe({
@@ -993,75 +1291,55 @@ export function SuDexPanel({
 
         const payload = ev.payload;
         if (payload.type === 'assistantDelta') {
-          setSnapshot((prev) => {
-            if (!prev || prev.id !== ev.threadId) return prev;
-            const nextItems = prev.items.map((item) => {
-              if (item.kind === 'assistantMessage' && item.id === payload.itemId) {
-                return {
-                  ...item,
-                  text: payload.text,
-                  streaming: true,
-                };
-              }
-              return item;
-            });
-            return { ...prev, items: nextItems, latestSeq: ev.seq };
-          });
-          if (!userPausedRef.current) {
-            requestAnimationFrame(() => {
-              if (!userPausedRef.current) {
-                scrollToBottomImmediate();
-              }
-            });
+          const buf = pendingStreamRef.current;
+          if (buf.threadId !== ev.threadId) {
+            clearPendingStreamBuffer();
+            buf.threadId = ev.threadId;
           }
+          buf.latestSeq = Math.max(buf.latestSeq, ev.seq);
+          const prevEntry = buf.assistantText.get(payload.itemId);
+          if (typeof payload.text === 'string') {
+            buf.assistantText.set(payload.itemId, { append: '', full: payload.text });
+          } else if (prevEntry) {
+            prevEntry.append += payload.delta;
+          } else {
+            buf.assistantText.set(payload.itemId, { append: payload.delta, full: null });
+          }
+          scheduleStreamDeltaFlush();
         } else if (payload.type === 'assistantReasoningDelta') {
-          setSnapshot((prev) => {
-            if (!prev || prev.id !== ev.threadId) return prev;
-            const nextItems = prev.items.map((item) => {
-              if (item.kind === 'assistantMessage' && item.id === payload.itemId) {
-                return {
-                  ...item,
-                  reasoningText: payload.text,
-                  streaming: true,
-                };
-              }
-              return item;
-            });
-            return { ...prev, items: nextItems, latestSeq: ev.seq };
-          });
-          if (!userPausedRef.current) {
-            requestAnimationFrame(() => {
-              if (!userPausedRef.current) {
-                scrollToBottomImmediate();
-              }
-            });
+          const buf = pendingStreamRef.current;
+          if (buf.threadId !== ev.threadId) {
+            clearPendingStreamBuffer();
+            buf.threadId = ev.threadId;
           }
+          buf.latestSeq = Math.max(buf.latestSeq, ev.seq);
+          const prevEntry = buf.assistantReasoning.get(payload.itemId);
+          if (typeof payload.text === 'string') {
+            buf.assistantReasoning.set(payload.itemId, { append: '', full: payload.text });
+          } else if (prevEntry) {
+            prevEntry.append += payload.delta;
+          } else {
+            buf.assistantReasoning.set(payload.itemId, { append: payload.delta, full: null });
+          }
+          scheduleStreamDeltaFlush();
         } else if (payload.type === 'actionOutputDelta') {
-          setSnapshot((prev) => {
-            if (!prev || prev.id !== ev.threadId) return prev;
-            const nextItems = prev.items.map((item) => {
-              if (
-                item.kind === 'action' &&
-                item.id === payload.itemId &&
-                item.state === 'running'
-              ) {
-                return {
-                  ...item,
-                  outputText: payload.outputText,
-                };
-              }
-              return item;
-            });
-            return { ...prev, items: nextItems, latestSeq: ev.seq };
-          });
-          if (!userPausedRef.current) {
-            requestAnimationFrame(() => {
-              if (!userPausedRef.current) {
-                scrollToBottomImmediate();
-              }
-            });
+          const buf = pendingStreamRef.current;
+          if (buf.threadId !== ev.threadId) {
+            clearPendingStreamBuffer();
+            buf.threadId = ev.threadId;
           }
+          buf.latestSeq = Math.max(buf.latestSeq, ev.seq);
+          const prevEntry = buf.actionOutput.get(payload.itemId);
+          if (typeof payload.outputText === 'string') {
+            buf.actionOutput.set(payload.itemId, { append: '', full: payload.outputText });
+          } else if (prevEntry) {
+            prevEntry.append += payload.delta;
+          } else {
+            buf.actionOutput.set(payload.itemId, { append: payload.delta, full: null });
+          }
+          scheduleStreamDeltaFlush();
         } else if (payload.type === 'itemUpserted') {
+          flushPendingStreamDeltas();
           setSnapshot((prev) => {
             if (!prev || prev.id !== ev.threadId) return prev;
             const idx = prev.items.findIndex((it) => it.id === payload.item.id);
@@ -1079,6 +1357,7 @@ export function SuDexPanel({
             });
           }
         } else if (payload.type === 'turnUpdated') {
+          flushPendingStreamDeltas();
           setSnapshot((prev) => {
             if (!prev || prev.id !== ev.threadId) return prev;
             const idx = prev.turns.findIndex((tr) => tr.id === payload.turn.id);
@@ -1109,6 +1388,7 @@ export function SuDexPanel({
               .catch(() => {});
           }
         } else if (payload.type === 'threadSummaryUpdated') {
+          flushPendingStreamDeltas();
           setSnapshot((prev) => {
             if (!prev || prev.id !== ev.threadId) return prev;
             return {
@@ -1127,8 +1407,17 @@ export function SuDexPanel({
         }
       },
     });
-    return unsubscribe;
-  }, [client, scrollToBottomImmediate]);
+    return () => {
+      clearPendingStreamBuffer();
+      unsubscribe();
+    };
+  }, [
+    clearPendingStreamBuffer,
+    client,
+    flushPendingStreamDeltas,
+    scheduleStreamDeltaFlush,
+    scrollToBottomImmediate,
+  ]);
 
   // Jump & highlight item when opening from History Search
   React.useEffect(() => {
@@ -2418,7 +2707,8 @@ export function SuDexPanel({
   const handleStartCreateProvider = React.useCallback(
     (preset?: ProviderPreset) => {
       settingsDraftEpochRef.current += 1;
-      const chosen = preset ?? PROVIDER_PRESETS[0];
+      const chosen = preset ?? PROVIDER_PRESETS[0]!;
+      const presetCaps = chosen.capabilities ? structuredClone(chosen.capabilities) : null;
       setIsCreatingProvider(true);
       setFormName(chosen.name);
       setFormProtocol(chosen.protocol);
@@ -2427,7 +2717,10 @@ export function SuDexPanel({
       setFormClearKey(false);
       setFormModels(chosen.models.map((m) => ({ ...m })));
       setFormDefaultModel(chosen.defaultModel);
-      setFormCapabilities(null);
+      setFormCapabilities(presetCaps);
+      setEffortWireMapDraft(formatEffortWireMapInput(presetCaps?.compat?.effortWireMap));
+      setCompatSectionOpen(hasNonDefaultCompat(presetCaps?.compat));
+      setEditingModelCapId(null);
       setNewModelId('');
       setNewModelLabel('');
       setFetchedModels(null);
@@ -2436,6 +2729,56 @@ export function SuDexPanel({
       setSettingsFeedback(null);
     },
     [],
+  );
+
+  const ensureFormCapabilitiesBase = React.useCallback(
+    (prev: ModelCapabilities | null): ModelCapabilities => ({
+      supportsTools: prev?.supportsTools ?? true,
+      supportsVision: prev?.supportsVision ?? false,
+      supportsReasoning: prev?.supportsReasoning ?? false,
+      contextWindow: prev?.contextWindow ?? 128_000,
+      perModel: prev?.perModel ? { ...prev.perModel } : undefined,
+      compat: prev?.compat ? { ...prev.compat } : undefined,
+    }),
+    [],
+  );
+
+  const updateFormCompat = React.useCallback(
+    (updater: (cur: ProviderCompatConfig) => ProviderCompatConfig) => {
+      settingsDraftEpochRef.current += 1;
+      setFormCapabilities((prev) => {
+        const base = ensureFormCapabilitiesBase(prev);
+        const nextCompat = updater(base.compat ?? {});
+        return {
+          ...base,
+          compat: hasNonDefaultCompat(nextCompat) ? nextCompat : undefined,
+        };
+      });
+    },
+    [ensureFormCapabilitiesBase],
+  );
+
+  const updatePerModelCapability = React.useCallback(
+    (modelId: string, patch: Partial<PerModelCapability> | null) => {
+      settingsDraftEpochRef.current += 1;
+      setFormCapabilities((prev) => {
+        const base = ensureFormCapabilitiesBase(prev);
+        const nextMap: Record<string, PerModelCapability> = { ...(base.perModel ?? {}) };
+        if (patch === null) {
+          delete nextMap[modelId];
+        } else {
+          nextMap[modelId] = {
+            ...(nextMap[modelId] ?? {}),
+            ...patch,
+          };
+        }
+        return {
+          ...base,
+          perModel: Object.keys(nextMap).length > 0 ? nextMap : undefined,
+        };
+      });
+    },
+    [ensureFormCapabilitiesBase],
   );
 
   const endpointPreview = React.useMemo(
@@ -3380,82 +3723,131 @@ export function SuDexPanel({
           footerRight={
             <div className="sudex-composer-right-bar">
               {displayContextUsage ? (
-                client.compactThread && snapshot ? (
-                  <DropdownMenu
-                    side="top"
-                    align="end"
-                    tooltip={`上下文用量：${displayContextUsage.estimatedTokens.toLocaleString()} / ${displayContextUsage.contextWindow.toLocaleString()} tokens（${displayContextUsage.usagePercent}%）`}
-                    trigger={
-                      <Button
-                        variant={
-                          displayContextUsage.usagePercent >= 75 ? 'secondary' : 'ghost'
-                        }
-                        size="xs"
-                        className="sudex-composer-context-btn"
-                        loading={compacting}
-                        disabled={isStreaming || isAwaitingApproval}
-                        aria-label={`上下文 ${displayContextUsage.usagePercent}%`}
-                        data-testid="sudex-context-usage"
-                      >
-                        <span className="sudex-context-ring-inner">
-                          <ContextRingIcon percent={displayContextUsage.usagePercent} />
-                          {displayContextUsage.usagePercent > 0 ? (
-                            <span className="sudex-context-pct-text">
-                              {`${displayContextUsage.usagePercent}%`}
-                            </span>
-                          ) : null}
-                          <span className="sudex-sr-only">
-                            {`上下文 ${displayContextUsage.usagePercent}%`}
+                <Popover
+                  open={contextPopoverOpen}
+                  onOpenChange={setContextPopoverOpen}
+                  side="top"
+                  align="end"
+                  className="sudex-usage-popover"
+                  trigger={
+                    <Button
+                      variant={displayContextUsage.usagePercent >= 75 ? 'secondary' : 'ghost'}
+                      size="xs"
+                      className="sudex-composer-context-btn"
+                      loading={compacting}
+                      aria-label={`上下文 ${displayContextUsage.usagePercent}%`}
+                      title={`上下文 ${displayContextUsage.estimatedTokens.toLocaleString()} / ${displayContextUsage.contextWindow.toLocaleString()} tokens（${displayContextUsage.usagePercent}%）`}
+                      data-testid="sudex-context-usage"
+                    >
+                      <span className="sudex-context-ring-inner">
+                        <ContextRingIcon percent={displayContextUsage.usagePercent} />
+                        {displayContextUsage.usagePercent > 0 ? (
+                          <span className="sudex-context-pct-text">
+                            {`${displayContextUsage.usagePercent}%`}
                           </span>
+                        ) : null}
+                        <span className="sudex-sr-only">
+                          {`上下文 ${displayContextUsage.usagePercent}%`}
                         </span>
-                      </Button>
-                    }
-                    items={[
-                      {
-                        id: 'ctx-stats',
-                        label: `估算 ${displayContextUsage.estimatedTokens.toLocaleString()} / ${displayContextUsage.contextWindow.toLocaleString()} tokens（${displayContextUsage.usagePercent}%）`,
-                        disabled: true,
-                        onSelect: () => {},
-                      },
-                      ...(displayContextUsage.hasCompactionSummary
-                        ? [
-                            {
-                              id: 'ctx-has-summary',
-                              label: '已启用历史摘要压缩（原记录无损保留）',
-                              disabled: true,
-                              onSelect: () => {},
-                            },
-                          ]
-                        : []),
-                      { id: 'ctx-sep', type: 'separator' as const },
-                      {
-                        id: 'ctx-compact-now',
-                        label: '压缩历史上下文 (/compact)',
-                        icon: <Layers size={14} strokeWidth={1.7} />,
-                        disabled: isStreaming || isAwaitingApproval || compacting,
-                        onSelect: () => {
-                          void handleCompactThread();
-                        },
-                      },
-                    ]}
-                  />
-                ) : (
-                  <span
-                    className="sudex-context-ring-static"
-                    title={`上下文 ${displayContextUsage.usagePercent}%`}
-                    data-testid="sudex-context-usage"
-                  >
-                    <ContextRingIcon percent={displayContextUsage.usagePercent} />
-                    {displayContextUsage.usagePercent > 0 ? (
-                      <span className="sudex-context-pct-text">
-                        {`${displayContextUsage.usagePercent}%`}
                       </span>
+                    </Button>
+                  }
+                >
+                  <div
+                    className="sudex-usage-popover-body"
+                    data-testid="sudex-usage-popover"
+                  >
+                    <div className="sudex-usage-head">
+                      <span className="sudex-usage-title">上下文与 Token 计量</span>
+                      {displayContextUsage.anchoredToProviderUsage ? (
+                        <Badge tone="positive">API 真值锚定</Badge>
+                      ) : (
+                        <Badge tone="neutral">本地估算</Badge>
+                      )}
+                    </div>
+
+                    <div className="sudex-usage-window-block">
+                      <div className="sudex-usage-window-numbers">
+                        <span>
+                          {`${displayContextUsage.estimatedTokens.toLocaleString()} / ${displayContextUsage.contextWindow.toLocaleString()} tok`}
+                        </span>
+                        <span>{`${displayContextUsage.usagePercent}%`}</span>
+                      </div>
+                      <div className="sudex-usage-meter" aria-hidden="true">
+                        <div
+                          className="sudex-usage-meter-fill"
+                          data-warn={displayContextUsage.usagePercent >= 80 ? 'true' : undefined}
+                          style={{
+                            width: `${Math.min(100, Math.max(0, displayContextUsage.usagePercent))}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <div
+                      className="sudex-usage-grid"
+                      data-testid="sudex-usage-telemetry-grid"
+                    >
+                      <div className="sudex-usage-stat">
+                        <span className="sudex-usage-stat-label">累计输入</span>
+                        <span className="sudex-usage-stat-value">
+                          {`${formatCompactTokenCount(displayContextUsage.sessionInputTokens ?? 0)} tok`}
+                        </span>
+                      </div>
+                      <div className="sudex-usage-stat">
+                        <span className="sudex-usage-stat-label">KV 缓存命中</span>
+                        <span className="sudex-usage-stat-value">
+                          {(displayContextUsage.sessionInputTokens ?? 0) > 0
+                            ? `${Math.round(((displayContextUsage.sessionCacheReadTokens ?? 0) / (displayContextUsage.sessionInputTokens ?? 1)) * 100)}% (${formatCompactTokenCount(displayContextUsage.sessionCacheReadTokens ?? 0)})`
+                            : '—'}
+                        </span>
+                      </div>
+                      <div className="sudex-usage-stat">
+                        <span className="sudex-usage-stat-label">累计输出</span>
+                        <span className="sudex-usage-stat-value">
+                          {`${formatCompactTokenCount(displayContextUsage.sessionOutputTokens ?? 0)} tok`}
+                        </span>
+                      </div>
+                      <div className="sudex-usage-stat">
+                        <span className="sudex-usage-stat-label">最近响应性能</span>
+                        <span className="sudex-usage-stat-value">
+                          {displayContextUsage.lastOutputTokens &&
+                          displayContextUsage.lastDurationMs &&
+                          displayContextUsage.lastDurationMs > 0
+                            ? `${((displayContextUsage.lastOutputTokens * 1000) / displayContextUsage.lastDurationMs).toFixed(1)} tok/s${displayContextUsage.lastTtftMs != null ? ` · ${displayContextUsage.lastTtftMs}ms` : ''}`
+                            : displayContextUsage.lastTtftMs != null
+                              ? `TTFT ${displayContextUsage.lastTtftMs}ms`
+                              : '—'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {displayContextUsage.hasCompactionSummary ? (
+                      <div className="sudex-usage-note">
+                        已启用历史摘要压缩（原对话记录在本地无损保留）
+                      </div>
                     ) : null}
-                    <span className="sudex-sr-only">
-                      {`上下文 ${displayContextUsage.usagePercent}%`}
-                    </span>
-                  </span>
-                )
+
+                    {client.compactThread && snapshot ? (
+                      <div className="sudex-usage-actions">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          icon={<Layers size={13.5} strokeWidth={1.7} />}
+                          disabled={isStreaming || isAwaitingApproval || compacting}
+                          loading={compacting}
+                          onClick={() => {
+                            setContextPopoverOpen(false);
+                            void handleCompactThread();
+                          }}
+                          data-testid="sudex-compact-now-btn"
+                        >
+                          压缩历史上下文 (/compact)
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                </Popover>
               ) : null}
               <div className="sudex-model-selector-wrap">
                 <DropdownMenu
@@ -4801,18 +5193,37 @@ export function SuDexPanel({
                           </p>
                         </div>
                         <div className="sudex-codex-page-actions">
-                          {PROVIDER_PRESETS.map((preset) => (
-                            <Button
-                              key={preset.id}
-                              variant="secondary"
-                              size="sm"
-                              icon={<Plus size={13} strokeWidth={1.8} />}
-                              onClick={() => handleStartCreateProvider(preset)}
-                              data-testid={`sudex-preset-${preset.id}`}
-                            >
-                              {preset.buttonLabel}
-                            </Button>
-                          ))}
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            icon={<Plus size={13} strokeWidth={1.8} />}
+                            onClick={() => handleStartCreateProvider(PROVIDER_PRESETS[0])}
+                            data-testid="sudex-preset-openai-compat"
+                          >
+                            {PROVIDER_PRESETS[0]!.buttonLabel}
+                          </Button>
+                          <DropdownMenu
+                            side="bottom"
+                            align="end"
+                            tooltip="一键套用主流官方与兼容中转服务商预设"
+                            trigger={
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                icon={<Sparkles size={13} strokeWidth={1.7} />}
+                                data-testid="sudex-provider-presets-menu"
+                              >
+                                主流服务商预设
+                              </Button>
+                            }
+                            items={PROVIDER_PRESETS.slice(1).map((preset) => ({
+                              id: `preset:${preset.id}`,
+                              label: `${preset.buttonLabel} (${preset.endpoint.replace(/^https?:\/\//, '')})`,
+                              onSelect: () => {
+                                handleStartCreateProvider(preset);
+                              },
+                            }))}
+                          />
                           {client.importCodexConfig ? (
                             <Button
                               variant="secondary"
@@ -4879,18 +5290,37 @@ export function SuDexPanel({
 
                       {!hideSubViewChrome ? (
                         <div className="sudex-provider-preset-row">
-                          {PROVIDER_PRESETS.map((preset) => (
-                            <Button
-                              key={preset.id}
-                              variant="secondary"
-                              size="sm"
-                              icon={<Plus size={13} strokeWidth={1.8} />}
-                              onClick={() => handleStartCreateProvider(preset)}
-                              data-testid={`sudex-preset-${preset.id}`}
-                            >
-                              {preset.buttonLabel}
-                            </Button>
-                          ))}
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            icon={<Plus size={13} strokeWidth={1.8} />}
+                            onClick={() => handleStartCreateProvider(PROVIDER_PRESETS[0])}
+                            data-testid="sudex-preset-openai-compat"
+                          >
+                            {PROVIDER_PRESETS[0]!.buttonLabel}
+                          </Button>
+                          <DropdownMenu
+                            side="bottom"
+                            align="start"
+                            tooltip="一键套用主流官方与兼容中转服务商预设"
+                            trigger={
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                icon={<Sparkles size={13} strokeWidth={1.7} />}
+                                data-testid="sudex-provider-presets-menu"
+                              >
+                                主流服务商预设
+                              </Button>
+                            }
+                            items={PROVIDER_PRESETS.slice(1).map((preset) => ({
+                              id: `preset:${preset.id}`,
+                              label: `${preset.buttonLabel} (${preset.endpoint.replace(/^https?:\/\//, '')})`,
+                              onSelect: () => {
+                                handleStartCreateProvider(preset);
+                              },
+                            }))}
+                          />
                           {client.importCodexConfig ? (
                             <Button
                               variant="secondary"
@@ -5111,34 +5541,145 @@ export function SuDexPanel({
                               ) : null}
 
                               <div className="sudex-model-list">
-                                {formModels.map((m) => (
-                                  <div key={m.id} className="sudex-model-item-row">
-                                    <div className="sudex-model-item-meta">
-                                      <div className="sudex-model-item-title-row">
-                                        <Text size="small">{m.label}</Text>
-                                        <span className="sudex-model-cap-hint">
-                                          {formatModelCapabilityBadgeText(
-                                            formProtocol,
-                                            m.id,
-                                            formCapabilities,
-                                          )}
-                                        </span>
+                                {formModels.map((m) => {
+                                  const isEditingCap = editingModelCapId === m.id;
+                                  const explicitCap = formCapabilities?.perModel?.[m.id];
+                                  const resolvedCap = resolveModelCapabilities(
+                                    formProtocol,
+                                    m.id,
+                                    formCapabilities,
+                                  );
+                                  const windowVal = explicitCap?.contextWindow
+                                    ? String(explicitCap.contextWindow)
+                                    : 'auto';
+                                  const windowOptions = CONTEXT_WINDOW_SELECT_OPTIONS.some(
+                                    (o) => o.value === windowVal,
+                                  )
+                                    ? CONTEXT_WINDOW_SELECT_OPTIONS
+                                    : [
+                                        ...CONTEXT_WINDOW_SELECT_OPTIONS,
+                                        {
+                                          value: windowVal,
+                                          label: `${formatContextWindowShort(Number(windowVal))} (${Number(windowVal).toLocaleString()})`,
+                                        },
+                                      ];
+                                  return (
+                                    <div key={m.id} className="sudex-model-item-block">
+                                      <div className="sudex-model-item-row">
+                                        <div className="sudex-model-item-meta">
+                                          <div className="sudex-model-item-title-row">
+                                            <Text size="small">{m.label}</Text>
+                                            <span className="sudex-model-cap-hint">
+                                              {formatModelCapabilityBadgeText(
+                                                formProtocol,
+                                                m.id,
+                                                formCapabilities,
+                                              )}
+                                            </span>
+                                            {explicitCap ? (
+                                              <Badge tone="accent">已定制</Badge>
+                                            ) : null}
+                                          </div>
+                                          <Text size="xs" mono tone="muted">
+                                            {m.id}
+                                          </Text>
+                                        </div>
+                                        <div className="sudex-model-item-actions">
+                                          <Tooltip content="定制此模型的上下文窗口、思考与识图能力">
+                                            <IconButton
+                                              icon={<SlidersHorizontal size={13.5} strokeWidth={1.7} />}
+                                              label={`配置模型能力 ${m.id}`}
+                                              variant="ghost"
+                                              size="sm"
+                                              active={isEditingCap}
+                                              onClick={() =>
+                                                setEditingModelCapId((cur) =>
+                                                  cur === m.id ? null : m.id,
+                                                )
+                                              }
+                                              data-testid={`sudex-model-cap-toggle-${m.id}`}
+                                            />
+                                          </Tooltip>
+                                          <Tooltip content="移除此模型">
+                                            <IconButton
+                                              icon={<Trash2 size={14} strokeWidth={1.7} />}
+                                              label={`移除模型 ${m.id}`}
+                                              variant="ghost"
+                                              size="sm"
+                                              onClick={() => handleRemoveModelOption(m.id)}
+                                            />
+                                          </Tooltip>
+                                        </div>
                                       </div>
-                                      <Text size="xs" mono tone="muted">
-                                        {m.id}
-                                      </Text>
+
+                                      {isEditingCap ? (
+                                        <div
+                                          className="sudex-model-cap-editor"
+                                          data-testid={`sudex-model-cap-editor-${m.id}`}
+                                        >
+                                          <div className="sudex-form-two-col">
+                                            <Select
+                                              label="上下文窗口上限"
+                                              value={windowVal}
+                                              onValueChange={(nextVal) => {
+                                                updatePerModelCapability(m.id, {
+                                                  contextWindow:
+                                                    nextVal === 'auto' ? null : Number(nextVal),
+                                                });
+                                              }}
+                                              options={windowOptions}
+                                            />
+                                            <div className="sudex-model-cap-toggles">
+                                              <Text size="small" tone="secondary">
+                                                模型能力覆盖
+                                              </Text>
+                                              <Inline gap={3} wrap>
+                                                <Checkbox
+                                                  label="深度思考"
+                                                  checked={resolvedCap.supportsReasoning}
+                                                  onCheckedChange={(chk) =>
+                                                    updatePerModelCapability(m.id, {
+                                                      supportsReasoning: chk === true,
+                                                    })
+                                                  }
+                                                />
+                                                <Checkbox
+                                                  label="视觉识图"
+                                                  checked={resolvedCap.supportsVision}
+                                                  onCheckedChange={(chk) =>
+                                                    updatePerModelCapability(m.id, {
+                                                      supportsVision: chk === true,
+                                                    })
+                                                  }
+                                                />
+                                                <Checkbox
+                                                  label="工具调用"
+                                                  checked={resolvedCap.supportsTools}
+                                                  onCheckedChange={(chk) =>
+                                                    updatePerModelCapability(m.id, {
+                                                      supportsTools: chk === true,
+                                                    })
+                                                  }
+                                                />
+                                              </Inline>
+                                            </div>
+                                          </div>
+                                          {explicitCap ? (
+                                            <Inline justify="end">
+                                              <Button
+                                                variant="ghost"
+                                                size="xs"
+                                                onClick={() => updatePerModelCapability(m.id, null)}
+                                              >
+                                                恢复自动识别
+                                              </Button>
+                                            </Inline>
+                                          ) : null}
+                                        </div>
+                                      ) : null}
                                     </div>
-                                    <Tooltip content="移除此模型">
-                                      <IconButton
-                                        icon={<Trash2 size={14} strokeWidth={1.7} />}
-                                        label={`移除模型 ${m.id}`}
-                                        variant="ghost"
-                                        size="sm"
-                                        onClick={() => handleRemoveModelOption(m.id)}
-                                      />
-                                    </Tooltip>
-                                  </div>
-                                ))}
+                                  );
+                                })}
                               </div>
 
                               <div className="sudex-add-model-grid">
@@ -5177,6 +5718,151 @@ export function SuDexPanel({
                                 }))}
                               />
                             </Stack>
+
+                            <Divider />
+
+                            <div
+                              className="sudex-compat-section"
+                              data-testid="sudex-provider-compat-section"
+                            >
+                              <Collapsible
+                                flush
+                                title={
+                                  hasNonDefaultCompat(formCapabilities?.compat)
+                                    ? '高级网关兼容与请求控制 · 已自定义'
+                                    : '高级网关兼容与请求控制（中转站 / 私有化部署可选）'
+                                }
+                                open={compatSectionOpen}
+                                onOpenChange={setCompatSectionOpen}
+                              >
+                                <Stack gap={3}>
+                                  <Text size="small" tone="muted">
+                                    适配第三方 OpenAI 兼容网关、OneAPI / NewAPI 中转及国产大模型在角色名、最大输出字段与深度思考开关上的协议差异。
+                                  </Text>
+
+                                  <div className="sudex-form-two-col">
+                                    <Select
+                                      label="系统指令角色 (Role)"
+                                      value={
+                                        formCapabilities?.compat?.supportsDeveloperRole === true
+                                          ? 'developer'
+                                          : formCapabilities?.compat?.supportsDeveloperRole ===
+                                              false
+                                            ? 'system'
+                                            : 'auto'
+                                      }
+                                      onValueChange={(val) => {
+                                        updateFormCompat((cur) => ({
+                                          ...cur,
+                                          supportsDeveloperRole:
+                                            val === 'developer'
+                                              ? true
+                                              : val === 'system'
+                                                ? false
+                                                : null,
+                                        }));
+                                      }}
+                                      options={[
+                                        {
+                                          value: 'auto',
+                                          label: '自动（官方 OpenAI 用 developer，其余 system）',
+                                        },
+                                        {
+                                          value: 'system',
+                                          label: '强制 system（兼容 DeepSeek / 中转网关）',
+                                        },
+                                        {
+                                          value: 'developer',
+                                          label: '允许 developer',
+                                        },
+                                      ]}
+                                    />
+
+                                    <Select
+                                      label="输出上限字段名"
+                                      value={formCapabilities?.compat?.maxTokensField ?? 'auto'}
+                                      onValueChange={(val) => {
+                                        updateFormCompat((cur) => ({
+                                          ...cur,
+                                          maxTokensField: val as MaxTokensFieldMode,
+                                        }));
+                                      }}
+                                      options={[
+                                        { value: 'auto', label: '自动协商' },
+                                        {
+                                          value: 'maxTokens',
+                                          label: 'max_tokens（通用兼容网关）',
+                                        },
+                                        {
+                                          value: 'maxCompletionTokens',
+                                          label: 'max_completion_tokens（OpenAI 推理）',
+                                        },
+                                      ]}
+                                    />
+
+                                    <Select
+                                      label="深度思考参数格式"
+                                      value={formCapabilities?.compat?.thinkingFormat ?? 'auto'}
+                                      onValueChange={(val) => {
+                                        updateFormCompat((cur) => ({
+                                          ...cur,
+                                          thinkingFormat: val as ThinkingWireFormat,
+                                        }));
+                                      }}
+                                      options={[
+                                        { value: 'auto', label: '自动按协议与模型识别' },
+                                        {
+                                          value: 'openAiReasoningEffort',
+                                          label: 'OpenAI reasoning_effort 档位',
+                                        },
+                                        {
+                                          value: 'deepSeekThinking',
+                                          label: 'DeepSeek thinking 显式开关 (enabled/disabled)',
+                                        },
+                                      ]}
+                                    />
+
+                                    <TextField
+                                      label="单次最大输出 Token（可选）"
+                                      placeholder="留空按模型默认，如 8192 或 16384"
+                                      value={
+                                        formCapabilities?.compat?.maxOutputTokens
+                                          ? String(formCapabilities.compat.maxOutputTokens)
+                                          : ''
+                                      }
+                                      onChange={(e) => {
+                                        const cleaned = e.target.value.replace(/[^\d]/g, '');
+                                        const num = cleaned ? Number(cleaned) : null;
+                                        updateFormCompat((cur) => ({
+                                          ...cur,
+                                          maxOutputTokens:
+                                            num && Number.isFinite(num) && num > 0
+                                              ? Math.min(262_144, num)
+                                              : null,
+                                        }));
+                                      }}
+                                      data-testid="sudex-compat-max-output-tokens"
+                                    />
+                                  </div>
+
+                                  <TextField
+                                    label="思考档位字段映射（可选）"
+                                    hint="部分网关将极高/高档映射为自定义词，格式如 xhigh=max, high=high"
+                                    placeholder="如 xhigh=max"
+                                    value={effortWireMapDraft}
+                                    onChange={(e) => {
+                                      const raw = e.target.value;
+                                      setEffortWireMapDraft(raw);
+                                      updateFormCompat((cur) => ({
+                                        ...cur,
+                                        effortWireMap: parseEffortWireMapInput(raw),
+                                      }));
+                                    }}
+                                    data-testid="sudex-compat-effort-map"
+                                  />
+                                </Stack>
+                              </Collapsible>
+                            </div>
 
                             <div className="sudex-settings-action-footer">
                               <Inline justify="between" wrap>
@@ -5573,6 +6259,18 @@ function ConversationItemRow({
         {item.interrupted ? (
           <div className="sudex-assistant-meta">
             <Badge tone="neutral">已中断</Badge>
+          </div>
+        ) : !item.streaming && item.usage && item.usage.outputTokens > 0 ? (
+          <div className="sudex-assistant-telemetry" data-testid="sudex-assistant-telemetry">
+            <span>{`输入 ${formatCompactTokenCount(item.usage.inputTokens + (item.usage.cacheReadTokens ?? 0) + (item.usage.cacheWriteTokens ?? 0))}`}</span>
+            {(item.usage.cacheReadTokens ?? 0) > 0 ? (
+              <span>{`缓存命中 ${formatCompactTokenCount(item.usage.cacheReadTokens ?? 0)}`}</span>
+            ) : null}
+            <span>{`输出 ${formatCompactTokenCount(item.usage.outputTokens)}`}</span>
+            {item.usage.durationMs && item.usage.durationMs > 0 ? (
+              <span>{`${((item.usage.outputTokens * 1000) / item.usage.durationMs).toFixed(1)} tok/s`}</span>
+            ) : null}
+            {item.usage.ttftMs != null ? <span>{`首字 ${item.usage.ttftMs}ms`}</span> : null}
           </div>
         ) : null}
       </div>

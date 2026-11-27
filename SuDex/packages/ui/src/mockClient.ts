@@ -524,6 +524,15 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           streaming: false,
           interrupted: false,
           createdAt: earlierToday - 2_000,
+          usage: {
+            inputTokens: 640,
+            cacheReadTokens: 2560,
+            cacheWriteTokens: 0,
+            outputTokens: 186,
+            reasoningTokens: 0,
+            ttftMs: 280,
+            durationMs: 2150,
+          },
         },
       ],
     });
@@ -574,6 +583,15 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           streaming: false,
           interrupted: false,
           createdAt: yesterday,
+          usage: {
+            inputTokens: 320,
+            cacheReadTokens: 960,
+            cacheWriteTokens: 0,
+            outputTokens: 94,
+            reasoningTokens: 42,
+            ttftMs: 310,
+            durationMs: 1420,
+          },
         },
       ],
     });
@@ -683,35 +701,101 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
     }
     const activeItems = t.items.slice(t.compactionCutoffIndex);
     let activeMessageCount = 0;
-    for (const it of activeItems) {
+    const perItemTokens: number[] = [];
+    let latestRouteAnchor: { idx: number; promptTokens: number } | null = null;
+
+    for (let idx = 0; idx < activeItems.length; idx += 1) {
+      const it = activeItems[idx]!;
+      let itemTok = 0;
       if (it.kind === 'userMessage') {
         activeMessageCount += 1;
-        tokens += estimateMockTokens(it.text) + 6;
+        itemTok += estimateMockTokens(it.text) + 6;
         for (const rf of it.referencedFiles ?? []) {
-          tokens += estimateMockTokens(rf) + 120;
+          itemTok += estimateMockTokens(rf) + 120;
         }
         for (const att of it.attachments ?? []) {
-          tokens += 1024 + estimateMockTokens(att.name);
+          itemTok += 1024 + estimateMockTokens(att.name);
         }
       } else if (it.kind === 'assistantMessage' && it.text.trim()) {
         activeMessageCount += 1;
-        tokens += estimateMockTokens(it.text) + 6;
+        itemTok += estimateMockTokens(it.text) + 6;
       } else if (it.kind === 'action') {
         activeMessageCount += 1;
-        tokens +=
+        itemTok +=
           estimateMockTokens(`${it.verb} ${it.targetLabel}`) +
           estimateMockTokens(it.detail ?? '') +
           estimateMockTokens(it.outputText ?? '') +
           8;
       }
+      perItemTokens.push(itemTok);
+      tokens += itemTok;
+
+      if (
+        it.kind === 'assistantMessage' &&
+        it.usage &&
+        it.providerId === t.activeProviderId &&
+        it.modelId === t.activeModelId
+      ) {
+        const promptTotal =
+          it.usage.inputTokens +
+          (it.usage.cacheReadTokens ?? 0) +
+          (it.usage.cacheWriteTokens ?? 0);
+        if (promptTotal > 0) {
+          latestRouteAnchor = { idx, promptTokens: promptTotal };
+        }
+      }
     }
-    const usagePercent = Math.min(100, Math.max(0, Math.round((tokens / contextWindow) * 100)));
+
+    let effectiveTokens = tokens;
+    let anchoredToProviderUsage = false;
+    if (latestRouteAnchor) {
+      let tailDelta = 0;
+      for (let i = latestRouteAnchor.idx; i < perItemTokens.length; i += 1) {
+        tailDelta += perItemTokens[i] ?? 0;
+      }
+      effectiveTokens = latestRouteAnchor.promptTokens + tailDelta;
+      anchoredToProviderUsage = true;
+    }
+
+    let sessionInputTokens = 0;
+    let sessionCacheReadTokens = 0;
+    let sessionOutputTokens = 0;
+    let lastTtftMs: number | null = null;
+    let lastDurationMs: number | null = null;
+    let lastOutputTokens: number | null = null;
+    for (const it of t.items) {
+      if (it.kind === 'assistantMessage' && it.usage) {
+        const cacheRead = it.usage.cacheReadTokens ?? 0;
+        const pTotal =
+          it.usage.inputTokens + cacheRead + (it.usage.cacheWriteTokens ?? 0);
+        sessionInputTokens += pTotal;
+        sessionCacheReadTokens += cacheRead;
+        sessionOutputTokens += it.usage.outputTokens;
+        if (it.usage.ttftMs != null || it.usage.durationMs != null || it.usage.outputTokens > 0) {
+          lastTtftMs = it.usage.ttftMs ?? null;
+          lastDurationMs = it.usage.durationMs ?? null;
+          lastOutputTokens = it.usage.outputTokens > 0 ? it.usage.outputTokens : null;
+        }
+      }
+    }
+
+    const usagePercent = Math.min(
+      100,
+      Math.max(0, Math.round((effectiveTokens / contextWindow) * 100)),
+    );
     return {
-      estimatedTokens: tokens,
+      estimatedTokens: effectiveTokens,
       contextWindow,
       usagePercent,
       activeMessageCount,
       hasCompactionSummary: Boolean(t.compactionSummary),
+      anchoredToProviderUsage,
+      sessionInputTokens,
+      sessionCacheReadTokens,
+      sessionOutputTokens,
+      lastTtftMs,
+      lastDurationMs,
+      lastOutputTokens,
     };
   }
 
@@ -1833,7 +1917,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         if (!target) return;
 
         if (reasoningIdx < reasoningChunks.length) {
-          const rDelta = reasoningChunks[reasoningIdx];
+          const rDelta = reasoningChunks[reasoningIdx]!;
           reasoningIdx += 1;
           target.reasoningText = `${target.reasoningText ?? ''}${rDelta}`;
           t.updatedAt = Date.now();
@@ -1842,11 +1926,10 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
             turnId: turn.id,
             itemId: assistantId,
             delta: rDelta,
-            text: target.reasoningText,
           });
           timerId = setTimeout(step, chunkDelayMs);
         } else if (chunkIdx < chunks.length) {
-          const delta = chunks[chunkIdx];
+          const delta = chunks[chunkIdx]!;
           chunkIdx += 1;
           target.text += delta;
           t.updatedAt = Date.now();
@@ -1855,13 +1938,24 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
             turnId: turn.id,
             itemId: assistantId,
             delta,
-            text: target.text,
           });
           timerId = setTimeout(step, chunkDelayMs);
         } else {
+          const finishedNow = Date.now();
+          const outTok = estimateMockTokens(target.text);
+          const rTok = target.reasoningText ? estimateMockTokens(target.reasoningText) : 0;
           target.streaming = false;
+          target.usage = {
+            inputTokens: 280 + estimateMockTokens(text),
+            cacheReadTokens: 1024,
+            cacheWriteTokens: 0,
+            outputTokens: outTok + rTok,
+            reasoningTokens: rTok,
+            ttftMs: Math.max(12, chunkDelayMs),
+            durationMs: Math.max(40, finishedNow - now),
+          };
           turn.status = 'completed';
-          turn.finishedAt = Date.now();
+          turn.finishedAt = finishedNow;
           t.updatedAt = turn.finishedAt;
           runningTimers.delete(t.id);
           emit(t.id, { type: 'itemUpserted', item: structuredClone(target) });

@@ -28,12 +28,25 @@ export interface ResolvedModelCapabilities {
   contextWindow: number;
 }
 
+export type MaxTokensFieldMode = 'auto' | 'maxCompletionTokens' | 'maxTokens';
+
+export type ThinkingWireFormat = 'auto' | 'openAiReasoningEffort' | 'deepSeekThinking';
+
+export interface ProviderCompatConfig {
+  supportsDeveloperRole?: boolean | null;
+  maxTokensField?: MaxTokensFieldMode;
+  thinkingFormat?: ThinkingWireFormat;
+  maxOutputTokens?: number | null;
+  effortWireMap?: Record<string, string>;
+}
+
 export interface ModelCapabilities {
   supportsTools: boolean;
   supportsVision: boolean;
   supportsReasoning: boolean;
   contextWindow: number | null;
   perModel?: Record<string, PerModelCapability>;
+  compat?: ProviderCompatConfig;
 }
 
 export interface ProviderProfile {
@@ -179,12 +192,29 @@ export interface ImageAttachmentMeta {
   previewDataUrl?: string | null;
 }
 
+export interface StepUsageStats {
+  inputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  outputTokens: number;
+  reasoningTokens?: number;
+  ttftMs?: number | null;
+  durationMs?: number | null;
+}
+
 export interface ContextUsage {
   estimatedTokens: number;
   contextWindow: number;
   usagePercent: number;
   activeMessageCount: number;
   hasCompactionSummary: boolean;
+  anchoredToProviderUsage?: boolean;
+  sessionInputTokens?: number;
+  sessionCacheReadTokens?: number;
+  sessionOutputTokens?: number;
+  lastTtftMs?: number | null;
+  lastDurationMs?: number | null;
+  lastOutputTokens?: number | null;
 }
 
 export interface CompactThreadInput {
@@ -237,6 +267,7 @@ export type ConversationItem =
       modelId: string;
       streaming: boolean;
       interrupted: boolean;
+      usage?: StepUsageStats | null;
       createdAt: number;
     }
   | {
@@ -385,14 +416,14 @@ export type RuntimeEventPayload =
       turnId: string;
       itemId: string;
       delta: string;
-      text: string;
+      text?: string | null;
     }
   | {
       type: 'assistantReasoningDelta';
       turnId: string;
       itemId: string;
       delta: string;
-      text: string;
+      text?: string | null;
     }
   | {
       type: 'actionOutputDelta';

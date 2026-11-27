@@ -764,6 +764,32 @@
   gap: var(--sk-space-2);
 }
 
+.sudex-assistant-telemetry {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 1px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--sk-fg-subtle);
+  font-variant-numeric: tabular-nums;
+  opacity: 0;
+  transition: opacity 140ms ease;
+  user-select: none;
+}
+
+.sudex-assistant-telemetry > span + span::before {
+  content: "·";
+  margin-right: 8px;
+  opacity: 0.6;
+}
+
+.sudex-item-assistant:hover .sudex-assistant-telemetry,
+.sudex-item-assistant:focus-within .sudex-assistant-telemetry {
+  opacity: 0.88;
+}
+
 /* Markdown & Tables (Codex clean borderless horizontal rules, calibrated 13.5px desktop scale) */
 .sudex-markdown {
   display: flex;
@@ -1057,6 +1083,117 @@
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   line-height: 1;
+}
+
+/* Composer Context & Token/Cache/TTFT Telemetry Popover */
+.sudex-usage-popover {
+  width: min(304px, calc(100vw - 24px));
+  padding: 12px 14px;
+}
+
+.sudex-usage-popover-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sudex-usage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sudex-usage-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--sk-fg);
+}
+
+.sudex-usage-window-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.sudex-usage-window-numbers {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--sk-fg-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.sudex-usage-meter {
+  width: 100%;
+  height: 5px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--sk-fg) 9%, transparent);
+  overflow: hidden;
+}
+
+.sudex-usage-meter-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--sk-accent);
+  transition: width 180ms ease;
+}
+
+.sudex-usage-meter-fill[data-warn="true"] {
+  background: var(--sk-warning);
+}
+
+.sudex-usage-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+  padding: 8px 10px;
+  border-radius: var(--sk-radius-md);
+  background: var(--sk-bg-subtle);
+  border: 1px solid var(--sk-border-subtle);
+}
+
+.sudex-usage-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sudex-usage-stat-label {
+  font-size: 11px;
+  color: var(--sk-fg-muted);
+}
+
+.sudex-usage-stat-value {
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--sk-fg);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sudex-usage-note {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--sk-fg-muted);
+}
+
+.sudex-usage-actions {
+  display: flex;
+  flex-direction: column;
+  padding-top: 2px;
+}
+
+.sudex-usage-actions > button {
+  width: 100%;
+  justify-content: center;
 }
 
 .sudex-sr-only {
@@ -1806,19 +1943,57 @@
   min-width: 0;
 }
 
+.sudex-model-item-block {
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--sk-border-subtle);
+  min-width: 0;
+}
+
+.sudex-model-item-block:last-child {
+  border-bottom: 0;
+}
+
 .sudex-model-item-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--sk-space-2);
   padding: 8px 10px 8px 12px;
-  border-bottom: 1px solid var(--sk-border-subtle);
   background: transparent;
   min-width: 0;
 }
 
-.sudex-model-item-row:last-child {
-  border-bottom: 0;
+.sudex-model-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.sudex-model-cap-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px 12px;
+  border-top: 1px dashed var(--sk-border-subtle);
+  background: var(--sk-bg-subtle);
+  min-width: 0;
+}
+
+.sudex-model-cap-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sudex-compat-section {
+  min-width: 0;
+}
+
+.sudex-compat-section > div > button {
+  padding-inline: 0 8px;
 }
 
 .sudex-model-item-meta {

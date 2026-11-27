@@ -6,14 +6,31 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 use sudex_protocol::{
     FetchModelsResult, ModelOption, PerModelCapability, ProviderProfile, ReasoningEffort,
-    WireProtocol,
+    StepUsageStats, WireProtocol,
 };
 use tokio::sync::watch;
 
 pub const MAX_TOOL_ARGS_BYTES: usize = 512 * 1024;
+pub const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+pub const DEFAULT_MAX_PROVIDER_RETRIES: u32 = 2;
 const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
 const MAX_MODELS_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PROBE_SNIFF_BYTES: usize = 8 * 1024;
+
+#[derive(Debug, Clone, Copy)]
+pub struct StreamProviderOptions {
+    pub stream_idle_timeout: Duration,
+    pub max_retries: u32,
+}
+
+impl Default for StreamProviderOptions {
+    fn default() -> Self {
+        Self {
+            stream_idle_timeout: DEFAULT_STREAM_IDLE_TIMEOUT,
+            max_retries: DEFAULT_MAX_PROVIDER_RETRIES,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct CompletedToolCall {
@@ -36,6 +53,197 @@ pub struct ProviderStreamResult {
     pub tool_calls: Vec<CompletedToolCall>,
     pub continuation: ContinuationData,
     pub termination: StreamTermination,
+    pub usage: Option<StepUsageStats>,
+}
+
+pub(crate) fn parse_usage_json(protocol: WireProtocol, usage_val: &Value) -> Option<StepUsageStats> {
+    let obj = usage_val.as_object()?;
+    if obj.is_empty() {
+        return None;
+    }
+    let u32_at = |v: Option<&Value>| -> Option<u32> {
+        v.and_then(Value::as_u64)
+            .map(|n| n.min(u64::from(u32::MAX)) as u32)
+    };
+
+    match protocol {
+        WireProtocol::OpenAiResponses => {
+            let total_in = u32_at(obj.get("input_tokens").or_else(|| obj.get("prompt_tokens")))
+                .unwrap_or(0);
+            let cache_read = u32_at(
+                usage_val
+                    .pointer("/input_tokens_details/cached_tokens")
+                    .or_else(|| usage_val.pointer("/prompt_tokens_details/cached_tokens"))
+                    .or_else(|| obj.get("cache_read_input_tokens")),
+            )
+            .unwrap_or(0);
+            let cache_write = u32_at(
+                usage_val
+                    .pointer("/input_tokens_details/cache_write_tokens")
+                    .or_else(|| obj.get("cache_creation_input_tokens")),
+            )
+            .unwrap_or(0);
+            let uncached_in = total_in
+                .saturating_sub(cache_read)
+                .saturating_sub(cache_write);
+            let out = u32_at(
+                obj.get("output_tokens")
+                    .or_else(|| obj.get("completion_tokens")),
+            )
+            .unwrap_or(0);
+            let reasoning = u32_at(
+                usage_val
+                    .pointer("/output_tokens_details/reasoning_tokens")
+                    .or_else(|| usage_val.pointer("/completion_tokens_details/reasoning_tokens"))
+                    .or_else(|| obj.get("reasoning_tokens")),
+            )
+            .unwrap_or(0);
+
+            if total_in == 0 && cache_read == 0 && cache_write == 0 && out == 0 && reasoning == 0 {
+                return None;
+            }
+            Some(StepUsageStats {
+                input_tokens: uncached_in,
+                cache_read_tokens: cache_read,
+                cache_write_tokens: cache_write,
+                output_tokens: out,
+                reasoning_tokens: reasoning,
+                ttft_ms: None,
+                duration_ms: None,
+            })
+        }
+        WireProtocol::OpenAiChatCompletions => {
+            let total_prompt = u32_at(obj.get("prompt_tokens").or_else(|| obj.get("input_tokens")))
+                .unwrap_or(0);
+            let cache_read = u32_at(
+                obj.get("prompt_cache_hit_tokens")
+                    .or_else(|| usage_val.pointer("/prompt_tokens_details/cached_tokens"))
+                    .or_else(|| usage_val.pointer("/input_tokens_details/cached_tokens"))
+                    .or_else(|| obj.get("cached_tokens"))
+                    .or_else(|| obj.get("cache_read_input_tokens")),
+            )
+            .unwrap_or(0);
+            let cache_write = u32_at(
+                usage_val
+                    .pointer("/prompt_tokens_details/cache_write_tokens")
+                    .or_else(|| usage_val.pointer("/prompt_tokens_details/cache_creation_tokens"))
+                    .or_else(|| obj.get("cache_creation_input_tokens")),
+            )
+            .unwrap_or(0);
+            let uncached_in = if let Some(miss) = u32_at(obj.get("prompt_cache_miss_tokens")) {
+                miss
+            } else {
+                total_prompt
+                    .saturating_sub(cache_read)
+                    .saturating_sub(cache_write)
+            };
+            let out = u32_at(
+                obj.get("completion_tokens")
+                    .or_else(|| obj.get("output_tokens")),
+            )
+            .unwrap_or(0);
+            let reasoning = u32_at(
+                usage_val
+                    .pointer("/completion_tokens_details/reasoning_tokens")
+                    .or_else(|| usage_val.pointer("/output_tokens_details/reasoning_tokens"))
+                    .or_else(|| obj.get("reasoning_tokens")),
+            )
+            .unwrap_or(0);
+
+            if uncached_in == 0
+                && cache_read == 0
+                && cache_write == 0
+                && out == 0
+                && reasoning == 0
+            {
+                return None;
+            }
+            Some(StepUsageStats {
+                input_tokens: uncached_in,
+                cache_read_tokens: cache_read,
+                cache_write_tokens: cache_write,
+                output_tokens: out,
+                reasoning_tokens: reasoning,
+                ttft_ms: None,
+                duration_ms: None,
+            })
+        }
+        WireProtocol::AnthropicMessages => {
+            // Anthropic reports `input_tokens` already excluding `cache_read_input_tokens` and `cache_creation_input_tokens`.
+            let uncached_in = u32_at(obj.get("input_tokens")).unwrap_or(0);
+            let cache_read = u32_at(obj.get("cache_read_input_tokens")).unwrap_or(0);
+            let cache_write = u32_at(obj.get("cache_creation_input_tokens")).unwrap_or(0);
+            let out = u32_at(obj.get("output_tokens")).unwrap_or(0);
+            let reasoning = u32_at(obj.get("reasoning_tokens")).unwrap_or(0);
+
+            if uncached_in == 0
+                && cache_read == 0
+                && cache_write == 0
+                && out == 0
+                && reasoning == 0
+            {
+                return None;
+            }
+            Some(StepUsageStats {
+                input_tokens: uncached_in,
+                cache_read_tokens: cache_read,
+                cache_write_tokens: cache_write,
+                output_tokens: out,
+                reasoning_tokens: reasoning,
+                ttft_ms: None,
+                duration_ms: None,
+            })
+        }
+    }
+}
+
+fn merge_step_usage(dst: &mut Option<StepUsageStats>, next: StepUsageStats) {
+    match dst {
+        None => *dst = Some(next),
+        Some(cur) => {
+            if next.input_tokens > 0 {
+                cur.input_tokens = next.input_tokens;
+            }
+            if next.cache_read_tokens > 0 {
+                cur.cache_read_tokens = next.cache_read_tokens;
+            }
+            if next.cache_write_tokens > 0 {
+                cur.cache_write_tokens = next.cache_write_tokens;
+            }
+            if next.output_tokens > 0 {
+                cur.output_tokens = next.output_tokens;
+            }
+            if next.reasoning_tokens > 0 {
+                cur.reasoning_tokens = next.reasoning_tokens;
+            }
+        }
+    }
+}
+
+fn attach_timing_to_usage(
+    usage: Option<StepUsageStats>,
+    started_at: Instant,
+    first_token_at: Option<Instant>,
+    has_output: bool,
+) -> Option<StepUsageStats> {
+    let duration_ms = started_at.elapsed().as_millis() as u64;
+    let ttft_ms = first_token_at
+        .map(|t| t.saturating_duration_since(started_at).as_millis() as u64)
+        .or_else(|| has_output.then_some(duration_ms));
+
+    match usage {
+        Some(mut u) => {
+            u.ttft_ms = ttft_ms;
+            u.duration_ms = Some(duration_ms);
+            Some(u)
+        }
+        None if has_output => Some(StepUsageStats {
+            ttft_ms,
+            duration_ms: Some(duration_ms),
+            ..StepUsageStats::default()
+        }),
+        None => None,
+    }
 }
 
 async fn read_bounded_body_bytes(
@@ -332,6 +540,67 @@ fn is_retryable_pre_response_error(err: &reqwest::Error) -> bool {
     err.is_connect() || err.is_request()
 }
 
+fn prepare_streaming_request_body(protocol: WireProtocol, original: &Value) -> Value {
+    if protocol == WireProtocol::OpenAiChatCompletions
+        && original.get("stream").and_then(Value::as_bool) == Some(true)
+        && original.get("stream_options").is_none()
+    {
+        let mut cloned = original.clone();
+        if let Some(obj) = cloned.as_object_mut() {
+            obj.insert(
+                "stream_options".to_string(),
+                json!({ "include_usage": true }),
+            );
+            return cloned;
+        }
+    }
+    original.clone()
+}
+
+fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    if let Some(ms_hdr) = headers
+        .get("retry-after-ms")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+    {
+        return Some(ms_hdr.clamp(50, 15_000));
+    }
+    let raw = headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())?
+        .trim();
+    if let Ok(secs) = raw.parse::<f64>() {
+        if secs.is_finite() && secs >= 0.0 {
+            let ms = (secs * 1000.0).round() as u64;
+            return Some(ms.clamp(50, 15_000));
+        }
+    }
+    None
+}
+
+fn is_retryable_http_status(status: reqwest::StatusCode, body_brief: &str) -> bool {
+    let code = status.as_u16();
+    match code {
+        408 | 500 | 502 | 503 | 504 | 529 => true,
+        429 => {
+            let lower = body_brief.to_ascii_lowercase();
+            // Do not spin-retry hard billing/quota exhaustion
+            !lower.contains("insufficient_quota")
+                && !lower.contains("insufficient_balance")
+                && !body_brief.contains("余额不足")
+                && !body_brief.contains("额度已用尽")
+        }
+        _ => false,
+    }
+}
+
+async fn sleep_cancellable(dur: Duration, cancel_rx: &mut watch::Receiver<bool>) -> bool {
+    tokio::select! {
+        _ = wait_cancelled(cancel_rx) => true,
+        _ = tokio::time::sleep(dur) => false,
+    }
+}
+
 fn strip_rejected_optional_fields(
     protocol: WireProtocol,
     original: &Value,
@@ -360,6 +629,10 @@ fn strip_rejected_optional_fields(
                 obj.remove("store");
                 changed = true;
             }
+            if obj.contains_key("max_output_tokens") && lower.contains("max_output_tokens") {
+                obj.remove("max_output_tokens");
+                changed = true;
+            }
             if obj.contains_key("reasoning")
                 && (lower.contains("reasoning")
                     || lower.contains("effort")
@@ -374,15 +647,50 @@ fn strip_rejected_optional_fields(
             }
         }
         WireProtocol::OpenAiChatCompletions => {
+            let generic_param_reject = lower.contains("unsupported")
+                || lower.contains("unknown")
+                || lower.contains("unrecognized")
+                || lower.contains("extra_forbidden")
+                || lower.contains("extra inputs");
+
+            if obj.contains_key("stream_options")
+                && (lower.contains("stream_options")
+                    || lower.contains("include_usage")
+                    || generic_param_reject)
+            {
+                obj.remove("stream_options");
+                changed = true;
+            }
+            if obj.contains_key("thinking")
+                && (lower.contains("thinking") || (!changed && generic_param_reject))
+            {
+                obj.remove("thinking");
+                changed = true;
+            }
             if obj.contains_key("reasoning_effort")
                 && (lower.contains("reasoning_effort")
                     || lower.contains("reasoning")
-                    || lower.contains("unsupported")
-                    || lower.contains("unknown")
-                    || lower.contains("unrecognized"))
+                    || (!changed && generic_param_reject))
             {
                 obj.remove("reasoning_effort");
                 changed = true;
+            }
+            if let Some(max_tok) = obj.get("max_completion_tokens").cloned() {
+                if lower.contains("max_completion_tokens") || (!changed && generic_param_reject) {
+                    obj.remove("max_completion_tokens");
+                    obj.insert("max_tokens".to_string(), max_tok);
+                    changed = true;
+                }
+            }
+            if lower.contains("developer") || lower.contains("role") {
+                if let Some(msgs) = obj.get_mut("messages").and_then(Value::as_array_mut) {
+                    for m in msgs.iter_mut() {
+                        if m.get("role").and_then(Value::as_str) == Some("developer") {
+                            m["role"] = json!("system");
+                            changed = true;
+                        }
+                    }
+                }
             }
         }
         WireProtocol::AnthropicMessages => {
@@ -886,6 +1194,7 @@ where
 fn parse_non_streaming_json_response<FText, FReason>(
     protocol: WireProtocol,
     raw_bytes: &[u8],
+    started_at: Instant,
     on_text_delta: &mut FText,
     on_reasoning_delta: &mut FReason,
 ) -> Option<Result<ProviderStreamResult, String>>
@@ -907,6 +1216,9 @@ where
     let mut reasoning_text = String::new();
     let mut tool_calls = Vec::new();
     let mut continuation = ContinuationData::default();
+    let parsed_usage = val
+        .get("usage")
+        .and_then(|u| parse_usage_json(protocol, u));
 
     match protocol {
         WireProtocol::OpenAiResponses => {
@@ -967,6 +1279,7 @@ where
                                     tool_calls: Vec::new(),
                                     continuation: ContinuationData::default(),
                                     termination: StreamTermination::Interrupted(reason),
+                                    usage: parsed_usage,
                                 }));
                             }
                             _ => {}
@@ -985,6 +1298,7 @@ where
                         termination: StreamTermination::Interrupted(format!(
                             "OpenAI Responses 非流式响应状态为 {st}"
                         )),
+                        usage: parsed_usage,
                     }));
                 }
             }
@@ -1045,6 +1359,7 @@ where
                                 tool_calls: Vec::new(),
                                 continuation: ContinuationData::default(),
                                 termination: StreamTermination::Interrupted(reason),
+                                usage: parsed_usage,
                             }));
                         }
                         _ => {}
@@ -1115,12 +1430,17 @@ where
         }
     }
 
+    let has_output =
+        !full_text.trim().is_empty() || !reasoning_text.trim().is_empty() || !tool_calls.is_empty();
+    let usage = attach_timing_to_usage(parsed_usage, started_at, None, has_output);
+
     Some(Ok(ProviderStreamResult {
         full_text,
         reasoning_text,
         tool_calls,
         continuation,
         termination: StreamTermination::Completed,
+        usage,
     }))
 }
 
@@ -1158,6 +1478,36 @@ pub async fn stream_provider_response_with_reasoning_and_fallback<FText, FReason
     api_key: Option<&str>,
     request_body: &Value,
     cancel_rx: &mut watch::Receiver<bool>,
+    on_text_delta: FText,
+    on_reasoning_delta: FReason,
+) -> Result<ProviderStreamResult, String>
+where
+    FText: FnMut(&str),
+    FReason: FnMut(&str),
+{
+    stream_provider_response_with_options(
+        http,
+        http_fallback,
+        provider,
+        api_key,
+        request_body,
+        StreamProviderOptions::default(),
+        cancel_rx,
+        on_text_delta,
+        on_reasoning_delta,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn stream_provider_response_with_options<FText, FReason>(
+    http: &reqwest::Client,
+    http_fallback: Option<&reqwest::Client>,
+    provider: &ProviderProfile,
+    api_key: Option<&str>,
+    request_body: &Value,
+    options: StreamProviderOptions,
+    cancel_rx: &mut watch::Receiver<bool>,
     mut on_text_delta: FText,
     mut on_reasoning_delta: FReason,
 ) -> Result<ProviderStreamResult, String>
@@ -1174,195 +1524,397 @@ where
         ));
     }
 
-    if *cancel_rx.borrow() {
-        return Ok(ProviderStreamResult {
-            full_text: String::new(),
-            reasoning_text: String::new(),
-            tool_calls: Vec::new(),
-            continuation: ContinuationData::default(),
-            termination: StreamTermination::Cancelled,
-        });
-    }
-
-    let mut active_client = http;
-    let first_send = tokio::select! {
-        _ = wait_cancelled(cancel_rx) => {
-            return Ok(ProviderStreamResult {
-                full_text: String::new(),
-                reasoning_text: String::new(),
-                tool_calls: Vec::new(),
-                continuation: ContinuationData::default(),
-                termination: StreamTermination::Cancelled,
-            });
-        }
-        res = send_json_post_once(active_client, &resolved.url, provider.protocol, trimmed_key, request_body, None) => res?,
+    let make_cancelled = || ProviderStreamResult {
+        full_text: String::new(),
+        reasoning_text: String::new(),
+        tool_calls: Vec::new(),
+        continuation: ContinuationData::default(),
+        termination: StreamTermination::Cancelled,
+        usage: None,
     };
 
-    let mut response = match first_send {
-        Ok(r) => r,
-        Err(err) => {
-            if let Some(fb) = http_fallback.filter(|_| is_retryable_pre_response_error(&err)) {
-                active_client = fb;
-                let retry_send = tokio::select! {
-                    _ = wait_cancelled(cancel_rx) => {
+    if *cancel_rx.borrow() {
+        return Ok(make_cancelled());
+    }
+
+    let mut effective_body = prepare_streaming_request_body(provider.protocol, request_body);
+    let mut active_client = http;
+    let mut last_retryable_http_err: Option<String> = None;
+    let mut saw_empty_completed = false;
+
+    for attempt in 0..=options.max_retries {
+        if *cancel_rx.borrow() {
+            return Ok(make_cancelled());
+        }
+
+        let started_at = Instant::now();
+        let first_send = tokio::select! {
+            _ = wait_cancelled(cancel_rx) => return Ok(make_cancelled()),
+            res = send_json_post_once(active_client, &resolved.url, provider.protocol, trimmed_key, &effective_body, None) => res?,
+        };
+
+        let mut response = match first_send {
+            Ok(r) => r,
+            Err(err) => {
+                if attempt > 0 && err.is_connect() {
+                    if let Some(prev_err) = last_retryable_http_err.take() {
+                        return Err(prev_err);
+                    }
+                    if saw_empty_completed {
                         return Ok(ProviderStreamResult {
                             full_text: String::new(),
                             reasoning_text: String::new(),
                             tool_calls: Vec::new(),
                             continuation: ContinuationData::default(),
-                            termination: StreamTermination::Cancelled,
+                            termination: StreamTermination::Interrupted(
+                                "服务商返回空响应（未产出文本、思考内容或工具调用）".into(),
+                            ),
+                            usage: None,
                         });
                     }
-                    res = send_json_post_once(active_client, &resolved.url, provider.protocol, trimmed_key, request_body, None) => res?,
+                }
+
+                let mut recovered = None;
+                if let Some(fb) = http_fallback.filter(|_| is_retryable_pre_response_error(&err)) {
+                    active_client = fb;
+                    let retry_send = tokio::select! {
+                        _ = wait_cancelled(cancel_rx) => return Ok(make_cancelled()),
+                        res = send_json_post_once(active_client, &resolved.url, provider.protocol, trimmed_key, &effective_body, None) => res?,
+                    };
+                    match retry_send {
+                        Ok(r2) => recovered = Some(r2),
+                        Err(e2) => {
+                            let formatted = format_network_error("POST", &resolved.display_url, e2);
+                            if attempt < options.max_retries && !err.is_connect() {
+                                last_retryable_http_err = Some(formatted);
+                                let backoff = Duration::from_millis((300u64 << attempt).min(4_000));
+                                if sleep_cancellable(backoff, cancel_rx).await {
+                                    return Ok(make_cancelled());
+                                }
+                                continue;
+                            }
+                            return Err(formatted);
+                        }
+                    }
+                }
+
+                match recovered {
+                    Some(r) => r,
+                    None => {
+                        let is_conn = err.is_connect();
+                        let formatted = format_network_error("POST", &resolved.display_url, err);
+                        if attempt < options.max_retries && !is_conn {
+                            last_retryable_http_err = Some(formatted);
+                            let backoff = Duration::from_millis((300u64 << attempt).min(4_000));
+                            if sleep_cancellable(backoff, cancel_rx).await {
+                                return Ok(make_cancelled());
+                            }
+                            continue;
+                        }
+                        return Err(formatted);
+                    }
+                }
+            }
+        };
+
+        let mut status = response.status();
+        // Up to 2 self-healing rounds for rejected optional fields on HTTP 400/422
+        for _ in 0..2 {
+            if !matches!(status.as_u16(), 400 | 422) {
+                break;
+            }
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let brief = read_bounded_error_body(response, 320).await;
+            if let Some(stripped_body) =
+                strip_rejected_optional_fields(provider.protocol, &effective_body, &brief)
+            {
+                effective_body = stripped_body;
+                let retry_res = tokio::select! {
+                    _ = wait_cancelled(cancel_rx) => return Ok(make_cancelled()),
+                    res = send_json_post_once(active_client, &resolved.url, provider.protocol, trimmed_key, &effective_body, None) => res?,
                 };
-                retry_send.map_err(|e2| format_network_error("POST", &resolved.display_url, e2))?
+                response = retry_res
+                    .map_err(|e| format_network_error("POST", &resolved.display_url, e))?;
+                status = response.status();
             } else {
-                return Err(format_network_error("POST", &resolved.display_url, err));
+                return Err(format_http_error(
+                    "POST",
+                    &resolved.display_url,
+                    status,
+                    location.as_deref(),
+                    &brief,
+                ));
             }
         }
-    };
 
-    let mut status = response.status();
-    if matches!(status.as_u16(), 400 | 422) {
-        let location = response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let brief = read_bounded_error_body(response, 320).await;
-        if let Some(stripped_body) =
-            strip_rejected_optional_fields(provider.protocol, request_body, &brief)
-        {
-            let retry_res = tokio::select! {
-                _ = wait_cancelled(cancel_rx) => {
-                    return Ok(ProviderStreamResult {
-                        full_text: String::new(),
-                        reasoning_text: String::new(),
-                        tool_calls: Vec::new(),
-                        continuation: ContinuationData::default(),
-                        termination: StreamTermination::Cancelled,
-                    });
-                }
-                res = send_json_post_once(active_client, &resolved.url, provider.protocol, trimmed_key, &stripped_body, None) => res?,
-            };
-            response =
-                retry_res.map_err(|e| format_network_error("POST", &resolved.display_url, e))?;
-            status = response.status();
-        } else {
-            return Err(format_http_error(
+        if !status.is_success() {
+            let retry_after_ms = parse_retry_after_ms(response.headers());
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let brief = read_bounded_error_body(response, 320).await;
+            let formatted = format_http_error(
                 "POST",
                 &resolved.display_url,
                 status,
                 location.as_deref(),
                 &brief,
-            ));
+            );
+            if attempt < options.max_retries && is_retryable_http_status(status, &brief) {
+                last_retryable_http_err = Some(formatted);
+                let delay_ms = retry_after_ms.unwrap_or_else(|| (300u64 << attempt).min(4_000));
+                if sleep_cancellable(Duration::from_millis(delay_ms), cancel_rx).await {
+                    return Ok(make_cancelled());
+                }
+                continue;
+            }
+            return Err(formatted);
         }
-    }
 
-    if !status.is_success() {
-        let location = response
+        let content_type = response
             .headers()
-            .get(reqwest::header::LOCATION)
+            .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let brief = read_bounded_error_body(response, 320).await;
-        return Err(format_http_error(
-            "POST",
-            &resolved.display_url,
-            status,
-            location.as_deref(),
-            &brief,
-        ));
-    }
-
-    let content_type = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if content_type.contains("application/json") && !content_type.contains("event-stream") {
-        let raw_json_bytes = read_bounded_body_bytes(response, 8 * 1024 * 1024, true).await?;
-        return match parse_non_streaming_json_response(
-            provider.protocol,
-            &raw_json_bytes,
-            &mut on_text_delta,
-            &mut on_reasoning_delta,
-        ) {
-            Some(parsed) => parsed,
-            None => Err(format!(
-                "POST {} 返回了无法解析的 JSON 响应结构",
-                resolved.display_url
-            )),
-        };
-    }
-
-    let mut sse = SseParser::new();
-    let mut state = ProtocolStreamState::new(provider.protocol);
-    let mut raw_fallback_buf: Vec<u8> = Vec::new();
-
-    loop {
-        let next_chunk = tokio::select! {
-            _ = wait_cancelled(cancel_rx) => {
-                let reasoning_text = state.display_reasoning_text();
-                return Ok(ProviderStreamResult {
-                    full_text: state.full_text,
-                    reasoning_text,
-                    tool_calls: Vec::new(),
-                    continuation: ContinuationData::default(),
-                    termination: StreamTermination::Cancelled,
-                });
-            }
-            chunk_res = response.chunk() => chunk_res,
-        };
-
-        match next_chunk {
-            Ok(Some(chunk)) => {
-                if !state.saw_clean_end && state.full_text.is_empty() && raw_fallback_buf.len() < 256 * 1024 {
-                    let take = chunk.len().min(256 * 1024 - raw_fallback_buf.len());
-                    raw_fallback_buf.extend_from_slice(&chunk[..take]);
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if content_type.contains("application/json") && !content_type.contains("event-stream") {
+            let raw_json_bytes = read_bounded_body_bytes(response, 8 * 1024 * 1024, true).await?;
+            let emitted_non_stream = std::cell::Cell::new(false);
+            let parsed = {
+                let mut track_text = |d: &str| {
+                    if !d.is_empty() {
+                        emitted_non_stream.set(true);
+                        on_text_delta(d);
+                    }
+                };
+                let mut track_reason = |d: &str| {
+                    if !d.is_empty() {
+                        emitted_non_stream.set(true);
+                        on_reasoning_delta(d);
+                    }
+                };
+                parse_non_streaming_json_response(
+                    provider.protocol,
+                    &raw_json_bytes,
+                    started_at,
+                    &mut track_text,
+                    &mut track_reason,
+                )
+            };
+            match parsed {
+                Some(Ok(res)) => {
+                    let is_empty = res.termination == StreamTermination::Completed
+                        && res.full_text.trim().is_empty()
+                        && res.reasoning_text.trim().is_empty()
+                        && res.tool_calls.is_empty();
+                    if is_empty && !emitted_non_stream.get() {
+                        if attempt < options.max_retries {
+                            saw_empty_completed = true;
+                            let backoff = Duration::from_millis((300u64 << attempt).min(4_000));
+                            if sleep_cancellable(backoff, cancel_rx).await {
+                                return Ok(make_cancelled());
+                            }
+                            continue;
+                        }
+                        return Ok(ProviderStreamResult {
+                            termination: StreamTermination::Interrupted(
+                                "服务商返回空响应（未产出文本、思考内容或工具调用）".into(),
+                            ),
+                            ..res
+                        });
+                    }
+                    return Ok(res);
                 }
-                let events = sse.push_bytes(&chunk)?;
-                for ev in events {
-                    state.handle_event(ev, &mut on_text_delta, &mut on_reasoning_delta)?;
-                }
-            }
-            Ok(None) => {
-                let tail_events = sse.finish()?;
-                for ev in tail_events {
-                    state.handle_event(ev, &mut on_text_delta, &mut on_reasoning_delta)?;
-                }
-                break;
-            }
-            Err(err) => {
-                let reasoning_text = state.display_reasoning_text();
-                let clean = err.without_url();
-                return Ok(ProviderStreamResult {
-                    full_text: state.full_text,
-                    reasoning_text,
-                    tool_calls: Vec::new(),
-                    continuation: ContinuationData::default(),
-                    termination: StreamTermination::Interrupted(format!(
-                        "流式网络连接中断（{}）：{clean}",
+                Some(Err(e)) => return Err(e),
+                None => {
+                    return Err(format!(
+                        "POST {} 返回了无法解析的 JSON 响应结构",
                         resolved.display_url
-                    )),
-                });
+                    ));
+                }
             }
         }
-    }
 
-    if !state.saw_clean_end && state.full_text.is_empty() && !raw_fallback_buf.is_empty() {
-        if let Some(parsed) = parse_non_streaming_json_response(
-            provider.protocol,
-            &raw_fallback_buf,
-            &mut on_text_delta,
-            &mut on_reasoning_delta,
-        ) {
-            return parsed;
+        let mut sse = SseParser::new();
+        let mut state = ProtocolStreamState::new(provider.protocol, started_at);
+        let mut raw_fallback_buf: Vec<u8> = Vec::new();
+        let emitted_any_delta = std::cell::Cell::new(false);
+        let mut retry_this_attempt = false;
+
+        loop {
+            let next_chunk = tokio::select! {
+                _ = wait_cancelled(cancel_rx) => {
+                    let reasoning_text = state.display_reasoning_text();
+                    return Ok(ProviderStreamResult {
+                        full_text: state.full_text,
+                        reasoning_text,
+                        tool_calls: Vec::new(),
+                        continuation: ContinuationData::default(),
+                        termination: StreamTermination::Cancelled,
+                        usage: state.usage,
+                    });
+                }
+                timed = tokio::time::timeout(options.stream_idle_timeout, response.chunk()) => timed,
+            };
+
+            match next_chunk {
+                Ok(Ok(Some(chunk))) => {
+                    if !state.saw_clean_end
+                        && state.full_text.is_empty()
+                        && raw_fallback_buf.len() < 256 * 1024
+                    {
+                        let take = chunk.len().min(256 * 1024 - raw_fallback_buf.len());
+                        raw_fallback_buf.extend_from_slice(&chunk[..take]);
+                    }
+                    let events = sse.push_bytes(&chunk)?;
+                    for ev in events {
+                        let mut track_text = |d: &str| {
+                            if !d.is_empty() {
+                                emitted_any_delta.set(true);
+                                on_text_delta(d);
+                            }
+                        };
+                        let mut track_reason = |d: &str| {
+                            if !d.is_empty() {
+                                emitted_any_delta.set(true);
+                                on_reasoning_delta(d);
+                            }
+                        };
+                        state.handle_event(ev, &mut track_text, &mut track_reason)?;
+                    }
+                }
+                Ok(Ok(None)) => {
+                    let tail_events = sse.finish()?;
+                    for ev in tail_events {
+                        let mut track_text = |d: &str| {
+                            if !d.is_empty() {
+                                emitted_any_delta.set(true);
+                                on_text_delta(d);
+                            }
+                        };
+                        let mut track_reason = |d: &str| {
+                            if !d.is_empty() {
+                                emitted_any_delta.set(true);
+                                on_reasoning_delta(d);
+                            }
+                        };
+                        state.handle_event(ev, &mut track_text, &mut track_reason)?;
+                    }
+                    break;
+                }
+                Ok(Err(err)) => {
+                    let clean = err.without_url();
+                    let msg = format!("流式网络连接中断（{}）：{clean}", resolved.display_url);
+                    if !emitted_any_delta.get() && attempt < options.max_retries {
+                        last_retryable_http_err = Some(msg);
+                        retry_this_attempt = true;
+                        break;
+                    }
+                    let reasoning_text = state.display_reasoning_text();
+                    return Ok(ProviderStreamResult {
+                        full_text: state.full_text,
+                        reasoning_text,
+                        tool_calls: Vec::new(),
+                        continuation: ContinuationData::default(),
+                        termination: StreamTermination::Interrupted(msg),
+                        usage: state.usage,
+                    });
+                }
+                Err(_idle_elapsed) => {
+                    let msg = format!(
+                        "流式响应空闲超时（超过 {} ms 未收到新数据）：{}",
+                        options.stream_idle_timeout.as_millis(),
+                        resolved.display_url
+                    );
+                    if !emitted_any_delta.get() && attempt < options.max_retries {
+                        last_retryable_http_err = Some(msg);
+                        retry_this_attempt = true;
+                        break;
+                    }
+                    let reasoning_text = state.display_reasoning_text();
+                    return Ok(ProviderStreamResult {
+                        full_text: state.full_text,
+                        reasoning_text,
+                        tool_calls: Vec::new(),
+                        continuation: ContinuationData::default(),
+                        termination: StreamTermination::Interrupted(msg),
+                        usage: state.usage,
+                    });
+                }
+            }
         }
+
+        if retry_this_attempt {
+            let backoff = Duration::from_millis((300u64 << attempt).min(4_000));
+            if sleep_cancellable(backoff, cancel_rx).await {
+                return Ok(make_cancelled());
+            }
+            continue;
+        }
+
+        if !state.saw_clean_end && state.full_text.is_empty() && !raw_fallback_buf.is_empty() {
+            let parsed_fallback = {
+                let mut track_text = |d: &str| {
+                    if !d.is_empty() {
+                        emitted_any_delta.set(true);
+                        on_text_delta(d);
+                    }
+                };
+                let mut track_reason = |d: &str| {
+                    if !d.is_empty() {
+                        emitted_any_delta.set(true);
+                        on_reasoning_delta(d);
+                    }
+                };
+                parse_non_streaming_json_response(
+                    provider.protocol,
+                    &raw_fallback_buf,
+                    started_at,
+                    &mut track_text,
+                    &mut track_reason,
+                )
+            };
+            if let Some(parsed) = parsed_fallback {
+                return parsed;
+            }
+        }
+
+        let finalized = state.finalize();
+        if finalized.termination == StreamTermination::Completed
+            && finalized.full_text.trim().is_empty()
+            && finalized.reasoning_text.trim().is_empty()
+            && finalized.tool_calls.is_empty()
+            && !emitted_any_delta.get()
+        {
+            if attempt < options.max_retries {
+                saw_empty_completed = true;
+                let backoff = Duration::from_millis((300u64 << attempt).min(4_000));
+                if sleep_cancellable(backoff, cancel_rx).await {
+                    return Ok(make_cancelled());
+                }
+                continue;
+            }
+            return Ok(ProviderStreamResult {
+                termination: StreamTermination::Interrupted(
+                    "服务商返回空响应（未产出文本、思考内容或工具调用）".into(),
+                ),
+                ..finalized
+            });
+        }
+
+        return Ok(finalized);
     }
 
-    Ok(state.finalize())
+    Err(format!(
+        "POST {} 重试耗尽仍未成功",
+        resolved.display_url
+    ))
 }
 
 fn attach_auth_headers(
@@ -1433,6 +1985,9 @@ enum AnthropicBlock {
 
 struct ProtocolStreamState {
     protocol: WireProtocol,
+    started_at: Instant,
+    first_token_at: Option<Instant>,
+    usage: Option<StepUsageStats>,
     full_text: String,
     reasoning_display_buf: String,
     saw_clean_end: bool,
@@ -1451,9 +2006,12 @@ struct ProtocolStreamState {
 }
 
 impl ProtocolStreamState {
-    fn new(protocol: WireProtocol) -> Self {
+    fn new(protocol: WireProtocol, started_at: Instant) -> Self {
         Self {
             protocol,
+            started_at,
+            first_token_at: None,
+            usage: None,
             full_text: String::new(),
             reasoning_display_buf: String::new(),
             saw_clean_end: false,
@@ -1466,6 +2024,12 @@ impl ProtocolStreamState {
             reasoning_buf: String::new(),
             chat_calls: BTreeMap::new(),
             chat_finish_reason: None,
+        }
+    }
+
+    fn mark_first_token(&mut self) {
+        if self.first_token_at.is_none() {
+            self.first_token_at = Some(Instant::now());
         }
     }
 
@@ -1538,6 +2102,7 @@ impl ProtocolStreamState {
             "response.output_text.delta" => {
                 if let Some(delta) = val.get("delta").and_then(Value::as_str) {
                     if !delta.is_empty() {
+                        self.mark_first_token();
                         self.full_text.push_str(delta);
                         on_text_delta(delta);
                     }
@@ -1546,6 +2111,7 @@ impl ProtocolStreamState {
             "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
                 if let Some(delta) = val.get("delta").and_then(Value::as_str) {
                     if !delta.is_empty() {
+                        self.mark_first_token();
                         self.reasoning_display_buf.push_str(delta);
                         on_reasoning_delta(delta);
                     }
@@ -1554,6 +2120,7 @@ impl ProtocolStreamState {
             "response.output_item.added" => {
                 if let Some(item) = val.get("item") {
                     if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                        self.mark_first_token();
                         let key = item
                             .get("id")
                             .or_else(|| item.get("call_id"))
@@ -1671,6 +2238,13 @@ impl ProtocolStreamState {
                     .pointer("/response/incomplete_details/reason")
                     .and_then(Value::as_str)
                     .unwrap_or("incomplete");
+                if let Some(u) = val
+                    .pointer("/response/usage")
+                    .or_else(|| val.get("usage"))
+                    .and_then(|v| parse_usage_json(WireProtocol::OpenAiResponses, v))
+                {
+                    merge_step_usage(&mut self.usage, u);
+                }
                 self.responses_incomplete_reason = Some(reason.to_string());
                 self.saw_clean_end = true;
             }
@@ -1686,6 +2260,13 @@ impl ProtocolStreamState {
                     if st != "completed" {
                         self.responses_incomplete_reason = Some(st.to_string());
                     }
+                }
+                if let Some(u) = val
+                    .pointer("/response/usage")
+                    .or_else(|| val.get("usage"))
+                    .and_then(|v| parse_usage_json(WireProtocol::OpenAiResponses, v))
+                {
+                    merge_step_usage(&mut self.usage, u);
                 }
                 self.saw_clean_end = true;
             }
@@ -1730,6 +2311,13 @@ impl ProtocolStreamState {
                 if let Some(id) = val.pointer("/message/id").and_then(Value::as_str) {
                     self.response_id = Some(id.to_string());
                 }
+                if let Some(u) = val
+                    .pointer("/message/usage")
+                    .or_else(|| val.get("usage"))
+                    .and_then(|v| parse_usage_json(WireProtocol::AnthropicMessages, v))
+                {
+                    merge_step_usage(&mut self.usage, u);
+                }
             }
             "content_block_start" => {
                 let idx = val.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -1738,6 +2326,7 @@ impl ProtocolStreamState {
                         Some("text") => {
                             if let Some(init_text) = cb.get("text").and_then(Value::as_str) {
                                 if !init_text.is_empty() {
+                                    self.mark_first_token();
                                     self.full_text.push_str(init_text);
                                     on_text_delta(init_text);
                                 }
@@ -1756,6 +2345,7 @@ impl ProtocolStreamState {
                                 .unwrap_or("")
                                 .to_string();
                             if !thinking.is_empty() {
+                                self.mark_first_token();
                                 self.reasoning_display_buf.push_str(&thinking);
                                 on_reasoning_delta(&thinking);
                             }
@@ -1768,6 +2358,7 @@ impl ProtocolStreamState {
                             );
                         }
                         Some("tool_use") => {
+                            self.mark_first_token();
                             let id = cb
                                 .get("id")
                                 .and_then(Value::as_str)
@@ -1804,6 +2395,7 @@ impl ProtocolStreamState {
                         Some("text_delta") => {
                             if let Some(txt) = delta.get("text").and_then(Value::as_str) {
                                 if !txt.is_empty() {
+                                    self.mark_first_token();
                                     self.full_text.push_str(txt);
                                     on_text_delta(txt);
                                 }
@@ -1812,6 +2404,7 @@ impl ProtocolStreamState {
                         Some("thinking_delta") => {
                             if let Some(part) = delta.get("thinking").and_then(Value::as_str) {
                                 if !part.is_empty() {
+                                    self.mark_first_token();
                                     self.reasoning_display_buf.push_str(part);
                                     on_reasoning_delta(part);
                                 }
@@ -1860,6 +2453,13 @@ impl ProtocolStreamState {
                         self.anthropic_stop_reason = Some(sr.to_string());
                     }
                 }
+                if let Some(u) = val
+                    .get("usage")
+                    .or_else(|| val.pointer("/delta/usage"))
+                    .and_then(|v| parse_usage_json(WireProtocol::AnthropicMessages, v))
+                {
+                    merge_step_usage(&mut self.usage, u);
+                }
             }
             "message_stop" => {
                 self.saw_clean_end = true;
@@ -1900,6 +2500,12 @@ impl ProtocolStreamState {
         if let Some(err_msg) = val.pointer("/error/message").and_then(Value::as_str) {
             return Err(err_msg.to_string());
         }
+        if let Some(u) = val
+            .get("usage")
+            .and_then(|v| parse_usage_json(WireProtocol::OpenAiChatCompletions, v))
+        {
+            merge_step_usage(&mut self.usage, u);
+        }
 
         if let Some(choice) = val
             .get("choices")
@@ -1909,6 +2515,7 @@ impl ProtocolStreamState {
             if let Some(delta) = choice.get("delta") {
                 if let Some(txt) = delta.get("content").and_then(Value::as_str) {
                     if !txt.is_empty() {
+                        self.mark_first_token();
                         self.full_text.push_str(txt);
                         on_text_delta(txt);
                     }
@@ -1919,12 +2526,16 @@ impl ProtocolStreamState {
                     .and_then(Value::as_str)
                 {
                     if !rc.is_empty() {
+                        self.mark_first_token();
                         self.reasoning_buf.push_str(rc);
                         self.reasoning_display_buf.push_str(rc);
                         on_reasoning_delta(rc);
                     }
                 }
                 if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
+                    if !tcs.is_empty() {
+                        self.mark_first_token();
+                    }
                     for tc in tcs {
                         let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                         let entry = self.chat_calls.entry(idx).or_default();
@@ -1961,7 +2572,11 @@ impl ProtocolStreamState {
 
     fn finalize(self) -> ProviderStreamResult {
         let reasoning_text = self.display_reasoning_text();
+        let started_at = self.started_at;
+        let first_token_at = self.first_token_at;
+        let raw_usage = self.usage;
         if !self.saw_clean_end {
+            let has_out = !self.full_text.trim().is_empty() || !reasoning_text.trim().is_empty();
             return ProviderStreamResult {
                 full_text: self.full_text,
                 reasoning_text,
@@ -1970,6 +2585,7 @@ impl ProtocolStreamState {
                 termination: StreamTermination::Interrupted(
                     "流式响应未收到结束标记即断开，未完整收口的工具调用已丢弃".into(),
                 ),
+                usage: attach_timing_to_usage(raw_usage, started_at, first_token_at, has_out),
             };
         }
 
@@ -1992,6 +2608,7 @@ impl ProtocolStreamState {
                         termination: StreamTermination::Interrupted(format!(
                             "OpenAI Responses 响应因 {reason} 未完整收口，工具调用已安全丢弃"
                         )),
+                        usage: attach_timing_to_usage(raw_usage, started_at, first_token_at, false),
                     };
                 }
                 for (_, call) in self.responses_calls {
@@ -2003,6 +2620,12 @@ impl ProtocolStreamState {
                             continuation: ContinuationData::default(),
                             termination: StreamTermination::Interrupted(
                                 "工具参数流未完成即结束，已安全丢弃".into(),
+                            ),
+                            usage: attach_timing_to_usage(
+                                raw_usage,
+                                started_at,
+                                first_token_at,
+                                false,
                             ),
                         };
                     }
@@ -2019,6 +2642,12 @@ impl ProtocolStreamState {
                                 tool_calls: Vec::new(),
                                 continuation: ContinuationData::default(),
                                 termination: StreamTermination::Interrupted(reason),
+                                usage: attach_timing_to_usage(
+                                    raw_usage,
+                                    started_at,
+                                    first_token_at,
+                                    false,
+                                ),
                             };
                         }
                     }
@@ -2035,6 +2664,12 @@ impl ProtocolStreamState {
                             termination: StreamTermination::Interrupted(format!(
                                 "Claude 响应因 {sr} 截断或中止，未授权的工具调用已安全丢弃"
                             )),
+                            usage: attach_timing_to_usage(
+                                raw_usage,
+                                started_at,
+                                first_token_at,
+                                false,
+                            ),
                         };
                     }
                 }
@@ -2071,6 +2706,12 @@ impl ProtocolStreamState {
                                     termination: StreamTermination::Interrupted(
                                         "Claude tool_use 未收口即断开，已安全丢弃".into(),
                                     ),
+                                    usage: attach_timing_to_usage(
+                                        raw_usage,
+                                        started_at,
+                                        first_token_at,
+                                        false,
+                                    ),
                                 };
                             }
                             let raw_json = if json_buf.trim().is_empty() && has_initial_empty_object
@@ -2092,6 +2733,12 @@ impl ProtocolStreamState {
                                         tool_calls: Vec::new(),
                                         continuation: ContinuationData::default(),
                                         termination: StreamTermination::Interrupted(reason),
+                                        usage: attach_timing_to_usage(
+                                            raw_usage,
+                                            started_at,
+                                            first_token_at,
+                                            false,
+                                        ),
                                     };
                                 }
                             }
@@ -2110,6 +2757,12 @@ impl ProtocolStreamState {
                             termination: StreamTermination::Interrupted(format!(
                                 "模型输出因 {fr} 截断或拦截，未完整收口的工具调用已安全丢弃"
                             )),
+                            usage: attach_timing_to_usage(
+                                raw_usage,
+                                started_at,
+                                first_token_at,
+                                false,
+                            ),
                         };
                     }
                 }
@@ -2123,6 +2776,12 @@ impl ProtocolStreamState {
                             continuation: ContinuationData::default(),
                             termination: StreamTermination::Interrupted(
                                 "Chat Completions 工具调用未收到合法完成标记，已安全丢弃".into(),
+                            ),
+                            usage: attach_timing_to_usage(
+                                raw_usage,
+                                started_at,
+                                first_token_at,
+                                false,
                             ),
                         };
                     }
@@ -2143,6 +2802,12 @@ impl ProtocolStreamState {
                                 tool_calls: Vec::new(),
                                 continuation: ContinuationData::default(),
                                 termination: StreamTermination::Interrupted(reason),
+                                usage: attach_timing_to_usage(
+                                    raw_usage,
+                                    started_at,
+                                    first_token_at,
+                                    false,
+                                ),
                             };
                         }
                     }
@@ -2150,12 +2815,18 @@ impl ProtocolStreamState {
             }
         }
 
+        let has_output = !self.full_text.trim().is_empty()
+            || !reasoning_text.trim().is_empty()
+            || !tool_calls.is_empty();
+        let usage = attach_timing_to_usage(raw_usage, started_at, first_token_at, has_output);
+
         ProviderStreamResult {
             full_text: self.full_text,
             reasoning_text,
             tool_calls,
             continuation,
             termination: StreamTermination::Completed,
+            usage,
         }
     }
 }
@@ -2392,6 +3063,7 @@ mod tests {
         let parsed = parse_non_streaming_json_response(
             WireProtocol::OpenAiResponses,
             non_sse_resp,
+            Instant::now(),
             &mut |d| text_out.push_str(d),
             &mut |r| reason_out.push_str(r),
         )
@@ -2419,5 +3091,232 @@ mod tests {
         .unwrap();
         assert!(stripped.get("include").is_none());
         assert!(stripped.get("reasoning").is_some());
+
+        // Chat Completions field self-healing downgrade
+        let chat_req = json!({
+            "model": "deepseek-reasoner",
+            "stream": true,
+            "stream_options": { "include_usage": true },
+            "thinking": { "type": "enabled" },
+            "max_completion_tokens": 4096,
+            "messages": [{ "role": "developer", "content": "sys" }]
+        });
+        let s1 = strip_rejected_optional_fields(
+            WireProtocol::OpenAiChatCompletions,
+            &chat_req,
+            "Unknown parameter: stream_options and role developer not allowed",
+        )
+        .unwrap();
+        assert!(s1.get("stream_options").is_none());
+        assert_eq!(s1["messages"][0]["role"], "system");
+        let s2 = strip_rejected_optional_fields(
+            WireProtocol::OpenAiChatCompletions,
+            &s1,
+            "Unsupported parameter: max_completion_tokens",
+        )
+        .unwrap();
+        assert_eq!(s2["max_tokens"], 4096);
+        assert!(s2.get("max_completion_tokens").is_none());
+    }
+
+    #[test]
+    fn parse_usage_json_produces_disjoint_token_buckets_across_all_three_protocols() {
+        // 1) OpenAI Responses (aggregate input_tokens = 1200, cached = 900 -> uncached = 300)
+        let oai_u = parse_usage_json(
+            WireProtocol::OpenAiResponses,
+            &json!({
+                "input_tokens": 1200,
+                "input_tokens_details": { "cached_tokens": 900 },
+                "output_tokens": 250,
+                "output_tokens_details": { "reasoning_tokens": 180 }
+            }),
+        )
+        .unwrap();
+        assert_eq!(oai_u.input_tokens, 300);
+        assert_eq!(oai_u.cache_read_tokens, 900);
+        assert_eq!(oai_u.total_prompt_tokens(), 1200);
+        assert_eq!(oai_u.output_tokens, 250);
+        assert_eq!(oai_u.reasoning_tokens, 180);
+
+        // 2) DeepSeek Chat Completions (`prompt_cache_hit_tokens` + `prompt_cache_miss_tokens`)
+        let ds_u = parse_usage_json(
+            WireProtocol::OpenAiChatCompletions,
+            &json!({
+                "prompt_tokens": 2048,
+                "prompt_cache_hit_tokens": 1536,
+                "prompt_cache_miss_tokens": 512,
+                "completion_tokens": 320,
+                "completion_tokens_details": { "reasoning_tokens": 200 }
+            }),
+        )
+        .unwrap();
+        assert_eq!(ds_u.input_tokens, 512);
+        assert_eq!(ds_u.cache_read_tokens, 1536);
+        assert_eq!(ds_u.total_prompt_tokens(), 2048);
+        assert_eq!(ds_u.output_tokens, 320);
+        assert_eq!(ds_u.reasoning_tokens, 200);
+
+        // 3) Anthropic Messages (`message_start` + `message_delta` merge)
+        let mut ant_merged = parse_usage_json(
+            WireProtocol::AnthropicMessages,
+            &json!({
+                "input_tokens": 120,
+                "cache_read_input_tokens": 1800,
+                "cache_creation_input_tokens": 80,
+                "output_tokens": 1
+            }),
+        );
+        let ant_delta = parse_usage_json(
+            WireProtocol::AnthropicMessages,
+            &json!({ "output_tokens": 410 }),
+        )
+        .unwrap();
+        merge_step_usage(&mut ant_merged, ant_delta);
+        let ant_u = ant_merged.unwrap();
+        assert_eq!(ant_u.input_tokens, 120);
+        assert_eq!(ant_u.cache_read_tokens, 1800);
+        assert_eq!(ant_u.cache_write_tokens, 80);
+        assert_eq!(ant_u.total_prompt_tokens(), 2000);
+        assert_eq!(ant_u.output_tokens, 410);
+    }
+
+    #[tokio::test]
+    async fn stream_provider_retries_429_and_empty_response_captures_final_sse_usage_and_enforces_idle_watchdog() {
+        use sudex_protocol::ModelCapabilities;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            // Attempt 0: 429 with Retry-After: 0.05
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]);
+                assert!(
+                    req_str.contains("\"include_usage\":true"),
+                    "Chat Completions stream must auto-inject stream_options.include_usage"
+                );
+                let resp = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0.05\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"rate_limit_transient\"}}";
+                sock.write_all(resp.as_bytes()).await.unwrap();
+                let _ = sock.shutdown().await;
+            }
+            // Attempt 1: Empty 200 SSE stream (`data: [DONE]`) -> should trigger EMPTY_RESPONSE retry!
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: [DONE]\n\n";
+                sock.write_all(resp.as_bytes()).await.unwrap();
+                let _ = sock.shutdown().await;
+            }
+            // Attempt 2: Real DeepSeek-style SSE stream + final `choices: []` usage chunk
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let sse = concat!(
+                    "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"思考中\"},\"finish_reason\":null}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"最终回答\"},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1000,\"prompt_cache_hit_tokens\":800,\"prompt_cache_miss_tokens\":200,\"completion_tokens\":55,\"completion_tokens_details\":{\"reasoning_tokens\":20}}}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{sse}"
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+                let _ = sock.shutdown().await;
+            }
+            // Second call: hangs mid-stream after emitting first delta -> triggers idle watchdog!
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"半截\"}}]}\n\n";
+                sock.write_all(head.as_bytes()).await.unwrap();
+                sock.flush().await.unwrap();
+                tokio::time::sleep(Duration::from_millis(350)).await;
+            }
+        });
+
+        let provider = ProviderProfile {
+            id: "deepseek-local".into(),
+            name: "DeepSeek Mock".into(),
+            protocol: WireProtocol::OpenAiChatCompletions,
+            endpoint: format!("http://{addr}/v1"),
+            has_api_key: false,
+            is_local_loopback: true,
+            models: vec![],
+            default_model: "deepseek-reasoner".into(),
+            external_consent_granted: true,
+            verified_at: None,
+            capabilities: ModelCapabilities::default(),
+        };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (_tx, mut cancel_rx) = watch::channel(false);
+        let req_body = json!({
+            "model": "deepseek-reasoner",
+            "stream": true,
+            "messages": [{ "role": "user", "content": "hi" }]
+        });
+
+        let mut streamed_text = String::new();
+        let res = stream_provider_response_with_options(
+            &client,
+            None,
+            &provider,
+            None,
+            &req_body,
+            StreamProviderOptions {
+                stream_idle_timeout: Duration::from_millis(120),
+                max_retries: 2,
+            },
+            &mut cancel_rx,
+            |d| streamed_text.push_str(d),
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res.termination, StreamTermination::Completed);
+        assert_eq!(res.full_text, "最终回答");
+        assert_eq!(res.reasoning_text, "思考中");
+        assert_eq!(streamed_text, "最终回答");
+        let u = res.usage.expect("final SSE usage chunk must be captured");
+        assert_eq!(u.input_tokens, 200);
+        assert_eq!(u.cache_read_tokens, 800);
+        assert_eq!(u.output_tokens, 55);
+        assert_eq!(u.reasoning_tokens, 20);
+        assert!(u.ttft_ms.is_some());
+        assert!(u.duration_ms.is_some());
+
+        // Second call: verify idle watchdog interrupts hung stream cleanly
+        let hung = stream_provider_response_with_options(
+            &client,
+            None,
+            &provider,
+            None,
+            &req_body,
+            StreamProviderOptions {
+                stream_idle_timeout: Duration::from_millis(100),
+                max_retries: 0,
+            },
+            &mut cancel_rx,
+            |_| {},
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(hung.full_text, "半截");
+        match hung.termination {
+            StreamTermination::Interrupted(msg) => {
+                assert!(msg.contains("空闲超时"), "unexpected message: {msg}");
+            }
+            other => panic!("expected Interrupted on hung stream, got {other:?}"),
+        }
+
+        server.await.unwrap();
     }
 }

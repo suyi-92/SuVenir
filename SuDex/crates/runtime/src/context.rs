@@ -4,8 +4,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use sudex_protocol::{
-    ActionState, ContextUsage, ConversationItem, ProviderProfile, ReasoningEffort, TurnRecord,
-    TurnStatus, WireProtocol,
+    ActionState, ContextUsage, ConversationItem, MaxTokensFieldMode, ProviderCompatConfig,
+    ProviderProfile, ReasoningEffort, ThinkingWireFormat, TurnRecord, TurnStatus, WireProtocol,
 };
 
 pub const ADAPTER_VERSION: &str = "sudex-adapter-v1";
@@ -39,6 +39,73 @@ pub fn estimate_text_tokens(text: &str) -> u32 {
     est.ceil().max(1.0) as u32
 }
 
+fn estimate_single_item_tokens(
+    item: &ConversationItem,
+    counted_turn_ctx: &mut HashSet<String>,
+    turn_contexts: Option<&HashMap<String, String>>,
+) -> (u64, u32) {
+    match item {
+        ConversationItem::UserMessage {
+            turn_id,
+            text,
+            context_label,
+            referenced_files,
+            attachments,
+            ..
+        } => {
+            let mut t = u64::from(estimate_text_tokens(text)) + 6;
+            if let Some(lbl) = context_label.as_deref() {
+                t += u64::from(estimate_text_tokens(lbl));
+            }
+            for rf in referenced_files {
+                t += u64::from(estimate_text_tokens(rf)) + 2;
+            }
+            if counted_turn_ctx.insert(turn_id.clone()) {
+                if let Some(ctx_body) = turn_contexts.and_then(|m| m.get(turn_id.as_str())) {
+                    t += u64::from(estimate_text_tokens(ctx_body));
+                }
+            }
+            for att in attachments {
+                t += u64::from(ESTIMATED_TOKENS_PER_IMAGE);
+                t += u64::from(estimate_text_tokens(&att.name));
+            }
+            (t, 1)
+        }
+        ConversationItem::AssistantMessage { text, .. } => {
+            if !text.trim().is_empty() {
+                (u64::from(estimate_text_tokens(text)) + 6, 1)
+            } else {
+                (0, 0)
+            }
+        }
+        ConversationItem::Action {
+            verb,
+            target_label,
+            detail,
+            output_text,
+            arguments_json,
+            ..
+        } => {
+            let mut t = u64::from(estimate_text_tokens(verb))
+                + u64::from(estimate_text_tokens(target_label))
+                + 8;
+            if let Some(args) = arguments_json.as_deref() {
+                t += u64::from(estimate_text_tokens(args));
+            }
+            if let Some(d) = detail.as_deref() {
+                t += u64::from(estimate_text_tokens(d));
+            }
+            if let Some(out) = output_text.as_deref() {
+                t += u64::from(estimate_text_tokens(out));
+            }
+            (t, 1)
+        }
+        ConversationItem::Approval { .. }
+        | ConversationItem::ModelSwitch { .. }
+        | ConversationItem::SystemNotice { .. } => (0, 0),
+    }
+}
+
 pub fn estimate_context_usage(
     system_instructions: Option<&str>,
     compaction_summary: Option<&str>,
@@ -46,86 +113,103 @@ pub fn estimate_context_usage(
     turn_contexts: Option<&HashMap<String, String>>,
     context_window: u32,
 ) -> ContextUsage {
-    let mut total_tokens: u64 = 0;
+    estimate_context_usage_for_route(
+        system_instructions,
+        compaction_summary,
+        active_items,
+        active_items,
+        turn_contexts,
+        context_window,
+        None,
+    )
+}
+
+pub fn estimate_context_usage_for_route(
+    system_instructions: Option<&str>,
+    compaction_summary: Option<&str>,
+    active_items: &[ConversationItem],
+    all_session_items: &[ConversationItem],
+    turn_contexts: Option<&HashMap<String, String>>,
+    context_window: u32,
+    active_route: Option<(&str, &str)>,
+) -> ContextUsage {
+    let mut heuristic_total: u64 = 0;
     if let Some(sys) = system_instructions.map(str::trim).filter(|s| !s.is_empty()) {
-        total_tokens += u64::from(estimate_text_tokens(sys));
+        heuristic_total += u64::from(estimate_text_tokens(sys));
     }
     let clean_summary = compaction_summary
         .map(str::trim)
         .filter(|s| !s.is_empty());
     if let Some(sum) = clean_summary {
-        total_tokens += u64::from(estimate_text_tokens(sum)) + 24;
+        heuristic_total += u64::from(estimate_text_tokens(sum)) + 24;
     }
 
     let mut active_message_count: u32 = 0;
-    let mut counted_turn_ctx: HashSet<&str> = HashSet::new();
+    let mut counted_turn_ctx: HashSet<String> = HashSet::new();
+    let mut per_item_tokens: Vec<u64> = Vec::with_capacity(active_items.len());
+    let mut latest_route_anchor: Option<(usize, u32)> = None;
 
-    for item in active_items {
-        match item {
-            ConversationItem::UserMessage {
-                turn_id,
-                text,
-                context_label,
-                referenced_files,
-                attachments,
-                ..
-            } => {
-                active_message_count = active_message_count.saturating_add(1);
-                total_tokens += u64::from(estimate_text_tokens(text)) + 6;
-                if let Some(lbl) = context_label.as_deref() {
-                    total_tokens += u64::from(estimate_text_tokens(lbl));
-                }
-                for rf in referenced_files {
-                    total_tokens += u64::from(estimate_text_tokens(rf)) + 2;
-                }
-                if counted_turn_ctx.insert(turn_id.as_str()) {
-                    if let Some(ctx_body) =
-                        turn_contexts.and_then(|m| m.get(turn_id.as_str()))
-                    {
-                        total_tokens += u64::from(estimate_text_tokens(ctx_body));
-                    }
-                }
-                for att in attachments {
-                    total_tokens += u64::from(ESTIMATED_TOKENS_PER_IMAGE);
-                    total_tokens += u64::from(estimate_text_tokens(&att.name));
-                }
+    for (idx, item) in active_items.iter().enumerate() {
+        let (tok, msg_inc) =
+            estimate_single_item_tokens(item, &mut counted_turn_ctx, turn_contexts);
+        per_item_tokens.push(tok);
+        heuristic_total = heuristic_total.saturating_add(tok);
+        active_message_count = active_message_count.saturating_add(msg_inc);
+
+        if let ConversationItem::AssistantMessage {
+            provider_id,
+            model_id,
+            usage: Some(u),
+            ..
+        } = item
+        {
+            let prompt_total = u.total_prompt_tokens();
+            let route_matches = match active_route {
+                Some((pid, mid)) => provider_id == pid && model_id == mid,
+                None => true,
+            };
+            if route_matches && prompt_total > 0 {
+                latest_route_anchor = Some((idx, prompt_total));
             }
-            ConversationItem::AssistantMessage { text, .. } => {
-                if !text.trim().is_empty() {
-                    active_message_count = active_message_count.saturating_add(1);
-                    total_tokens += u64::from(estimate_text_tokens(text)) + 6;
-                }
+        }
+    }
+
+    let (effective_tokens, anchored_to_provider_usage) =
+        if let Some((anchor_idx, anchor_prompt_tokens)) = latest_route_anchor {
+            let tail_delta: u64 = per_item_tokens[anchor_idx..].iter().copied().sum();
+            (
+                u64::from(anchor_prompt_tokens).saturating_add(tail_delta),
+                true,
+            )
+        } else {
+            (heuristic_total, false)
+        };
+
+    let mut session_input_tokens: u64 = 0;
+    let mut session_cache_read_tokens: u64 = 0;
+    let mut session_output_tokens: u64 = 0;
+    let mut last_ttft_ms: Option<u64> = None;
+    let mut last_duration_ms: Option<u64> = None;
+    let mut last_output_tokens: Option<u32> = None;
+
+    for item in all_session_items {
+        if let ConversationItem::AssistantMessage { usage: Some(u), .. } = item {
+            session_input_tokens =
+                session_input_tokens.saturating_add(u64::from(u.total_prompt_tokens()));
+            session_cache_read_tokens =
+                session_cache_read_tokens.saturating_add(u64::from(u.cache_read_tokens));
+            session_output_tokens =
+                session_output_tokens.saturating_add(u64::from(u.output_tokens));
+            if u.ttft_ms.is_some() || u.duration_ms.is_some() || u.output_tokens > 0 {
+                last_ttft_ms = u.ttft_ms;
+                last_duration_ms = u.duration_ms;
+                last_output_tokens = (u.output_tokens > 0).then_some(u.output_tokens);
             }
-            ConversationItem::Action {
-                verb,
-                target_label,
-                detail,
-                output_text,
-                arguments_json,
-                ..
-            } => {
-                active_message_count = active_message_count.saturating_add(1);
-                total_tokens += u64::from(estimate_text_tokens(verb))
-                    + u64::from(estimate_text_tokens(target_label))
-                    + 8;
-                if let Some(args) = arguments_json.as_deref() {
-                    total_tokens += u64::from(estimate_text_tokens(args));
-                }
-                if let Some(d) = detail.as_deref() {
-                    total_tokens += u64::from(estimate_text_tokens(d));
-                }
-                if let Some(out) = output_text.as_deref() {
-                    total_tokens += u64::from(estimate_text_tokens(out));
-                }
-            }
-            ConversationItem::Approval { .. }
-            | ConversationItem::ModelSwitch { .. }
-            | ConversationItem::SystemNotice { .. } => {}
         }
     }
 
     let window = context_window.max(1024);
-    let estimated_tokens = total_tokens.min(u64::from(u32::MAX)) as u32;
+    let estimated_tokens = effective_tokens.min(u64::from(u32::MAX)) as u32;
     let pct = ((estimated_tokens as f64 / window as f64) * 100.0)
         .round()
         .clamp(0.0, 100.0) as u8;
@@ -136,6 +220,13 @@ pub fn estimate_context_usage(
         usage_percent: pct,
         active_message_count,
         has_compaction_summary: clean_summary.is_some(),
+        anchored_to_provider_usage,
+        session_input_tokens,
+        session_cache_read_tokens,
+        session_output_tokens,
+        last_ttft_ms,
+        last_duration_ms,
+        last_output_tokens,
     }
 }
 
@@ -714,6 +805,40 @@ fn build_logical_steps<'a>(
     steps
 }
 
+fn resolve_wire_effort_spelling(compat: &ProviderCompatConfig, effort: ReasoningEffort) -> String {
+    let key = effort.as_str();
+    if let Some(mapped) = compat
+        .effort_wire_map
+        .get(key)
+        .or_else(|| {
+            compat
+                .effort_wire_map
+                .iter()
+                .find(|(k, _)| k.trim().eq_ignore_ascii_case(key))
+                .map(|(_, v)| v)
+        })
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return mapped.to_string();
+    }
+    key.to_string()
+}
+
+fn clamp_reasoning_effort(
+    requested: ReasoningEffort,
+    allowed: &[ReasoningEffort],
+) -> ReasoningEffort {
+    if allowed.contains(&requested) {
+        requested
+    } else if requested == ReasoningEffort::Xhigh && allowed.contains(&ReasoningEffort::High) {
+        ReasoningEffort::High
+    } else {
+        ReasoningEffort::Auto
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CompiledProviderRequest {
     pub body: Value,
@@ -1120,24 +1245,21 @@ fn compile_openai_responses(
         "input": input,
     });
 
+    let compat = &provider.capabilities.compat;
     let resolved_caps = sudex_protocol::resolve_model_capabilities(
         WireProtocol::OpenAiResponses,
         model_id,
         Some(&provider.capabilities),
     );
+    if let Some(max_out) = compat.max_output_tokens.filter(|&n| n >= 16) {
+        body["max_output_tokens"] = json!(max_out);
+    }
     if resolved_caps.supports_reasoning && reasoning_effort != ReasoningEffort::Auto {
-        let clamped_effort = if resolved_caps.reasoning_efforts.contains(&reasoning_effort) {
-            reasoning_effort
-        } else if reasoning_effort == ReasoningEffort::Xhigh
-            && resolved_caps.reasoning_efforts.contains(&ReasoningEffort::High)
-        {
-            ReasoningEffort::High
-        } else {
-            ReasoningEffort::Auto
-        };
+        let clamped_effort = clamp_reasoning_effort(reasoning_effort, &resolved_caps.reasoning_efforts);
         if clamped_effort != ReasoningEffort::Auto {
+            let wire_effort = resolve_wire_effort_spelling(compat, clamped_effort);
             body["reasoning"] = json!({
-                "effort": clamped_effort.as_str(),
+                "effort": wire_effort,
                 "summary": "auto",
             });
             body["include"] = json!(["reasoning.encrypted_content"]);
@@ -1345,7 +1467,15 @@ fn compile_anthropic_messages(
         None
     };
 
-    let max_tokens = thinking_budget.map(|b| b + 8_192).unwrap_or(8_192);
+    let base_max_out = provider
+        .capabilities
+        .compat
+        .max_output_tokens
+        .filter(|&n| n >= 64)
+        .unwrap_or(8_192);
+    let max_tokens = thinking_budget
+        .map(|b| b.saturating_add(base_max_out))
+        .unwrap_or(base_max_out);
     let mut body = json!({
         "model": model_id,
         "max_tokens": max_tokens,
@@ -1449,10 +1579,21 @@ fn compile_chat_completions(
         true,
     );
 
+    let compat = &provider.capabilities.compat;
+    let resolved_caps = sudex_protocol::resolve_model_capabilities(
+        WireProtocol::OpenAiChatCompletions,
+        model_id,
+        Some(&provider.capabilities),
+    );
+    let use_developer_role = match compat.supports_developer_role {
+        Some(flag) => flag,
+        None => false,
+    };
+
     let mut messages: Vec<Value> = Vec::new();
     if let Some(sys) = system_instructions {
         messages.push(json!({
-            "role": "system",
+            "role": if use_developer_role { "developer" } else { "system" },
             "content": sys,
         }));
     }
@@ -1607,26 +1748,66 @@ fn compile_chat_completions(
         "messages": messages,
     });
 
-    let resolved_caps = sudex_protocol::resolve_model_capabilities(
-        WireProtocol::OpenAiChatCompletions,
-        model_id,
-        Some(&provider.capabilities),
-    );
-    if resolved_caps.supports_reasoning
-        && reasoning_effort != ReasoningEffort::Auto
-        && resolved_caps.reasoning_efforts.len() > 1
-    {
-        let clamped_effort = if resolved_caps.reasoning_efforts.contains(&reasoning_effort) {
-            reasoning_effort
-        } else if reasoning_effort == ReasoningEffort::Xhigh
-            && resolved_caps.reasoning_efforts.contains(&ReasoningEffort::High)
-        {
-            ReasoningEffort::High
-        } else {
-            ReasoningEffort::Auto
+    if let Some(max_out) = compat.max_output_tokens.filter(|&n| n >= 16) {
+        let field_name = match compat.max_tokens_field {
+            MaxTokensFieldMode::MaxTokens => "max_tokens",
+            MaxTokensFieldMode::MaxCompletionTokens => "max_completion_tokens",
+            MaxTokensFieldMode::Auto => {
+                if resolved_caps.supports_reasoning
+                    && provider.endpoint.to_ascii_lowercase().contains("api.openai.com")
+                {
+                    "max_completion_tokens"
+                } else {
+                    "max_tokens"
+                }
+            }
         };
-        if clamped_effort != ReasoningEffort::Auto {
-            body["reasoning_effort"] = json!(clamped_effort.as_str());
+        body[field_name] = json!(max_out);
+    }
+
+    match compat.thinking_format {
+        ThinkingWireFormat::DeepSeekThinking => {
+            if resolved_caps.supports_reasoning {
+                body["thinking"] = json!({ "type": "enabled" });
+                if reasoning_effort != ReasoningEffort::Auto
+                    && resolved_caps.reasoning_efforts.len() > 1
+                {
+                    let clamped =
+                        clamp_reasoning_effort(reasoning_effort, &resolved_caps.reasoning_efforts);
+                    if clamped != ReasoningEffort::Auto {
+                        body["reasoning_effort"] =
+                            json!(resolve_wire_effort_spelling(compat, clamped));
+                    }
+                }
+            } else {
+                body["thinking"] = json!({ "type": "disabled" });
+            }
+        }
+        ThinkingWireFormat::OpenAiReasoningEffort => {
+            if resolved_caps.supports_reasoning && reasoning_effort != ReasoningEffort::Auto {
+                let clamped = if resolved_caps.reasoning_efforts.len() > 1 {
+                    clamp_reasoning_effort(reasoning_effort, &resolved_caps.reasoning_efforts)
+                } else {
+                    reasoning_effort
+                };
+                if clamped != ReasoningEffort::Auto {
+                    body["reasoning_effort"] =
+                        json!(resolve_wire_effort_spelling(compat, clamped));
+                }
+            }
+        }
+        ThinkingWireFormat::Auto => {
+            if resolved_caps.supports_reasoning
+                && reasoning_effort != ReasoningEffort::Auto
+                && resolved_caps.reasoning_efforts.len() > 1
+            {
+                let clamped =
+                    clamp_reasoning_effort(reasoning_effort, &resolved_caps.reasoning_efforts);
+                if clamped != ReasoningEffort::Auto {
+                    body["reasoning_effort"] =
+                        json!(resolve_wire_effort_spelling(compat, clamped));
+                }
+            }
         }
     }
 
@@ -1692,6 +1873,7 @@ mod tests {
                 model_id: "deepseek-reasoner".into(),
                 streaming: false,
                 interrupted: true,
+                usage: None,
                 created_at: 1,
             },
             ConversationItem::UserMessage {
@@ -1712,6 +1894,7 @@ mod tests {
                 model_id: "deepseek-reasoner".into(),
                 streaming: false,
                 interrupted: true,
+                usage: None,
                 created_at: 3,
             },
             ConversationItem::UserMessage {
@@ -1732,6 +1915,7 @@ mod tests {
                 model_id: "deepseek-reasoner".into(),
                 streaming: false,
                 interrupted: false,
+                usage: None,
                 created_at: 5,
             },
             ConversationItem::Action {
@@ -1811,6 +1995,7 @@ mod tests {
                 model_id: "claude".into(),
                 streaming: false,
                 interrupted: false,
+                usage: None,
                 created_at: 2,
             },
             ConversationItem::Action {
@@ -2003,6 +2188,7 @@ mod tests {
                 model_id: "m1".into(),
                 streaming: false,
                 interrupted: false,
+                usage: None,
                 created_at: 2,
             },
             ConversationItem::Action {
@@ -2220,6 +2406,7 @@ mod tests {
                 model_id: "m1".into(),
                 streaming: false,
                 interrupted: false,
+                usage: None,
                 created_at: 2,
             },
             ConversationItem::Action {
@@ -2425,6 +2612,7 @@ mod tests {
                 model_id: "gpt-5.4".into(),
                 streaming: false,
                 interrupted: false,
+                usage: None,
                 created_at: 2,
             },
         ];
@@ -2570,6 +2758,7 @@ mod tests {
                 model_id: "gpt-5.4".into(),
                 streaming: false,
                 interrupted: true,
+                usage: None,
                 created_at: 2,
             },
             ConversationItem::UserMessage {
@@ -2590,6 +2779,7 @@ mod tests {
                 model_id: "gpt-5.4".into(),
                 streaming: false,
                 interrupted: true,
+                usage: None,
                 created_at: 4,
             },
             ConversationItem::UserMessage {
@@ -2759,5 +2949,168 @@ mod tests {
         assert!(usage.usage_percent >= 10);
         assert_eq!(usage.active_message_count, 1);
         assert!(usage.has_compaction_summary);
+    }
+
+    #[test]
+    fn provider_compat_config_and_hybrid_usage_anchor_work_end_to_end() {
+        use std::collections::BTreeMap;
+        use sudex_protocol::{ModelCapabilities, StepUsageStats};
+
+        let mut effort_map = BTreeMap::new();
+        effort_map.insert("xhigh".to_string(), "max".to_string());
+
+        let mut caps = ModelCapabilities::default();
+        caps.supports_reasoning = true;
+        caps.compat = ProviderCompatConfig {
+            supports_developer_role: Some(false),
+            max_tokens_field: MaxTokensFieldMode::MaxTokens,
+            thinking_format: ThinkingWireFormat::DeepSeekThinking,
+            max_output_tokens: Some(8192),
+            effort_wire_map: effort_map.clone(),
+        };
+
+        let ds_provider = ProviderProfile {
+            id: "deepseek".into(),
+            name: "DeepSeek".into(),
+            protocol: WireProtocol::OpenAiChatCompletions,
+            endpoint: "https://api.deepseek.com/v1".into(),
+            has_api_key: true,
+            is_local_loopback: false,
+            models: vec![],
+            default_model: "deepseek-reasoner".into(),
+            external_consent_granted: true,
+            verified_at: None,
+            capabilities: caps.clone(),
+        };
+
+        let user_item = ConversationItem::UserMessage {
+            id: "u1".into(),
+            turn_id: "t1".into(),
+            text: "请开启深度思考分析".into(),
+            context_label: None,
+            referenced_files: Vec::new(),
+            attachments: Vec::new(),
+            created_at: 1,
+        };
+
+        let compiled_enabled = compile_provider_request_full(
+            &ds_provider,
+            "deepseek-reasoner",
+            "seg-1",
+            &[],
+            std::slice::from_ref(&user_item),
+            &[],
+            &[],
+            None,
+            Some("系统约束"),
+            None,
+            ReasoningEffort::High,
+            None,
+            None,
+        );
+        assert_eq!(compiled_enabled.body["messages"][0]["role"], "system");
+        assert_eq!(compiled_enabled.body["max_tokens"], 8192);
+        assert!(compiled_enabled.body.get("max_completion_tokens").is_none());
+        assert_eq!(compiled_enabled.body["thinking"]["type"], "enabled");
+        assert!(compiled_enabled.body.get("reasoning_effort").is_none());
+
+        // Effort wire map (`xhigh -> max`) under OpenAI reasoning effort format
+        let mut oai_caps = ModelCapabilities::default();
+        oai_caps.supports_reasoning = true;
+        oai_caps.compat = ProviderCompatConfig {
+            supports_developer_role: Some(true),
+            max_tokens_field: MaxTokensFieldMode::MaxCompletionTokens,
+            thinking_format: ThinkingWireFormat::OpenAiReasoningEffort,
+            max_output_tokens: Some(16384),
+            effort_wire_map: effort_map,
+        };
+        let relay_provider = ProviderProfile {
+            capabilities: oai_caps,
+            ..ds_provider
+        };
+        let compiled_mapped = compile_provider_request_full(
+            &relay_provider,
+            "gpt-5.4",
+            "seg-1",
+            &[],
+            std::slice::from_ref(&user_item),
+            &[],
+            &[],
+            None,
+            Some("系统约束"),
+            None,
+            ReasoningEffort::Xhigh,
+            None,
+            None,
+        );
+        assert_eq!(compiled_mapped.body["messages"][0]["role"], "developer");
+        assert_eq!(compiled_mapped.body["max_completion_tokens"], 16384);
+        assert_eq!(compiled_mapped.body["reasoning_effort"], "max");
+
+        // Hybrid provider-usage anchored ContextUsage
+        let history = vec![
+            user_item,
+            ConversationItem::AssistantMessage {
+                id: "a1".into(),
+                turn_id: "t1".into(),
+                text: "好的，这是第一轮回复。".into(),
+                reasoning_text: None,
+                provider_id: "deepseek".into(),
+                model_id: "deepseek-reasoner".into(),
+                streaming: false,
+                interrupted: false,
+                created_at: 2,
+                usage: Some(StepUsageStats {
+                    input_tokens: 400,
+                    cache_read_tokens: 1600,
+                    cache_write_tokens: 0,
+                    output_tokens: 120,
+                    reasoning_tokens: 50,
+                    ttft_ms: Some(320),
+                    duration_ms: Some(1500),
+                }),
+            },
+            ConversationItem::UserMessage {
+                id: "u2".into(),
+                turn_id: "t2".into(),
+                text: "继续追问第二轮".into(),
+                context_label: None,
+                referenced_files: Vec::new(),
+                attachments: Vec::new(),
+                created_at: 3,
+            },
+        ];
+
+        let anchored = estimate_context_usage_for_route(
+            Some("系统约束"),
+            None,
+            &history,
+            &history,
+            None,
+            128_000,
+            Some(("deepseek", "deepseek-reasoner")),
+        );
+        assert!(anchored.anchored_to_provider_usage);
+        // Anchor is 2000 prompt tokens + assistant a1 + user u2 tail tokens (> 2000)
+        assert!(anchored.estimated_tokens > 2000 && anchored.estimated_tokens < 2100);
+        assert_eq!(anchored.session_input_tokens, 2000);
+        assert_eq!(anchored.session_cache_read_tokens, 1600);
+        assert_eq!(anchored.session_output_tokens, 120);
+        assert_eq!(anchored.last_ttft_ms, Some(320));
+        assert_eq!(anchored.last_duration_ms, Some(1500));
+        assert_eq!(anchored.last_output_tokens, Some(120));
+
+        // Switching route invalidates prompt anchor while retaining session cumulative totals
+        let switched = estimate_context_usage_for_route(
+            Some("系统约束"),
+            None,
+            &history,
+            &history,
+            None,
+            200_000,
+            Some(("anthropic", "claude-sonnet-4-5")),
+        );
+        assert!(!switched.anchored_to_provider_usage);
+        assert_eq!(switched.session_input_tokens, 2000);
     }
 }
