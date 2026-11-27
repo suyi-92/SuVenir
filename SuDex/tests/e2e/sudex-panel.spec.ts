@@ -53,9 +53,13 @@ test('zero horizontal overflow across workspace and 360px sidebar modes in both 
   await expect(page.getByTestId('sudex-settings-btn')).toHaveCount(1);
   await assertNoHorizontalOverflow(page);
 
-  // New thread enters centered empty-hero mode and transitions smoothly to transcript upon sending without losing TextArea focus
+  // New thread enters centered empty-hero DRAFT mode WITHOUT creating an empty '新对话' row in the rail, and persists only upon sending
+  const railItemCountBeforeNew = await page.locator('.sudex-rail-item').count();
   await page.getByTestId('sudex-new-thread-btn').click();
   await expect(page.locator('.sudex-chat-stage')).toHaveAttribute('data-empty-hero', 'true');
+  await expect(page.locator('.sudex-rail-item', { hasText: '新对话' })).toHaveCount(0);
+  expect(await page.locator('.sudex-rail-item').count()).toBe(railItemCountBeforeNew);
+
   const composer = page.getByTestId('sudex-composer-input');
   await composer.focus();
   await expect(composer).toBeFocused();
@@ -63,6 +67,7 @@ test('zero horizontal overflow across workspace and 360px sidebar modes in both 
   await composer.press('Enter');
   await expect(page.locator('.sudex-chat-stage')).not.toHaveAttribute('data-empty-hero', 'true');
   await expect(page.locator('.sudex-user-bubble').first()).toContainText('验证空态居中聚焦切换');
+  await expect(page.locator('.sudex-rail-item', { hasText: '验证空态居中聚焦切换' })).toHaveCount(1);
   await expect(composer).toBeFocused();
   await assertNoHorizontalOverflow(page);
 
@@ -197,9 +202,16 @@ test('model selector switches models in-place and settings view saves provider c
   await page.getByRole('menuitem', { name: /DeepSeek V3/ }).click();
   await expect(page.getByTestId('sudex-model-switch-notice')).toContainText('DeepSeek V3');
 
-  // Open settings view, verify vault badge, test connection and save
+  // Open settings view, verify provider pill zero-jitter on click, vault badge, test connection and save
   await page.getByTestId('sudex-settings-btn').click();
   await expect(page.getByTestId('sudex-settings-view')).toBeVisible();
+  const secondPill = page.locator('.sudex-provider-pill').nth(1);
+  const thirdPill = page.locator('.sudex-provider-pill').nth(2);
+  const thirdBoxBefore = await thirdPill.boundingBox();
+  await secondPill.click();
+  const thirdBoxAfter = await thirdPill.boundingBox();
+  expect(Math.round(thirdBoxAfter!.x)).toBe(Math.round(thirdBoxBefore!.x));
+  await page.locator('.sudex-provider-pill').first().click();
   await expect(page.getByText('密钥已存入系统凭据箱')).toBeVisible();
 
   await page.getByTestId('sudex-test-provider-btn').click();

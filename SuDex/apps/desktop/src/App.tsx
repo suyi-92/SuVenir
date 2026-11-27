@@ -135,6 +135,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
 
   const [threads, setThreads] = React.useState<ThreadSummary[]>([]);
   const [activeThreadId, setActiveThreadId] = React.useState<string | null>(null);
+  const [draftSessionSeq, setDraftSessionSeq] = React.useState<number>(0);
   const activeThreadIdRef = React.useRef<string | null>(activeThreadId);
   activeThreadIdRef.current = activeThreadId;
   const [activeView, setActiveView] = React.useState<SuDexView>('chat');
@@ -349,39 +350,6 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     return unsub;
   }, [client, refreshThreads]);
 
-  const syncEmptyActiveThreadWorkspace = React.useCallback(
-    async (nextRootPath: string | null, nextDisplayName: string | null) => {
-      const curId = activeThreadIdRef.current;
-      if (!curId) return;
-      try {
-        const snap = await client.openThread(curId);
-        if (activeThreadIdRef.current !== curId) return;
-        const isEmptyNewStub =
-          snap.items.length === 0 &&
-          snap.turns.length === 0 &&
-          snap.title === '新对话';
-        if (!isEmptyNewStub) return;
-        if (normalizeWorkspaceKey(snap.workspaceRoot) === normalizeWorkspaceKey(nextRootPath)) {
-          return;
-        }
-        const replacement = await client.createThread({
-          scopeLabel: nextDisplayName ? `@${nextDisplayName}` : null,
-          workspaceRoot: nextRootPath ?? '',
-          providerId: snap.activeProviderId,
-          modelId: snap.activeModelId,
-          reasoningEffort: snap.reasoningEffort ?? null,
-          approvalMode: snap.approvalMode ?? null,
-        });
-        await client.deleteThread(curId).catch(() => {});
-        setActiveThreadId(replacement.id);
-        await refreshThreads();
-      } catch {
-        // Non-fatal
-      }
-    },
-    [client, refreshThreads],
-  );
-
   const bindWorkspacePath = React.useCallback(
     async (targetPath: string) => {
       if (!client.setWorkspace) return;
@@ -395,7 +363,6 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         setWsDraftPath(next.rootPath ?? '');
         setWsPopoverOpen(false);
         releaseWorkspacePopoverFocus();
-        await syncEmptyActiveThreadWorkspace(next.rootPath, next.displayName);
         toast(`已切换至项目 ${next.displayName ?? trimmed}`, { tone: 'positive' });
       } catch (err) {
         setWsError(err instanceof Error ? err.message : String(err));
@@ -403,7 +370,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         setSavingWs(false);
       }
     },
-    [client, releaseWorkspacePopoverFocus, syncEmptyActiveThreadWorkspace, toast],
+    [client, releaseWorkspacePopoverFocus, toast],
   );
 
   const handleSaveWorkspace = React.useCallback(async () => {
@@ -437,16 +404,14 @@ function DesktopShell({ client }: { client: SuDexClient }) {
       setWsDraftPath('');
       setWsPopoverOpen(false);
       releaseWorkspacePopoverFocus();
-      await syncEmptyActiveThreadWorkspace(null, null);
       toast('已切换为不关联项目的通用对话', { tone: 'neutral' });
     } catch (err) {
       setWsError(err instanceof Error ? err.message : String(err));
     } finally {
       setSavingWs(false);
     }
-  }, [client, releaseWorkspacePopoverFocus, syncEmptyActiveThreadWorkspace, toast]);
+  }, [client, releaseWorkspacePopoverFocus, toast]);
 
-  const scopeLabel = workspace.displayName ? `@${workspace.displayName}` : '';
   const recentWorkspaces = workspace.recentWorkspaces ?? [];
   const activeWorkspaceKey = React.useMemo(
     () => normalizeWorkspaceKey(workspace.rootPath),
@@ -469,15 +434,9 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   }, []);
 
   const visibleThreads = React.useMemo(() => {
-    const base =
-      threads.length <= 1
-        ? threads
-        : threads.filter(
-            (th) =>
-              th.id === activeThreadId ||
-              Boolean(th.runningTurnId) ||
-              th.title.trim() !== '新对话',
-          );
+    const base = threads.filter(
+      (th) => Boolean(th.runningTurnId) || th.title.trim() !== '新对话',
+    );
     const q = railFilterQuery.trim().toLowerCase();
     return base.filter((th) => {
       if (th.id === activeThreadId) return true;
@@ -616,48 +575,12 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     });
   }, []);
 
-  const handleRailNewThread = React.useCallback(async () => {
-    try {
-      const currentActive = threads.find((item) => item.id === activeThreadId);
-      if (
-        currentActive &&
-        currentActive.title === '新对话' &&
-        !currentActive.runningTurnId &&
-        normalizeWorkspaceKey(currentActive.workspaceRoot) === activeWorkspaceKey
-      ) {
-        const snap = await client.openThread(currentActive.id);
-        if (snap.items.length === 0 && snap.turns.length === 0) {
-          navigateView('chat');
-          focusComposerInput();
-          return;
-        }
-      }
-      const created = await client.createThread({
-        scopeLabel,
-        workspaceRoot: workspace.rootPath ?? '',
-      });
-      setActiveThreadId(created.id);
-      navigateView('chat');
-      await refreshThreads();
-      focusComposerInput();
-    } catch (err) {
-      toast(
-        `新建对话失败：${err instanceof Error ? err.message : String(err)}`,
-        { tone: 'neutral' },
-      );
-    }
-  }, [
-    activeThreadId,
-    activeWorkspaceKey,
-    client,
-    focusComposerInput,
-    navigateView,
-    refreshThreads,
-    scopeLabel,
-    threads,
-    toast,
-    workspace.rootPath,
-  ]);
+  const handleRailNewThread = React.useCallback(() => {
+    setActiveThreadId(null);
+    setDraftSessionSeq((s) => s + 1);
+    navigateView('chat');
+    focusComposerInput();
+  }, [focusComposerInput, navigateView]);
 
   const handleGroupNewThread = React.useCallback(
     async (groupRootPath: string | null) => {
@@ -683,51 +606,9 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         if (effectiveRoot && targetKey) {
           setCollapsedGroups((prev) => ({ ...prev, [targetKey]: false }));
         }
-        const currentActive = threads.find((item) => item.id === activeThreadId);
-        if (
-          currentActive &&
-          currentActive.title === '新对话' &&
-          !currentActive.runningTurnId
-        ) {
-          const snap = await client.openThread(currentActive.id);
-          if (snap.items.length === 0 && snap.turns.length === 0) {
-            if (
-              normalizeWorkspaceKey(currentActive.workspaceRoot) ===
-              normalizeWorkspaceKey(effectiveRoot)
-            ) {
-              navigateView('chat');
-              focusComposerInput();
-              return;
-            }
-            const targetScope = effectiveRoot
-              ? `@${formatWorkspaceShortLabel(effectiveRoot)}`
-              : null;
-            const created = await client.createThread({
-              scopeLabel: targetScope,
-              workspaceRoot: effectiveRoot ?? '',
-              providerId: snap.activeProviderId,
-              modelId: snap.activeModelId,
-              reasoningEffort: snap.reasoningEffort ?? null,
-              approvalMode: snap.approvalMode ?? null,
-            });
-            await client.deleteThread(currentActive.id).catch(() => {});
-            setActiveThreadId(created.id);
-            navigateView('chat');
-            await refreshThreads();
-            focusComposerInput();
-            return;
-          }
-        }
-        const targetScope = effectiveRoot
-          ? `@${formatWorkspaceShortLabel(effectiveRoot)}`
-          : null;
-        const created = await client.createThread({
-          scopeLabel: targetScope,
-          workspaceRoot: effectiveRoot ?? '',
-        });
-        setActiveThreadId(created.id);
+        setActiveThreadId(null);
+        setDraftSessionSeq((s) => s + 1);
         navigateView('chat');
-        await refreshThreads();
         focusComposerInput();
       } catch (err) {
         toast(
@@ -736,16 +617,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         );
       }
     },
-    [
-      activeThreadId,
-      activeWorkspaceKey,
-      client,
-      focusComposerInput,
-      navigateView,
-      refreshThreads,
-      threads,
-      toast,
-    ],
+    [activeWorkspaceKey, client, focusComposerInput, navigateView, toast],
   );
 
   const handleDeleteRailThread = React.useCallback(
@@ -1172,6 +1044,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
               client={client}
               presentation="sidebar"
               activeThreadId={activeThreadId}
+              draftSessionSeq={draftSessionSeq}
               onActiveThreadChange={setActiveThreadId}
               onSelectThreadWorkspace={handleSelectThreadWorkspaceFromPanel}
               onThreadsChanged={handleThreadsChanged}
@@ -1909,9 +1782,10 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                 <nav className="sudex-rail-actions" aria-label="主导航">
                   <NavItem
                     compact
+                    active={activeView === 'chat' && activeThreadId === null}
                     leading={<SquarePen size={16} strokeWidth={1.75} />}
                     label="新建对话"
-                    onClick={() => void handleRailNewThread()}
+                    onClick={handleRailNewThread}
                     data-testid="sudex-new-thread-btn"
                   />
                   <NavItem
@@ -2317,6 +2191,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
               ) : undefined
             }
             activeThreadId={activeThreadId}
+            draftSessionSeq={draftSessionSeq}
             onActiveThreadChange={setActiveThreadId}
             onSelectThreadWorkspace={handleSelectThreadWorkspaceFromPanel}
             onThreadsChanged={handleThreadsChanged}

@@ -71,13 +71,24 @@
   min-width: 0;
 }
 
-/* Frameless window controls integrated directly into stage header (Codex-style) */
+/* Frameless window controls integrated cleanly into stage header with subtle vertical divider */
 .sudex-win-controls {
+  position: relative;
   display: inline-flex;
   align-items: stretch;
   align-self: stretch;
-  margin-left: 6px;
+  margin-left: 8px;
+  padding-left: 6px;
   flex: none;
+}
+
+.sudex-win-controls::before {
+  content: "";
+  align-self: center;
+  width: 1px;
+  height: 15px;
+  margin-right: 4px;
+  background: var(--sk-border);
 }
 
 .sudex-win-btn {

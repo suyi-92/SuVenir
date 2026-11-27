@@ -51,7 +51,7 @@
   --sudex-send-ready-fg: #ffffff;
 }
 
-/* Minimal single header bar */
+/* Minimal single header bar — cleanly separated from chat body & right overview (Image 3 style) */
 .sudex-panel-header {
   display: flex;
   align-items: center;
@@ -59,7 +59,8 @@
   gap: var(--sk-space-2);
   min-height: 44px;
   padding: 0 14px 0 18px;
-  border-bottom: 1px solid var(--sk-border-subtle);
+  border-bottom: 1px solid var(--sk-border);
+  background: var(--sk-bg-canvas);
   min-width: 0;
   flex: none;
   user-select: none;
@@ -76,9 +77,8 @@
   padding-right: 0;
 }
 
-.sudex-panel[data-presentation="workspace"] .sudex-panel-header[data-view="chat"],
 .sudex-panel-header[data-empty-hero="true"] {
-  border-bottom-color: transparent;
+  border-bottom-color: var(--sk-border-subtle);
 }
 
 .sudex-panel[data-presentation="sidebar"] .sudex-panel-header {
@@ -90,9 +90,24 @@
 .sudex-panel-header-main {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
   flex: 1;
+}
+
+.sudex-header-breadcrumb-ws {
+  font-size: 13px;
+  font-weight: 450;
+  color: var(--sk-fg-muted);
+  white-space: nowrap;
+  flex: none;
+}
+
+.sudex-header-breadcrumb-sep {
+  font-size: 13px;
+  color: var(--sk-fg-subtle);
+  user-select: none;
+  flex: none;
 }
 
 .sudex-panel-header-leading {
@@ -218,11 +233,11 @@
 }
 
 .sudex-inspector-rail {
-  width: 214px;
+  width: 232px;
   flex: none;
   display: flex;
   flex-direction: column;
-  padding: 4px 14px 16px 4px;
+  padding: 16px 18px 20px 10px;
   min-width: 0;
   background: var(--sk-bg-canvas);
 }
@@ -230,9 +245,9 @@
 @media (max-width: 900px) {
   .sudex-inspector-rail {
     position: absolute;
-    top: 4px;
-    right: 12px;
-    width: 204px;
+    top: 12px;
+    right: 14px;
+    width: 212px;
     padding: 0;
     z-index: 12;
     background: transparent;
@@ -1569,7 +1584,7 @@
 .sudex-settings-tab-btn[data-active="true"] {
   background: var(--sk-bg-selected);
   color: var(--sk-fg);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 :root:not([data-ui-input-modality="pointer"]) .sudex-settings-tab-btn:focus-visible {
@@ -1647,7 +1662,7 @@
   background: var(--sk-bg-surface);
   color: var(--sk-fg-secondary);
   font-size: 13px;
-  font-weight: 450;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
   max-width: 100%;
@@ -1664,7 +1679,7 @@
   background: var(--sk-fg);
   border-color: var(--sk-fg);
   color: var(--sk-bg-canvas);
-  font-weight: 550;
+  font-weight: 500;
 }
 
 .sudex-provider-pill-label {

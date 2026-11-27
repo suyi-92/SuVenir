@@ -175,7 +175,9 @@ export interface SuDexPanelProps {
   /** Explicitly opt in/out of the workspace auto-approve selector. Defaults to true only in `workspace` presentation so embedded sidebars (e.g. SuTerm) never expose it accidentally. */
   allowApprovalModeToggle?: boolean;
   activeThreadId?: string | null;
-  onActiveThreadChange?: (threadId: string) => void;
+  /** Incremented by external host when explicitly requesting a fresh unsent draft session (`activeThreadId = null`). */
+  draftSessionSeq?: number;
+  onActiveThreadChange?: (threadId: string | null) => void;
   /** Optional host hook invoked when the user explicitly opens a thread from History view so desktop shells can sync workspace binding identically to rail clicks. */
   onSelectThreadWorkspace?: (workspaceRoot: string | null) => void | Promise<void>;
   onThreadsChanged?: () => void;
@@ -492,6 +494,7 @@ export function SuDexPanel({
   onExtensionsSummaryChange,
   allowApprovalModeToggle,
   activeThreadId: controlledThreadId,
+  draftSessionSeq = 0,
   onActiveThreadChange,
   onSelectThreadWorkspace,
   onThreadsChanged,
@@ -526,6 +529,10 @@ export function SuDexPanel({
   const providersRef = React.useRef<ProviderProfile[]>(providers);
   providersRef.current = providers;
   const [snapshot, setSnapshot] = React.useState<ThreadSnapshot | null>(null);
+  const [draftProviderId, setDraftProviderId] = React.useState<string | null>(null);
+  const [draftModelId, setDraftModelId] = React.useState<string | null>(null);
+  const bootstrappedRef = React.useRef(false);
+  const prevDraftSessionSeqRef = React.useRef(draftSessionSeq);
   const [draft, setDraft] = React.useState('');
   const [referencedFiles, setReferencedFiles] = React.useState<string[]>([]);
   const [pendingImages, setPendingImages] = React.useState<PendingImageAttachment[]>([]);
@@ -806,7 +813,36 @@ export function SuDexPanel({
     setSettingsFeedback(null);
   }, []);
 
-  // Initial bootstrap
+  const enterDraftSession = React.useCallback(
+    (options?: { focusInput?: boolean; notifyHost?: boolean }) => {
+      setDraftProviderId((cur) => snapshot?.activeProviderId ?? cur);
+      setDraftModelId((cur) => snapshot?.activeModelId ?? cur);
+      activeThreadIdRef.current = null;
+      setSnapshot(null);
+      setPendingConsent(null);
+      setStatusBanner(null);
+      setReferencedFiles([]);
+      setPendingImages([]);
+      setMentionItems([]);
+      setUserPausedFollow(false);
+      userPausedRef.current = false;
+      setView('chat');
+      if (options?.notifyHost) {
+        onActiveThreadChange?.(null);
+      }
+      if (options?.focusInput && typeof document !== 'undefined') {
+        requestAnimationFrame(() => {
+          const input = document.querySelector<HTMLTextAreaElement>(
+            '[data-testid="sudex-composer-input"]',
+          );
+          input?.focus();
+        });
+      }
+    },
+    [onActiveThreadChange, setView, snapshot?.activeModelId, snapshot?.activeProviderId],
+  );
+
+  // Initial bootstrap (never creates empty stub threads; cleans leftover 0-message stubs)
   React.useEffect(() => {
     let cancelled = false;
     void (async () => {
@@ -816,15 +852,39 @@ export function SuDexPanel({
         setProviders(loadedProviders);
         if (loadedProviders.length > 0) {
           syncSettingsDraftFromProvider(loadedProviders[0]);
+          setDraftProviderId((cur) => cur ?? loadedProviders[0]!.id);
+          setDraftModelId((cur) => cur ?? loadedProviders[0]!.defaultModel);
         }
 
         const threads = await client.listThreads();
         if (cancelled) return;
 
+        const nonStubThreads: typeof threads = [];
+        let deletedAnyStub = false;
+        for (const th of threads) {
+          if (th.title.trim() === '新对话' && !th.runningTurnId) {
+            try {
+              const checkSnap = await client.openThread(th.id);
+              if (checkSnap.items.length === 0 && checkSnap.turns.length === 0) {
+                await client.deleteThread(th.id).catch(() => {});
+                deletedAnyStub = true;
+                continue;
+              }
+            } catch {
+              // Keep if check fails
+            }
+          }
+          nonStubThreads.push(th);
+        }
+        if (cancelled) return;
+        if (deletedAnyStub) {
+          onThreadsChangedRef.current?.();
+        }
+
         const preferredId =
-          controlledThreadId && threads.some((t) => t.id === controlledThreadId)
+          controlledThreadId && nonStubThreads.some((t) => t.id === controlledThreadId)
             ? controlledThreadId
-            : threads[0]?.id;
+            : nonStubThreads[0]?.id;
 
         if (preferredId) {
           const snap = await client.openThread(preferredId);
@@ -832,20 +892,18 @@ export function SuDexPanel({
           activeThreadIdRef.current = snap.id;
           latestSeqRef.current = snap.latestSeq;
           setSnapshot(snap);
+          setDraftProviderId(snap.activeProviderId);
+          setDraftModelId(snap.activeModelId);
+          bootstrappedRef.current = true;
           onActiveThreadChange?.(snap.id);
         } else {
-          const created = await client.createThread({
-            scopeLabel: defaultScopeLabel || null,
-            workspaceRoot: defaultWorkspaceRoot ?? undefined,
-          });
-          if (cancelled) return;
-          activeThreadIdRef.current = created.id;
-          latestSeqRef.current = created.latestSeq;
-          setSnapshot(created);
-          onActiveThreadChange?.(created.id);
-          onThreadsChanged?.();
+          activeThreadIdRef.current = null;
+          setSnapshot(null);
+          bootstrappedRef.current = true;
+          onActiveThreadChange?.(null);
         }
       } catch (err) {
+        bootstrappedRef.current = true;
         if (!cancelled) {
           setStatusBanner({
             tone: 'danger',
@@ -859,9 +917,19 @@ export function SuDexPanel({
     };
   }, [client]);
 
-  // Respond to external controlledThreadId switches (e.g. left rail in workspace mode)
+  // Respond to external controlledThreadId / draftSessionSeq switches (e.g. left rail in workspace mode)
   React.useEffect(() => {
-    if (!controlledThreadId || controlledThreadId === activeThreadIdRef.current) {
+    const seqChanged = prevDraftSessionSeqRef.current !== draftSessionSeq;
+    prevDraftSessionSeqRef.current = draftSessionSeq;
+
+    if (!controlledThreadId) {
+      if (seqChanged || (bootstrappedRef.current && activeThreadIdRef.current !== null)) {
+        enterDraftSession({ focusInput: seqChanged, notifyHost: false });
+      }
+      return;
+    }
+
+    if (controlledThreadId === activeThreadIdRef.current) {
       return;
     }
     let cancelled = false;
@@ -872,6 +940,8 @@ export function SuDexPanel({
         activeThreadIdRef.current = snap.id;
         latestSeqRef.current = Math.max(latestSeqRef.current, snap.latestSeq);
         setSnapshot(snap);
+        setDraftProviderId(snap.activeProviderId);
+        setDraftModelId(snap.activeModelId);
         setPendingConsent(null);
         setReferencedFiles([]);
         setMentionItems([]);
@@ -891,7 +961,7 @@ export function SuDexPanel({
     return () => {
       cancelled = true;
     };
-  }, [client, controlledThreadId]);
+  }, [client, controlledThreadId, draftSessionSeq, enterDraftSession]);
 
   const scrollToBottomImmediate = React.useCallback(() => {
     const el = transcriptRef.current;
@@ -1152,12 +1222,17 @@ export function SuDexPanel({
     );
   }, [snapshot]);
 
+  const effectiveProviderId = snapshot ? snapshot.activeProviderId : draftProviderId;
   const activeProvider = React.useMemo(
-    () => providers.find((p) => p.id === snapshot?.activeProviderId) ?? providers[0] ?? null,
-    [providers, snapshot?.activeProviderId],
+    () => providers.find((p) => p.id === effectiveProviderId) ?? providers[0] ?? null,
+    [effectiveProviderId, providers],
   );
 
-  const activeModelId = snapshot?.activeModelId ?? activeProvider?.defaultModel ?? '';
+  const activeModelId = snapshot
+    ? snapshot.activeModelId
+    : draftModelId && activeProvider?.models.some((m) => m.id === draftModelId)
+      ? draftModelId
+      : activeProvider?.defaultModel ?? '';
 
   const activeModelCaps = React.useMemo(
     () =>
@@ -1205,66 +1280,8 @@ export function SuDexPanel({
   }, [activeModelId, activeProvider, presentation]);
 
   const handleNewThread = React.useCallback(async () => {
-    try {
-      if (
-        snapshot &&
-        snapshot.items.length === 0 &&
-        snapshot.turns.length === 0 &&
-        !pendingConsent
-      ) {
-        setStatusBanner(null);
-        setReferencedFiles([]);
-        setPendingImages([]);
-        setMentionItems([]);
-        setUserPausedFollow(false);
-        userPausedRef.current = false;
-        setView('chat');
-        requestAnimationFrame(() => {
-          const input = document.querySelector<HTMLTextAreaElement>(
-            '[data-testid="sudex-composer-input"]',
-          );
-          input?.focus();
-        });
-        return;
-      }
-      const created = await client.createThread({
-        scopeLabel: defaultScopeLabel || null,
-        workspaceRoot: defaultWorkspaceRoot ?? undefined,
-        providerId: snapshot?.activeProviderId ?? null,
-        modelId: snapshot?.activeModelId ?? null,
-        reasoningEffort,
-        approvalMode,
-      });
-      activeThreadIdRef.current = created.id;
-      latestSeqRef.current = Math.max(latestSeqRef.current, created.latestSeq);
-      setSnapshot(created);
-      setPendingConsent(null);
-      setStatusBanner(null);
-      setReferencedFiles([]);
-      setPendingImages([]);
-      setMentionItems([]);
-      setUserPausedFollow(false);
-      userPausedRef.current = false;
-      setView('chat');
-      onActiveThreadChange?.(created.id);
-      onThreadsChanged?.();
-    } catch (err) {
-      setStatusBanner({
-        tone: 'danger',
-        text: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }, [
-    approvalMode,
-    client,
-    defaultScopeLabel,
-    defaultWorkspaceRoot,
-    onActiveThreadChange,
-    onThreadsChanged,
-    pendingConsent,
-    reasoningEffort,
-    snapshot,
-  ]);
+    enterDraftSession({ focusInput: true, notifyHost: true });
+  }, [enterDraftSession]);
 
   const handleCompactThread = React.useCallback(
     async (focusNote?: string | null) => {
@@ -1614,8 +1631,7 @@ export function SuDexPanel({
         }
       }
 
-      if ((!trimmed && attachmentsToSend.length === 0) || !snapshot) return;
-      const targetThreadId = snapshot.id;
+      if (!trimmed && attachmentsToSend.length === 0) return;
       setStatusBanner(null);
 
       const commandId =
@@ -1629,7 +1645,24 @@ export function SuDexPanel({
             : null;
       const shouldClearDraft = options?.clearDraft ?? true;
 
+      let targetThreadId = snapshot?.id ?? null;
       try {
+        if (!targetThreadId) {
+          const created = await client.createThread({
+            scopeLabel: defaultScopeLabel || null,
+            workspaceRoot: defaultWorkspaceRoot ?? undefined,
+            providerId: activeProvider?.id ?? null,
+            modelId: activeModelId || null,
+            reasoningEffort: effectiveReasoningEffort,
+            approvalMode,
+          });
+          targetThreadId = created.id;
+          activeThreadIdRef.current = created.id;
+          latestSeqRef.current = Math.max(latestSeqRef.current, created.latestSeq);
+          setSnapshot(created);
+          onActiveThreadChange?.(created.id);
+        }
+
         const outcome = await client.startTurn({
           threadId: targetThreadId,
           clientCommandId: commandId,
@@ -1686,12 +1719,16 @@ export function SuDexPanel({
       }
     },
     [
+      activeModelId,
+      activeProvider?.id,
       approvalMode,
       client,
       contextChipActive,
       defaultScopeLabel,
+      defaultWorkspaceRoot,
       effectiveReasoningEffort,
       executeSlashCommand,
+      onActiveThreadChange,
       pendingImages,
       referencedFiles,
       scrollToBottomImmediate,
@@ -1783,7 +1820,15 @@ export function SuDexPanel({
 
   const handleSelectModel = React.useCallback(
     async (providerId: string, modelId: string) => {
-      if (!snapshot) return;
+      if (!snapshot) {
+        setDraftProviderId(providerId);
+        setDraftModelId(modelId);
+        setPendingConsent(null);
+        const p = providers.find((item) => item.id === providerId);
+        const mLabel = p?.models.find((m) => m.id === modelId)?.label ?? modelId;
+        toast(`已切换模型为 ${mLabel}`, { tone: 'positive' });
+        return;
+      }
       const targetThreadId = snapshot.id;
       try {
         const res = await client.selectModel({
@@ -1808,7 +1853,7 @@ export function SuDexPanel({
         }
       }
     },
-    [client, snapshot, toast],
+    [client, providers, snapshot, toast],
   );
 
   const handleSelectReasoningEffort = React.useCallback(
@@ -2052,8 +2097,7 @@ export function SuDexPanel({
     const items: MenuItemEntry[] = [];
     for (const p of providers) {
       for (const m of p.models) {
-        const isCurrent =
-          snapshot?.activeProviderId === p.id && snapshot?.activeModelId === m.id;
+        const isCurrent = activeProvider?.id === p.id && activeModelId === m.id;
         items.push({
           id: `model:${p.id}:${m.id}`,
           label: `${p.name} · ${m.label}`,
@@ -2077,12 +2121,11 @@ export function SuDexPanel({
     });
     return items;
   }, [
+    activeModelId,
     activeProvider?.id,
     handleOpenSettingsForProvider,
     handleSelectModel,
     providers,
-    snapshot?.activeModelId,
-    snapshot?.activeProviderId,
   ]);
 
   const handleTranscriptScroll = React.useCallback(() => {
@@ -2331,14 +2374,9 @@ export function SuDexPanel({
             setSnapshot(next);
             onActiveThreadChange?.(next.id);
           } else {
-            const created = await client.createThread({
-              scopeLabel: defaultScopeLabel || null,
-              workspaceRoot: defaultWorkspaceRoot ?? undefined,
-            });
-            activeThreadIdRef.current = created.id;
-            latestSeqRef.current = Math.max(latestSeqRef.current, created.latestSeq);
-            setSnapshot(created);
-            onActiveThreadChange?.(created.id);
+            activeThreadIdRef.current = null;
+            setSnapshot(null);
+            onActiveThreadChange?.(null);
           }
         }
       } catch (err) {
@@ -2612,6 +2650,12 @@ export function SuDexPanel({
       const nextList = await client.listProviders();
       setProviders(nextList);
       syncSettingsDraftFromProvider(saved);
+      if (!snapshot && (saved.hasApiKey || saved.isLocalLoopback)) {
+        if (activeWasUnconfigured || draftProviderId === saved.id) {
+          setDraftProviderId(saved.id);
+          setDraftModelId(saved.defaultModel);
+        }
+      }
       if (
         snapshot &&
         !isStreaming &&
@@ -3083,6 +3127,18 @@ export function SuDexPanel({
   const isSubViewChromeless =
     hideSubViewChrome && (view === 'settings' || view === 'customize');
 
+  const displayContextUsage = React.useMemo(() => {
+    if (snapshot?.contextUsage) return snapshot.contextUsage;
+    if (!activeModelCaps) return null;
+    return {
+      estimatedTokens: 0,
+      contextWindow: activeModelCaps.contextWindow,
+      usagePercent: 0,
+      activeMessageCount: 0,
+      hasCompactionSummary: false,
+    };
+  }, [activeModelCaps, snapshot?.contextUsage]);
+
   const composerPopupPlacement = isEmptyHero ? 'bottom' : 'top';
 
   const renderComposerFrame = () => (
@@ -3323,33 +3379,33 @@ export function SuDexPanel({
           }
           footerRight={
             <div className="sudex-composer-right-bar">
-              {snapshot?.contextUsage ? (
-                client.compactThread ? (
+              {displayContextUsage ? (
+                client.compactThread && snapshot ? (
                   <DropdownMenu
                     side="top"
                     align="end"
-                    tooltip={`上下文用量：${snapshot.contextUsage.estimatedTokens.toLocaleString()} / ${snapshot.contextUsage.contextWindow.toLocaleString()} tokens（${snapshot.contextUsage.usagePercent}%）`}
+                    tooltip={`上下文用量：${displayContextUsage.estimatedTokens.toLocaleString()} / ${displayContextUsage.contextWindow.toLocaleString()} tokens（${displayContextUsage.usagePercent}%）`}
                     trigger={
                       <Button
                         variant={
-                          snapshot.contextUsage.usagePercent >= 75 ? 'secondary' : 'ghost'
+                          displayContextUsage.usagePercent >= 75 ? 'secondary' : 'ghost'
                         }
                         size="xs"
                         className="sudex-composer-context-btn"
                         loading={compacting}
                         disabled={isStreaming || isAwaitingApproval}
-                        aria-label={`上下文 ${snapshot.contextUsage.usagePercent}%`}
+                        aria-label={`上下文 ${displayContextUsage.usagePercent}%`}
                         data-testid="sudex-context-usage"
                       >
                         <span className="sudex-context-ring-inner">
-                          <ContextRingIcon percent={snapshot.contextUsage.usagePercent} />
-                          {snapshot.contextUsage.usagePercent > 0 ? (
+                          <ContextRingIcon percent={displayContextUsage.usagePercent} />
+                          {displayContextUsage.usagePercent > 0 ? (
                             <span className="sudex-context-pct-text">
-                              {`${snapshot.contextUsage.usagePercent}%`}
+                              {`${displayContextUsage.usagePercent}%`}
                             </span>
                           ) : null}
                           <span className="sudex-sr-only">
-                            {`上下文 ${snapshot.contextUsage.usagePercent}%`}
+                            {`上下文 ${displayContextUsage.usagePercent}%`}
                           </span>
                         </span>
                       </Button>
@@ -3357,11 +3413,11 @@ export function SuDexPanel({
                     items={[
                       {
                         id: 'ctx-stats',
-                        label: `估算 ${snapshot.contextUsage.estimatedTokens.toLocaleString()} / ${snapshot.contextUsage.contextWindow.toLocaleString()} tokens（${snapshot.contextUsage.usagePercent}%）`,
+                        label: `估算 ${displayContextUsage.estimatedTokens.toLocaleString()} / ${displayContextUsage.contextWindow.toLocaleString()} tokens（${displayContextUsage.usagePercent}%）`,
                         disabled: true,
                         onSelect: () => {},
                       },
-                      ...(snapshot.contextUsage.hasCompactionSummary
+                      ...(displayContextUsage.hasCompactionSummary
                         ? [
                             {
                               id: 'ctx-has-summary',
@@ -3386,17 +3442,17 @@ export function SuDexPanel({
                 ) : (
                   <span
                     className="sudex-context-ring-static"
-                    title={`上下文 ${snapshot.contextUsage.usagePercent}%`}
+                    title={`上下文 ${displayContextUsage.usagePercent}%`}
                     data-testid="sudex-context-usage"
                   >
-                    <ContextRingIcon percent={snapshot.contextUsage.usagePercent} />
-                    {snapshot.contextUsage.usagePercent > 0 ? (
+                    <ContextRingIcon percent={displayContextUsage.usagePercent} />
+                    {displayContextUsage.usagePercent > 0 ? (
                       <span className="sudex-context-pct-text">
-                        {`${snapshot.contextUsage.usagePercent}%`}
+                        {`${displayContextUsage.usagePercent}%`}
                       </span>
                     ) : null}
                     <span className="sudex-sr-only">
-                      {`上下文 ${snapshot.contextUsage.usagePercent}%`}
+                      {`上下文 ${displayContextUsage.usagePercent}%`}
                     </span>
                   </span>
                 )
@@ -3608,13 +3664,23 @@ export function SuDexPanel({
               </span>
             )}
             {isSubViewChromeless ? null : (
-              <div
-                className="sudex-header-title"
-                data-muted={view === 'chat' && isEmptyHero ? 'true' : undefined}
-                title={headerTitle}
-              >
-                {headerTitle}
-              </div>
+              <>
+                {view === 'chat' && presentation === 'workspace' && threadWorkspaceTag ? (
+                  <>
+                    <span className="sudex-header-breadcrumb-ws">{threadWorkspaceTag}</span>
+                    <span className="sudex-header-breadcrumb-sep" aria-hidden="true">
+                      /
+                    </span>
+                  </>
+                ) : null}
+                <div
+                  className="sudex-header-title"
+                  data-muted={view === 'chat' && isEmptyHero ? 'true' : undefined}
+                  title={headerTitle}
+                >
+                  {headerTitle}
+                </div>
+              </>
             )}
             {view === 'chat' && isAwaitingApproval ? (
               <Badge tone="accent">等待审批确认</Badge>
