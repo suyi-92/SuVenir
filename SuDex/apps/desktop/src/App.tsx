@@ -344,6 +344,15 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         if (ev.payload.type === 'workspaceUpdated') {
           setWorkspace(ev.payload.workspace);
           setWsDraftPath(ev.payload.workspace.rootPath ?? '');
+        } else if (ev.payload.type === 'threadSummaryUpdated') {
+          const updatedSummary = ev.payload.summary;
+          setThreads((prev) => {
+            const idx = prev.findIndex((t) => t.id === updatedSummary.id);
+            if (idx >= 0) {
+              return prev.map((t, i) => (i === idx ? updatedSummary : t));
+            }
+            return [updatedSummary, ...prev];
+          });
         }
       },
     });
@@ -700,6 +709,53 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     },
     [syncWorkspaceForThread],
   );
+
+  const renderRailThreadTrailing = React.useCallback((th: ThreadSummary) => {
+    const qCount = th.queuedCount ?? 0;
+    if (th.hasPendingApproval) {
+      return (
+        <span
+          className="sudex-rail-status-pill"
+          data-status="approval"
+          title="等待人工审批确认"
+          data-testid="sudex-rail-status-approval"
+        >
+          <span className="sudex-rail-status-dot" data-status="approval" aria-hidden="true" />
+          <span>{qCount > 0 ? `待批 +${qCount}` : '待批'}</span>
+        </span>
+      );
+    }
+    if (th.runningTurnId) {
+      return (
+        <span
+          className="sudex-rail-status-inline"
+          title={qCount > 0 ? `运行中（排队 ${qCount} 条）` : '运行中'}
+          data-testid="sudex-rail-status-running"
+        >
+          <span className="sudex-rail-spinner" aria-hidden="true" />
+          {qCount > 0 ? (
+            <span className="sudex-rail-queue-badge" data-testid="sudex-rail-status-queued">
+              {`+${qCount}`}
+            </span>
+          ) : null}
+        </span>
+      );
+    }
+    if (th.lastTurnStatus === 'failed') {
+      return (
+        <span className="sudex-rail-status-inline" title="上一轮执行失败">
+          <span
+            className="sudex-rail-status-dot"
+            data-status="failed"
+            data-testid="sudex-rail-status-failed"
+            aria-label="上一轮失败"
+          />
+          <span className="sudex-rail-time">{formatCompactTime(th.updatedAt)}</span>
+        </span>
+      );
+    }
+    return <span className="sudex-rail-time">{formatCompactTime(th.updatedAt)}</span>;
+  }, []);
 
   const renderWorkspacePopover = (placement: 'rail' | 'topbar') => {
     if (!client.setWorkspace) return null;
@@ -1866,11 +1922,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                                 compact
                                 active={isActive}
                                 label={th.title}
-                                trailing={
-                                  <span className="sudex-rail-time">
-                                    {formatCompactTime(th.updatedAt)}
-                                  </span>
-                                }
+                                trailing={renderRailThreadTrailing(th)}
                                 title={th.title}
                                 onClick={() => void handleSelectRailThread(th)}
                               />
@@ -2015,11 +2067,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                                           compact
                                           active={isActive}
                                           label={th.title}
-                                          trailing={
-                                            <span className="sudex-rail-time">
-                                              {formatCompactTime(th.updatedAt)}
-                                            </span>
-                                          }
+                                          trailing={renderRailThreadTrailing(th)}
                                           title={th.title}
                                           onClick={() => void handleSelectRailThread(th)}
                                           data-testid={`sudex-rail-thread-${th.id}`}
@@ -2116,11 +2164,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                                 compact
                                 active={isActive}
                                 label={th.title}
-                                trailing={
-                                  <span className="sudex-rail-time">
-                                    {formatCompactTime(th.updatedAt)}
-                                  </span>
-                                }
+                                trailing={renderRailThreadTrailing(th)}
                                 title={th.title}
                                 onClick={() => void handleSelectRailThread(th)}
                                 data-testid={`sudex-rail-thread-${th.id}`}

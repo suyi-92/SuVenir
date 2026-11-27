@@ -6,11 +6,14 @@ import {
   ChevronRight,
   Clock,
   Code2,
+  Copy,
+  CornerDownRight,
   Download,
   FileCode2,
   FileDiff,
   Folder,
   FolderOpen,
+  GitBranch,
   Layers,
   ListTodo,
   MoreHorizontal,
@@ -25,6 +28,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Square,
+  SquarePen,
   Trash2,
   X,
 } from 'lucide-react';
@@ -83,6 +87,7 @@ import type {
   HistorySearchResult,
   ImageAttachmentInput,
   ImageAttachmentMeta,
+  InboxDeliveryMode,
   MaxTokensFieldMode,
   McpServerProfile,
   ModelCapabilities,
@@ -92,12 +97,14 @@ import type {
   PromptsOverview,
   ProviderCompatConfig,
   ProviderProfile,
+  QueuedPromptItem,
   ReasoningEffort,
   RuntimeEvent,
   SkillsOverview,
   SuDexClient,
   ThinkingWireFormat,
   ThreadSnapshot,
+  TurnRecord,
   WireProtocol,
 } from './types.ts';
 
@@ -463,6 +470,186 @@ interface PendingImageAttachment extends ImageAttachmentInput {
   previewDataUrl: string;
 }
 
+interface SessionDraftEntry {
+  text: string;
+  referencedFiles: string[];
+  pendingImages: PendingImageAttachment[];
+}
+
+function buildSessionDraftKey(
+  threadId: string | null | undefined,
+  wsRoot: string | null | undefined,
+): string {
+  if (threadId && threadId.trim()) {
+    return `thread:${threadId.trim()}`;
+  }
+  return `draft:${normalizeWorkspaceKey(wsRoot) ?? '__general__'}`;
+}
+
+type TranscriptRenderEntry =
+  | {
+      type: 'single';
+      item: ConversationItem;
+    }
+  | {
+      type: 'processGroup';
+      id: string;
+      turnId: string;
+      items: ConversationItem[];
+      summaryLabel: string;
+      defaultOpen: boolean;
+    };
+
+function buildProcessGroupSummary(
+  actionItems: ReadonlyArray<Extract<ConversationItem, { kind: 'action' }>>,
+  turnDurationSec: number | null,
+): string {
+  let readCount = 0;
+  let searchCount = 0;
+  let editCount = 0;
+  let cmdCount = 0;
+  let otherCount = 0;
+  for (const act of actionItems) {
+    const tName = act.toolName ?? '';
+    const verb = act.verb ?? '';
+    if (
+      tName === 'workspace_search' ||
+      tName.includes('search') ||
+      verb.includes('检索') ||
+      verb.includes('搜索')
+    ) {
+      searchCount += 1;
+    } else if (
+      tName === 'file_read' ||
+      tName === 'tool_output_read' ||
+      tName === 'skill_read' ||
+      tName === 'sukit_context' ||
+      verb.includes('读取') ||
+      verb.includes('查阅') ||
+      verb.includes('检查配置')
+    ) {
+      readCount += 1;
+    } else if (
+      tName === 'file_edit' ||
+      tName === 'file_write' ||
+      verb.includes('修改') ||
+      verb.includes('写入')
+    ) {
+      editCount += 1;
+    } else if (
+      tName === 'command_run' ||
+      tName === 'sukit_check' ||
+      verb.includes('运行') ||
+      verb.includes('门禁')
+    ) {
+      cmdCount += 1;
+    } else {
+      otherCount += 1;
+    }
+  }
+  const parts: string[] = [];
+  if (turnDurationSec && turnDurationSec > 0) {
+    parts.push(`用时 ${turnDurationSec}s`);
+  } else {
+    parts.push(`已执行 ${actionItems.length} 步操作`);
+  }
+  if (searchCount > 0) parts.push(`检索 ${searchCount} 次`);
+  if (readCount > 0) parts.push(`读取 ${readCount} 项`);
+  if (editCount > 0) parts.push(`修改 ${editCount} 处`);
+  if (cmdCount > 0) parts.push(`命令/检查 ${cmdCount} 次`);
+  if (otherCount > 0) parts.push(`工具 ${otherCount} 次`);
+  return parts.join(' · ');
+}
+
+function partitionTranscriptEntries(
+  items: ReadonlyArray<ConversationItem>,
+  turns: ReadonlyArray<TurnRecord>,
+  runningTurnIds: ReadonlySet<string>,
+  failedTurnIds: ReadonlySet<string>,
+  turnDurationSecMap: ReadonlyMap<string, number>,
+): TranscriptRenderEntry[] {
+  const turnStatusMap = new Map<string, string>();
+  for (const t of turns) {
+    turnStatusMap.set(t.id, t.status);
+  }
+  const out: TranscriptRenderEntry[] = [];
+  let i = 0;
+  while (i < items.length) {
+    const cur = items[i]!;
+    const turnId = cur.turnId;
+    if (
+      turnId &&
+      !runningTurnIds.has(turnId) &&
+      !failedTurnIds.has(turnId) &&
+      turnStatusMap.get(turnId) === 'completed' &&
+      (cur.kind === 'assistantMessage' || cur.kind === 'action' || cur.kind === 'approval')
+    ) {
+      let j = i + 1;
+      while (j < items.length) {
+        const next = items[j]!;
+        if (
+          next.turnId !== turnId ||
+          (next.kind !== 'assistantMessage' &&
+            next.kind !== 'action' &&
+            next.kind !== 'approval')
+        ) {
+          break;
+        }
+        j += 1;
+      }
+      const run = items.slice(i, j);
+      const last = run[run.length - 1];
+      if (
+        last &&
+        last.kind === 'assistantMessage' &&
+        Boolean(last.text.trim()) &&
+        !last.streaming &&
+        !last.interrupted
+      ) {
+        const intermediate = run.slice(0, -1);
+        const actionItems = intermediate.filter(
+          (it): it is Extract<ConversationItem, { kind: 'action' }> => it.kind === 'action',
+        );
+        const hasLiveGate = intermediate.some(
+          (it) =>
+            (it.kind === 'approval' && it.decision === null && !it.cancelled) ||
+            (it.kind === 'action' &&
+              (it.state === 'running' ||
+                it.state === 'awaitingApproval' ||
+                it.state === 'queued')),
+        );
+        if (actionItems.length >= 2 && !hasLiveGate) {
+          const hasAuditItem = intermediate.some(
+            (it) =>
+              it.kind === 'approval' ||
+              (it.kind === 'action' &&
+                (Boolean(it.undoToken) ||
+                  (Boolean(it.diffPreview && it.diffPreview.trim()) &&
+                    it.toolName !== 'command_run'))),
+          );
+          out.push({
+            type: 'processGroup',
+            id: `proc-${intermediate[0]!.id}`,
+            turnId,
+            items: intermediate,
+            summaryLabel: buildProcessGroupSummary(
+              actionItems,
+              turnDurationSecMap.get(turnId) ?? null,
+            ),
+            defaultOpen: hasAuditItem,
+          });
+          out.push({ type: 'single', item: last });
+          i = j;
+          continue;
+        }
+      }
+    }
+    out.push({ type: 'single', item: cur });
+    i += 1;
+  }
+  return out;
+}
+
 interface FailedTurnRetryInfo {
   promptText: string;
   contextLabel: string | null;
@@ -706,8 +893,48 @@ export function SuDexPanel({
   const bootstrappedRef = React.useRef(false);
   const prevDraftSessionSeqRef = React.useRef(draftSessionSeq);
   const [draft, setDraft] = React.useState('');
+  const [composerCursor, setComposerCursor] = React.useState<number | null>(null);
+  const [isDraggingImages, setIsDraggingImages] = React.useState(false);
   const [referencedFiles, setReferencedFiles] = React.useState<string[]>([]);
   const [pendingImages, setPendingImages] = React.useState<PendingImageAttachment[]>([]);
+  const sessionDraftsRef = React.useRef<Map<string, SessionDraftEntry>>(new Map());
+  const activeDraftKeyRef = React.useRef<string>(
+    buildSessionDraftKey(controlledThreadId ?? null, defaultWorkspaceRoot),
+  );
+  const liveDraftEntryRef = React.useRef<SessionDraftEntry>({
+    text: '',
+    referencedFiles: [],
+    pendingImages: [],
+  });
+  liveDraftEntryRef.current = {
+    text: draft,
+    referencedFiles,
+    pendingImages,
+  };
+  sessionDraftsRef.current.set(activeDraftKeyRef.current, liveDraftEntryRef.current);
+
+  const switchSessionDraftKey = React.useCallback(
+    (nextKey: string, opts?: { resetTarget?: boolean; seed?: SessionDraftEntry }) => {
+      sessionDraftsRef.current.set(activeDraftKeyRef.current, liveDraftEntryRef.current);
+      if (opts?.resetTarget) {
+        sessionDraftsRef.current.delete(nextKey);
+      }
+      if (opts?.seed) {
+        sessionDraftsRef.current.set(nextKey, opts.seed);
+      }
+      activeDraftKeyRef.current = nextKey;
+      const saved = sessionDraftsRef.current.get(nextKey);
+      setDraft(saved?.text ?? '');
+      setReferencedFiles(saved?.referencedFiles ? [...saved.referencedFiles] : []);
+      setPendingImages(saved?.pendingImages ? [...saved.pendingImages] : []);
+      setComposerCursor(null);
+      setMentionItems([]);
+      setMentionDismissed(false);
+      setSlashDismissed(false);
+    },
+    [],
+  );
+
   const [mentionItems, setMentionItems] = React.useState<string[]>([]);
   const [mentionActiveIdx, setMentionActiveIdx] = React.useState(0);
   const [mentionDismissed, setMentionDismissed] = React.useState(false);
@@ -715,6 +942,7 @@ export function SuDexPanel({
   const [slashDismissed, setSlashDismissed] = React.useState(false);
   const [compacting, setCompacting] = React.useState(false);
   const [undoingItemId, setUndoingItemId] = React.useState<string | null>(null);
+  const [forkingTurnId, setForkingTurnId] = React.useState<string | null>(null);
   const [contextChipActive, setContextChipActive] = React.useState<boolean>(
     Boolean(defaultScopeLabel),
   );
@@ -728,11 +956,13 @@ export function SuDexPanel({
     const nextWsKey = normalizeWorkspaceKey(defaultWorkspaceRoot);
     if (prevWorkspaceKeyRef.current !== nextWsKey) {
       prevWorkspaceKeyRef.current = nextWsKey;
-      setReferencedFiles([]);
-      setMentionItems([]);
-      setPendingImages([]);
+      if (activeThreadIdRef.current === null) {
+        switchSessionDraftKey(buildSessionDraftKey(null, defaultWorkspaceRoot));
+      } else {
+        setMentionItems([]);
+      }
     }
-  }, [defaultWorkspaceRoot]);
+  }, [defaultWorkspaceRoot, switchSessionDraftKey]);
 
   React.useEffect(() => {
     const prev = prevScopeLabelRef.current;
@@ -994,16 +1224,21 @@ export function SuDexPanel({
   }, []);
 
   const enterDraftSession = React.useCallback(
-    (options?: { focusInput?: boolean; notifyHost?: boolean }) => {
+    (options?: {
+      focusInput?: boolean;
+      notifyHost?: boolean;
+      resetTargetDraft?: boolean;
+    }) => {
+      const nextKey = buildSessionDraftKey(null, defaultWorkspaceRoot);
+      switchSessionDraftKey(nextKey, {
+        resetTarget: Boolean(options?.resetTargetDraft),
+      });
       setDraftProviderId((cur) => snapshot?.activeProviderId ?? cur);
       setDraftModelId((cur) => snapshot?.activeModelId ?? cur);
       activeThreadIdRef.current = null;
       setSnapshot(null);
       setPendingConsent(null);
       setStatusBanner(null);
-      setReferencedFiles([]);
-      setPendingImages([]);
-      setMentionItems([]);
       setUserPausedFollow(false);
       userPausedRef.current = false;
       setView('chat');
@@ -1019,7 +1254,14 @@ export function SuDexPanel({
         });
       }
     },
-    [onActiveThreadChange, setView, snapshot?.activeModelId, snapshot?.activeProviderId],
+    [
+      defaultWorkspaceRoot,
+      onActiveThreadChange,
+      setView,
+      snapshot?.activeModelId,
+      snapshot?.activeProviderId,
+      switchSessionDraftKey,
+    ],
   );
 
   // Initial bootstrap (never creates empty stub threads; cleans leftover 0-message stubs)
@@ -1070,6 +1312,10 @@ export function SuDexPanel({
           const snap = await client.openThread(preferredId);
           if (cancelled) return;
           activeThreadIdRef.current = snap.id;
+          activeDraftKeyRef.current = buildSessionDraftKey(
+            snap.id,
+            snap.workspaceRoot ?? defaultWorkspaceRoot,
+          );
           latestSeqRef.current = snap.latestSeq;
           setSnapshot(snap);
           setDraftProviderId(snap.activeProviderId);
@@ -1078,6 +1324,7 @@ export function SuDexPanel({
           onActiveThreadChange?.(snap.id);
         } else {
           activeThreadIdRef.current = null;
+          activeDraftKeyRef.current = buildSessionDraftKey(null, defaultWorkspaceRoot);
           setSnapshot(null);
           bootstrappedRef.current = true;
           onActiveThreadChange?.(null);
@@ -1104,7 +1351,12 @@ export function SuDexPanel({
 
     if (!controlledThreadId) {
       if (seqChanged || (bootstrappedRef.current && activeThreadIdRef.current !== null)) {
-        enterDraftSession({ focusInput: seqChanged, notifyHost: false });
+        const wasAlreadyDraft = activeThreadIdRef.current === null && seqChanged;
+        enterDraftSession({
+          focusInput: seqChanged,
+          notifyHost: false,
+          resetTargetDraft: wasAlreadyDraft,
+        });
       }
       return;
     }
@@ -1119,13 +1371,13 @@ export function SuDexPanel({
         if (cancelled) return;
         activeThreadIdRef.current = snap.id;
         latestSeqRef.current = Math.max(latestSeqRef.current, snap.latestSeq);
+        switchSessionDraftKey(
+          buildSessionDraftKey(snap.id, snap.workspaceRoot ?? defaultWorkspaceRoot),
+        );
         setSnapshot(snap);
         setDraftProviderId(snap.activeProviderId);
         setDraftModelId(snap.activeModelId);
         setPendingConsent(null);
-        setReferencedFiles([]);
-        setMentionItems([]);
-        setPendingImages([]);
         setUserPausedFollow(false);
         userPausedRef.current = false;
         setView('chat');
@@ -1383,6 +1635,7 @@ export function SuDexPanel({
                           ...prev,
                           contextUsage: fresh.contextUsage,
                           workspaceRoot: fresh.workspaceRoot,
+                          queuedPrompts: fresh.queuedPrompts ?? prev.queuedPrompts,
                           latestSeq: Math.max(prev.latestSeq, fresh.latestSeq),
                         }
                       : prev,
@@ -1391,6 +1644,15 @@ export function SuDexPanel({
               })
               .catch(() => {});
           }
+        } else if (payload.type === 'queueUpdated') {
+          setSnapshot((prev) => {
+            if (!prev || prev.id !== ev.threadId) return prev;
+            return {
+              ...prev,
+              queuedPrompts: payload.queuedPrompts,
+              latestSeq: Math.max(prev.latestSeq, ev.seq),
+            };
+          });
         } else if (payload.type === 'threadSummaryUpdated') {
           flushPendingStreamDeltas();
           setSnapshot((prev) => {
@@ -1573,7 +1835,11 @@ export function SuDexPanel({
   }, [activeModelId, activeProvider, presentation]);
 
   const handleNewThread = React.useCallback(async () => {
-    enterDraftSession({ focusInput: true, notifyHost: true });
+    enterDraftSession({
+      focusInput: true,
+      notifyHost: true,
+      resetTargetDraft: activeThreadIdRef.current === null,
+    });
   }, [enterDraftSession]);
 
   const handleCompactThread = React.useCallback(
@@ -1687,6 +1953,57 @@ export function SuDexPanel({
     }
   }, [client, pendingImages.length, toast]);
 
+  const ingestImageFiles = React.useCallback(
+    async (files: File[], sourceLabel: string) => {
+      if (files.length === 0) return;
+      const remaining = MAX_IMAGES_PER_TURN - pendingImages.length;
+      if (remaining <= 0) {
+        toast(`单轮最多附加 ${MAX_IMAGES_PER_TURN} 张图片`, { tone: 'neutral' });
+        return;
+      }
+      const added: PendingImageAttachment[] = [];
+      for (const file of files.slice(0, remaining)) {
+        const mime = file.type.trim().toLowerCase();
+        if (!ALLOWED_IMAGE_MIMES.has(mime)) {
+          toast(`不支持的图片格式：${mime || '未知'}（仅支持 PNG/JPEG/WebP/GIF）`, {
+            tone: 'neutral',
+          });
+          continue;
+        }
+        if (file.size <= 0 || file.size > MAX_IMAGE_BYTES) {
+          toast(`图片「${file.name || sourceLabel}」超过 4 MiB 上限或为空`, {
+            tone: 'neutral',
+          });
+          continue;
+        }
+        try {
+          const dataUrl = await readBlobAsDataUrl(file);
+          const commaIdx = dataUrl.indexOf(',');
+          const base64Data = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+          const ext = mime === 'image/jpeg' ? 'jpg' : mime.split('/')[1] || 'png';
+          added.push({
+            id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            name: file.name || `image-${Date.now()}.${ext}`,
+            mimeType: mime,
+            base64Data,
+            previewDataUrl: dataUrl,
+          });
+        } catch (err) {
+          toast(err instanceof Error ? err.message : `读取${sourceLabel}失败`, {
+            tone: 'neutral',
+          });
+        }
+      }
+      if (files.length > remaining) {
+        toast(`已达到单轮最多 ${MAX_IMAGES_PER_TURN} 张图片上限`, { tone: 'neutral' });
+      }
+      if (added.length > 0) {
+        setPendingImages((prev) => [...prev, ...added].slice(0, MAX_IMAGES_PER_TURN));
+      }
+    },
+    [pendingImages.length, toast],
+  );
+
   const handleComposerPaste = React.useCallback(
     (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
       const clipboard = e.clipboardData;
@@ -1708,55 +2025,35 @@ export function SuDexPanel({
       }
       if (files.length === 0) return;
       e.preventDefault();
-
-      void (async () => {
-        const remaining = MAX_IMAGES_PER_TURN - pendingImages.length;
-        if (remaining <= 0) {
-          toast(`单轮最多附加 ${MAX_IMAGES_PER_TURN} 张图片`, { tone: 'neutral' });
-          return;
-        }
-        const added: PendingImageAttachment[] = [];
-        for (const file of files.slice(0, remaining)) {
-          const mime = file.type.trim().toLowerCase();
-          if (!ALLOWED_IMAGE_MIMES.has(mime)) {
-            toast(`不支持的图片格式：${mime || '未知'}（仅支持 PNG/JPEG/WebP/GIF）`, {
-              tone: 'neutral',
-            });
-            continue;
-          }
-          if (file.size <= 0 || file.size > MAX_IMAGE_BYTES) {
-            toast(`图片「${file.name || '剪贴板图片'}」超过 4 MiB 上限或为空`, {
-              tone: 'neutral',
-            });
-            continue;
-          }
-          try {
-            const dataUrl = await readBlobAsDataUrl(file);
-            const commaIdx = dataUrl.indexOf(',');
-            const base64Data = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
-            const ext = mime === 'image/jpeg' ? 'jpg' : mime.split('/')[1] || 'png';
-            added.push({
-              id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-              name: file.name || `clipboard-${Date.now()}.${ext}`,
-              mimeType: mime,
-              base64Data,
-              previewDataUrl: dataUrl,
-            });
-          } catch (err) {
-            toast(err instanceof Error ? err.message : '读取粘贴图片失败', {
-              tone: 'neutral',
-            });
-          }
-        }
-        if (files.length > remaining) {
-          toast(`已达到单轮最多 ${MAX_IMAGES_PER_TURN} 张图片上限`, { tone: 'neutral' });
-        }
-        if (added.length > 0) {
-          setPendingImages((prev) => [...prev, ...added].slice(0, MAX_IMAGES_PER_TURN));
-        }
-      })();
+      void ingestImageFiles(files, '剪贴板图片');
     },
-    [pendingImages.length, toast],
+    [ingestImageFiles],
+  );
+
+  const handleComposerDragOver = React.useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    const dt = e.dataTransfer;
+    if (!dt || !Array.from(dt.types).includes('Files')) return;
+    e.preventDefault();
+    dt.dropEffect = 'copy';
+    setIsDraggingImages(true);
+  }, []);
+
+  const handleComposerDragLeave = React.useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setIsDraggingImages(false);
+  }, []);
+
+  const handleComposerDrop = React.useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      setIsDraggingImages(false);
+      const dt = e.dataTransfer;
+      if (!dt || !dt.files || dt.files.length === 0) return;
+      const imageFiles = Array.from(dt.files).filter((f) => f.type.startsWith('image/'));
+      if (imageFiles.length === 0) return;
+      e.preventDefault();
+      void ingestImageFiles(imageFiles, '拖拽图片');
+    },
+    [ingestImageFiles],
   );
 
   // Slash command matching (single line starting with '/' before any space, aligned with no pending images)
@@ -1798,29 +2095,36 @@ export function SuDexPanel({
     setSlashActiveIdx(0);
   }, [draft]);
 
-  // @file mention matching
+  // @file mention matching at live cursor position (mid-sentence & in-flight Steer/FollowUp supported)
   const mentionMatch = React.useMemo(() => {
     if (
       view !== 'chat' ||
       !client.listWorkspaceFiles ||
       mentionDismissed ||
       slashPopupOpen ||
-      isStreaming ||
-      isAwaitingApproval ||
-      compacting
+      compacting ||
+      ((isStreaming || isAwaitingApproval) && !client.enqueuePrompt)
     ) {
       return null;
     }
-    const match = /(?:^|\s)@([^\s@]*)$/.exec(draft);
+    const effectiveCursor =
+      composerCursor !== null ? Math.max(0, Math.min(draft.length, composerCursor)) : draft.length;
+    const beforeCursor = draft.slice(0, effectiveCursor);
+    const match = /(?:^|\s)@([^\s@]*)$/.exec(beforeCursor);
     if (!match) return null;
     const tokenStart = match.index + (match[0].startsWith('@') ? 0 : 1);
+    const afterTail = /^[^\s@]*/.exec(draft.slice(effectiveCursor));
+    const tokenEnd = effectiveCursor + (afterTail ? afterTail[0].length : 0);
     return {
       query: match[1] ?? '',
       tokenStart,
+      tokenEnd,
     };
   }, [
+    client.enqueuePrompt,
     client.listWorkspaceFiles,
     compacting,
+    composerCursor,
     draft,
     isAwaitingApproval,
     isStreaming,
@@ -1868,7 +2172,26 @@ export function SuDexPanel({
         setReferencedFiles((prev) => [...prev, relPath]);
       }
       if (mentionMatch) {
-        setDraft((prev) => prev.slice(0, mentionMatch.tokenStart));
+        const nextCursor = mentionMatch.tokenStart;
+        setDraft((prev) => {
+          const left = prev.slice(0, mentionMatch.tokenStart);
+          const right = prev.slice(mentionMatch.tokenEnd);
+          return left.endsWith(' ') && right.startsWith(' ')
+            ? `${left}${right.slice(1)}`
+            : `${left}${right}`;
+        });
+        setComposerCursor(nextCursor);
+        if (typeof document !== 'undefined') {
+          requestAnimationFrame(() => {
+            const input = document.querySelector<HTMLTextAreaElement>(
+              '[data-testid="sudex-composer-input"]',
+            );
+            if (input) {
+              input.focus();
+              input.setSelectionRange(nextCursor, nextCursor);
+            }
+          });
+        }
       }
       setMentionItems([]);
       setMentionDismissed(false);
@@ -1941,6 +2264,7 @@ export function SuDexPanel({
       let targetThreadId = snapshot?.id ?? null;
       try {
         if (!targetThreadId) {
+          const prevDraftKey = activeDraftKeyRef.current;
           const created = await client.createThread({
             scopeLabel: defaultScopeLabel || null,
             workspaceRoot: defaultWorkspaceRoot ?? undefined,
@@ -1950,7 +2274,12 @@ export function SuDexPanel({
             approvalMode,
           });
           targetThreadId = created.id;
+          sessionDraftsRef.current.delete(prevDraftKey);
           activeThreadIdRef.current = created.id;
+          activeDraftKeyRef.current = buildSessionDraftKey(
+            created.id,
+            created.workspaceRoot ?? defaultWorkspaceRoot,
+          );
           latestSeqRef.current = Math.max(latestSeqRef.current, created.latestSeq);
           setSnapshot(created);
           onActiveThreadChange?.(created.id);
@@ -1988,7 +2317,9 @@ export function SuDexPanel({
 
         setPendingConsent(null);
         if (shouldClearDraft) {
+          sessionDraftsRef.current.delete(activeDraftKeyRef.current);
           setDraft('');
+          setComposerCursor(null);
           setReferencedFiles([]);
           setPendingImages([]);
           setMentionItems([]);
@@ -2054,6 +2385,211 @@ export function SuDexPanel({
       });
     }
   }, [client, pendingConsent, submitPrompt]);
+
+  const canInFlightEnqueue = Boolean(
+    snapshot && client.enqueuePrompt && (isStreaming || isAwaitingApproval),
+  );
+
+  const handleEnqueueInFlightPrompt = React.useCallback(
+    async (mode: InboxDeliveryMode) => {
+      if (!snapshot || !client.enqueuePrompt) return;
+      const trimmed = draft.trim();
+      const attachmentsToSend: ImageAttachmentInput[] = pendingImages.map(
+        ({ name, mimeType, base64Data }) => ({
+          name,
+          mimeType,
+          base64Data,
+        }),
+      );
+      if (!trimmed && attachmentsToSend.length === 0) return;
+      const targetThreadId = snapshot.id;
+      const commandId = `qcmd-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const refsToSend = [...referencedFiles];
+      setStatusBanner(null);
+      try {
+        const nextSnap = await client.enqueuePrompt({
+          threadId: targetThreadId,
+          clientCommandId: commandId,
+          mode,
+          text: trimmed,
+          referencedFiles: refsToSend.length > 0 ? refsToSend : undefined,
+          attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
+        });
+        onThreadsChangedRef.current?.();
+        if (activeThreadIdRef.current === targetThreadId) {
+          sessionDraftsRef.current.delete(activeDraftKeyRef.current);
+          setDraft('');
+          setComposerCursor(null);
+          setReferencedFiles([]);
+          setPendingImages([]);
+          setMentionItems([]);
+          latestSeqRef.current = Math.max(latestSeqRef.current, nextSnap.latestSeq);
+          setSnapshot(nextSnap);
+        }
+      } catch (err) {
+        if (activeThreadIdRef.current === targetThreadId) {
+          setStatusBanner({
+            tone: 'danger',
+            text: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    },
+    [client, draft, pendingImages, referencedFiles, snapshot, toast],
+  );
+
+  const handleCancelQueuedItem = React.useCallback(
+    async (queuedItem: QueuedPromptItem, recallToDraft: boolean) => {
+      if (!snapshot || !client.cancelQueuedPrompt) return;
+      const targetThreadId = snapshot.id;
+      try {
+        const nextSnap = await client.cancelQueuedPrompt({
+          threadId: targetThreadId,
+          queueId: queuedItem.id,
+        });
+        onThreadsChangedRef.current?.();
+        if (activeThreadIdRef.current === targetThreadId) {
+          latestSeqRef.current = Math.max(latestSeqRef.current, nextSnap.latestSeq);
+          setSnapshot(nextSnap);
+          if (recallToDraft) {
+            if (queuedItem.text.trim()) {
+              setDraft((prev) =>
+                prev.trim() ? `${prev}\n${queuedItem.text}` : queuedItem.text,
+              );
+            }
+            if (queuedItem.referencedFiles && queuedItem.referencedFiles.length > 0) {
+              setReferencedFiles((prev) => {
+                const merged = [...prev];
+                for (const rf of queuedItem.referencedFiles ?? []) {
+                  if (!merged.includes(rf) && merged.length < MAX_REFERENCED_FILES) {
+                    merged.push(rf);
+                  }
+                }
+                return merged;
+              });
+            }
+            if (queuedItem.attachments && queuedItem.attachments.length > 0) {
+              const recovered: PendingImageAttachment[] = [];
+              for (const att of queuedItem.attachments) {
+                const rebuilt = reconstructImageInputFromMeta(att);
+                if (rebuilt && att.previewDataUrl) {
+                  recovered.push({
+                    ...rebuilt,
+                    id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                    previewDataUrl: att.previewDataUrl,
+                  });
+                }
+              }
+              if (recovered.length > 0) {
+                setPendingImages((prev) =>
+                  [...prev, ...recovered].slice(0, MAX_IMAGES_PER_TURN),
+                );
+              }
+            }
+            if (typeof document !== 'undefined') {
+              requestAnimationFrame(() => {
+                document
+                  .querySelector<HTMLTextAreaElement>('[data-testid="sudex-composer-input"]')
+                  ?.focus();
+              });
+            }
+          }
+        }
+      } catch (err) {
+        if (activeThreadIdRef.current === targetThreadId) {
+          setStatusBanner({
+            tone: 'danger',
+            text: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    },
+    [client, snapshot],
+  );
+
+  const handleForkFromTurn = React.useCallback(
+    async (
+      turnId: string,
+      beforeTurn: boolean,
+      seedUserMsg?: Extract<ConversationItem, { kind: 'userMessage' }> | null,
+    ) => {
+      if (!snapshot || !client.forkThread || forkingTurnId) return;
+      setForkingTurnId(turnId);
+      setStatusBanner(null);
+      try {
+        const forkedSnap = await client.forkThread({
+          sourceThreadId: snapshot.id,
+          upToTurnId: turnId,
+          beforeTurn,
+        });
+        let seedEntry: SessionDraftEntry | undefined;
+        if (seedUserMsg) {
+          const recoveredImgs: PendingImageAttachment[] = [];
+          for (const att of seedUserMsg.attachments ?? []) {
+            const rebuilt = reconstructImageInputFromMeta(att);
+            if (rebuilt && att.previewDataUrl) {
+              recoveredImgs.push({
+                ...rebuilt,
+                id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                previewDataUrl: att.previewDataUrl,
+              });
+            }
+          }
+          seedEntry = {
+            text: seedUserMsg.text,
+            referencedFiles: [...(seedUserMsg.referencedFiles ?? [])],
+            pendingImages: recoveredImgs,
+          };
+        }
+        activeThreadIdRef.current = forkedSnap.id;
+        latestSeqRef.current = Math.max(latestSeqRef.current, forkedSnap.latestSeq);
+        switchSessionDraftKey(
+          buildSessionDraftKey(
+            forkedSnap.id,
+            forkedSnap.workspaceRoot ?? defaultWorkspaceRoot,
+          ),
+          seedEntry ? { seed: seedEntry } : undefined,
+        );
+        setSnapshot(forkedSnap);
+        setDraftProviderId(forkedSnap.activeProviderId);
+        setDraftModelId(forkedSnap.activeModelId);
+        setPendingConsent(null);
+        setUserPausedFollow(false);
+        userPausedRef.current = false;
+        onThreadsChangedRef.current?.();
+        onActiveThreadChange?.(forkedSnap.id);
+        toast(
+          beforeTurn
+            ? '已创建分叉会话并填入原提问，修改后按 Enter 即可发送'
+            : '已从该轮次创建新分叉会话',
+          { tone: 'positive' },
+        );
+        if (typeof document !== 'undefined') {
+          requestAnimationFrame(() => {
+            document
+              .querySelector<HTMLTextAreaElement>('[data-testid="sudex-composer-input"]')
+              ?.focus();
+          });
+        }
+      } catch (err) {
+        setStatusBanner({
+          tone: 'danger',
+          text: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setForkingTurnId(null);
+      }
+    },
+    [
+      client,
+      defaultWorkspaceRoot,
+      forkingTurnId,
+      onActiveThreadChange,
+      snapshot,
+      switchSessionDraftKey,
+      toast,
+    ],
+  );
 
   const handleInterrupt = React.useCallback(async () => {
     if (!snapshot) return;
@@ -2560,6 +3096,21 @@ export function SuDexPanel({
       }
 
       if (
+        e.key === 'Enter' &&
+        e.altKey &&
+        !e.shiftKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.nativeEvent.isComposing
+      ) {
+        e.preventDefault();
+        if (canInFlightEnqueue && !compacting && canSendDraft) {
+          void handleEnqueueInFlightPrompt('followUp');
+        }
+        return;
+      }
+
+      if (
         shouldSubmitComposerKey({
           key: e.key,
           shiftKey: e.shiftKey,
@@ -2574,14 +3125,18 @@ export function SuDexPanel({
         e.preventDefault();
         if (!isStreaming && !isAwaitingApproval && !compacting && canSendDraft) {
           void submitPrompt(draft);
+        } else if (isStreaming && !isAwaitingApproval && canInFlightEnqueue && !compacting && canSendDraft) {
+          void handleEnqueueInFlightPrompt('steer');
         }
       }
     },
     [
+      canInFlightEnqueue,
       canSendDraft,
       compacting,
       draft,
       executeSlashCommand,
+      handleEnqueueInFlightPrompt,
       isAwaitingApproval,
       isStreaming,
       mentionActiveIdx,
@@ -2626,11 +3181,11 @@ export function SuDexPanel({
         const opened = await client.openThread(threadId);
         activeThreadIdRef.current = opened.id;
         latestSeqRef.current = Math.max(latestSeqRef.current, opened.latestSeq);
+        switchSessionDraftKey(
+          buildSessionDraftKey(opened.id, opened.workspaceRoot ?? defaultWorkspaceRoot),
+        );
         setSnapshot(opened);
         setPendingConsent(null);
-        setReferencedFiles([]);
-        setMentionItems([]);
-        setPendingImages([]);
         setHighlightedItemId(itemId);
         setUserPausedFollow(Boolean(itemId));
         userPausedRef.current = Boolean(itemId);
@@ -2651,6 +3206,7 @@ export function SuDexPanel({
     async (threadId: string) => {
       try {
         await client.deleteThread(threadId);
+        sessionDraftsRef.current.delete(`thread:${threadId}`);
         onThreadsChanged?.();
         const ov = await client.historyOverview();
         setHistoryOverview(ov);
@@ -2695,6 +3251,16 @@ export function SuDexPanel({
         void navigator.clipboard.writeText(code);
       }
       toast('代码已复制到剪贴板', { tone: 'positive' });
+    },
+    [toast],
+  );
+
+  const handleCopyPlainText = React.useCallback(
+    (content: string, label: string) => {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(content);
+      }
+      toast(`${label}已复制到剪贴板`, { tone: 'positive' });
     },
     [toast],
   );
@@ -3580,7 +4146,72 @@ export function SuDexPanel({
         </div>
       ) : null}
 
-      <div className="sudex-composer-card-wrap">
+      {(snapshot?.queuedPrompts?.length ?? 0) > 0 ? (
+        <div className="sudex-queue-bar" data-testid="sudex-queue-bar">
+          {(snapshot?.queuedPrompts ?? []).map((qItem) => {
+            const extraMeta = [
+              (qItem.referencedFiles?.length ?? 0) > 0
+                ? `@${qItem.referencedFiles!.length}`
+                : '',
+              (qItem.attachments?.length ?? 0) > 0
+                ? `${qItem.attachments!.length} 图`
+                : '',
+            ]
+              .filter(Boolean)
+              .join(' · ');
+            return (
+              <div
+                key={qItem.id}
+                className="sudex-queue-row"
+                data-mode={qItem.mode}
+                data-testid="sudex-queue-item"
+              >
+                <span className="sudex-queue-badge" data-mode={qItem.mode}>
+                  {qItem.mode === 'steer' ? '下一步纠偏' : '排队下一轮'}
+                </span>
+                <span className="sudex-queue-text" title={qItem.text}>
+                  {qItem.text || '（图片附件）'}
+                </span>
+                {extraMeta ? <span className="sudex-queue-meta">{extraMeta}</span> : null}
+                <div className="sudex-queue-actions">
+                  {client.cancelQueuedPrompt ? (
+                    <>
+                      <button
+                        type="button"
+                        className="sudex-queue-action-btn"
+                        title="撤回并填回输入框继续编辑"
+                        onClick={() => void handleCancelQueuedItem(qItem, true)}
+                        data-testid="sudex-queue-recall-btn"
+                      >
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        className="sudex-queue-action-btn"
+                        aria-label="撤回排队消息"
+                        title="撤回该条消息"
+                        onClick={() => void handleCancelQueuedItem(qItem, false)}
+                        data-testid="sudex-queue-cancel-btn"
+                      >
+                        <X size={12} strokeWidth={1.9} />
+                      </button>
+                    </>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      <div
+        className="sudex-composer-card-wrap"
+        data-drop-active={isDraggingImages ? 'true' : undefined}
+        onDragOver={handleComposerDragOver}
+        onDragLeave={handleComposerDragLeave}
+        onDrop={handleComposerDrop}
+        data-testid="sudex-composer-dropzone"
+      >
         <ComposerCard
           className="sudex-composer-card"
           header={
@@ -3669,7 +4300,10 @@ export function SuDexPanel({
                       label="附加图片或引用文件"
                       variant="ghost"
                       size={presentation === 'sidebar' ? 'xs' : 'sm'}
-                      disabled={isStreaming || isAwaitingApproval || compacting}
+                      disabled={
+                        compacting ||
+                        ((isStreaming || isAwaitingApproval) && !client.enqueuePrompt)
+                      }
                       data-testid="sudex-attach-menu"
                     />
                   }
@@ -3694,11 +4328,14 @@ export function SuDexPanel({
                             icon: <Code2 size={14} strokeWidth={1.7} />,
                             onSelect: () => {
                               setMentionDismissed(false);
-                              setDraft((prev) =>
-                                !prev || prev.endsWith(' ') || prev.endsWith('\n')
-                                  ? `${prev}@`
-                                  : `${prev} @`,
-                              );
+                              setDraft((prev) => {
+                                const next =
+                                  !prev || prev.endsWith(' ') || prev.endsWith('\n')
+                                    ? `${prev}@`
+                                    : `${prev} @`;
+                                setComposerCursor(next.length);
+                                return next;
+                              });
                             },
                           },
                         ]
@@ -3926,17 +4563,48 @@ export function SuDexPanel({
                 )
               ) : null}
               {isStreaming || isAwaitingApproval ? (
-                <Tooltip content="停止生成">
-                  <IconButton
-                    icon={<Square size={10} fill="currentColor" strokeWidth={2} />}
-                    label="停止生成"
-                    variant="primary"
-                    size="sm"
-                    className="sudex-composer-submit-btn sudex-composer-stop-btn"
-                    onClick={() => void handleInterrupt()}
-                    data-testid="sudex-stop-btn"
-                  />
-                </Tooltip>
+                <>
+                  {canInFlightEnqueue && canSendDraft ? (
+                    <>
+                      <Tooltip content="加入下一轮排队，当前轮次完成后自动发送 (Alt+Enter)">
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          className="sudex-composer-queue-btn"
+                          disabled={compacting}
+                          onClick={() => void handleEnqueueInFlightPrompt('followUp')}
+                          data-testid="sudex-followup-btn"
+                        >
+                          排队
+                        </Button>
+                      </Tooltip>
+                      <Tooltip content="在当前步骤结束后立即注入本轮纠偏 (Enter)">
+                        <Button
+                          variant="primary"
+                          size="xs"
+                          icon={<CornerDownRight size={12} strokeWidth={2} />}
+                          className="sudex-composer-steer-btn"
+                          disabled={compacting}
+                          onClick={() => void handleEnqueueInFlightPrompt('steer')}
+                          data-testid="sudex-steer-btn"
+                        >
+                          插话
+                        </Button>
+                      </Tooltip>
+                    </>
+                  ) : null}
+                  <Tooltip content="停止生成">
+                    <IconButton
+                      icon={<Square size={10} fill="currentColor" strokeWidth={2} />}
+                      label="停止生成"
+                      variant="primary"
+                      size="sm"
+                      className="sudex-composer-submit-btn sudex-composer-stop-btn"
+                      onClick={() => void handleInterrupt()}
+                      data-testid="sudex-stop-btn"
+                    />
+                  </Tooltip>
+                </>
               ) : (
                 <Tooltip content={canSendDraft ? '发送消息 (Enter)' : '输入内容后发送'}>
                   <IconButton
@@ -3959,7 +4627,13 @@ export function SuDexPanel({
             autoResize
             maxAutoHeight={200}
             aria-label="输入对话消息"
-            placeholder="和 SuDex 一起工作…"
+            placeholder={
+              canInFlightEnqueue
+                ? isAwaitingApproval
+                  ? '可先输入插话纠偏或按 Alt+Enter 排队下一轮…'
+                  : '补充插话纠偏 (Enter)，或按 Alt+Enter 排队下一轮…'
+                : '和 SuDex 一起工作…'
+            }
             rows={1}
             value={draft}
             onBeforeInput={(e) => {
@@ -3974,13 +4648,24 @@ export function SuDexPanel({
             }}
             onChange={(e) => {
               let nextValue = e.target.value;
+              let nextCursor = e.target.selectionStart ?? nextValue.length;
               if (suppressNextNewlineRef.current && nextValue.endsWith('\n')) {
                 nextValue = nextValue.slice(0, -1);
+                nextCursor = Math.min(nextCursor, nextValue.length);
                 suppressNextNewlineRef.current = false;
               }
               setDraft(nextValue);
+              setComposerCursor(nextCursor);
               setMentionDismissed(false);
               setSlashDismissed(false);
+            }}
+            onSelect={(e) => {
+              const target = e.currentTarget;
+              setComposerCursor(target.selectionStart ?? target.value.length);
+            }}
+            onClick={(e) => {
+              const target = e.currentTarget;
+              setComposerCursor(target.selectionStart ?? target.value.length);
             }}
             onPaste={handleComposerPaste}
             onCompositionStart={() => {
@@ -4394,8 +5079,15 @@ export function SuDexPanel({
                 ) : (
                   <div className="sudex-message-list">
                     {(() => {
+                      const entries = partitionTranscriptEntries(
+                        snapshot.items,
+                        snapshot.turns,
+                        runningTurnIds,
+                        failedTurnIds,
+                        turnDurationSecMap,
+                      );
                       let lastShownUserTs = 0;
-                      return snapshot.items.map((item) => {
+                      const renderSingleItem = (item: ConversationItem) => {
                         let userTimestampLabel: string | null = null;
                         if (item.kind === 'userMessage' && item.createdAt > 0) {
                           if (
@@ -4426,15 +5118,38 @@ export function SuDexPanel({
                             approvingId={approvingId}
                             undoingItemId={undoingItemId}
                             canUndo={Boolean(client.undoActionEdit)}
+                            canFork={Boolean(client.forkThread) && !forkingTurnId}
                             isBusy={isStreaming || isAwaitingApproval || compacting}
                             canRetry={!isStreaming && !isAwaitingApproval && !compacting}
                             failedRetryInfo={failedRetryInfo}
                             onCopyCode={handleCopyCode}
+                            onCopyMessage={handleCopyPlainText}
+                            onForkFromTurn={handleForkFromTurn}
                             onRespondApproval={handleRespondApproval}
                             onUndoAction={handleUndoAction}
                             onRetryTurn={handleRetryFailedTurn}
                             onOpenProviderSettings={(pid) => void handleOpenSettingsForProvider(pid)}
                           />
+                        );
+                      };
+
+                      return entries.map((entry) => {
+                        if (entry.type === 'single') {
+                          return renderSingleItem(entry.item);
+                        }
+                        const containsHighlighted = Boolean(
+                          highlightedItemId &&
+                            entry.items.some((inner) => inner.id === highlightedItemId),
+                        );
+                        return (
+                          <TurnProcessGroup
+                            key={entry.id}
+                            summaryLabel={entry.summaryLabel}
+                            defaultOpen={entry.defaultOpen}
+                            forceOpen={containsHighlighted}
+                          >
+                            {entry.items.map((inner) => renderSingleItem(inner))}
+                          </TurnProcessGroup>
                         );
                       });
                     })()}
@@ -6135,6 +6850,55 @@ function ReasoningDisclosure({
   );
 }
 
+function TurnProcessGroup({
+  summaryLabel,
+  defaultOpen,
+  forceOpen,
+  children,
+}: {
+  summaryLabel: string;
+  defaultOpen: boolean;
+  forceOpen: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = React.useState(defaultOpen);
+  React.useEffect(() => {
+    if (forceOpen) {
+      setOpen(true);
+    }
+  }, [forceOpen]);
+  const effectiveOpen = forceOpen || open;
+  return (
+    <div
+      className="sudex-turn-process-group"
+      data-open={effectiveOpen ? 'true' : 'false'}
+      data-testid="sudex-turn-process-group"
+    >
+      <button
+        type="button"
+        className="sudex-turn-process-trigger"
+        aria-expanded={effectiveOpen}
+        onClick={() => setOpen((prev) => !prev)}
+        data-testid="sudex-turn-process-toggle"
+      >
+        <span className="sudex-turn-process-label">{summaryLabel}</span>
+        <ChevronRight
+          size={13}
+          strokeWidth={1.85}
+          className="sudex-turn-process-chevron"
+          data-open={effectiveOpen ? 'true' : undefined}
+          aria-hidden="true"
+        />
+      </button>
+      {effectiveOpen ? (
+        <div className="sudex-turn-process-body" data-testid="sudex-turn-process-body">
+          {children}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function ConversationItemRow({
   item,
   userTimestampLabel,
@@ -6145,10 +6909,13 @@ function ConversationItemRow({
   approvingId,
   undoingItemId,
   canUndo,
+  canFork,
   isBusy,
   canRetry,
   failedRetryInfo,
   onCopyCode,
+  onCopyMessage,
+  onForkFromTurn,
   onRespondApproval,
   onUndoAction,
   onRetryTurn,
@@ -6163,10 +6930,17 @@ function ConversationItemRow({
   approvingId: string | null;
   undoingItemId: string | null;
   canUndo: boolean;
+  canFork: boolean;
   isBusy: boolean;
   canRetry: boolean;
   failedRetryInfo: FailedTurnRetryInfo | null;
   onCopyCode: (code: string) => void;
+  onCopyMessage: (content: string, label: string) => void;
+  onForkFromTurn: (
+    turnId: string,
+    beforeTurn: boolean,
+    seedUserMsg?: Extract<ConversationItem, { kind: 'userMessage' }> | null,
+  ) => Promise<void>;
   onRespondApproval: (
     approvalId: string,
     decision: ApprovalChoice,
@@ -6239,6 +7013,36 @@ function ConversationItemRow({
             </div>
           ) : null}
         </div>
+        {item.text || (canFork && item.turnId && !isTurnRunning) ? (
+          <div className="sudex-msg-action-bar sudex-user-action-bar">
+            {item.text ? (
+              <button
+                type="button"
+                className="sudex-msg-action-btn"
+                title="复制提问内容"
+                aria-label="复制提问"
+                onClick={() => onCopyMessage(item.text, '提问内容')}
+                data-testid="sudex-copy-user-msg"
+              >
+                <Copy size={12} strokeWidth={1.8} />
+                <span>复制</span>
+              </button>
+            ) : null}
+            {canFork && item.turnId && !isTurnRunning ? (
+              <button
+                type="button"
+                className="sudex-msg-action-btn"
+                title="在此轮之前创建分叉会话并重新编辑提问"
+                aria-label="编辑并分叉"
+                onClick={() => void onForkFromTurn(item.turnId, true, item)}
+                data-testid="sudex-edit-fork-btn"
+              >
+                <SquarePen size={12} strokeWidth={1.8} />
+                <span>编辑分叉</span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -6279,17 +7083,49 @@ function ConversationItemRow({
           <div className="sudex-assistant-meta">
             <Badge tone="neutral">已中断</Badge>
           </div>
-        ) : !item.streaming && item.usage && item.usage.outputTokens > 0 ? (
-          <div className="sudex-assistant-telemetry" data-testid="sudex-assistant-telemetry">
-            <span>{`输入 ${formatCompactTokenCount(item.usage.inputTokens + (item.usage.cacheReadTokens ?? 0) + (item.usage.cacheWriteTokens ?? 0))}`}</span>
-            {(item.usage.cacheReadTokens ?? 0) > 0 ? (
-              <span>{`缓存命中 ${formatCompactTokenCount(item.usage.cacheReadTokens ?? 0)}`}</span>
+        ) : !item.streaming && (Boolean(item.text.trim()) || (item.usage && item.usage.outputTokens > 0)) ? (
+          <div className="sudex-assistant-footer-row">
+            {item.text.trim() ? (
+              <div className="sudex-msg-action-bar sudex-assistant-action-bar">
+                <button
+                  type="button"
+                  className="sudex-msg-action-btn"
+                  title="复制完整回复 Markdown"
+                  aria-label="复制回复"
+                  onClick={() => onCopyMessage(item.text, '回复内容')}
+                  data-testid="sudex-copy-assistant-msg"
+                >
+                  <Copy size={12} strokeWidth={1.8} />
+                  <span>复制</span>
+                </button>
+                {canFork && item.turnId && !isTurnRunning ? (
+                  <button
+                    type="button"
+                    className="sudex-msg-action-btn"
+                    title="保留截至本轮的对话记录并分叉出新会话"
+                    aria-label="从此处分叉"
+                    onClick={() => void onForkFromTurn(item.turnId, false)}
+                    data-testid="sudex-fork-turn-btn"
+                  >
+                    <GitBranch size={12} strokeWidth={1.8} />
+                    <span>分叉</span>
+                  </button>
+                ) : null}
+              </div>
             ) : null}
-            <span>{`输出 ${formatCompactTokenCount(item.usage.outputTokens)}`}</span>
-            {item.usage.durationMs && item.usage.durationMs > 0 ? (
-              <span>{`${((item.usage.outputTokens * 1000) / item.usage.durationMs).toFixed(1)} tok/s`}</span>
+            {item.usage && item.usage.outputTokens > 0 ? (
+              <div className="sudex-assistant-telemetry" data-testid="sudex-assistant-telemetry">
+                <span>{`输入 ${formatCompactTokenCount(item.usage.inputTokens + (item.usage.cacheReadTokens ?? 0) + (item.usage.cacheWriteTokens ?? 0))}`}</span>
+                {(item.usage.cacheReadTokens ?? 0) > 0 ? (
+                  <span>{`缓存命中 ${formatCompactTokenCount(item.usage.cacheReadTokens ?? 0)}`}</span>
+                ) : null}
+                <span>{`输出 ${formatCompactTokenCount(item.usage.outputTokens)}`}</span>
+                {item.usage.durationMs && item.usage.durationMs > 0 ? (
+                  <span>{`${((item.usage.outputTokens * 1000) / item.usage.durationMs).toFixed(1)} tok/s`}</span>
+                ) : null}
+                {item.usage.ttftMs != null ? <span>{`首字 ${item.usage.ttftMs}ms`}</span> : null}
+              </div>
             ) : null}
-            {item.usage.ttftMs != null ? <span>{`首字 ${item.usage.ttftMs}ms`}</span> : null}
           </div>
         ) : null}
       </div>

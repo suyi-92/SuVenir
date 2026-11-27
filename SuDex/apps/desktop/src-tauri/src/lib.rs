@@ -4,14 +4,14 @@ use std::sync::Arc;
 use window_state::WindowStateManager;
 use sudex_local_tools::LocalCodingToolProvider;
 use sudex_protocol::{
-    CompactThreadInput, CompactThreadResult, CreateThreadInput, FetchModelsResult,
-    FetchProviderModelsInput, HistoryOverview, HistorySearchResult, ImageAttachmentInput,
-    ImportCodexConfigResult, ImportCodexMcpResult, McpServerProfile, McpServerTestResult,
-    PromptsOverview, ProviderProfile, ProviderTestResult, RespondApprovalInput, RuntimeEvent,
-    SaveMcpServerInput, SavePromptPresetInput, SaveProviderInput, SelectModelInput,
-    SelectModelResult, SetWorkspaceInput, SkillsOverview, StartTurnInput, StartTurnOutcome,
-    TestProviderDraftInput, ThreadSnapshot, ThreadSummary, UndoActionInput,
-    UpdateThreadSettingsInput, WorkspaceInfo,
+    CancelQueuedPromptInput, CompactThreadInput, CompactThreadResult, CreateThreadInput,
+    EnqueuePromptInput, FetchModelsResult, FetchProviderModelsInput, ForkThreadInput,
+    HistoryOverview, HistorySearchResult, ImageAttachmentInput, ImportCodexConfigResult,
+    ImportCodexMcpResult, McpServerProfile, McpServerTestResult, PromptsOverview, ProviderProfile,
+    ProviderTestResult, RespondApprovalInput, RuntimeEvent, SaveMcpServerInput,
+    SavePromptPresetInput, SaveProviderInput, SelectModelInput, SelectModelResult,
+    SetWorkspaceInput, SkillsOverview, StartTurnInput, StartTurnOutcome, TestProviderDraftInput,
+    ThreadSnapshot, ThreadSummary, UndoActionInput, UpdateThreadSettingsInput, WorkspaceInfo,
 };
 use sudex_runtime::attachments::{
     validate_and_encode_image_bytes, MAX_ATTACHMENTS_PER_TURN, MAX_IMAGE_ATTACHMENT_BYTES,
@@ -79,6 +79,30 @@ async fn sudex_start_turn(
     input: StartTurnInput,
 ) -> Result<StartTurnOutcome, String> {
     runtime.inner().start_turn(input)
+}
+
+#[tauri::command]
+async fn sudex_enqueue_prompt(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: EnqueuePromptInput,
+) -> Result<ThreadSnapshot, String> {
+    runtime.inner().enqueue_prompt(input)
+}
+
+#[tauri::command]
+fn sudex_cancel_queued_prompt(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: CancelQueuedPromptInput,
+) -> Result<ThreadSnapshot, String> {
+    runtime.cancel_queued_prompt(input)
+}
+
+#[tauri::command]
+fn sudex_fork_thread(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: ForkThreadInput,
+) -> Result<ThreadSnapshot, String> {
+    runtime.fork_thread(input)
 }
 
 #[tauri::command]
@@ -488,6 +512,9 @@ pub fn run() {
             sudex_open_thread,
             sudex_delete_thread,
             sudex_start_turn,
+            sudex_enqueue_prompt,
+            sudex_cancel_queued_prompt,
+            sudex_fork_thread,
             sudex_interrupt_turn,
             sudex_respond_approval,
             sudex_get_workspace,

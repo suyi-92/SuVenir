@@ -8,13 +8,16 @@ import {
 import type {
   ApprovalChoice,
   ApprovalMode,
+  CancelQueuedPromptInput,
   CompactThreadInput,
   CompactThreadResult,
   ContextUsage,
   ConversationItem,
   CreateThreadInput,
+  EnqueuePromptInput,
   FetchModelsResult,
   FetchProviderModelsInput,
+  ForkThreadInput,
   HistoryGroup,
   HistoryOverview,
   HistorySearchHit,
@@ -23,6 +26,7 @@ import type {
   ImageAttachmentMeta,
   ImportCodexConfigResult,
   ImportCodexMcpResult,
+  InboxDeliveryMode,
   McpServerProfile,
   McpServerTestResult,
   McpToolInfo,
@@ -33,6 +37,7 @@ import type {
   PromptsOverview,
   ProviderProfile,
   ProviderTestResult,
+  QueuedPromptItem,
   ReasoningEffort,
   RespondApprovalInput,
   RuntimeEvent,
@@ -93,6 +98,7 @@ interface InternalThread {
   approvalMode: ApprovalMode;
   compactionSummary: string | null;
   compactionCutoffIndex: number;
+  queuedPrompts: QueuedPromptItem[];
   turns: TurnRecord[];
   items: ConversationItem[];
   updatedAt: number;
@@ -471,6 +477,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       approvalMode: 'confirmWrites',
       compactionSummary: null,
       compactionCutoffIndex: 0,
+      queuedPrompts: [],
       updatedAt: earlierToday,
       turns: [
         {
@@ -550,6 +557,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       approvalMode: 'confirmWrites',
       compactionSummary: null,
       compactionCutoffIndex: 0,
+      queuedPrompts: [],
       updatedAt: yesterday,
       turns: [
         {
@@ -611,6 +619,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         approvalMode: 'confirmWrites',
         compactionSummary: null,
         compactionCutoffIndex: 0,
+        queuedPrompts: [],
         updatedAt: twoDaysAgo,
         turns: [
           {
@@ -800,6 +809,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
   }
 
   function toSummary(t: InternalThread): ThreadSummary {
+    const lastTurn = t.turns.length > 0 ? t.turns[t.turns.length - 1]! : null;
     return {
       id: t.id,
       title: t.title,
@@ -810,6 +820,9 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       pendingModelSwitch: t.pendingModelSwitch ? { ...t.pendingModelSwitch } : null,
       hasLocalHistory: t.hasLocalHistory,
       runningTurnId: runningTimers.get(t.id)?.turnId ?? null,
+      hasPendingApproval: pendingApprovals.has(t.id),
+      lastTurnStatus: lastTurn ? lastTurn.status : null,
+      queuedCount: t.queuedPrompts.length,
       updatedAt: t.updatedAt,
       reasoningEffort: t.reasoningEffort,
       approvalMode: t.approvalMode,
@@ -828,12 +841,96 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       hasLocalHistory: t.hasLocalHistory,
       turns: t.turns.map((tr) => ({ ...tr })),
       items: t.items.map((it) => structuredClone(it)),
+      queuedPrompts: structuredClone(t.queuedPrompts),
       latestSeq: seq,
       updatedAt: t.updatedAt,
       reasoningEffort: t.reasoningEffort,
       approvalMode: t.approvalMode,
       contextUsage: computeMockContextUsage(t),
     };
+  }
+
+  function parseMockAttachments(rawAttachments: ImageAttachmentInput[]): ImageAttachmentMeta[] {
+    if (rawAttachments.length > 4) throw new Error('单轮最多附加 4 张图片');
+    const allowedMimes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+    return rawAttachments.map((att, idx) => {
+      const mime = att.mimeType.trim().toLowerCase();
+      if (!allowedMimes.has(mime)) {
+        throw new Error(`不支持的图片格式：${att.mimeType}`);
+      }
+      const rawB64 = att.base64Data.includes(';base64,')
+        ? att.base64Data.split(';base64,')[1] ?? ''
+        : att.base64Data;
+      return {
+        id: `mock-img-${Date.now()}-${idx}`,
+        name: att.name || `image-${idx + 1}.png`,
+        mimeType: mime,
+        byteLen: Math.floor((rawB64.length * 3) / 4),
+        previewDataUrl: `data:${mime};base64,${rawB64}`,
+      };
+    });
+  }
+
+  function consumeSteersIntoTurn(t: InternalThread, turnId: string): QueuedPromptItem[] {
+    const steers = t.queuedPrompts.filter((q) => q.mode === 'steer');
+    if (steers.length === 0) return [];
+    t.queuedPrompts = t.queuedPrompts.filter((q) => q.mode !== 'steer');
+    emit(t.id, {
+      type: 'queueUpdated',
+      threadId: t.id,
+      queuedPrompts: structuredClone(t.queuedPrompts),
+    });
+    for (const s of steers) {
+      const steerUserItem: ConversationItem = {
+        kind: 'userMessage',
+        id: nextId('item'),
+        turnId,
+        text: s.text,
+        contextLabel: s.contextLabel ?? null,
+        referencedFiles: s.referencedFiles ?? [],
+        attachments: s.attachments ?? [],
+        createdAt: Date.now(),
+      };
+      t.items.push(steerUserItem);
+      t.updatedAt = steerUserItem.createdAt;
+      emit(t.id, { type: 'itemUpserted', item: structuredClone(steerUserItem) });
+    }
+    emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+    return steers;
+  }
+
+  function drainNextFollowUpIfIdle(t: InternalThread) {
+    if (runningTimers.has(t.id)) return;
+    const idx = t.queuedPrompts.findIndex((q) => q.mode === 'followUp');
+    if (idx < 0) return;
+    const [next] = t.queuedPrompts.splice(idx, 1);
+    if (!next) return;
+    emit(t.id, {
+      type: 'queueUpdated',
+      threadId: t.id,
+      queuedPrompts: structuredClone(t.queuedPrompts),
+    });
+    emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+    const rebuiltAttachments: ImageAttachmentInput[] = (next.attachments ?? []).map((att) => ({
+      name: att.name,
+      mimeType: att.mimeType,
+      base64Data: att.previewDataUrl?.split(';base64,')[1] ?? '',
+    }));
+    setTimeout(() => {
+      if (runningTimers.has(t.id) || !threads.has(t.id)) return;
+      void clientApi
+        .startTurn({
+          threadId: t.id,
+          clientCommandId: next.clientCommandId,
+          text: next.text,
+          contextLabel: next.contextLabel ?? null,
+          reasoningEffort: next.reasoningEffort ?? null,
+          approvalMode: next.approvalMode ?? null,
+          referencedFiles: next.referencedFiles ?? [],
+          attachments: rebuiltAttachments,
+        })
+        .catch(() => {});
+    }, 15);
   }
 
   function formatModelLabel(providerId: string, modelId: string): string {
@@ -843,7 +940,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
     return `${p.name} · ${m ? m.label : modelId}`;
   }
 
-  return {
+  const clientApi: SuDexClient = {
     async listThreads() {
       return [...threads.values()]
         .sort((a, b) => b.updatedAt - a.updatedAt)
@@ -983,6 +1080,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         approvalMode: input.approvalMode ?? 'confirmWrites',
         compactionSummary: null,
         compactionCutoffIndex: 0,
+        queuedPrompts: [],
         turns: [],
         items: [],
         updatedAt: now,
@@ -1095,28 +1193,11 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       const text = input.text.trim();
       const rawAttachments = input.attachments ?? [];
       if (!text && rawAttachments.length === 0) throw new Error('发送内容不能为空');
-      if (rawAttachments.length > 4) throw new Error('单轮最多附加 4 张图片');
       const referencedFiles = (input.referencedFiles ?? [])
         .map((p) => p.trim())
         .filter(Boolean)
         .slice(0, 6);
-      const allowedMimes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
-      const savedAttachments: ImageAttachmentMeta[] = rawAttachments.map((att, idx) => {
-        const mime = att.mimeType.trim().toLowerCase();
-        if (!allowedMimes.has(mime)) {
-          throw new Error(`不支持的图片格式：${att.mimeType}`);
-        }
-        const rawB64 = att.base64Data.includes(';base64,')
-          ? att.base64Data.split(';base64,')[1] ?? ''
-          : att.base64Data;
-        return {
-          id: `mock-img-${Date.now()}-${idx}`,
-          name: att.name || `image-${idx + 1}.png`,
-          mimeType: mime,
-          byteLen: Math.floor((rawB64.length * 3) / 4),
-          previewDataUrl: `data:${mime};base64,${rawB64}`,
-        };
-      });
+      const savedAttachments = parseMockAttachments(rawAttachments);
 
       const existing = t.turns.find((tr) => tr.clientCommandId === input.clientCommandId);
       if (existing) {
@@ -1333,6 +1414,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
             emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
             finalizePendingSwitch();
             emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+            drainNextFollowUpIfIdle(t);
           }
         };
 
@@ -1362,6 +1444,142 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         });
 
         timerId = setTimeout(runCmdStep, Math.max(15, chunkDelayMs));
+        return {
+          status: 'started',
+          turn: { ...turn },
+          snapshot: toSnapshot(t),
+        };
+      }
+
+      const isMultiStepPrompt = text.includes('[multi-step]');
+      if (isMultiStepPrompt) {
+        const collectedSteers: string[] = [];
+        const stepSpecs = [
+          {
+            toolName: 'workspace_search',
+            verb: '检索代码',
+            targetLabel: 'SuDexPanel · TurnProcessGroup',
+            detail: '命中 4 处核心引用',
+            outputText: 'packages/ui/src/SuDexPanel.tsx:3120\npackages/ui/src/styles.css:1180',
+          },
+          {
+            toolName: 'file_read',
+            verb: '读取文件',
+            targetLabel: 'packages/ui/src/SuDexPanel.tsx',
+            detail: '读取 L3100-L3260 · sha256 8d41c2b90e1f',
+            outputText: 'path: packages/ui/src/SuDexPanel.tsx\nlines: 3100..3260',
+          },
+          {
+            toolName: 'file_read',
+            verb: '读取文件',
+            targetLabel: 'crates/runtime/src/lib.rs',
+            detail: '读取 L4200-L4380 · sha256 2a907fc118de',
+            outputText: 'path: crates/runtime/src/lib.rs\nlines: 4200..4380',
+          },
+        ];
+        let stepIdx = 0;
+
+        const runMultiStep = () => {
+          if (cancelled) return;
+          if (stepIdx === 0) {
+            const firstAsst = t.items.find(
+              (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
+                it.kind === 'assistantMessage' && it.id === assistantId,
+            );
+            if (firstAsst) {
+              firstAsst.text = '先并行定位相关组件与运行时队列入口，再汇总修改边界。';
+              firstAsst.streaming = false;
+              emit(t.id, { type: 'itemUpserted', item: structuredClone(firstAsst) });
+            }
+          }
+
+          const midSteers = consumeSteersIntoTurn(t, turn.id);
+          for (const st of midSteers) {
+            if (st.text.trim()) collectedSteers.push(st.text.trim());
+          }
+
+          if (stepIdx < stepSpecs.length) {
+            const spec = stepSpecs[stepIdx]!;
+            stepIdx += 1;
+            const actItem: ConversationItem = {
+              kind: 'action',
+              id: nextId('item'),
+              turnId: turn.id,
+              assistantItemId: assistantId,
+              toolCallId: nextId('call'),
+              toolName: spec.toolName,
+              argumentsJson: JSON.stringify({ target: spec.targetLabel }),
+              verb: spec.verb,
+              targetLabel: spec.targetLabel,
+              detail: spec.detail,
+              outputText: spec.outputText,
+              diffPreview: null,
+              exitCode: 0,
+              state: 'succeeded',
+              operationId: nextId('op'),
+              artifactRef: spec.toolName === 'file_read' ? spec.targetLabel : null,
+              createdAt: Date.now(),
+            };
+            t.items.push(actItem);
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(actItem) });
+            timerId = setTimeout(runMultiStep, Math.max(45, chunkDelayMs * 3));
+            return;
+          }
+
+          const finishedNow = Date.now();
+          const steerSuffix =
+            collectedSteers.length > 0
+              ? `\n\n- **已采纳本轮插话纠偏**：${collectedSteers.join('；')}`
+              : '';
+          const finalMsg: ConversationItem = {
+            kind: 'assistantMessage',
+            id: nextId('item'),
+            turnId: turn.id,
+            text: `### 多步排查结论\n- 已完成 **1 次代码检索** 与 **2 个核心文件读取**，调用链路清晰一致。${steerSuffix}`,
+            providerId: provider.id,
+            modelId: t.activeModelId,
+            streaming: false,
+            interrupted: false,
+            createdAt: finishedNow,
+            usage: {
+              inputTokens: 520,
+              cacheReadTokens: 1536,
+              cacheWriteTokens: 0,
+              outputTokens: 148,
+              reasoningTokens: 0,
+              ttftMs: Math.max(14, chunkDelayMs),
+              durationMs: Math.max(120, finishedNow - now),
+            },
+          };
+          t.items.push(finalMsg);
+          turn.status = 'completed';
+          turn.finishedAt = finishedNow;
+          t.updatedAt = finishedNow;
+          runningTimers.delete(t.id);
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(finalMsg) });
+          emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+          finalizePendingSwitch();
+          emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+          drainNextFollowUpIfIdle(t);
+        };
+
+        runningTimers.set(t.id, {
+          turnId: turn.id,
+          cancel: () => {
+            cancelled = true;
+            if (timerId !== null) clearTimeout(timerId);
+            turn.status = 'cancelled';
+            turn.error = '用户已停止生成';
+            turn.finishedAt = Date.now();
+            t.updatedAt = turn.finishedAt;
+            runningTimers.delete(t.id);
+            emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+            finalizePendingSwitch();
+            emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+          },
+        });
+
+        timerId = setTimeout(runMultiStep, Math.max(25, chunkDelayMs));
         return {
           status: 'started',
           turn: { ...turn },
@@ -1441,6 +1659,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
             emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
             finalizePendingSwitch();
             emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+            drainNextFollowUpIfIdle(t);
             return;
           }
 
@@ -1517,6 +1736,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
           finalizePendingSwitch();
           emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+          drainNextFollowUpIfIdle(t);
         };
 
         runningTimers.set(t.id, {
@@ -1669,6 +1889,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
               runPostDecision(choice, editActionId);
             },
           });
+          emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
         }, chunkDelayMs);
 
         return {
@@ -1721,6 +1942,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
             runningTimers.delete(t.id);
             emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
             emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+            drainNextFollowUpIfIdle(t);
             return;
           }
 
@@ -1753,6 +1975,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           runningTimers.delete(t.id);
           emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
           emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+          drainNextFollowUpIfIdle(t);
         };
 
         runningTimers.set(t.id, {
@@ -1826,6 +2049,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
             workspaceRoot: lockedWorkspaceRoot,
             resolve: (choice) => finishMcp(choice),
           });
+          emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
         }, chunkDelayMs);
 
         return {
@@ -1905,6 +2129,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         '如需对比其他模型结论，可直接从输入框右下角模型菜单切换后继续追问。',
       ];
 
+      let currentAssistantId = assistantId;
       let reasoningIdx = 0;
       let chunkIdx = 0;
 
@@ -1912,7 +2137,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         if (cancelled) return;
         const target = t.items.find(
           (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
-            it.kind === 'assistantMessage' && it.id === assistantId,
+            it.kind === 'assistantMessage' && it.id === currentAssistantId,
         );
         if (!target) return;
 
@@ -1924,7 +2149,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           emit(t.id, {
             type: 'assistantReasoningDelta',
             turnId: turn.id,
-            itemId: assistantId,
+            itemId: currentAssistantId,
             delta: rDelta,
           });
           timerId = setTimeout(step, chunkDelayMs);
@@ -1936,11 +2161,38 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           emit(t.id, {
             type: 'assistantDelta',
             turnId: turn.id,
-            itemId: assistantId,
+            itemId: currentAssistantId,
             delta,
           });
           timerId = setTimeout(step, chunkDelayMs);
         } else {
+          const steers = consumeSteersIntoTurn(t, turn.id);
+          if (steers.length > 0) {
+            target.streaming = false;
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(target) });
+            const nextAsstId = nextId('item');
+            const steerAsst: ConversationItem = {
+              kind: 'assistantMessage',
+              id: nextAsstId,
+              turnId: turn.id,
+              text: '',
+              providerId: provider.id,
+              modelId: t.activeModelId,
+              streaming: true,
+              interrupted: false,
+              createdAt: Date.now(),
+            };
+            t.items.push(steerAsst);
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(steerAsst) });
+            currentAssistantId = nextAsstId;
+            const summaryText = steers.map((s) => s.text.trim()).filter(Boolean).join('；');
+            chunks.push(
+              `已收到本轮插话纠偏（${summaryText || '附加附件'}），已在同一轮次内调整后续输出结论。`,
+            );
+            timerId = setTimeout(step, chunkDelayMs);
+            return;
+          }
+
           const finishedNow = Date.now();
           const outTok = estimateMockTokens(target.text);
           const rTok = target.reasoningText ? estimateMockTokens(target.reasoningText) : 0;
@@ -1962,6 +2214,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
           finalizePendingSwitch();
           emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+          drainNextFollowUpIfIdle(t);
         }
       };
 
@@ -1972,7 +2225,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           if (timerId !== null) clearTimeout(timerId);
           const target = t.items.find(
             (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
-              it.kind === 'assistantMessage' && it.id === assistantId,
+              it.kind === 'assistantMessage' && it.id === currentAssistantId,
           );
           if (target) {
             target.streaming = false;
@@ -1997,6 +2250,153 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         turn: { ...turn },
         snapshot: toSnapshot(t),
       };
+    },
+
+    async enqueuePrompt(input: EnqueuePromptInput): Promise<ThreadSnapshot> {
+      const t = threads.get(input.threadId);
+      if (!t) throw new Error(`未找到会话：${input.threadId}`);
+      const text = input.text.trim();
+      const rawAttachments = input.attachments ?? [];
+      if (!text && rawAttachments.length === 0) {
+        throw new Error('发送内容不能为空');
+      }
+      if (!runningTimers.has(t.id)) {
+        const out = await clientApi.startTurn({
+          threadId: input.threadId,
+          clientCommandId: input.clientCommandId,
+          text: input.text,
+          contextLabel: input.contextLabel ?? null,
+          reasoningEffort: input.reasoningEffort ?? null,
+          approvalMode: input.approvalMode ?? null,
+          referencedFiles: input.referencedFiles ?? [],
+          attachments: rawAttachments,
+        });
+        if (out.status === 'destinationConsentRequired') {
+          throw new Error(`需要确认发送至外部服务商「${out.providerName}」（${out.endpoint}）`);
+        }
+        return out.snapshot;
+      }
+      if (t.queuedPrompts.some((q) => q.clientCommandId === input.clientCommandId)) {
+        return toSnapshot(t);
+      }
+      const referencedFiles = (input.referencedFiles ?? [])
+        .map((p) => p.trim())
+        .filter(Boolean)
+        .slice(0, 6);
+      const savedAttachments = parseMockAttachments(rawAttachments);
+      const mode: InboxDeliveryMode = input.mode === 'steer' ? 'steer' : 'followUp';
+      const item: QueuedPromptItem = {
+        id: nextId('queue'),
+        threadId: t.id,
+        clientCommandId: input.clientCommandId,
+        mode,
+        text,
+        contextLabel: input.contextLabel ?? null,
+        referencedFiles,
+        attachments: savedAttachments,
+        reasoningEffort: input.reasoningEffort ?? null,
+        approvalMode: input.approvalMode ?? null,
+        createdAt: Date.now(),
+      };
+      t.queuedPrompts.push(item);
+      emit(t.id, {
+        type: 'queueUpdated',
+        threadId: t.id,
+        queuedPrompts: structuredClone(t.queuedPrompts),
+      });
+      emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+      return toSnapshot(t);
+    },
+
+    async cancelQueuedPrompt(input: CancelQueuedPromptInput): Promise<ThreadSnapshot> {
+      const t = threads.get(input.threadId);
+      if (!t) throw new Error(`未找到会话：${input.threadId}`);
+      const before = t.queuedPrompts.length;
+      t.queuedPrompts = t.queuedPrompts.filter((q) => q.id !== input.queueId);
+      if (t.queuedPrompts.length !== before) {
+        emit(t.id, {
+          type: 'queueUpdated',
+          threadId: t.id,
+          queuedPrompts: structuredClone(t.queuedPrompts),
+        });
+        emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+      }
+      return toSnapshot(t);
+    },
+
+    async forkThread(input: ForkThreadInput): Promise<ThreadSnapshot> {
+      const src = threads.get(input.sourceThreadId);
+      if (!src) throw new Error(`未找到源会话：${input.sourceThreadId}`);
+      let endExclusive = src.turns.length;
+      if (input.upToTurnId) {
+        const turnIdx = src.turns.findIndex((tr) => tr.id === input.upToTurnId);
+        if (turnIdx < 0) throw new Error(`未找到目标轮次：${input.upToTurnId}`);
+        endExclusive = input.beforeTurn ? turnIdx : turnIdx + 1;
+      }
+      const srcTurns = src.turns.slice(0, endExclusive);
+      const turnMap = new Map<string, string>();
+      const clonedTurns: TurnRecord[] = srcTurns.map((tr) => {
+        const newTid = nextId('turn');
+        turnMap.set(tr.id, newTid);
+        return {
+          ...tr,
+          id: newTid,
+          clientCommandId: `fork-${newTid}`,
+        };
+      });
+      const itemMap = new Map<string, string>();
+      const lastIncludedTurn = srcTurns[srcTurns.length - 1] ?? null;
+      const maxCreatedAt = lastIncludedTurn
+        ? (lastIncludedTurn.finishedAt ?? lastIncludedTurn.startedAt)
+        : -1;
+      const clonedItems: ConversationItem[] = [];
+      for (const it of src.items) {
+        if (it.turnId !== null) {
+          const mappedTid = turnMap.get(it.turnId);
+          if (!mappedTid) continue;
+          const newItemId = nextId('item');
+          itemMap.set(it.id, newItemId);
+          const copy = structuredClone(it);
+          copy.id = newItemId;
+          copy.turnId = mappedTid;
+          if (copy.kind === 'action') {
+            if (copy.assistantItemId) {
+              copy.assistantItemId = itemMap.get(copy.assistantItemId) ?? copy.assistantItemId;
+            }
+            copy.undoToken = null;
+            copy.operationId = null;
+          }
+          clonedItems.push(copy);
+        } else if (srcTurns.length > 0 && it.createdAt <= maxCreatedAt) {
+          const copy = structuredClone(it);
+          copy.id = nextId('item');
+          clonedItems.push(copy);
+        }
+      }
+      const now = Date.now();
+      const baseTitle = src.title.trim().replace(/ · 分叉$/, '');
+      const forked: InternalThread = {
+        id: nextId('thread'),
+        title: input.title?.trim() || `${baseTitle} · 分叉`,
+        scopeLabel: src.scopeLabel,
+        workspaceRoot: src.workspaceRoot,
+        activeProviderId: src.activeProviderId,
+        activeModelId: src.activeModelId,
+        pendingModelSwitch: null,
+        hasLocalHistory: src.hasLocalHistory && clonedTurns.length > 0,
+        reasoningEffort: src.reasoningEffort,
+        approvalMode: src.approvalMode,
+        compactionSummary: clonedItems.length > 0 ? src.compactionSummary : null,
+        compactionCutoffIndex:
+          clonedItems.length > 0 ? Math.min(src.compactionCutoffIndex, clonedItems.length) : 0,
+        queuedPrompts: [],
+        turns: clonedTurns,
+        items: clonedItems,
+        updatedAt: now,
+      };
+      threads.set(forked.id, forked);
+      emit(forked.id, { type: 'threadSummaryUpdated', summary: toSummary(forked) });
+      return toSnapshot(forked);
     },
 
     async interruptTurn(threadId: string): Promise<ThreadSnapshot> {
@@ -2726,4 +3126,6 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       };
     },
   };
+
+  return clientApi;
 }

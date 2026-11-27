@@ -333,9 +333,52 @@ export interface ThreadSummary {
   pendingModelSwitch: ModelSelection | null;
   hasLocalHistory: boolean;
   runningTurnId: string | null;
+  hasPendingApproval?: boolean;
+  lastTurnStatus?: TurnStatus | null;
+  queuedCount?: number;
   updatedAt: number;
   reasoningEffort?: ReasoningEffort;
   approvalMode?: ApprovalMode;
+}
+
+export type InboxDeliveryMode = 'steer' | 'followUp';
+
+export interface QueuedPromptItem {
+  id: string;
+  threadId: string;
+  clientCommandId: string;
+  mode: InboxDeliveryMode;
+  text: string;
+  contextLabel?: string | null;
+  referencedFiles?: string[];
+  attachments?: ImageAttachmentMeta[];
+  reasoningEffort?: ReasoningEffort | null;
+  approvalMode?: ApprovalMode | null;
+  createdAt: number;
+}
+
+export interface EnqueuePromptInput {
+  threadId: string;
+  clientCommandId: string;
+  mode: InboxDeliveryMode;
+  text: string;
+  contextLabel?: string | null;
+  reasoningEffort?: ReasoningEffort | null;
+  approvalMode?: ApprovalMode | null;
+  referencedFiles?: string[];
+  attachments?: ImageAttachmentInput[];
+}
+
+export interface CancelQueuedPromptInput {
+  threadId: string;
+  queueId: string;
+}
+
+export interface ForkThreadInput {
+  sourceThreadId: string;
+  upToTurnId?: string | null;
+  beforeTurn?: boolean;
+  title?: string | null;
 }
 
 export interface ThreadSnapshot {
@@ -349,6 +392,7 @@ export interface ThreadSnapshot {
   hasLocalHistory: boolean;
   turns: TurnRecord[];
   items: ConversationItem[];
+  queuedPrompts?: QueuedPromptItem[];
   latestSeq: number;
   updatedAt: number;
   reasoningEffort?: ReasoningEffort;
@@ -453,6 +497,11 @@ export type RuntimeEventPayload =
   | {
       type: 'workspaceUpdated';
       workspace: WorkspaceInfo;
+    }
+  | {
+      type: 'queueUpdated';
+      threadId: string;
+      queuedPrompts: QueuedPromptItem[];
     };
 
 export interface RuntimeEvent {
@@ -618,6 +667,9 @@ export interface SuDexClient {
   openThread(threadId: string): Promise<ThreadSnapshot>;
   deleteThread(threadId: string): Promise<void>;
   startTurn(input: StartTurnInput): Promise<StartTurnOutcome>;
+  enqueuePrompt?(input: EnqueuePromptInput): Promise<ThreadSnapshot>;
+  cancelQueuedPrompt?(input: CancelQueuedPromptInput): Promise<ThreadSnapshot>;
+  forkThread?(input: ForkThreadInput): Promise<ThreadSnapshot>;
   interruptTurn(threadId: string): Promise<ThreadSnapshot>;
   respondApproval(input: RespondApprovalInput): Promise<ThreadSnapshot>;
   getWorkspace?(): Promise<WorkspaceInfo>;

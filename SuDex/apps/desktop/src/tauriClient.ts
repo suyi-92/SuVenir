@@ -3,11 +3,14 @@ import { listen } from '@tauri-apps/api/event';
 import {
   createInMemorySuDexClient,
   createReplayEventSequencer,
+  type CancelQueuedPromptInput,
   type CompactThreadInput,
   type CompactThreadResult,
   type CreateThreadInput,
+  type EnqueuePromptInput,
   type FetchModelsResult,
   type FetchProviderModelsInput,
+  type ForkThreadInput,
   type HistoryOverview,
   type HistorySearchResult,
   type ImageAttachmentInput,
@@ -68,6 +71,15 @@ export function createTauriSuDexClient(): SuDexClient {
     },
     startTurn(input: StartTurnInput) {
       return invoke<StartTurnOutcome>('sudex_start_turn', { input });
+    },
+    enqueuePrompt(input: EnqueuePromptInput) {
+      return invoke<ThreadSnapshot>('sudex_enqueue_prompt', { input });
+    },
+    cancelQueuedPrompt(input: CancelQueuedPromptInput) {
+      return invoke<ThreadSnapshot>('sudex_cancel_queued_prompt', { input });
+    },
+    forkThread(input: ForkThreadInput) {
+      return invoke<ThreadSnapshot>('sudex_fork_thread', { input });
     },
     interruptTurn(threadId: string) {
       return invoke<ThreadSnapshot>('sudex_interrupt_turn', { threadId });

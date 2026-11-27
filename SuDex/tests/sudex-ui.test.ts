@@ -824,3 +824,101 @@ test('Markdown parser never hangs on attributed fences, preserves escaped pipes 
     assert.ok(!serialized.includes('四级小标题'), 'serialized table must not include surrounding prose');
   }
 });
+
+test('InMemorySuDexClient Batch 2: mid-turn Steer injection, Follow-up FIFO queue & cancel, live summary status fields, and forkThread (beforeTurn & inclusive)', async () => {
+  const client = createInMemorySuDexClient({
+    chunkDelayMs: 30,
+    seedSampleHistory: false,
+    initialWorkspacePath: 'D:\\SuMeshing\\SuVenir\\SuDex',
+  });
+
+  const th = await client.createThread({ title: '双轨分叉测试' });
+  const completedCmds: string[] = [];
+  const waitTwoTurns = new Promise<void>((resolve) => {
+    const unsub = client.subscribe({
+      threadId: th.id,
+      onEvent: (ev) => {
+        if (ev.payload.type === 'turnUpdated' && ev.payload.turn.status === 'completed') {
+          completedCmds.push(ev.payload.turn.clientCommandId);
+          if (completedCmds.length >= 2) {
+            unsub();
+            resolve();
+          }
+        }
+      },
+    });
+  });
+
+  await client.startTurn({
+    threadId: th.id,
+    clientCommandId: 'cmd-b2-1',
+    text: '[multi-step] 排查队列状态链路',
+  });
+
+  // Enqueue 1 Steer + 2 FollowUps while Turn 1 is actively running
+  await client.enqueuePrompt!({
+    threadId: th.id,
+    clientCommandId: 'cmd-b2-steer',
+    mode: 'steer',
+    text: '补充零拷贝约束',
+  });
+  const afterFu1 = await client.enqueuePrompt!({
+    threadId: th.id,
+    clientCommandId: 'cmd-b2-fu-cancel',
+    mode: 'followUp',
+    text: '待取消的排队项',
+  });
+  const cancelTarget = afterFu1.queuedPrompts!.find(
+    (q) => q.clientCommandId === 'cmd-b2-fu-cancel',
+  )!;
+  await client.enqueuePrompt!({
+    threadId: th.id,
+    clientCommandId: 'cmd-b2-fu-run',
+    mode: 'followUp',
+    text: '正式自动接续的第二轮提问',
+  });
+
+  const summariesRunning = await client.listThreads();
+  const runningSummary = summariesRunning.find((s) => s.id === th.id)!;
+  assert.ok(runningSummary.runningTurnId);
+  assert.ok((runningSummary.queuedCount ?? 0) >= 2);
+
+  await client.cancelQueuedPrompt!({
+    threadId: th.id,
+    queueId: cancelTarget.id,
+  });
+
+  await waitTwoTurns;
+  assert.deepEqual(completedCmds, ['cmd-b2-1', 'cmd-b2-fu-run']);
+
+  const finalSnap = await client.openThread(th.id);
+  assert.equal(finalSnap.turns.length, 2);
+  assert.equal(finalSnap.queuedPrompts?.length ?? 0, 0);
+  const turn1Id = finalSnap.turns[0]!.id;
+  const turn2Id = finalSnap.turns[1]!.id;
+
+  const steerMsg = finalSnap.items.find(
+    (it) => it.kind === 'userMessage' && it.text.includes('补充零拷贝约束'),
+  );
+  assert.ok(steerMsg);
+  assert.equal(steerMsg.turnId, turn1Id);
+
+  // Fork inclusive of Turn 1 -> keeps 1 turn with remapped turn/item IDs and strips undo/operation tokens
+  const forkedInclusive = await client.forkThread!({
+    sourceThreadId: th.id,
+    upToTurnId: turn1Id,
+    beforeTurn: false,
+  });
+  assert.notEqual(forkedInclusive.id, th.id);
+  assert.equal(forkedInclusive.turns.length, 1);
+  assert.notEqual(forkedInclusive.turns[0]!.id, turn1Id);
+  assert.ok(forkedInclusive.title.endsWith(' · 分叉'));
+
+  // Fork before Turn 2 -> also keeps only Turn 1
+  const forkedBeforeT2 = await client.forkThread!({
+    sourceThreadId: th.id,
+    upToTurnId: turn2Id,
+    beforeTurn: true,
+  });
+  assert.equal(forkedBeforeT2.turns.length, 1);
+});

@@ -5,9 +5,9 @@ use std::collections::HashSet;
 use std::path::Path;
 use sudex_protocol::{
     ActionState, ApprovalMode, ConversationItem, HistoryBucket, HistoryGroup, HistoryOverview,
-    HistorySearchHit, HistorySearchResult, ModelCapabilities, ModelOption, ModelSelection,
-    NoticeTone, OperationState, ProviderProfile, ReasoningEffort, SearchStrategy, ThreadSnapshot,
-    ThreadSummary, TurnRecord, TurnStatus, WireProtocol,
+    HistorySearchHit, HistorySearchResult, InboxDeliveryMode, ModelCapabilities, ModelOption,
+    ModelSelection, NoticeTone, OperationState, ProviderProfile, QueuedPromptItem, ReasoningEffort,
+    SearchStrategy, ThreadSnapshot, ThreadSummary, TurnRecord, TurnStatus, WireProtocol,
 };
 
 const MAX_RECENT_WORKSPACES: usize = 8;
@@ -163,6 +163,18 @@ impl HistoryStore {
                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
                 context_text TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS thread_inbox (
+                id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                client_command_id TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                UNIQUE(thread_id, client_command_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_inbox_thread_order ON thread_inbox(thread_id, created_at ASC);
             ",
         )
         .map_err(|e| format!("初始化 SQLite 表结构失败：{e}"))?;
@@ -473,6 +485,32 @@ impl HistoryStore {
                     ],
                 )
                 .map_err(|e| format!("写入恢复提示失败：{e}"))?;
+            }
+        }
+
+        // 4. Downgrade any crash-leftover `steer` inbox prompts to `followUp` so user input is
+        //    never lost and never auto-fired without user visibility after an unexpected restart.
+        {
+            let mut in_stmt = tx
+                .prepare("SELECT id, payload_json FROM thread_inbox WHERE mode = 'steer'")
+                .map_err(|e| format!("查询残留插话队列失败：{e}"))?;
+            let in_rows: Vec<(String, String)> = in_stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| format!("遍历残留插话队列失败：{e}"))?
+                .collect::<Result<_, _>>()
+                .map_err(|e| format!("读取残留插话队列失败：{e}"))?;
+            drop(in_stmt);
+
+            for (qid, raw_json) in in_rows {
+                if let Ok(mut parsed) = serde_json::from_str::<QueuedPromptItem>(&raw_json) {
+                    parsed.mode = InboxDeliveryMode::FollowUp;
+                    if let Ok(updated_json) = serde_json::to_string(&parsed) {
+                        let _ = tx.execute(
+                            "UPDATE thread_inbox SET mode = 'followUp', payload_json = ?1 WHERE id = ?2",
+                            params![updated_json, qid],
+                        );
+                    }
+                }
             }
         }
 
@@ -951,12 +989,22 @@ impl HistoryStore {
         &self,
         running_threads: &HashSet<String>,
     ) -> Result<Vec<ThreadSummary>, String> {
+        self.list_thread_summaries_with_approvals(running_threads, &HashSet::new())
+    }
+
+    pub fn list_thread_summaries_with_approvals(
+        &self,
+        running_threads: &HashSet<String>,
+        pending_approval_threads: &HashSet<String>,
+    ) -> Result<Vec<ThreadSummary>, String> {
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT t.id, t.title, t.scope_label, t.workspace_root, t.active_provider_id, t.active_model_id, t.pending_switch_json, t.has_local_history, t.updated_at,
                         (SELECT id FROM turns WHERE thread_id = t.id AND status = 'running' LIMIT 1),
-                        t.reasoning_effort, t.approval_mode
+                        t.reasoning_effort, t.approval_mode,
+                        (SELECT status FROM turns WHERE thread_id = t.id ORDER BY started_at DESC, rowid DESC LIMIT 1),
+                        (SELECT COUNT(*) FROM thread_inbox WHERE thread_id = t.id)
                  FROM threads t
                  ORDER BY t.updated_at DESC, t.rowid DESC",
             )
@@ -976,6 +1024,9 @@ impl HistoryStore {
                 };
                 let effort_raw: String = row.get(10)?;
                 let approval_raw: String = row.get(11)?;
+                let last_status_raw: Option<String> = row.get(12)?;
+                let queued_cnt: i64 = row.get(13)?;
+                let has_pending_approval = pending_approval_threads.contains(&id);
                 Ok(ThreadSummary {
                     id,
                     title: row.get(1)?,
@@ -986,6 +1037,9 @@ impl HistoryStore {
                     pending_model_switch,
                     has_local_history: row.get::<_, i32>(7)? != 0,
                     running_turn_id,
+                    has_pending_approval,
+                    last_turn_status: last_status_raw.as_deref().map(TurnStatus::from_db),
+                    queued_count: queued_cnt.max(0) as u32,
                     updated_at: row.get(8)?,
                     reasoning_effort: ReasoningEffort::from_db(&effort_raw),
                     approval_mode: ApprovalMode::from_db(&approval_raw),
@@ -1002,9 +1056,35 @@ impl HistoryStore {
         thread_id: &str,
         running_turn_id: Option<String>,
     ) -> Result<Option<ThreadSummary>, String> {
+        self.get_thread_summary_ext(thread_id, running_turn_id, false)
+    }
+
+    pub fn get_thread_summary_ext(
+        &self,
+        thread_id: &str,
+        running_turn_id: Option<String>,
+        has_pending_approval: bool,
+    ) -> Result<Option<ThreadSummary>, String> {
         let Some(row) = self.get_thread_row(thread_id)? else {
             return Ok(None);
         };
+        let last_status_raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT status FROM turns WHERE thread_id = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
+                params![thread_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("查询最近轮次状态失败：{e}"))?;
+        let queued_cnt: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM thread_inbox WHERE thread_id = ?1",
+                params![thread_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
         Ok(Some(ThreadSummary {
             id: row.id,
             title: row.title,
@@ -1015,6 +1095,9 @@ impl HistoryStore {
             pending_model_switch: row.pending_model_switch,
             has_local_history: row.has_local_history,
             running_turn_id,
+            has_pending_approval,
+            last_turn_status: last_status_raw.as_deref().map(TurnStatus::from_db),
+            queued_count: queued_cnt.max(0) as u32,
             updated_at: row.updated_at,
             reasoning_effort: row.reasoning_effort,
             approval_mode: row.approval_mode,
@@ -1620,6 +1703,8 @@ impl HistoryStore {
             items.push(parsed);
         }
 
+        let queued_prompts = self.list_queued_prompts(thread_id)?;
+
         Ok(Some(ThreadSnapshot {
             id: row.id,
             title: row.title,
@@ -1631,12 +1716,442 @@ impl HistoryStore {
             has_local_history: row.has_local_history,
             turns,
             items,
+            queued_prompts,
             latest_seq,
             updated_at: row.updated_at,
             reasoning_effort: row.reasoning_effort,
             approval_mode: row.approval_mode,
             context_usage: None,
         }))
+    }
+
+    pub fn list_queued_prompts(&self, thread_id: &str) -> Result<Vec<QueuedPromptItem>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT payload_json FROM thread_inbox WHERE thread_id = ?1 ORDER BY rowid ASC",
+            )
+            .map_err(|e| format!("查询会话排队消息失败：{e}"))?;
+        let raw_list = stmt
+            .query_map(params![thread_id], |r| r.get::<_, String>(0))
+            .map_err(|e| format!("遍历会话排队消息失败：{e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("读取会话排队消息失败：{e}"))?;
+        let mut out = Vec::with_capacity(raw_list.len());
+        for raw in raw_list {
+            if let Ok(item) = serde_json::from_str::<QueuedPromptItem>(&raw) {
+                out.push(item);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn find_queued_prompt_by_command_id(
+        &self,
+        thread_id: &str,
+        client_command_id: &str,
+    ) -> Result<Option<QueuedPromptItem>, String> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT payload_json FROM thread_inbox WHERE thread_id = ?1 AND client_command_id = ?2",
+                params![thread_id, client_command_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("按命令标识查询排队消息失败：{e}"))?;
+        match raw {
+            Some(s) => serde_json::from_str::<QueuedPromptItem>(&s)
+                .map(Some)
+                .map_err(|e| format!("反序列化排队消息失败：{e}")),
+            None => Ok(None),
+        }
+    }
+
+    pub fn enqueue_prompt_item(
+        &self,
+        item: &QueuedPromptItem,
+    ) -> Result<Vec<QueuedPromptItem>, String> {
+        let json =
+            serde_json::to_string(item).map_err(|e| format!("序列化排队消息失败：{e}"))?;
+        self.conn
+            .execute(
+                "INSERT INTO thread_inbox (id, thread_id, client_command_id, mode, payload_json, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(thread_id, client_command_id) DO NOTHING",
+                params![
+                    item.id,
+                    item.thread_id,
+                    item.client_command_id,
+                    item.mode.as_str(),
+                    json,
+                    item.created_at,
+                ],
+            )
+            .map_err(|e| format!("写入会话排队消息失败：{e}"))?;
+        self.list_queued_prompts(&item.thread_id)
+    }
+
+    pub fn cancel_queued_prompt(
+        &self,
+        thread_id: &str,
+        queue_id: &str,
+    ) -> Result<(bool, Vec<QueuedPromptItem>), String> {
+        let removed = self
+            .conn
+            .execute(
+                "DELETE FROM thread_inbox WHERE id = ?1 AND thread_id = ?2",
+                params![queue_id, thread_id],
+            )
+            .map_err(|e| format!("撤回排队消息失败：{e}"))?;
+        let remaining = self.list_queued_prompts(thread_id)?;
+        Ok((removed > 0, remaining))
+    }
+
+    pub fn pop_steer_prompts(&mut self, thread_id: &str) -> Result<Vec<QueuedPromptItem>, String> {
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("开启认领插话消息事务失败：{e}"))?;
+        let raw_list: Vec<String> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT payload_json FROM thread_inbox WHERE thread_id = ?1 AND mode = 'steer' ORDER BY rowid ASC",
+                )
+                .map_err(|e| format!("查询待消费插话消息失败：{e}"))?;
+            let rows = stmt
+                .query_map(params![thread_id], |r| r.get::<_, String>(0))
+                .map_err(|e| format!("遍历待消费插话消息失败：{e}"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("读取待消费插话消息失败：{e}"))?;
+            rows
+        };
+        if !raw_list.is_empty() {
+            tx.execute(
+                "DELETE FROM thread_inbox WHERE thread_id = ?1 AND mode = 'steer'",
+                params![thread_id],
+            )
+            .map_err(|e| format!("清理已消费插话消息失败：{e}"))?;
+        }
+        tx.commit()
+            .map_err(|e| format!("提交认领插话消息事务失败：{e}"))?;
+        let mut out = Vec::with_capacity(raw_list.len());
+        for raw in raw_list {
+            if let Ok(p) = serde_json::from_str::<QueuedPromptItem>(&raw) {
+                out.push(p);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn pop_next_followup_prompt(
+        &mut self,
+        thread_id: &str,
+    ) -> Result<Option<QueuedPromptItem>, String> {
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("开启认领后续排队消息事务失败：{e}"))?;
+        let found: Option<(String, String)> = tx
+            .query_row(
+                "SELECT id, payload_json FROM thread_inbox WHERE thread_id = ?1 AND mode = 'followUp' ORDER BY rowid ASC LIMIT 1",
+                params![thread_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("查询下一条排队消息失败：{e}"))?;
+        let Some((qid, raw)) = found else {
+            return Ok(None);
+        };
+        tx.execute(
+            "DELETE FROM thread_inbox WHERE id = ?1 AND thread_id = ?2",
+            params![qid, thread_id],
+        )
+        .map_err(|e| format!("删除已认领排队消息失败：{e}"))?;
+        tx.commit()
+            .map_err(|e| format!("提交认领后续排队消息事务失败：{e}"))?;
+        let parsed = serde_json::from_str::<QueuedPromptItem>(&raw)
+            .map_err(|e| format!("反序列化排队消息失败：{e}"))?;
+        Ok(Some(parsed))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fork_thread_history(
+        &mut self,
+        source_thread_id: &str,
+        new_thread_id: &str,
+        new_segment_id: &str,
+        custom_title: Option<&str>,
+        up_to_turn_id: Option<&str>,
+        before_turn: bool,
+        now_ms: i64,
+        mut next_id_fn: impl FnMut(&str) -> String,
+    ) -> Result<(), String> {
+        let src_row = self
+            .get_thread_row(source_thread_id)?
+            .ok_or_else(|| format!("未找到源对话：{source_thread_id}"))?;
+        let src_snap = self
+            .load_snapshot(source_thread_id, 0)?
+            .ok_or_else(|| format!("加载源对话快照失败：{source_thread_id}"))?;
+        let items_with_seq = self.list_items_with_seq(source_thread_id)?;
+        let turn_contexts = self.list_turn_contexts(source_thread_id)?;
+
+        // Only settled turns (`status != Running`) can be included in a fork
+        let settled_turns: Vec<&TurnRecord> = src_snap
+            .turns
+            .iter()
+            .filter(|t| t.status != TurnStatus::Running)
+            .collect();
+
+        let included_turns: Vec<&TurnRecord> = match up_to_turn_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(target_tid) => {
+                let pos = src_snap
+                    .turns
+                    .iter()
+                    .position(|t| t.id == target_tid)
+                    .ok_or_else(|| format!("未在源对话中找到指定轮次：{target_tid}"))?;
+                let slice_end = if before_turn { pos } else { pos + 1 };
+                src_snap.turns[..slice_end]
+                    .iter()
+                    .filter(|t| t.status != TurnStatus::Running)
+                    .collect()
+            }
+            None => settled_turns,
+        };
+
+        let included_turn_ids: HashSet<&str> =
+            included_turns.iter().map(|t| t.id.as_str()).collect();
+
+        // Cutoff seq for turn-less items (like ModelSwitch / manual SystemNotice) when slicing up to a turn
+        let max_allowed_seq: Option<i64> = if up_to_turn_id.is_some() {
+            if included_turn_ids.is_empty() {
+                Some(0)
+            } else {
+                items_with_seq
+                    .iter()
+                    .rev()
+                    .find(|(_, it)| it.turn_id().is_some_and(|tid| included_turn_ids.contains(tid)))
+                    .map(|(seq, _)| *seq)
+            }
+        } else {
+            None
+        };
+
+        let mut turn_id_map = std::collections::HashMap::<String, String>::new();
+        for tr in &included_turns {
+            turn_id_map.insert(tr.id.clone(), next_id_fn("turn"));
+        }
+
+        let mut item_id_map = std::collections::HashMap::<String, String>::new();
+        let mut filtered_seq_items: Vec<(i64, ConversationItem)> = Vec::new();
+        for (seq, item) in items_with_seq {
+            let keep = match item.turn_id() {
+                Some(tid) => included_turn_ids.contains(tid),
+                None => max_allowed_seq.map_or(true, |max_s| seq <= max_s),
+            };
+            if keep {
+                item_id_map.insert(item.id().to_string(), next_id_fn("item"));
+                filtered_seq_items.push((seq, item));
+            }
+        }
+
+        // Preserve compaction summary only if all compacted items remain covered in the forked prefix
+        let (forked_summary, forked_cutoff_seq) = match (
+            src_row.compaction_summary.as_deref(),
+            src_row.compaction_cutoff_seq,
+        ) {
+            (Some(sum), Some(src_cut)) if max_allowed_seq.map_or(true, |max_s| max_s >= src_cut) => {
+                let mapped_cut = filtered_seq_items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (old_seq, _))| *old_seq <= src_cut)
+                    .map(|(idx, _)| (idx + 1) as i64)
+                    .last();
+                match mapped_cut {
+                    Some(c) => (Some(sum.to_string()), Some(c)),
+                    None => (None, None),
+                }
+            }
+            _ => (None, None),
+        };
+
+        let fork_title = custom_title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let base = src_row.title.trim();
+                let stripped = base.strip_suffix(" · 分叉").unwrap_or(base);
+                format!("{stripped} · 分叉")
+            });
+
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("开启会话分叉事务失败：{e}"))?;
+
+        tx.execute(
+            "INSERT INTO threads (
+                id, title, scope_label, workspace_root, active_provider_id, active_model_id,
+                pending_switch_json, has_local_history, active_segment_id, updated_at, created_at,
+                reasoning_effort, approval_mode, compaction_summary, compaction_cutoff_seq
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                new_thread_id,
+                fork_title,
+                src_row.scope_label,
+                src_row.workspace_root,
+                src_row.active_provider_id,
+                src_row.active_model_id,
+                i32::from(src_row.has_local_history && !included_turns.is_empty()),
+                new_segment_id,
+                now_ms,
+                src_row.reasoning_effort.as_str(),
+                src_row.approval_mode.as_str(),
+                forked_summary,
+                forked_cutoff_seq,
+            ],
+        )
+        .map_err(|e| format!("创建分叉会话失败：{e}"))?;
+
+        tx.execute(
+            "INSERT INTO history_fts (thread_id, item_id, title, body) VALUES (?1, '', ?2, '')",
+            params![new_thread_id, fork_title],
+        )
+        .map_err(|e| format!("写入分叉会话标题索引失败：{e}"))?;
+
+        for tr in &included_turns {
+            let new_tid = turn_id_map.get(&tr.id).unwrap();
+            let fork_cmd_id = format!("fork-{new_tid}");
+            // Store forked turns under a legacy/prior segment (`fork-prior-seg`) so subsequent turns
+            // cleanly compile portable history across any model without requiring non-existent continuations.
+            tx.execute(
+                "INSERT INTO turns (id, thread_id, client_command_id, provider_id, model_id, segment_id, status, error, started_at, finished_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    new_tid,
+                    new_thread_id,
+                    fork_cmd_id,
+                    tr.provider_id,
+                    tr.model_id,
+                    "fork-prior-seg",
+                    tr.status.as_str(),
+                    tr.error,
+                    tr.started_at,
+                    tr.finished_at,
+                ],
+            )
+            .map_err(|e| format!("克隆分叉会话轮次失败：{e}"))?;
+
+            if let Some(ctx_text) = turn_contexts.get(&tr.id) {
+                tx.execute(
+                    "INSERT INTO turn_contexts (turn_id, thread_id, context_text) VALUES (?1, ?2, ?3)",
+                    params![new_tid, new_thread_id, ctx_text],
+                )
+                .map_err(|e| format!("克隆分叉轮次上下文失败：{e}"))?;
+            }
+        }
+
+        for (idx, (_, mut item)) in filtered_seq_items.into_iter().enumerate() {
+            let new_iid = item_id_map.get(item.id()).cloned().unwrap_or_else(|| next_id_fn("item"));
+            match &mut item {
+                ConversationItem::UserMessage { id, turn_id, .. } => {
+                    *id = new_iid.clone();
+                    if let Some(mapped) = turn_id_map.get(turn_id) {
+                        *turn_id = mapped.clone();
+                    }
+                }
+                ConversationItem::AssistantMessage {
+                    id,
+                    turn_id,
+                    streaming,
+                    ..
+                } => {
+                    *id = new_iid.clone();
+                    *streaming = false;
+                    if let Some(mapped) = turn_id_map.get(turn_id) {
+                        *turn_id = mapped.clone();
+                    }
+                }
+                ConversationItem::Action {
+                    id,
+                    turn_id,
+                    assistant_item_id,
+                    operation_id,
+                    undo_token,
+                    ..
+                } => {
+                    *id = new_iid.clone();
+                    if let Some(mapped) = turn_id_map.get(turn_id) {
+                        *turn_id = mapped.clone();
+                    }
+                    if let Some(aid) = assistant_item_id.as_mut() {
+                        if let Some(mapped_aid) = item_id_map.get(aid) {
+                            *aid = mapped_aid.clone();
+                        }
+                    }
+                    *operation_id = None;
+                    *undo_token = None;
+                }
+                ConversationItem::Approval {
+                    id,
+                    turn_id,
+                    decision,
+                    cancelled,
+                    ..
+                } => {
+                    *id = new_iid.clone();
+                    if let Some(mapped) = turn_id_map.get(turn_id) {
+                        *turn_id = mapped.clone();
+                    }
+                    if decision.is_none() {
+                        *cancelled = true;
+                    }
+                }
+                ConversationItem::ModelSwitch { id, turn_id, .. }
+                | ConversationItem::SystemNotice { id, turn_id, .. } => {
+                    *id = new_iid.clone();
+                    if let Some(tid) = turn_id.as_mut() {
+                        if let Some(mapped) = turn_id_map.get(tid) {
+                            *tid = mapped.clone();
+                        }
+                    }
+                }
+            }
+
+            let seq_order = (idx + 1) as i64;
+            let payload_json =
+                serde_json::to_string(&item).map_err(|e| format!("序列化克隆消息失败：{e}"))?;
+            let search_body = item.search_body();
+            let interrupted = match &item {
+                ConversationItem::AssistantMessage { interrupted, .. } => i32::from(*interrupted),
+                _ => 0,
+            };
+            tx.execute(
+                "INSERT INTO items (id, thread_id, turn_id, seq_order, kind, payload_json, search_body, streaming, interrupted, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9)",
+                params![
+                    item.id(),
+                    new_thread_id,
+                    item.turn_id(),
+                    seq_order,
+                    item.kind_str(),
+                    payload_json,
+                    search_body,
+                    interrupted,
+                    item.created_at(),
+                ],
+            )
+            .map_err(|e| format!("写入分叉会话消息失败：{e}"))?;
+
+            if !search_body.trim().is_empty() {
+                sync_fts_item_in_tx(&tx, new_thread_id, item.id(), &search_body)?;
+            }
+        }
+
+        tx.commit()
+            .map_err(|e| format!("提交会话分叉事务失败：{e}"))?;
+        Ok(())
     }
 
     pub fn build_history_overview(

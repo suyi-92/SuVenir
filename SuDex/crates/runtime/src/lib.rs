@@ -58,16 +58,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sudex_protocol::{
-    ActionState, ApprovalChoice, ApprovalMode, CompactThreadInput, CompactThreadResult,
-    ConversationItem, CreateThreadInput, FetchModelsResult, FetchProviderModelsInput,
-    HistoryOverview, HistorySearchResult, ImportCodexConfigResult, ImportCodexMcpResult,
-    McpApprovalPolicy, McpServerProfile, McpServerTestResult, McpToolInfo, McpTransportKind,
-    ModelSelection, NoticeTone, OperationState, PromptPreset, PromptsOverview, ProviderProfile,
-    ProviderTestResult, ReasoningEffort, RespondApprovalInput, RuntimeEvent, RuntimeEventPayload,
-    SaveMcpServerInput, SavePromptPresetInput, SaveProviderInput, SelectModelInput,
-    SelectModelResult, SetWorkspaceInput, SkillEntry, SkillsOverview, StartTurnInput,
-    StartTurnOutcome, TestProviderDraftInput, ThreadSnapshot, ThreadSummary, TurnRecord,
-    TurnStatus, UndoActionInput, UpdateThreadSettingsInput, WorkspaceInfo,
+    ActionState, ApprovalChoice, ApprovalMode, CancelQueuedPromptInput, CompactThreadInput,
+    CompactThreadResult, ConversationItem, CreateThreadInput, EnqueuePromptInput,
+    FetchModelsResult, FetchProviderModelsInput, ForkThreadInput, HistoryOverview,
+    HistorySearchResult, ImageAttachmentMeta, ImportCodexConfigResult, ImportCodexMcpResult,
+    InboxDeliveryMode, McpApprovalPolicy, McpServerProfile, McpServerTestResult, McpToolInfo,
+    McpTransportKind, ModelSelection, NoticeTone, OperationState, PromptPreset, PromptsOverview,
+    ProviderProfile, ProviderTestResult, QueuedPromptItem, ReasoningEffort, RespondApprovalInput,
+    RuntimeEvent, RuntimeEventPayload, SaveMcpServerInput, SavePromptPresetInput,
+    SaveProviderInput, SelectModelInput, SelectModelResult, SetWorkspaceInput, SkillEntry,
+    SkillsOverview, StartTurnInput, StartTurnOutcome, TestProviderDraftInput, ThreadSnapshot,
+    ThreadSummary, TurnRecord, TurnStatus, UndoActionInput, UpdateThreadSettingsInput,
+    WorkspaceInfo,
 };
 use tokio::sync::{broadcast, oneshot, watch, Notify};
 
@@ -284,6 +286,14 @@ impl<'a> Drop for ThreadBusyGuard<'a> {
 impl RuntimeCoordState {
     fn running_thread_ids(&self) -> HashSet<String> {
         self.running_turns.keys().cloned().collect()
+    }
+
+    fn pending_approval_thread_ids(&self) -> HashSet<String> {
+        self.running_turns
+            .iter()
+            .filter(|(_, st)| st.pending_approval.is_some())
+            .map(|(tid, _)| tid.clone())
+            .collect()
     }
 
     fn sync_providers_from_shared(&mut self, secrets: &dyn SecretStore) -> Result<(), String> {
@@ -1459,7 +1469,10 @@ impl SuDexRuntime {
     pub fn list_threads(&self) -> Result<Vec<ThreadSummary>, String> {
         let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
         let running = guard.running_thread_ids();
-        guard.store.list_thread_summaries(&running)
+        let approvals = guard.pending_approval_thread_ids();
+        guard
+            .store
+            .list_thread_summaries_with_approvals(&running, &approvals)
     }
 
     pub fn history_overview(&self) -> Result<HistoryOverview, String> {
@@ -1857,6 +1870,50 @@ impl SuDexRuntime {
             ));
         }
 
+        // Validate & persist image attachments outside the SQLite lock (zero base64 inside SQLite!)
+        let mut saved_attachments = Vec::with_capacity(input.attachments.len());
+        for att_in in &input.attachments {
+            let meta = self.attachments.save_image(att_in)?;
+            saved_attachments.push(meta);
+        }
+
+        self.start_turn_with_saved_attachments(
+            input.thread_id,
+            cmd_id.to_string(),
+            prompt_text.to_string(),
+            input.context_label,
+            input.reasoning_effort,
+            input.approval_mode,
+            clean_refs,
+            saved_attachments,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_turn_with_saved_attachments(
+        self: &Arc<Self>,
+        thread_id_in: String,
+        cmd_id_owned: String,
+        prompt_text_owned: String,
+        context_label_in: Option<String>,
+        reasoning_effort_in: Option<ReasoningEffort>,
+        approval_mode_in: Option<ApprovalMode>,
+        clean_refs: Vec<String>,
+        saved_attachments: Vec<ImageAttachmentMeta>,
+    ) -> Result<StartTurnOutcome, String> {
+        let input = StartTurnInput {
+            thread_id: thread_id_in,
+            client_command_id: cmd_id_owned,
+            text: prompt_text_owned,
+            context_label: context_label_in,
+            reasoning_effort: reasoning_effort_in,
+            approval_mode: approval_mode_in,
+            referenced_files: clean_refs.clone(),
+            attachments: Vec::new(),
+        };
+        let prompt_text = input.text.trim();
+        let cmd_id = input.client_command_id.trim();
+
         // Determine the target thread's immutable workspace binding BEFORE resolving `@referenced_files`
         // so browsing/sending in Project B while Project A is running NEVER leaks or touches Project A!
         let (thread_explicit_ws, global_ws_at_turn_start, global_ws_locked_by_other) = {
@@ -1890,13 +1947,6 @@ impl SuDexRuntime {
                 resolved_ref_paths.push(norm_rel.clone());
                 ref_context_blocks.push(format!("[引用文件: {norm_rel}]\n{excerpt}"));
             }
-        }
-
-        // Validate & persist image attachments outside the SQLite lock (zero base64 inside SQLite!)
-        let mut saved_attachments = Vec::with_capacity(input.attachments.len());
-        for att_in in &input.attachments {
-            let meta = self.attachments.save_image(att_in)?;
-            saved_attachments.push(meta);
         }
 
         let (cancel_tx, cancel_rx) = watch::channel(false);
@@ -2245,6 +2295,386 @@ impl SuDexRuntime {
         })
     }
 
+    pub fn enqueue_prompt(
+        self: &Arc<Self>,
+        input: EnqueuePromptInput,
+    ) -> Result<ThreadSnapshot, String> {
+        let prompt_text = input.text.trim();
+        if prompt_text.is_empty() && input.attachments.is_empty() {
+            return Err("补充或排队内容不能为空".into());
+        }
+        let cmd_id = input.client_command_id.trim();
+        if cmd_id.is_empty() {
+            return Err("缺少幂等命令标识 clientCommandId".into());
+        }
+        if input.attachments.len() > MAX_ATTACHMENTS_PER_TURN {
+            return Err(format!(
+                "单条消息最多附加 {MAX_ATTACHMENTS_PER_TURN} 张图片"
+            ));
+        }
+
+        let mut clean_refs: Vec<String> = Vec::new();
+        let mut seen_refs: HashSet<String> = HashSet::new();
+        for raw_ref in &input.referenced_files {
+            let trimmed = raw_ref.trim();
+            if !trimmed.is_empty() && seen_refs.insert(trimmed.to_string()) {
+                clean_refs.push(trimmed.to_string());
+            }
+        }
+        if clean_refs.len() > MAX_REFERENCED_FILES_PER_TURN {
+            return Err(format!(
+                "单条消息最多引用 {MAX_REFERENCED_FILES_PER_TURN} 个工作区文件"
+            ));
+        }
+
+        let mut saved_attachments = Vec::with_capacity(input.attachments.len());
+        for att_in in &input.attachments {
+            let meta = self.attachments.save_image(att_in)?;
+            saved_attachments.push(meta);
+        }
+
+        // Check whether the thread currently has an active running turn; if the turn already
+        // finished right before this call arrived, seamlessly start a normal turn immediately!
+        let (is_running, thread_ws) = {
+            let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let row = guard
+                .store
+                .get_thread_row(&input.thread_id)?
+                .ok_or_else(|| format!("未找到会话：{}", input.thread_id))?;
+            if guard
+                .store
+                .find_queued_prompt_by_command_id(&input.thread_id, cmd_id)?
+                .is_some()
+            {
+                let sys_instructions =
+                    self.compose_system_instructions_for(row.workspace_root.as_deref());
+                let mut snap = guard
+                    .load_snapshot_with_live_overlay(
+                        &input.thread_id,
+                        self.current_seq(),
+                        self.tools.as_ref(),
+                        self.secrets.as_ref(),
+                        sys_instructions.as_deref(),
+                    )?
+                    .ok_or_else(|| format!("未找到对话：{}", input.thread_id))?;
+                drop(guard);
+                hydrate_snapshot_attachments(&mut snap, self.attachments.as_ref());
+                return Ok(snap);
+            }
+            (
+                guard.running_turns.contains_key(&input.thread_id)
+                    || guard.busy_threads.contains(&input.thread_id),
+                row.workspace_root,
+            )
+        };
+
+        if !is_running {
+            match self.start_turn_with_saved_attachments(
+                input.thread_id.clone(),
+                cmd_id.to_string(),
+                prompt_text.to_string(),
+                None,
+                None,
+                None,
+                clean_refs,
+                saved_attachments,
+            )? {
+                StartTurnOutcome::Started { snapshot, .. }
+                | StartTurnOutcome::Deduplicated { snapshot, .. } => return Ok(snapshot),
+                StartTurnOutcome::DestinationConsentRequired { .. } => {
+                    return self.open_thread(&input.thread_id);
+                }
+            }
+        }
+
+        // Validate `@referenced_files` early against the thread's workspace so typos surface immediately
+        let validate_ws = thread_ws
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| self.tools.workspace_info().root_path);
+        let mut normalized_refs = Vec::with_capacity(clean_refs.len());
+        for rel in &clean_refs {
+            let (norm_rel, _) = self
+                .tools
+                .resolve_referenced_file_in(validate_ws.as_deref(), rel)?;
+            if !normalized_refs.contains(&norm_rel) {
+                normalized_refs.push(norm_rel);
+            }
+        }
+
+        let sys_instructions = self.compose_system_instructions_for(thread_ws.as_deref());
+        let queued_item = QueuedPromptItem {
+            id: self.next_id("qprompt"),
+            thread_id: input.thread_id.clone(),
+            client_command_id: cmd_id.to_string(),
+            mode: input.mode,
+            text: prompt_text.to_string(),
+            referenced_files: normalized_refs,
+            attachments: saved_attachments,
+            created_at: now_millis(),
+        };
+
+        let (queued_list, summary_opt, mut snapshot) = {
+            let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let queued_list = guard.store.enqueue_prompt_item(&queued_item)?;
+            let active_state = guard.running_turns.get(&input.thread_id);
+            let running_tid = active_state.map(|s| s.turn_id.clone());
+            let has_app = active_state.is_some_and(|s| s.pending_approval.is_some());
+            let summary_opt =
+                guard
+                    .store
+                    .get_thread_summary_ext(&input.thread_id, running_tid, has_app)?;
+            let snap = guard
+                .load_snapshot_with_live_overlay(
+                    &input.thread_id,
+                    self.current_seq(),
+                    self.tools.as_ref(),
+                    self.secrets.as_ref(),
+                    sys_instructions.as_deref(),
+                )?
+                .ok_or_else(|| format!("未找到对话：{}", input.thread_id))?;
+            (queued_list, summary_opt, snap)
+        };
+        hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
+
+        let mut hydrated_queue = queued_list;
+        for q in &mut hydrated_queue {
+            for att in &mut q.attachments {
+                if att.preview_data_url.is_none() {
+                    att.preview_data_url = self.attachments.load_data_url(&att.id, &att.mime_type);
+                }
+            }
+        }
+        snapshot.queued_prompts = hydrated_queue.clone();
+
+        self.emit_event(
+            &input.thread_id,
+            RuntimeEventPayload::QueueUpdated {
+                thread_id: input.thread_id.clone(),
+                queued_prompts: hydrated_queue,
+            },
+        );
+        if let Some(summary) = summary_opt {
+            let ev = self.emit_event(
+                &input.thread_id,
+                RuntimeEventPayload::ThreadSummaryUpdated { summary },
+            );
+            snapshot.latest_seq = ev.seq;
+        }
+        Ok(snapshot)
+    }
+
+    pub fn cancel_queued_prompt(
+        &self,
+        input: CancelQueuedPromptInput,
+    ) -> Result<ThreadSnapshot, String> {
+        let sys_instructions = self.compose_system_instructions();
+        let (queued_list, summary_opt, mut snapshot) = {
+            let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let (_removed, queued_list) = guard
+                .store
+                .cancel_queued_prompt(&input.thread_id, &input.queue_id)?;
+            let active_state = guard.running_turns.get(&input.thread_id);
+            let running_tid = active_state.map(|s| s.turn_id.clone());
+            let has_app = active_state.is_some_and(|s| s.pending_approval.is_some());
+            let summary_opt =
+                guard
+                    .store
+                    .get_thread_summary_ext(&input.thread_id, running_tid, has_app)?;
+            let snap = guard
+                .load_snapshot_with_live_overlay(
+                    &input.thread_id,
+                    self.current_seq(),
+                    self.tools.as_ref(),
+                    self.secrets.as_ref(),
+                    sys_instructions.as_deref(),
+                )?
+                .ok_or_else(|| format!("未找到对话：{}", input.thread_id))?;
+            (queued_list, summary_opt, snap)
+        };
+        hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
+        let mut hydrated_queue = queued_list;
+        for q in &mut hydrated_queue {
+            for att in &mut q.attachments {
+                if att.preview_data_url.is_none() {
+                    att.preview_data_url = self.attachments.load_data_url(&att.id, &att.mime_type);
+                }
+            }
+        }
+        snapshot.queued_prompts = hydrated_queue.clone();
+
+        self.emit_event(
+            &input.thread_id,
+            RuntimeEventPayload::QueueUpdated {
+                thread_id: input.thread_id.clone(),
+                queued_prompts: hydrated_queue,
+            },
+        );
+        if let Some(summary) = summary_opt {
+            let ev = self.emit_event(
+                &input.thread_id,
+                RuntimeEventPayload::ThreadSummaryUpdated { summary },
+            );
+            snapshot.latest_seq = ev.seq;
+        }
+        Ok(snapshot)
+    }
+
+    pub fn fork_thread(&self, input: ForkThreadInput) -> Result<ThreadSnapshot, String> {
+        let new_thread_id = self.next_id("thread");
+        let new_segment_id = self.next_id("seg");
+        let now_ms = now_millis();
+
+        let (summary, mut snapshot) = {
+            let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            guard.store.fork_thread_history(
+                &input.source_thread_id,
+                &new_thread_id,
+                &new_segment_id,
+                input.title.as_deref(),
+                input.up_to_turn_id.as_deref(),
+                input.before_turn,
+                now_ms,
+                |prefix| self.next_id(prefix),
+            )?;
+            let row_ws = guard
+                .store
+                .get_thread_row(&new_thread_id)?
+                .and_then(|r| r.workspace_root);
+            drop(guard);
+            let sys_instructions = self.compose_system_instructions_for(row_ws.as_deref());
+            let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let summary = guard
+                .store
+                .get_thread_summary(&new_thread_id, None)?
+                .ok_or_else(|| "创建分叉会话后读取摘要失败".to_string())?;
+            let mut snap = guard
+                .store
+                .load_snapshot(&new_thread_id, self.current_seq())?
+                .ok_or_else(|| "创建分叉会话后加载快照失败".to_string())?;
+            guard.populate_snapshot_metadata(
+                &mut snap,
+                self.tools.as_ref(),
+                self.secrets.as_ref(),
+                sys_instructions.as_deref(),
+            );
+            (summary, snap)
+        };
+        hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
+
+        let ev = self.emit_event(
+            &new_thread_id,
+            RuntimeEventPayload::ThreadSummaryUpdated { summary },
+        );
+        snapshot.latest_seq = ev.seq;
+        Ok(snapshot)
+    }
+
+    fn consume_pending_steers_for_turn(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+        turn_workspace_root: Option<&str>,
+    ) -> usize {
+        let popped = {
+            let Ok(mut guard) = self.state.lock() else {
+                return 0;
+            };
+            match guard.store.pop_steer_prompts(thread_id) {
+                Ok(list) if !list.is_empty() => list,
+                _ => return 0,
+            }
+        };
+
+        let count = popped.len();
+        let mut emitted_items = Vec::with_capacity(count);
+        let mut extra_ref_blocks = Vec::new();
+
+        for q in popped {
+            let mut valid_refs = Vec::new();
+            for rel in &q.referenced_files {
+                if let Ok((norm_rel, excerpt)) =
+                    self.tools.resolve_referenced_file_in(turn_workspace_root, rel)
+                {
+                    valid_refs.push(norm_rel.clone());
+                    extra_ref_blocks.push(format!("[引用文件: {norm_rel}]\n{excerpt}"));
+                }
+            }
+            let mut user_item = ConversationItem::UserMessage {
+                id: self.next_id("item"),
+                turn_id: turn_id.to_string(),
+                text: q.text,
+                context_label: Some("中途纠偏".into()),
+                referenced_files: valid_refs,
+                attachments: q.attachments,
+                created_at: now_millis(),
+            };
+            if let Ok(mut guard) = self.state.lock() {
+                let _ = guard.store.upsert_item(thread_id, &user_item);
+            }
+            hydrate_item_attachments(&mut user_item, self.attachments.as_ref());
+            emitted_items.push(user_item);
+        }
+
+        let (remaining_queue, summary_opt) = {
+            if let Ok(guard) = self.state.lock() {
+                if !extra_ref_blocks.is_empty() {
+                    let existing = guard
+                        .store
+                        .list_turn_contexts(thread_id)
+                        .ok()
+                        .and_then(|mut m| m.remove(turn_id))
+                        .unwrap_or_default();
+                    let merged = if existing.trim().is_empty() {
+                        extra_ref_blocks.join("\n\n")
+                    } else {
+                        format!("{existing}\n\n{}", extra_ref_blocks.join("\n\n"))
+                    };
+                    let _ = guard.store.upsert_turn_context(thread_id, turn_id, &merged);
+                }
+                let q_rem = guard.store.list_queued_prompts(thread_id).unwrap_or_default();
+                let active_st = guard.running_turns.get(thread_id);
+                let r_tid = active_st.map(|s| s.turn_id.clone());
+                let has_app = active_st.is_some_and(|s| s.pending_approval.is_some());
+                let sum = guard
+                    .store
+                    .get_thread_summary_ext(thread_id, r_tid, has_app)
+                    .ok()
+                    .flatten();
+                (q_rem, sum)
+            } else {
+                (Vec::new(), None)
+            }
+        };
+
+        let mut hydrated_rem = remaining_queue;
+        for q in &mut hydrated_rem {
+            for att in &mut q.attachments {
+                if att.preview_data_url.is_none() {
+                    att.preview_data_url = self.attachments.load_data_url(&att.id, &att.mime_type);
+                }
+            }
+        }
+
+        for item in emitted_items {
+            self.emit_event(thread_id, RuntimeEventPayload::ItemUpserted { item });
+        }
+        self.emit_event(
+            thread_id,
+            RuntimeEventPayload::QueueUpdated {
+                thread_id: thread_id.to_string(),
+                queued_prompts: hydrated_rem,
+            },
+        );
+        if let Some(summary) = summary_opt {
+            self.emit_event(
+                thread_id,
+                RuntimeEventPayload::ThreadSummaryUpdated { summary },
+            );
+        }
+        count
+    }
+
     pub fn interrupt_turn(&self, thread_id: &str) -> Result<ThreadSnapshot, String> {
         let sys_instructions = self.compose_system_instructions();
         let mut snapshot = {
@@ -2342,7 +2772,7 @@ impl SuDexRuntime {
 
     pub fn respond_approval(&self, input: RespondApprovalInput) -> Result<ThreadSnapshot, String> {
         let sys_instructions = self.compose_system_instructions();
-        let (gate, updated_approval_opt, mut snapshot) = {
+            let (gate, updated_approval_opt, cleared_summary_opt, mut snapshot) = {
             let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
             let Some(active) = guard.running_turns.get_mut(&input.thread_id) else {
                 return Err("当前对话没有正在等待审批的操作".into());
@@ -2375,6 +2805,7 @@ impl SuDexRuntime {
                 }
             }
 
+            let running_tid_now = active.turn_id.clone();
             let gate = active.pending_approval.take().unwrap();
             if input.decision == ApprovalChoice::ApproveForThread {
                 guard.thread_approvals.insert((
@@ -2406,6 +2837,11 @@ impl SuDexRuntime {
                 }
             }
 
+            let cleared_summary_opt = guard
+                .store
+                .get_thread_summary_ext(&input.thread_id, Some(running_tid_now), false)
+                .ok()
+                .flatten();
             let snapshot = guard
                 .load_snapshot_with_live_overlay(
                     &input.thread_id,
@@ -2415,7 +2851,7 @@ impl SuDexRuntime {
                     sys_instructions.as_deref(),
                 )?
                 .ok_or_else(|| format!("未找到对话：{}", input.thread_id))?;
-            (gate, updated_approval_opt, snapshot)
+            (gate, updated_approval_opt, cleared_summary_opt, snapshot)
         };
         hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
 
@@ -2425,6 +2861,13 @@ impl SuDexRuntime {
                 RuntimeEventPayload::ItemUpserted {
                     item: updated_approval,
                 },
+            );
+            snapshot.latest_seq = ev.seq;
+        }
+        if let Some(summary) = cleared_summary_opt {
+            let ev = self.emit_event(
+                &input.thread_id,
+                RuntimeEventPayload::ThreadSummaryUpdated { summary },
             );
             snapshot.latest_seq = ev.seq;
         }
@@ -3587,7 +4030,18 @@ impl SuDexRuntime {
                         }
 
                         // Natural turn completion when no tool calls were requested
+                        // (unless a `Steer` arrived during streaming — if so, continue into next step!)
                         if res.tool_calls.is_empty() {
+                            if round + 1 < MAX_TOOL_ROUNDS
+                                && !*cancel_rx.borrow()
+                                && self.consume_pending_steers_for_turn(
+                                    &thread_id,
+                                    &turn_id,
+                                    turn_workspace_root.as_deref(),
+                                ) > 0
+                            {
+                                continue 'turn_loop;
+                            }
                             let updated_turn_opt = self
                                 .state
                                 .lock()
@@ -4409,7 +4863,7 @@ impl SuDexRuntime {
                                             created_at: approval_created_at,
                                         };
 
-                                        {
+                                        let pending_summary_opt = {
                                             let mut guard = match self.state.lock() {
                                                 Ok(g) => g,
                                                 Err(_) => break 'turn_loop,
@@ -4426,7 +4880,16 @@ impl SuDexRuntime {
                                                     tx: approval_tx,
                                                 });
                                             }
-                                        }
+                                            guard
+                                                .store
+                                                .get_thread_summary_ext(
+                                                    &thread_id,
+                                                    Some(turn_id.clone()),
+                                                    true,
+                                                )
+                                                .ok()
+                                                .flatten()
+                                        };
                                         self.emit_event(
                                             &thread_id,
                                             RuntimeEventPayload::ItemUpserted {
@@ -4439,6 +4902,14 @@ impl SuDexRuntime {
                                                 item: approval_item,
                                             },
                                         );
+                                        if let Some(summary) = pending_summary_opt {
+                                            self.emit_event(
+                                                &thread_id,
+                                                RuntimeEventPayload::ThreadSummaryUpdated {
+                                                    summary,
+                                                },
+                                            );
+                                        }
 
                                         let approval_decision = tokio::select! {
                                             _ = wait_turn_cancelled(&mut cancel_rx) => None,
@@ -5110,6 +5581,14 @@ impl SuDexRuntime {
                             }
                         }
 
+                        if round + 1 < MAX_TOOL_ROUNDS && !*cancel_rx.borrow() {
+                            let _ = self.consume_pending_steers_for_turn(
+                                &thread_id,
+                                &turn_id,
+                                turn_workspace_root.as_deref(),
+                            );
+                        }
+
                         if round + 1 == MAX_TOOL_ROUNDS {
                             let budget_notice = ConversationItem::SystemNotice {
                                 id: self.next_id("item"),
@@ -5303,12 +5782,33 @@ impl SuDexRuntime {
             }
         }
 
-        // Atomic teardown inside single lock: remove running turn AND consume any pending_model_switch
-        let (post_switch_item, final_summary) = {
+        // Atomic teardown inside single lock: remove running turn, consume pending_model_switch,
+        // and pop at most one FIFO `FollowUp` item if this turn completed cleanly.
+        let (post_switch_item, final_summary, next_followup_opt, remaining_queue_opt) = {
             let mut post_switch_item = None;
             let mut final_summary = None;
+            let mut next_followup_opt = None;
+            let mut remaining_queue_opt = None;
             if let Ok(mut guard) = self.state.lock() {
                 guard.running_turns.remove(&thread_id);
+                // Convert any unclaimed `Steer` items that arrived right at turn completion into `FollowUp`
+                // if the turn did not complete normally; if it DID complete cleanly, pop next follow-up!
+                let turn_completed_cleanly = !*cancel_rx.borrow()
+                    && guard
+                        .store
+                        .load_snapshot(&thread_id, 0)
+                        .ok()
+                        .flatten()
+                        .and_then(|s| s.turns.into_iter().find(|t| t.id == turn_id))
+                        .is_some_and(|t| t.status == TurnStatus::Completed);
+
+                if let Ok(late_steers) = guard.store.pop_steer_prompts(&thread_id) {
+                    for mut late in late_steers {
+                        late.mode = InboxDeliveryMode::FollowUp;
+                        let _ = guard.store.enqueue_prompt_item(&late);
+                    }
+                }
+
                 if let Ok(Some(row)) = guard.store.get_thread_row(&thread_id) {
                     if let Some(pending) = row.pending_model_switch {
                         if let Ok(providers) = guard.store.list_providers(self.secrets.as_ref()) {
@@ -5345,13 +5845,43 @@ impl SuDexRuntime {
                         }
                     }
                 }
+
+                if turn_completed_cleanly {
+                    if let Ok(Some(popped_fu)) = guard.store.pop_next_followup_prompt(&thread_id) {
+                        next_followup_opt = Some(popped_fu);
+                        remaining_queue_opt =
+                            Some(guard.store.list_queued_prompts(&thread_id).unwrap_or_default());
+                    }
+                }
                 final_summary = guard.store.get_thread_summary(&thread_id, None).ok().flatten();
             }
-            (post_switch_item, final_summary)
+            (
+                post_switch_item,
+                final_summary,
+                next_followup_opt,
+                remaining_queue_opt,
+            )
         };
 
         if let Some(sw) = post_switch_item {
             self.emit_event(&thread_id, RuntimeEventPayload::ItemUpserted { item: sw });
+        }
+        if let Some(mut rem_q) = remaining_queue_opt {
+            for q in &mut rem_q {
+                for att in &mut q.attachments {
+                    if att.preview_data_url.is_none() {
+                        att.preview_data_url =
+                            self.attachments.load_data_url(&att.id, &att.mime_type);
+                    }
+                }
+            }
+            self.emit_event(
+                &thread_id,
+                RuntimeEventPayload::QueueUpdated {
+                    thread_id: thread_id.clone(),
+                    queued_prompts: rem_q,
+                },
+            );
         }
         if let Some(summary) = final_summary {
             self.emit_event(
@@ -5360,7 +5890,21 @@ impl SuDexRuntime {
             );
         }
 
+        // Wake any waiter waiting on THIS completed turn BEFORE auto-dispatching next follow-up!
         self.turn_done_notify.notify_waiters();
+
+        if let Some(fu) = next_followup_opt {
+            let _ = self.start_turn_with_saved_attachments(
+                fu.thread_id,
+                fu.client_command_id,
+                fu.text,
+                None,
+                None,
+                None,
+                fu.referenced_files,
+                fu.attachments,
+            );
+        }
     }
 
     fn cancel_remaining_tool_calls(
@@ -11380,5 +11924,225 @@ mod tests {
         };
         assert_eq!(rt_p.wait_for_turn(&t_gem.id).await.unwrap().status, TurnStatus::Completed);
         srv_p.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn batch2_steer_mid_turn_followup_fifo_queue_and_fork_thread_history() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (step1_entered_tx, step1_entered_rx) = oneshot::channel::<()>();
+        let (release_step1_tx, release_step1_rx) = oneshot::channel::<()>();
+
+        let srv = tokio::spawn(async move {
+            // Request 1: Turn 1 initial request -> pauses until test enqueues Steer + 2 FollowUps
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let req1 = read_http_request(&mut sock).await;
+                let req1_str = req1.body.to_string();
+                assert!(req1_str.contains("第一轮主任务"));
+                let _ = step1_entered_tx.send(());
+                let _ = release_step1_rx.await;
+                write_sse_headers(&mut sock).await;
+                let sse = concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"初版方案草稿\"},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                sock.write_all(sse.as_bytes()).await.unwrap();
+            }
+            // Request 2: Same Turn 1 continues immediately after consuming Steer!
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let req2 = read_http_request(&mut sock).await;
+                let req2_str = req2.body.to_string();
+                assert!(
+                    req2_str.contains("插话纠偏：改用零拷贝切片"),
+                    "Steer prompt must be injected into active Turn 1 before completion! got: {req2_str}"
+                );
+                write_sse_headers(&mut sock).await;
+                let sse = concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"已按插话改用零拷贝切片定稿\"},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                sock.write_all(sse.as_bytes()).await.unwrap();
+            }
+            // Request 3: Auto-drained FollowUp #2 (since FollowUp #1 was cancelled!)
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let req3 = read_http_request(&mut sock).await;
+                let req3_str = req3.body.to_string();
+                assert!(
+                    req3_str.contains("排队任务二：补充边界单测"),
+                    "Remaining FollowUp must auto-start in FIFO order! got: {req3_str}"
+                );
+                assert!(
+                    !req3_str.contains("排队任务一：待撤回"),
+                    "Cancelled FollowUp must never reach model! got: {req3_str}"
+                );
+                write_sse_headers(&mut sock).await;
+                let sse = concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"边界单测已补齐\"},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                sock.write_all(sse.as_bytes()).await.unwrap();
+            }
+        });
+
+        let rt = SuDexRuntime::open_in_memory(Arc::new(MemorySecretStore::new()), None).unwrap();
+        rt.save_provider(SaveProviderInput {
+            id: Some("local-b2".into()),
+            name: "Local Batch2".into(),
+            protocol: WireProtocol::OpenAiChatCompletions,
+            endpoint: format!("http://{addr}/v1/chat/completions"),
+            api_key: None,
+            clear_api_key: false,
+            models: vec![ModelOption {
+                id: "b2-model".into(),
+                label: "Batch2 Model".into(),
+            }],
+            default_model: "b2-model".into(),
+            capabilities: None,
+        })
+        .unwrap();
+
+        let th = rt
+            .create_thread(CreateThreadInput {
+                title: Some("双轨队列测试".into()),
+                provider_id: Some("local-b2".into()),
+                model_id: Some("b2-model".into()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let StartTurnOutcome::Started { turn: turn1, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: th.id.clone(),
+                client_command_id: "cmd-b2-t1".into(),
+                text: "第一轮主任务".into(),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!("expected Started");
+        };
+
+        step1_entered_rx.await.unwrap();
+
+        // Enqueue 1 Steer + 2 FollowUps while Turn 1 is actively running
+        let snap_q1 = rt
+            .enqueue_prompt(EnqueuePromptInput {
+                thread_id: th.id.clone(),
+                client_command_id: "cmd-b2-steer".into(),
+                mode: InboxDeliveryMode::Steer,
+                text: "插话纠偏：改用零拷贝切片".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(snap_q1.queued_prompts.len(), 1);
+
+        let snap_q2 = rt
+            .enqueue_prompt(EnqueuePromptInput {
+                thread_id: th.id.clone(),
+                client_command_id: "cmd-b2-fu1".into(),
+                mode: InboxDeliveryMode::FollowUp,
+                text: "排队任务一：待撤回".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let fu1_id = snap_q2
+            .queued_prompts
+            .iter()
+            .find(|q| q.client_command_id == "cmd-b2-fu1")
+            .unwrap()
+            .id
+            .clone();
+
+        let snap_q3 = rt
+            .enqueue_prompt(EnqueuePromptInput {
+                thread_id: th.id.clone(),
+                client_command_id: "cmd-b2-fu2".into(),
+                mode: InboxDeliveryMode::FollowUp,
+                text: "排队任务二：补充边界单测".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(snap_q3.queued_prompts.len(), 3);
+
+        // Cancel FollowUp #1 before Turn 1 finishes
+        let snap_after_cancel = rt
+            .cancel_queued_prompt(CancelQueuedPromptInput {
+                thread_id: th.id.clone(),
+                queue_id: fu1_id,
+            })
+            .unwrap();
+        assert_eq!(snap_after_cancel.queued_prompts.len(), 2);
+
+        let summaries_mid = rt.list_threads().unwrap();
+        let sum_mid = summaries_mid.iter().find(|s| s.id == th.id).unwrap();
+        assert_eq!(sum_mid.queued_count, 2);
+        assert_eq!(sum_mid.running_turn_id.as_deref(), Some(turn1.id.as_str()));
+
+        // Release Step 1 -> Turn 1 consumes Steer, completes, and automatically drains FollowUp #2 as Turn 2!
+        let _ = release_step1_tx.send(());
+        assert_eq!(
+            rt.wait_for_turn(&turn1.id).await.unwrap().status,
+            TurnStatus::Completed
+        );
+
+        // Wait for auto-chained Turn 2 to finish
+        srv.await.unwrap();
+        for _ in 0..50 {
+            let s = rt.open_thread(&th.id).unwrap();
+            if s.turns.len() >= 2 && s.turns.iter().all(|t| t.status == TurnStatus::Completed) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let final_snap = rt.open_thread(&th.id).unwrap();
+        assert_eq!(final_snap.turns.len(), 2);
+        assert!(final_snap.queued_prompts.is_empty());
+        let turn2_id = final_snap.turns[1].id.clone();
+
+        // Verify Steer user message belongs to Turn 1, while FollowUp #2 belongs to Turn 2
+        let steer_msg_turn = final_snap.items.iter().find_map(|it| match it {
+            ConversationItem::UserMessage { turn_id, text, .. }
+                if text.contains("插话纠偏：改用零拷贝切片") =>
+            {
+                Some(turn_id.clone())
+            }
+            _ => None,
+        });
+        assert_eq!(steer_msg_turn.as_deref(), Some(turn1.id.as_str()));
+
+        // Test fork_thread:
+        // 1) before_turn=true on Turn 2 ("编辑并分叉") -> keeps only Turn 1!
+        let forked_before_t2 = rt
+            .fork_thread(ForkThreadInput {
+                source_thread_id: th.id.clone(),
+                up_to_turn_id: Some(turn2_id.clone()),
+                before_turn: true,
+                title: None,
+            })
+            .unwrap();
+        assert_ne!(forked_before_t2.id, th.id);
+        assert_eq!(forked_before_t2.turns.len(), 1);
+        assert_ne!(forked_before_t2.turns[0].id, turn1.id);
+        assert!(forked_before_t2.title.ends_with(" · 分叉"));
+
+        // 2) before_turn=false on Turn 2 ("从此处分叉") -> keeps Turn 1 + Turn 2 and indexes FTS!
+        let forked_full = rt
+            .fork_thread(ForkThreadInput {
+                source_thread_id: th.id.clone(),
+                up_to_turn_id: Some(turn2_id),
+                before_turn: false,
+                title: Some("零拷贝分叉实验".into()),
+            })
+            .unwrap();
+        assert_eq!(forked_full.turns.len(), 2);
+        let search_res = rt.search_history("零拷贝切片定稿").unwrap();
+        assert!(
+            search_res.hits.iter().any(|h| h.thread_id == forked_full.id),
+            "Forked thread items must be FTS-searchable!"
+        );
     }
 }

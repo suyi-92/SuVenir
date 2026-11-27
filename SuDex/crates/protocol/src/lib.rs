@@ -970,6 +970,78 @@ impl ConversationItem {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InboxDeliveryMode {
+    #[default]
+    Steer,
+    FollowUp,
+}
+
+impl InboxDeliveryMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Steer => "steer",
+            Self::FollowUp => "followUp",
+        }
+    }
+
+    pub fn from_db(raw: &str) -> Self {
+        match raw.trim() {
+            "followUp" | "follow_up" | "nextTurn" => Self::FollowUp,
+            _ => Self::Steer,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedPromptItem {
+    pub id: String,
+    pub thread_id: String,
+    pub client_command_id: String,
+    pub mode: InboxDeliveryMode,
+    pub text: String,
+    #[serde(default)]
+    pub referenced_files: Vec<String>,
+    #[serde(default)]
+    pub attachments: Vec<ImageAttachmentMeta>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnqueuePromptInput {
+    pub thread_id: String,
+    pub client_command_id: String,
+    #[serde(default)]
+    pub mode: InboxDeliveryMode,
+    pub text: String,
+    #[serde(default)]
+    pub referenced_files: Vec<String>,
+    #[serde(default)]
+    pub attachments: Vec<ImageAttachmentInput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelQueuedPromptInput {
+    pub thread_id: String,
+    pub queue_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkThreadInput {
+    pub source_thread_id: String,
+    #[serde(default)]
+    pub up_to_turn_id: Option<String>,
+    #[serde(default)]
+    pub before_turn: bool,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadSummary {
@@ -983,6 +1055,12 @@ pub struct ThreadSummary {
     pub pending_model_switch: Option<ModelSelection>,
     pub has_local_history: bool,
     pub running_turn_id: Option<String>,
+    #[serde(default)]
+    pub has_pending_approval: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_status: Option<TurnStatus>,
+    #[serde(default)]
+    pub queued_count: u32,
     pub updated_at: i64,
     #[serde(default)]
     pub reasoning_effort: ReasoningEffort,
@@ -1004,6 +1082,8 @@ pub struct ThreadSnapshot {
     pub has_local_history: bool,
     pub turns: Vec<TurnRecord>,
     pub items: Vec<ConversationItem>,
+    #[serde(default)]
+    pub queued_prompts: Vec<QueuedPromptItem>,
     pub latest_seq: u64,
     pub updated_at: i64,
     #[serde(default)]
@@ -1129,6 +1209,10 @@ pub enum RuntimeEventPayload {
     },
     WorkspaceUpdated {
         workspace: WorkspaceInfo,
+    },
+    QueueUpdated {
+        thread_id: String,
+        queued_prompts: Vec<QueuedPromptItem>,
     },
 }
 
