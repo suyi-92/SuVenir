@@ -67,9 +67,20 @@ import {
   formatDueLabel,
   getQuadrant,
   isSameLocalDay,
+  parseQuickCapture,
   quadrantFlags,
   type NavSection,
 } from '../lib/memoLogic.ts';
+import {
+  MAIN_BOARD_ID,
+  makeFolderTab,
+  makeItemTab,
+  makeTagTab,
+  parseBoardState,
+  serializeBoardState,
+  upsertBoardTab,
+  type StickyBoardTab,
+} from '../lib/stickyBoard.ts';
 import {
   PIN_LAYER_LABELS,
   QUADRANT_META,
@@ -77,7 +88,6 @@ import {
   type Item,
   type PinLayer,
   type QuadrantKey,
-  type StickyWidgetType,
   type WorkspaceSnapshot,
 } from '../types.ts';
 import { ColorPickerRow } from './ColorPickerRow.tsx';
@@ -172,11 +182,12 @@ function WorkbenchInner() {
   const [captureKind, setCaptureKind] = React.useState<'note' | 'todo'>('note');
   const [captureTitle, setCaptureTitle] = React.useState('');
 
-  // Editor draft (IME-safe)
+  // Editor draft (IME-safe + guaranteed flush on switch/unmount)
   const [draftTitle, setDraftTitle] = React.useState('');
   const [draftContent, setDraftContent] = React.useState('');
   const [draftTagInput, setDraftTagInput] = React.useState('');
-  const editingItemIdRef = React.useRef<string | null>(null);
+  const editorTitleRef = React.useRef<HTMLInputElement | null>(null);
+  const editingDraftRef = React.useRef<{ id: string; title: string; content: string; dirty: boolean } | null>(null);
   const saveTimerRef = React.useRef<number | null>(null);
 
   // Overlays
@@ -184,11 +195,18 @@ function WorkbenchInner() {
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [folderDialogOpen, setFolderDialogOpen] = React.useState(false);
   const [newFolderName, setNewFolderName] = React.useState('');
+  const [pendingDeleteFolder, setPendingDeleteFolder] = React.useState<{ id: string; name: string } | null>(null);
+  const [confirmEmptyTrashOpen, setConfirmEmptyTrashOpen] = React.useState(false);
   const [dragOverQuadrant, setDragOverQuadrant] = React.useState<QuadrantKey | null>(null);
 
   const [calMonth, setCalMonth] = React.useState(() => {
     const now = new Date();
     return { year: now.getFullYear(), month: now.getMonth() };
+  });
+  const [selectedCalDayMs, setSelectedCalDayMs] = React.useState(() => {
+    const now = new Date();
+    now.setHours(0, 0, 0, 0);
+    return now.getTime();
   });
 
   // Auto-align capture kind with current section
@@ -206,7 +224,8 @@ function WorkbenchInner() {
       setSnapshot(next);
       setSelectedId((prev) => {
         if (prev && next.items.some((it) => it.id === prev)) return prev;
-        return next.items.find((it) => it.trashedAt === null)?.id ?? null;
+        const todayFirst = filterItems(next.items, 'today')[0];
+        return todayFirst?.id ?? next.items.find((it) => it.trashedAt === null)?.id ?? null;
       });
     } catch (err) {
       toast(`加载数据失败：${err instanceof Error ? err.message : String(err)}`, { tone: 'danger' });
@@ -267,22 +286,69 @@ function WorkbenchInner() {
     [items, selectedId],
   );
 
+  // Leave trashed item cleanly when navigating back to active sections
   React.useEffect(() => {
+    if (section !== 'trash' && selectedItem?.trashedAt !== null && selectedItem !== null) {
+      setSelectedId(visibleItems[0]?.id ?? null);
+    }
+  }, [section, selectedItem, visibleItems]);
+
+  const flushPendingDraft = React.useCallback(async () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const cur = editingDraftRef.current;
+    if (cur && cur.dirty) {
+      cur.dirty = false;
+      try {
+        await client.updateItem({
+          id: cur.id,
+          title: cur.title,
+          contentMd: cur.content,
+          originWindowId: ORIGIN_MAIN,
+        });
+      } catch {
+        // Ignore transient write errors
+      }
+    }
+  }, [client]);
+
+  React.useEffect(() => {
+    if (editingDraftRef.current && editingDraftRef.current.id !== (selectedItem?.id ?? null) && editingDraftRef.current.dirty) {
+      void flushPendingDraft();
+    }
     if (!selectedItem) {
-      editingItemIdRef.current = null;
+      editingDraftRef.current = null;
       setDraftTitle('');
       setDraftContent('');
       return;
     }
-    if (editingItemIdRef.current !== selectedItem.id) {
-      editingItemIdRef.current = selectedItem.id;
+    if (editingDraftRef.current?.id !== selectedItem.id) {
+      editingDraftRef.current = {
+        id: selectedItem.id,
+        title: selectedItem.title,
+        content: selectedItem.contentMd,
+        dirty: false,
+      };
       setDraftTitle(selectedItem.title);
       setDraftContent(selectedItem.contentMd);
     }
-  }, [selectedItem]);
+  }, [selectedItem, flushPendingDraft]);
+
+  React.useEffect(() => {
+    return () => {
+      void flushPendingDraft();
+    };
+  }, [flushPendingDraft]);
 
   const flushDraft = React.useCallback(
     async (itemId: string, title: string, contentMd: string) => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      editingDraftRef.current = { id: itemId, title, content: contentMd, dirty: false };
       try {
         await client.updateItem({ id: itemId, title, contentMd, originWindowId: ORIGIN_MAIN });
       } catch {
@@ -293,9 +359,10 @@ function WorkbenchInner() {
   );
 
   const scheduleDraftSave = (itemId: string, nextTitle: string, nextContent: string) => {
+    editingDraftRef.current = { id: itemId, title: nextTitle, content: nextContent, dirty: true };
     if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
-      void flushDraft(itemId, nextTitle, nextContent);
+      void flushPendingDraft();
     }, 240);
   };
 
@@ -312,9 +379,11 @@ function WorkbenchInner() {
 
   const handleQuickCreate = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    const title = captureTitle.trim();
-    if (!title) return;
+    const raw = captureTitle.trim();
+    if (!raw) return;
     const folderId = section.startsWith('folder:') ? section.slice('folder:'.length) : 'inbox';
+    const baseTags = section.startsWith('tag:') ? [section.slice('tag:'.length)] : [];
+    const { title, tags } = parseQuickCapture(raw, baseTags);
     const dueAt = section === 'today' ? Date.now() + 2 * 3600_000 : null;
     try {
       const created = await client.createItem({
@@ -322,6 +391,7 @@ function WorkbenchInner() {
         title,
         contentMd: '',
         folderId,
+        tags,
         dueAt,
         originWindowId: ORIGIN_MAIN,
       });
@@ -334,17 +404,22 @@ function WorkbenchInner() {
   };
 
   const handleCreateBlank = async () => {
+    await flushPendingDraft();
     const folderId = section.startsWith('folder:') ? section.slice('folder:'.length) : 'inbox';
+    const tags = section.startsWith('tag:') ? [section.slice('tag:'.length)] : [];
+    const dueAt = section === 'today' ? Date.now() + 2 * 3600_000 : null;
     const created = await client.createItem({
       kind: captureKind,
       title: '',
       contentMd: '',
       folderId,
-      dueAt: captureKind === 'todo' && section === 'today' ? Date.now() + 2 * 3600_000 : null,
+      tags,
+      dueAt,
       originWindowId: ORIGIN_MAIN,
     });
     setSelectedId(created.id);
     if (section === 'trash') setSection('today');
+    requestAnimationFrame(() => editorTitleRef.current?.focus());
   };
 
   const handleToggleDone = async (item: Item) => {
@@ -356,22 +431,29 @@ function WorkbenchInner() {
     });
   };
 
-  const handlePinToDesktop = async (
-    widgetType: StickyWidgetType,
-    targetItem?: Item,
-    customTitle?: string,
-  ) => {
+  const handleOpenDesktopBoard = async (tabToActivate?: StickyBoardTab) => {
     try {
-      const cfg = await client.openSticky({
-        widgetType,
-        targetItemId: targetItem?.id ?? null,
-        title: customTitle ?? (targetItem?.title || undefined),
-        colorToken: targetItem?.colorToken ?? 'default',
+      const existingBoard = stickyWindows.find((w) => w.id === MAIN_BOARD_ID);
+      const currentBoardState = parseBoardState(existingBoard?.tabsJson);
+      const nextBoardState = tabToActivate
+        ? upsertBoardTab(currentBoardState, tabToActivate)
+        : currentBoardState;
+      await client.openSticky({
+        id: MAIN_BOARD_ID,
+        widgetType: 'board',
+        title: 'SuMemo 贴条',
+        colorToken: existingBoard?.colorToken ?? 'default',
+        tabsJson: serializeBoardState(nextBoardState),
         originWindowId: ORIGIN_MAIN,
       });
-      toast(inTauri ? `已贴到桌面：${cfg.title}` : `已创建贴片「${cfg.title}」`, { tone: 'positive' });
+      toast(
+        tabToActivate ? `已将「${tabToActivate.label}」贴入桌面大贴条` : '已打开桌面大贴条',
+        { tone: 'positive' },
+      );
     } catch (err) {
-      toast(`创建贴片失败：${err instanceof Error ? err.message : String(err)}`, { tone: 'danger' });
+      toast(`打开桌面大贴条失败：${err instanceof Error ? err.message : String(err)}`, {
+        tone: 'danger',
+      });
     }
   };
 
@@ -436,41 +518,31 @@ function WorkbenchInner() {
 
   const stickyMenuItems: MenuItemEntry[] = [
     {
-      id: 'pin-new-note',
-      label: '新建桌面便签',
-      icon: <StickyNote size={14} />,
+      id: 'open-desktop-board',
+      label: '打开桌面大贴条',
+      icon: <Layers size={14} />,
       shortcut: 'Alt+N',
-      onSelect: async () => {
-        const created = await client.createItem({
-          kind: 'note',
-          title: '桌面便签',
-          contentMd: '',
-          colorToken: 'default',
-          originWindowId: ORIGIN_MAIN,
-        });
-        setSelectedId(created.id);
-        await handlePinToDesktop('note', created);
-      },
+      onSelect: () => void handleOpenDesktopBoard(),
     },
     {
-      id: 'pin-todo-widget',
-      label: '贴「今日待办」到桌面',
-      icon: <CheckSquare size={14} />,
-      onSelect: () => void handlePinToDesktop('todo_view', undefined, '今日待办'),
+      id: 'pin-today-board',
+      label: '大贴条 · 今日',
+      icon: <Sun size={14} />,
+      onSelect: () => void handleOpenDesktopBoard({ id: 'today', kind: 'today', label: '今日' }),
     },
     {
-      id: 'pin-quadrant-widget',
-      label: '贴「四象限」到桌面',
+      id: 'pin-quadrant-board',
+      label: '大贴条 · 四象限',
       icon: <Grid2x2 size={14} />,
-      onSelect: () => void handlePinToDesktop('quadrant', undefined, '四象限'),
+      onSelect: () => void handleOpenDesktopBoard({ id: 'quadrant', kind: 'quadrant', label: '四象限' }),
+    },
+    {
+      id: 'pin-calendar-board',
+      label: '大贴条 · 日历',
+      icon: <Calendar size={14} />,
+      onSelect: () => void handleOpenDesktopBoard({ id: 'calendar', kind: 'calendar', label: '日历' }),
     },
     { type: 'separator', id: 'sep-sticky' },
-    {
-      id: 'show-all-stickies',
-      label: '显示全部桌面贴片',
-      icon: <Layers size={14} />,
-      onSelect: () => void client.showAllStickies(),
-    },
     {
       id: 'unlock-click-through',
       label: '解除全部鼠标穿透',
@@ -483,20 +555,13 @@ function WorkbenchInner() {
   const commandItems = React.useMemo<CommandPaletteItem[]>(() => {
     const actions: CommandPaletteItem[] = [
       {
-        id: 'cmd-new-sticky',
-        label: '新建桌面便签',
+        id: 'cmd-open-board',
+        label: '打开桌面大贴条',
         group: '动作',
-        icon: <StickyNote size={14} />,
+        icon: <Layers size={14} />,
         shortcut: 'Alt+N',
-        keywords: ['新建', '便签', '贴桌面'],
-        onSelect: () => {
-          void client
-            .createItem({ kind: 'note', title: '桌面便签', originWindowId: ORIGIN_MAIN })
-            .then((created) => {
-              setSelectedId(created.id);
-              return handlePinToDesktop('note', created);
-            });
-        },
+        keywords: ['贴条', '便签', '贴桌面', 'board'],
+        onSelect: () => void handleOpenDesktopBoard(),
       },
       {
         id: 'cmd-quadrant',
@@ -726,9 +791,7 @@ function WorkbenchInner() {
                             icon={<Trash2 size={12} />}
                             onClick={(e) => {
                               e.stopPropagation();
-                              void client.deleteFolder(folder.id, ORIGIN_MAIN).then(() => {
-                                if (section === `folder:${folder.id}`) setSection('today');
-                              });
+                              setPendingDeleteFolder({ id: folder.id, name: folder.name });
                             }}
                           />
                         ) : undefined
@@ -761,6 +824,18 @@ function WorkbenchInner() {
                         leading={<Hash size={13} />}
                         active={section === `tag:${tag}`}
                         onClick={() => setSection(section === `tag:${tag}` ? 'today' : `tag:${tag}`)}
+                        hoverActions={
+                          <IconButton
+                            size="xs"
+                            variant="ghost"
+                            label={`把 #${tag} 贴入桌面大贴条`}
+                            icon={<Pin size={11} />}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleOpenDesktopBoard(makeTagTab(tag));
+                            }}
+                          />
+                        }
                       />
                     ))}
                   </Stack>
@@ -769,85 +844,18 @@ function WorkbenchInner() {
             ) : null}
 
             <div className="sm-sidebar-footer">
-              <Popover
-                title="桌面贴片"
-                side="right"
-                align="end"
-                trigger={
-                  <NavItem
-                    compact
-                    label="桌面贴片"
-                    leading={<Layers size={14} />}
-                    trailing={
-                      stickyWindows.length > 0 ? (
-                        <span className="sm-nav-count">{stickyWindows.length}</span>
-                      ) : undefined
-                    }
-                  />
-                }
-              >
-                <div className="sm-popover-panel">
-                  {stickyWindows.length === 0 ? (
-                    <Text size="xs" tone="muted">
-                      暂无桌面贴片，点击便签右上角图钉即可贴到桌面。
-                    </Text>
-                  ) : (
-                    <Stack gap={1}>
-                      {stickyWindows.map((sw) => (
-                        <div key={sw.id} className="sm-popover-row">
-                          <Inline gap={2} align="center" style={{ minWidth: 0 }}>
-                            <span
-                              className="sm-item-dot"
-                              data-sumemo-tint={sw.colorToken}
-                              style={{ marginTop: 0 }}
-                            />
-                            <Text size="xs" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {sw.title}
-                            </Text>
-                          </Inline>
-                          <IconButton
-                            size="xs"
-                            variant="ghost"
-                            label={`打开贴片 ${sw.title}`}
-                            icon={<ExternalLink size={12} />}
-                            onClick={() => {
-                              if (inTauri) {
-                                void client.openSticky({
-                                  id: sw.id,
-                                  widgetType: sw.widgetType,
-                                  targetItemId: sw.targetItemId,
-                                  title: sw.title,
-                                  colorToken: sw.colorToken,
-                                  originWindowId: ORIGIN_MAIN,
-                                });
-                              } else {
-                                window.open(`/sticky.html?windowId=${encodeURIComponent(sw.id)}`, '_blank');
-                              }
-                            }}
-                          />
-                        </div>
-                      ))}
-                    </Stack>
-                  )}
-                  <Divider />
-                  <Inline gap={2}>
-                    <Button
-                      size="xs"
-                      variant="secondary"
-                      onClick={() => void handlePinToDesktop('todo_view', undefined, '今日待办')}
-                    >
-                      贴待办
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="secondary"
-                      onClick={() => void handlePinToDesktop('quadrant', undefined, '四象限')}
-                    >
-                      贴四象限
-                    </Button>
-                  </Inline>
-                </div>
-              </Popover>
+              <NavItem
+                compact
+                label="桌面大贴条"
+                leading={<Layers size={14} />}
+                onClick={() => {
+                  if (inTauri) {
+                    void handleOpenDesktopBoard();
+                  } else {
+                    window.open(`/sticky.html?windowId=${encodeURIComponent(MAIN_BOARD_ID)}`, '_blank');
+                  }
+                }}
+              />
 
               <NavItem
                 compact
@@ -891,236 +899,272 @@ function WorkbenchInner() {
                 </Inline>
 
                 <Inline gap={1} align="center">
-                  <Tooltip content="贴到桌面">
-                    <IconButton
-                      size="xs"
-                      variant="ghost"
-                      label="贴到桌面"
-                      icon={<ExternalLink size={14} />}
-                      onClick={() => void handlePinToDesktop('note', selectedItem)}
-                    />
-                  </Tooltip>
-
-                  <Tooltip content={selectedItem.pinned ? '取消置顶' : '置顶'}>
-                    <IconButton
-                      size="xs"
-                      variant="ghost"
-                      label={selectedItem.pinned ? '取消置顶' : '置顶'}
-                      icon={selectedItem.pinned ? <PinOff size={14} /> : <Pin size={14} />}
-                      onClick={() =>
-                        void client.updateItem({
-                          id: selectedItem.id,
-                          pinned: !selectedItem.pinned,
-                          originWindowId: ORIGIN_MAIN,
-                        })
-                      }
-                    />
-                  </Tooltip>
-
-                  <Popover
-                    title="条目属性"
-                    align="end"
-                    trigger={
-                      <IconButton
-                        size="xs"
-                        variant="ghost"
-                        label="条目属性"
-                        icon={<SlidersHorizontal size={14} />}
-                      />
-                    }
-                  >
-                    <div className="sm-popover-panel">
-                      <div className="sm-popover-row">
-                        <span>类型</span>
-                        <SegmentedControl<'note' | 'todo'>
-                          size="sm"
-                          value={selectedItem.kind === 'note' ? 'note' : 'todo'}
-                          onValueChange={(kind) =>
-                            void client.updateItem({
-                              id: selectedItem.id,
-                              kind,
-                              originWindowId: ORIGIN_MAIN,
-                            })
-                          }
-                          options={[
-                            { value: 'note', label: '便签' },
-                            { value: 'todo', label: '待办' },
-                          ]}
+                  {selectedItem.trashedAt !== null ? (
+                    <>
+                      <Tooltip content="从回收站还原">
+                        <IconButton
+                          size="xs"
+                          variant="ghost"
+                          label="还原"
+                          icon={<RotateCcw size={14} />}
+                          onClick={() => {
+                            void client.restoreItem(selectedItem.id, ORIGIN_MAIN).then(() => {
+                              toast('已还原条目', { tone: 'positive' });
+                            });
+                          }}
                         />
-                      </div>
+                      </Tooltip>
+                      <Tooltip content="彻底删除">
+                        <IconButton
+                          size="xs"
+                          variant="ghost"
+                          label="彻底删除"
+                          icon={<Trash2 size={14} />}
+                          onClick={() => {
+                            void client.purgeItem(selectedItem.id, ORIGIN_MAIN).then(() => {
+                              setSelectedId(null);
+                              toast('已彻底删除', { tone: 'info' });
+                            });
+                          }}
+                        />
+                      </Tooltip>
+                    </>
+                  ) : (
+                    <>
+                      <Tooltip content="贴入桌面大贴条">
+                        <IconButton
+                          size="xs"
+                          variant="ghost"
+                          label="贴入桌面大贴条"
+                          icon={<ExternalLink size={14} />}
+                          onClick={() => void handleOpenDesktopBoard(makeItemTab(selectedItem))}
+                        />
+                      </Tooltip>
 
-                      <div className="sm-popover-row">
-                        <span>贴片纸色</span>
-                        <ColorPickerRow
-                          value={selectedItem.colorToken}
-                          onChange={(colorToken) =>
+                      <Tooltip content={selectedItem.pinned ? '取消置顶' : '置顶'}>
+                        <IconButton
+                          size="xs"
+                          variant="ghost"
+                          label={selectedItem.pinned ? '取消置顶' : '置顶'}
+                          icon={selectedItem.pinned ? <PinOff size={14} /> : <Pin size={14} />}
+                          onClick={() =>
                             void client.updateItem({
                               id: selectedItem.id,
-                              colorToken,
+                              pinned: !selectedItem.pinned,
                               originWindowId: ORIGIN_MAIN,
                             })
                           }
                         />
-                      </div>
+                      </Tooltip>
 
-                      <div className="sm-popover-row">
-                        <span>重要</span>
-                        <Toggle
-                          size="sm"
-                          checked={selectedItem.importance}
-                          aria-label="标记重要"
-                          onCheckedChange={(importance) =>
-                            void client.updateItem({
-                              id: selectedItem.id,
-                              importance,
-                              originWindowId: ORIGIN_MAIN,
-                            })
-                          }
-                        />
-                      </div>
-
-                      <div className="sm-popover-row">
-                        <span>紧急</span>
-                        <Toggle
-                          size="sm"
-                          checked={selectedItem.urgency}
-                          aria-label="标记紧急"
-                          onCheckedChange={(urgency) =>
-                            void client.updateItem({
-                              id: selectedItem.id,
-                              urgency,
-                              originWindowId: ORIGIN_MAIN,
-                            })
-                          }
-                        />
-                      </div>
-
-                      <div className="sm-popover-row">
-                        <span>截止</span>
-                        <Inline gap={1}>
-                          <Button
+                      <Popover
+                        title="条目属性"
+                        align="end"
+                        trigger={
+                          <IconButton
                             size="xs"
-                            variant={selectedItem.dueAt && isSameLocalDay(selectedItem.dueAt, Date.now()) ? 'accent' : 'secondary'}
-                            onClick={() => {
-                              const d = new Date();
-                              d.setHours(18, 0, 0, 0);
-                              void client.updateItem({
-                                id: selectedItem.id,
-                                dueAt: d.getTime(),
-                                originWindowId: ORIGIN_MAIN,
-                              });
-                            }}
-                          >
-                            今天
-                          </Button>
-                          <Button
-                            size="xs"
-                            variant="secondary"
-                            onClick={() => {
-                              const d = new Date();
-                              d.setDate(d.getDate() + 1);
-                              d.setHours(18, 0, 0, 0);
-                              void client.updateItem({
-                                id: selectedItem.id,
-                                dueAt: d.getTime(),
-                                originWindowId: ORIGIN_MAIN,
-                              });
-                            }}
-                          >
-                            明天
-                          </Button>
-                          {selectedItem.dueAt !== null ? (
-                            <Button
-                              size="xs"
-                              variant="ghost"
-                              onClick={() =>
-                                void client.updateItem({
-                                  id: selectedItem.id,
-                                  dueAt: null,
-                                  originWindowId: ORIGIN_MAIN,
-                                })
-                              }
-                            >
-                              清除
-                            </Button>
-                          ) : null}
-                        </Inline>
-                      </div>
-
-                      <div className="sm-popover-row">
-                        <span>清单</span>
-                        <Inline gap={1} wrap>
-                          {folders.map((f) => (
-                            <Button
-                              key={f.id}
-                              size="xs"
-                              variant={selectedItem.folderId === f.id ? 'accent' : 'ghost'}
-                              onClick={() =>
-                                void client.updateItem({
-                                  id: selectedItem.id,
-                                  folderId: f.id,
-                                  originWindowId: ORIGIN_MAIN,
-                                })
-                              }
-                            >
-                              {f.name}
-                            </Button>
-                          ))}
-                        </Inline>
-                      </div>
-
-                      <Divider />
-
-                      <Stack gap={2}>
-                        <Inline gap={1} wrap>
-                          {selectedItem.tags.map((t) => (
-                            <button
-                              key={t}
-                              type="button"
-                              className="sm-tag-inline"
-                              onClick={() => void handleRemoveTag(selectedItem, t)}
-                            >
-                              #{t}
-                              <X size={10} />
-                            </button>
-                          ))}
-                        </Inline>
-                        <Inline gap={1}>
-                          <TextField
-                            size="sm"
-                            placeholder="新标签，回车添加…"
-                            value={draftTagInput}
-                            onChange={(e) => setDraftTagInput(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (isImeComposingEvent(e)) return;
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                void handleAddTag(selectedItem);
-                              }
-                            }}
+                            variant="ghost"
+                            label="条目属性"
+                            icon={<SlidersHorizontal size={14} />}
                           />
-                          <Button size="sm" variant="secondary" onClick={() => void handleAddTag(selectedItem)}>
-                            添加
-                          </Button>
-                        </Inline>
-                      </Stack>
-                    </div>
-                  </Popover>
+                        }
+                      >
+                        <div className="sm-popover-panel">
+                          <div className="sm-popover-row">
+                            <span>类型</span>
+                            <SegmentedControl<'note' | 'todo'>
+                              size="sm"
+                              value={selectedItem.kind === 'note' ? 'note' : 'todo'}
+                              onValueChange={(kind) =>
+                                void client.updateItem({
+                                  id: selectedItem.id,
+                                  kind,
+                                  originWindowId: ORIGIN_MAIN,
+                                })
+                              }
+                              options={[
+                                { value: 'note', label: '便签' },
+                                { value: 'todo', label: '待办' },
+                              ]}
+                            />
+                          </div>
 
-                  <Tooltip content="移入回收站">
-                    <IconButton
-                      size="xs"
-                      variant="ghost"
-                      label="移入回收站"
-                      icon={<Trash2 size={14} />}
-                      onClick={() => {
-                        void client.trashItem(selectedItem.id, ORIGIN_MAIN).then(() => {
-                          setSelectedId(null);
-                          toast('已移入回收站', { tone: 'info' });
-                        });
-                      }}
-                    />
-                  </Tooltip>
+                          <div className="sm-popover-row">
+                            <span>贴片纸色</span>
+                            <ColorPickerRow
+                              value={selectedItem.colorToken}
+                              onChange={(colorToken) =>
+                                void client.updateItem({
+                                  id: selectedItem.id,
+                                  colorToken,
+                                  originWindowId: ORIGIN_MAIN,
+                                })
+                              }
+                            />
+                          </div>
+
+                          <div className="sm-popover-row">
+                            <span>重要</span>
+                            <Toggle
+                              size="sm"
+                              checked={selectedItem.importance}
+                              aria-label="标记重要"
+                              onCheckedChange={(importance) =>
+                                void client.updateItem({
+                                  id: selectedItem.id,
+                                  importance,
+                                  originWindowId: ORIGIN_MAIN,
+                                })
+                              }
+                            />
+                          </div>
+
+                          <div className="sm-popover-row">
+                            <span>紧急</span>
+                            <Toggle
+                              size="sm"
+                              checked={selectedItem.urgency}
+                              aria-label="标记紧急"
+                              onCheckedChange={(urgency) =>
+                                void client.updateItem({
+                                  id: selectedItem.id,
+                                  urgency,
+                                  originWindowId: ORIGIN_MAIN,
+                                })
+                              }
+                            />
+                          </div>
+
+                          <div className="sm-popover-row">
+                            <span>截止</span>
+                            <Inline gap={1}>
+                              <Button
+                                size="xs"
+                                variant={selectedItem.dueAt && isSameLocalDay(selectedItem.dueAt, Date.now()) ? 'accent' : 'secondary'}
+                                onClick={() => {
+                                  const d = new Date();
+                                  d.setHours(18, 0, 0, 0);
+                                  void client.updateItem({
+                                    id: selectedItem.id,
+                                    dueAt: d.getTime(),
+                                    originWindowId: ORIGIN_MAIN,
+                                  });
+                                }}
+                              >
+                                今天
+                              </Button>
+                              <Button
+                                size="xs"
+                                variant="secondary"
+                                onClick={() => {
+                                  const d = new Date();
+                                  d.setDate(d.getDate() + 1);
+                                  d.setHours(18, 0, 0, 0);
+                                  void client.updateItem({
+                                    id: selectedItem.id,
+                                    dueAt: d.getTime(),
+                                    originWindowId: ORIGIN_MAIN,
+                                  });
+                                }}
+                              >
+                                明天
+                              </Button>
+                              {selectedItem.dueAt !== null ? (
+                                <Button
+                                  size="xs"
+                                  variant="ghost"
+                                  onClick={() =>
+                                    void client.updateItem({
+                                      id: selectedItem.id,
+                                      dueAt: null,
+                                      originWindowId: ORIGIN_MAIN,
+                                    })
+                                  }
+                                >
+                                  清除
+                                </Button>
+                              ) : null}
+                            </Inline>
+                          </div>
+
+                          <div className="sm-popover-row">
+                            <span>清单</span>
+                            <Inline gap={1} wrap>
+                              {folders.map((f) => (
+                                <Button
+                                  key={f.id}
+                                  size="xs"
+                                  variant={selectedItem.folderId === f.id ? 'accent' : 'ghost'}
+                                  onClick={() =>
+                                    void client.updateItem({
+                                      id: selectedItem.id,
+                                      folderId: f.id,
+                                      originWindowId: ORIGIN_MAIN,
+                                    })
+                                  }
+                                >
+                                  {f.name}
+                                </Button>
+                              ))}
+                            </Inline>
+                          </div>
+
+                          <Divider />
+
+                          <Stack gap={2}>
+                            <Inline gap={1} wrap>
+                              {selectedItem.tags.map((t) => (
+                                <button
+                                  key={t}
+                                  type="button"
+                                  className="sm-tag-inline"
+                                  onClick={() => void handleRemoveTag(selectedItem, t)}
+                                >
+                                  #{t}
+                                  <X size={10} />
+                                </button>
+                              ))}
+                            </Inline>
+                            <div className="sm-tag-add-row">
+                              <div className="sm-tag-add-input">
+                                <TextField
+                                  size="sm"
+                                  placeholder="新标签，回车添加…"
+                                  value={draftTagInput}
+                                  onChange={(e) => setDraftTagInput(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (isImeComposingEvent(e)) return;
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      void handleAddTag(selectedItem);
+                                    }
+                                  }}
+                                />
+                              </div>
+                              <Button size="sm" variant="secondary" onClick={() => void handleAddTag(selectedItem)}>
+                                添加
+                              </Button>
+                            </div>
+                          </Stack>
+                        </div>
+                      </Popover>
+
+                      <Tooltip content="移入回收站">
+                        <IconButton
+                          size="xs"
+                          variant="ghost"
+                          label="移入回收站"
+                          icon={<Trash2 size={14} />}
+                          onClick={() => {
+                            void client.trashItem(selectedItem.id, ORIGIN_MAIN).then(() => {
+                              setSelectedId(null);
+                              toast('已移入回收站', { tone: 'info' });
+                            });
+                          }}
+                        />
+                      </Tooltip>
+                    </>
+                  )}
 
                   <IconButton
                     size="xs"
@@ -1134,6 +1178,7 @@ function WorkbenchInner() {
 
               <div className="sm-editor-canvas">
                 <input
+                  ref={editorTitleRef}
                   className="sm-editor-title"
                   aria-label="标题"
                   placeholder="无标题"
@@ -1199,40 +1244,37 @@ function WorkbenchInner() {
           <div className="sm-center-head">
             <h1 className="sm-center-title">{sectionTitle}</h1>
             <Inline gap={1}>
-              {section === 'quadrant' ? (
-                <Tooltip content="把四象限贴到桌面">
+              {section !== 'trash' ? (
+                <Tooltip content={`将「${sectionTitle}」贴入桌面大贴条`}>
                   <IconButton
                     size="sm"
                     variant="ghost"
-                    label="把四象限贴到桌面"
+                    label={`将${sectionTitle}贴入桌面大贴条`}
                     icon={<Pin size={14} />}
-                    onClick={() => void handlePinToDesktop('quadrant', undefined, '四象限')}
-                  />
-                </Tooltip>
-              ) : null}
-              {section === 'todos' || section === 'today' ? (
-                <Tooltip content="把清单贴到桌面">
-                  <IconButton
-                    size="sm"
-                    variant="ghost"
-                    label="把清单贴到桌面"
-                    icon={<Pin size={14} />}
-                    onClick={() => void handlePinToDesktop('todo_view', undefined, sectionTitle)}
+                    onClick={() => {
+                      if (section === 'today') void handleOpenDesktopBoard({ id: 'today', kind: 'today', label: '今日' });
+                      else if (section === 'notes') void handleOpenDesktopBoard({ id: 'notes', kind: 'notes', label: '便签' });
+                      else if (section === 'todos') void handleOpenDesktopBoard({ id: 'todos', kind: 'todos', label: '待办' });
+                      else if (section === 'quadrant') void handleOpenDesktopBoard({ id: 'quadrant', kind: 'quadrant', label: '四象限' });
+                      else if (section === 'calendar') void handleOpenDesktopBoard({ id: 'calendar', kind: 'calendar', label: '日历' });
+                      else if (section.startsWith('tag:')) void handleOpenDesktopBoard(makeTagTab(section.slice('tag:'.length)));
+                      else if (section.startsWith('folder:')) {
+                        const f = folders.find((it) => it.id === section.slice('folder:'.length));
+                        if (f) void handleOpenDesktopBoard(makeFolderTab(f));
+                      } else {
+                        void handleOpenDesktopBoard();
+                      }
+                    }}
                   />
                 </Tooltip>
               ) : null}
               {section === 'trash' && stats.trashCount > 0 ? (
                 <Button
                   size="xs"
-                  variant="danger"
-                  onClick={() =>
-                    void client.emptyTrash(ORIGIN_MAIN).then(() => {
-                      setSelectedId(null);
-                      toast('已清空回收站', { tone: 'info' });
-                    })
-                  }
+                  variant="secondary"
+                  onClick={() => setConfirmEmptyTrashOpen(true)}
                 >
-                  清空
+                  清空回收站
                 </Button>
               ) : null}
               {section !== 'trash' ? (
@@ -1303,7 +1345,9 @@ function WorkbenchInner() {
                           variant="ghost"
                           label={`在${q.title}新增`}
                           icon={<Plus size={13} />}
-                          onClick={async () => {
+                          onClick={async (e) => {
+                            e.currentTarget.blur();
+                            await flushPendingDraft();
                             const created = await client.createItem({
                               kind: 'todo',
                               title: '',
@@ -1312,6 +1356,7 @@ function WorkbenchInner() {
                               originWindowId: ORIGIN_MAIN,
                             });
                             setSelectedId(created.id);
+                            requestAnimationFrame(() => editorTitleRef.current?.focus());
                           }}
                         />
                       </div>
@@ -1330,12 +1375,18 @@ function WorkbenchInner() {
                               onDragStart={(e) => e.dataTransfer.setData('text/plain', it.id)}
                               onClick={() => setSelectedId(it.id)}
                             >
-                              <Checkbox
-                                checked={it.status === 'done'}
-                                aria-label={`完成 ${it.title}`}
-                                onClick={(e) => e.stopPropagation()}
-                                onCheckedChange={() => void handleToggleDone(it)}
-                              />
+                              {it.kind === 'todo' ? (
+                                <Checkbox
+                                  checked={it.status === 'done'}
+                                  aria-label={`完成 ${it.title}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onCheckedChange={() => void handleToggleDone(it)}
+                                />
+                              ) : (
+                                <span className="sm-item-dot-slot">
+                                  <span className="sm-item-dot" data-sumemo-tint={it.colorToken} />
+                                </span>
+                              )}
                               <span
                                 className="sm-quadrant-row-title"
                                 data-done={it.status === 'done' ? 'true' : undefined}
@@ -1406,35 +1457,58 @@ function WorkbenchInner() {
                       (it) => it.dueAt !== null && isSameLocalDay(it.dueAt, cell.dayStartMs),
                     );
                     const isToday = isSameLocalDay(cell.dayStartMs, Date.now());
+                    const isSelectedDay = isSameLocalDay(cell.dayStartMs, selectedCalDayMs);
+                    const createOnDay = async () => {
+                      await flushPendingDraft();
+                      const d = new Date(cell.dayStartMs);
+                      d.setHours(18, 0, 0, 0);
+                      const created = await client.createItem({
+                        kind: 'todo',
+                        title: '',
+                        dueAt: d.getTime(),
+                        originWindowId: ORIGIN_MAIN,
+                      });
+                      setSelectedId(created.id);
+                      requestAnimationFrame(() => editorTitleRef.current?.focus());
+                    };
                     return (
                       <div
                         key={cell.dayStartMs}
                         className="sm-cal-cell"
                         data-muted={!cell.inCurrentMonth ? 'true' : undefined}
                         data-today={isToday ? 'true' : undefined}
-                        onClick={async () => {
+                        data-selected={isSelectedDay ? 'true' : undefined}
+                        onClick={() => {
+                          setSelectedCalDayMs(cell.dayStartMs);
                           if (dayItems[0]) {
                             setSelectedId(dayItems[0].id);
-                            return;
                           }
-                          const d = new Date(cell.dayStartMs);
-                          d.setHours(18, 0, 0, 0);
-                          const created = await client.createItem({
-                            kind: 'todo',
-                            title: `${d.getMonth() + 1}月${d.getDate()}日待办`,
-                            dueAt: d.getTime(),
-                            originWindowId: ORIGIN_MAIN,
-                          });
-                          setSelectedId(created.id);
                         }}
+                        onDoubleClick={() => void createOnDay()}
                       >
-                        <span className="sm-cal-day">{cell.date.getDate()}</span>
+                        <div className="sm-cal-cell-head">
+                          <span className="sm-cal-day">{cell.date.getDate()}</span>
+                          <button
+                            type="button"
+                            className="sm-cal-add-btn"
+                            aria-label={`在 ${cell.date.getMonth() + 1}月${cell.date.getDate()}日 新增待办`}
+                            title="新增当日待办"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedCalDayMs(cell.dayStartMs);
+                              void createOnDay();
+                            }}
+                          >
+                            <Plus size={11} />
+                          </button>
+                        </div>
                         {dayItems.slice(0, 2).map((it) => (
                           <div
                             key={it.id}
                             className="sm-cal-entry"
                             onClick={(e) => {
                               e.stopPropagation();
+                              setSelectedCalDayMs(cell.dayStartMs);
                               setSelectedId(it.id);
                             }}
                           >
@@ -1474,7 +1548,9 @@ function WorkbenchInner() {
                           onCheckedChange={() => void handleToggleDone(item)}
                         />
                       ) : (
-                        <span className="sm-item-dot" data-sumemo-tint={item.colorToken} />
+                        <span className="sm-item-dot-slot">
+                          <span className="sm-item-dot" data-sumemo-tint={item.colorToken} />
+                        </span>
                       )}
 
                       <div className="sm-item-main">
@@ -1502,7 +1578,11 @@ function WorkbenchInner() {
                         ) : null}
                       </div>
 
-                      <div className="sm-item-hover-action" onClick={(e) => e.stopPropagation()}>
+                      <div
+                        className="sm-item-hover-action"
+                        data-always-visible={section === 'trash' ? 'true' : undefined}
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         {section === 'trash' ? (
                           <Inline gap={1}>
                             <Tooltip content="还原">
@@ -1525,13 +1605,13 @@ function WorkbenchInner() {
                             </Tooltip>
                           </Inline>
                         ) : (
-                          <Tooltip content="贴到桌面">
+                          <Tooltip content="贴入桌面大贴条">
                             <IconButton
                               size="xs"
                               variant="ghost"
-                              label={`贴到桌面 ${item.title}`}
+                              label={`贴入桌面大贴条 ${item.title}`}
                               icon={<ExternalLink size={13} />}
-                              onClick={() => void handlePinToDesktop('note', item)}
+                              onClick={() => void handleOpenDesktopBoard(makeItemTab(item))}
                             />
                           </Tooltip>
                         )}
@@ -1628,11 +1708,89 @@ function WorkbenchInner() {
                 }
               />
               <Notice tone="info">
-                全局热键：<Kbd>Alt+N</Kbd> 闪念桌面便签 · <Kbd>Ctrl+Shift+M</Kbd> 显隐主窗 · <Kbd>Ctrl+K</Kbd> 搜索。
+                <span className="sm-hotkey-list">
+                  <span>全局热键：</span>
+                  <span className="sm-hotkey-item">
+                    <Kbd>Alt+N</Kbd>
+                    <span>桌面大贴条</span>
+                  </span>
+                  <span className="sm-hotkey-item">
+                    <Kbd>Ctrl+Shift+M</Kbd>
+                    <span>显隐主窗</span>
+                  </span>
+                  <span className="sm-hotkey-item">
+                    <Kbd>Ctrl+K</Kbd>
+                    <span>快速搜索</span>
+                  </span>
+                </span>
               </Notice>
             </Stack>
           ) : null}
         </Stack>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(pendingDeleteFolder)}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeleteFolder(null);
+        }}
+        title="删除清单"
+        size="sm"
+        footer={
+          <Inline gap={2} justify="end">
+            <Button variant="secondary" onClick={() => setPendingDeleteFolder(null)}>
+              取消
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                const target = pendingDeleteFolder;
+                if (!target) return;
+                setPendingDeleteFolder(null);
+                void client.deleteFolder(target.id, ORIGIN_MAIN).then(() => {
+                  if (section === `folder:${target.id}`) setSection('today');
+                  toast(`已删除清单「${target.name}」，条目已移回收集箱`, { tone: 'info' });
+                });
+              }}
+            >
+              确认删除
+            </Button>
+          </Inline>
+        }
+      >
+        <Text size="sm" tone="secondary">
+          删除清单「{pendingDeleteFolder?.name}」后，清单内的便签与待办会自动保留并移回「收集箱」。
+        </Text>
+      </Dialog>
+
+      <Dialog
+        open={confirmEmptyTrashOpen}
+        onOpenChange={setConfirmEmptyTrashOpen}
+        title="清空回收站"
+        size="sm"
+        footer={
+          <Inline gap={2} justify="end">
+            <Button variant="secondary" onClick={() => setConfirmEmptyTrashOpen(false)}>
+              取消
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setConfirmEmptyTrashOpen(false);
+                void client.emptyTrash(ORIGIN_MAIN).then(() => {
+                  setSelectedId(null);
+                  toast('已清空回收站', { tone: 'info' });
+                });
+              }}
+            >
+              彻底清空
+            </Button>
+          </Inline>
+        }
+      >
+        <Text size="sm" tone="secondary">
+          确定彻底删除回收站中的 {stats.trashCount} 个条目吗？此操作无法撤销。
+        </Text>
       </Dialog>
     </>
   );

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use sumemo_core::SuMemoStore;
 use sumemo_protocol::{
-    AppSettings, CreateFolderInput, CreateItemInput, Folder, Item, ItemKind, NoteColor,
+    AppSettings, CreateFolderInput, CreateItemInput, Folder, Item, NoteColor,
     OpenStickyInput, PatchStickyInput, PinLayer, SearchHit, StateChangedEvent, StickyWidgetType,
     StickyWindowConfig, ThemeChangedEvent, UpdateItemInput, WorkspaceSnapshot,
 };
@@ -103,7 +103,7 @@ fn open_or_sync_sticky_window(
 ) -> Result<(), String> {
     let label = sticky_label(&cfg.id);
     if let Some(existing) = app.get_webview_window(&label) {
-        let target_h = if cfg.collapsed { 38.0 } else { cfg.height };
+        let target_h = if cfg.collapsed { 36.0 } else { cfg.height };
         let _ = existing.set_size(Size::Logical(LogicalSize::new(cfg.width, target_h)));
         apply_native_sticky_props(&existing, cfg);
         if cfg.visible {
@@ -121,15 +121,40 @@ fn open_or_sync_sticky_window(
         return Ok(());
     }
 
-    let target_h = if cfg.collapsed { 38.0 } else { cfg.height };
+    let target_h = if cfg.collapsed { 36.0 } else { cfg.height };
     let url = format!("sticky.html?windowId={}", cfg.id);
+
+    // Resolve initial position: negative coords mean "dock cleanly on right side of primary work area"
+    let (init_x, init_y, init_w, init_h) = if cfg.x < 0.0 || cfg.y < 0.0 {
+        if let Some(mon) = app
+            .get_webview_window("main")
+            .and_then(|m| m.current_monitor().ok().flatten())
+            .or_else(|| app.primary_monitor().ok().flatten())
+        {
+            let scale = mon.scale_factor().max(0.5);
+            let work = mon.work_area();
+            let wx = work.position.x as f64 / scale;
+            let wy = work.position.y as f64 / scale;
+            let ww = work.size.width as f64 / scale;
+            let wh = work.size.height as f64 / scale;
+            let w = cfg.width.min((ww - 40.0).max(260.0));
+            let h = target_h.min((wh - 64.0).max(320.0));
+            let x = (wx + ww - w - 24.0).max(wx + 16.0);
+            let y = wy + ((wh - h) * 0.42).max(24.0);
+            (x, y, w, h)
+        } else {
+            (160.0, 96.0, cfg.width, target_h)
+        }
+    } else {
+        (cfg.x, cfg.y, cfg.width, target_h)
+    };
 
     // Start hidden and reveal once StickyApp mounts (with a 450ms fallback reveal) to prevent white flash.
     let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
         .title(&cfg.title)
-        .inner_size(cfg.width, target_h)
-        .min_inner_size(240.0, 38.0)
-        .position(cfg.x, cfg.y)
+        .inner_size(init_w, init_h)
+        .min_inner_size(260.0, 36.0)
+        .position(init_x, init_y)
         .decorations(false)
         .resizable(true)
         .skip_taskbar(true)
@@ -138,7 +163,7 @@ fn open_or_sync_sticky_window(
         .build()
         .map_err(|e| format!("Failed to create sticky window {label}: {e}"))?;
 
-    let _ = win.set_position(Position::Logical(LogicalPosition::new(cfg.x, cfg.y)));
+    let _ = win.set_position(Position::Logical(LogicalPosition::new(init_x, init_y)));
     apply_native_sticky_props(&win, cfg);
 
     // Fallback reveal in case frontend ready call is delayed.
@@ -199,6 +224,7 @@ fn open_or_sync_sticky_window(
                         opacity: None,
                         collapsed: None,
                         visible: None,
+                        tabs_json: None,
                         origin_window_id: Some(sticky_label(&id_ref)),
                     });
                 });
@@ -245,6 +271,7 @@ fn open_or_sync_sticky_window(
                                 opacity: None,
                                 collapsed: None,
                                 visible: None,
+                                tabs_json: None,
                                 origin_window_id: Some(sticky_label(&id_ref)),
                             });
                         });
@@ -272,6 +299,7 @@ fn open_or_sync_sticky_window(
                     opacity: None,
                     collapsed: None,
                     visible: Some(false),
+                    tabs_json: None,
                     origin_window_id: Some(sticky_label(&id_ref)),
                 }) {
                     emit_state_changed(
@@ -307,32 +335,24 @@ fn toggle_main_window(app: &AppHandle) {
 
 fn spawn_quick_sticky_note_async(app: AppHandle, store: Arc<SuMemoStore>) {
     tauri::async_runtime::spawn(async move {
-        if let Ok((item, _)) = store.create_item(CreateItemInput {
-            kind: Some(ItemKind::Note),
-            title: "快速便签".to_string(),
-            content_md: Some(String::new()),
-            folder_id: Some("inbox".to_string()),
+        if let Ok((cfg, rev)) = store.upsert_sticky_window(OpenStickyInput {
+            id: Some("sticky_board_main".to_string()),
+            widget_type: StickyWidgetType::Board,
+            target_item_id: None,
+            target_folder_id: None,
+            title: Some("SuMemo 贴条".to_string()),
             color_token: Some(NoteColor::Default),
-            ..Default::default()
+            x: None,
+            y: None,
+            width: None,
+            height: None,
+            pin_layer: Some(PinLayer::Normal),
+            opacity: None,
+            tabs_json: None,
+            origin_window_id: Some("system".to_string()),
         }) {
-            if let Ok((cfg, rev)) = store.upsert_sticky_window(OpenStickyInput {
-                id: None,
-                widget_type: StickyWidgetType::Note,
-                target_item_id: Some(item.id),
-                target_folder_id: None,
-                title: Some(item.title),
-                color_token: Some(item.color_token),
-                x: None,
-                y: None,
-                width: None,
-                height: None,
-                pin_layer: Some(PinLayer::Normal),
-                opacity: Some(0.98),
-                origin_window_id: Some("system".to_string()),
-            }) {
-                let _ = open_or_sync_sticky_window(&app, store, &cfg, true);
-                emit_state_changed(&app, rev, Some("system".to_string()), "quick_sticky_created");
-            }
+            let _ = open_or_sync_sticky_window(&app, store, &cfg, true);
+            emit_state_changed(&app, rev, Some("system".to_string()), "quick_sticky_opened");
         }
     });
 }
@@ -568,6 +588,7 @@ async fn sumemo_close_sticky(
                 opacity: None,
                 collapsed: None,
                 visible: Some(false),
+                tabs_json: None,
                 origin_window_id: origin_window_id.clone(),
             })?
             .1
@@ -595,6 +616,7 @@ async fn sumemo_show_all_stickies(app: AppHandle, state: State<'_, AppState>) ->
             opacity: None,
             collapsed: None,
             visible: Some(true),
+            tabs_json: None,
             origin_window_id: Some("system".to_string()),
         })?;
         open_or_sync_sticky_window(&app, Arc::clone(&state.store), &updated, false)?;
@@ -724,6 +746,7 @@ fn setup_tray(app: &AppHandle, store: Arc<SuMemoStore>) -> Result<(), String> {
                                     opacity: None,
                                     collapsed: None,
                                     visible: Some(true),
+                                    tabs_json: None,
                                     origin_window_id: Some("tray".to_string()),
                                 })
                             {

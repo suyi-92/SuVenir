@@ -193,3 +193,37 @@ export function buildMonthGrid(year: number, monthIndex: number): Array<{
   }
   return cells;
 }
+
+/**
+ * Extracts inline `#tag` tokens from a single-line quick-capture input while preserving
+ * a clean non-empty title. Example: `"整理会议纪要 #工作 #重点"` -> `{ title: "整理会议纪要", tags: ["工作", "重点"] }`.
+ */
+export function parseQuickCapture(
+  raw: string,
+  baseTags: readonly string[] = [],
+): { title: string; tags: string[] } {
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  const pushTag = (tag: string) => {
+    const clean = tag.trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    tags.push(clean);
+  };
+  for (const t of baseTags) pushTag(t);
+
+  const stripped = raw
+    .replace(/(^|\s)#([^\s#]+)/g, (full, lead: string, token: string) => {
+      pushTag(token);
+      return lead;
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return {
+    title: stripped || raw.trim(),
+    tags,
+  };
+}

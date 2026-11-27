@@ -154,22 +154,23 @@ CREATE TABLE IF NOT EXISTS item_tags (
 
 CREATE TABLE IF NOT EXISTS sticky_windows (
     id TEXT PRIMARY KEY,
-    widget_type TEXT NOT NULL DEFAULT 'note',
+    widget_type TEXT NOT NULL DEFAULT 'board',
     target_item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
     target_folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
-    title TEXT NOT NULL DEFAULT 'SuMemo 贴片',
+    title TEXT NOT NULL DEFAULT 'SuMemo 贴条',
     color_token TEXT NOT NULL DEFAULT 'default',
-    pos_x REAL NOT NULL DEFAULT 120,
-    pos_y REAL NOT NULL DEFAULT 120,
-    width REAL NOT NULL DEFAULT 320,
-    height REAL NOT NULL DEFAULT 360,
+    pos_x REAL NOT NULL DEFAULT -1,
+    pos_y REAL NOT NULL DEFAULT -1,
+    width REAL NOT NULL DEFAULT 380,
+    height REAL NOT NULL DEFAULT 680,
     monitor_id TEXT,
-    pin_layer TEXT NOT NULL DEFAULT 'desktop_embed',
+    pin_layer TEXT NOT NULL DEFAULT 'normal',
     click_through INTEGER NOT NULL DEFAULT 0,
     edge_dock TEXT NOT NULL DEFAULT 'none',
-    opacity REAL NOT NULL DEFAULT 0.96,
+    opacity REAL NOT NULL DEFAULT 0.94,
     collapsed INTEGER NOT NULL DEFAULT 0,
     visible INTEGER NOT NULL DEFAULT 1,
+    tabs_json TEXT,
     updated_at INTEGER NOT NULL
 );
 
@@ -261,6 +262,26 @@ impl SuMemoStore {
     fn init_with_conn(conn: Connection, db_path: Option<PathBuf>) -> Result<Self, String> {
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|e| format!("Failed to initialize SuMemo schema: {e}"))?;
+        // Safe incremental column migration for existing databases
+        let mut has_tabs_json = false;
+        {
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(sticky_windows)")
+                .map_err(|e| format!("Failed to inspect sticky_windows schema: {e}"))?;
+            let cols = stmt
+                .query_map([], |r| r.get::<_, String>(1))
+                .map_err(|e| format!("Failed to read sticky_windows columns: {e}"))?;
+            for col in cols {
+                if col.map_err(|e| format!("Column decode error: {e}"))? == "tabs_json" {
+                    has_tabs_json = true;
+                    break;
+                }
+            }
+        }
+        if !has_tabs_json {
+            conn.execute("ALTER TABLE sticky_windows ADD COLUMN tabs_json TEXT", [])
+                .map_err(|e| format!("Failed to migrate sticky_windows.tabs_json: {e}"))?;
+        }
         let store = Self {
             conn: Mutex::new(conn),
             revision: AtomicU64::new(1),
@@ -1019,7 +1040,7 @@ impl SuMemoStore {
             .prepare(
                 "SELECT id, widget_type, target_item_id, target_folder_id, title, color_token,
                         pos_x, pos_y, width, height, monitor_id, pin_layer, click_through,
-                        edge_dock, opacity, collapsed, visible, updated_at
+                        edge_dock, opacity, collapsed, visible, tabs_json, updated_at
                  FROM sticky_windows ORDER BY updated_at DESC",
             )
             .map_err(|e| format!("Failed to prepare sticky_windows query: {e}"))?;
@@ -1043,7 +1064,8 @@ impl SuMemoStore {
                     opacity: row.get(14)?,
                     collapsed: row.get::<_, i64>(15)? != 0,
                     visible: row.get::<_, i64>(16)? != 0,
-                    updated_at: row.get(17)?,
+                    tabs_json: row.get(17)?,
+                    updated_at: row.get(18)?,
                 })
             })
             .map_err(|e| format!("Failed to query sticky_windows: {e}"))?;
@@ -1123,24 +1145,32 @@ impl SuMemoStore {
             x: input
                 .x
                 .or_else(|| existing.as_ref().map(|e| e.x))
-                .unwrap_or(140.0 + count_offset),
+                .unwrap_or(match input.widget_type {
+                    StickyWidgetType::Board => -1.0,
+                    _ => 140.0 + count_offset,
+                }),
             y: input
                 .y
                 .or_else(|| existing.as_ref().map(|e| e.y))
-                .unwrap_or(120.0 + count_offset),
+                .unwrap_or(match input.widget_type {
+                    StickyWidgetType::Board => -1.0,
+                    _ => 120.0 + count_offset,
+                }),
             width: input
                 .width
                 .or_else(|| existing.as_ref().map(|e| e.width))
                 .unwrap_or(match input.widget_type {
+                    StickyWidgetType::Board => 380.0,
                     StickyWidgetType::Quadrant => 420.0,
-                    _ => 320.0,
+                    _ => 340.0,
                 }),
             height: input
                 .height
                 .or_else(|| existing.as_ref().map(|e| e.height))
                 .unwrap_or(match input.widget_type {
+                    StickyWidgetType::Board => 680.0,
                     StickyWidgetType::Quadrant => 420.0,
-                    _ => 360.0,
+                    _ => 420.0,
                 }),
             monitor_id: existing.as_ref().and_then(|e| e.monitor_id.clone()),
             pin_layer: input
@@ -1155,10 +1185,13 @@ impl SuMemoStore {
             opacity: input
                 .opacity
                 .or_else(|| existing.as_ref().map(|e| e.opacity))
-                .unwrap_or(0.96)
-                .clamp(0.35, 1.0),
+                .unwrap_or(0.94)
+                .clamp(0.25, 1.0),
             collapsed: existing.as_ref().map(|e| e.collapsed).unwrap_or(false),
             visible: true,
+            tabs_json: input
+                .tabs_json
+                .or_else(|| existing.as_ref().and_then(|e| e.tabs_json.clone())),
             updated_at: now,
         };
 
@@ -1166,8 +1199,8 @@ impl SuMemoStore {
             "INSERT INTO sticky_windows (
                 id, widget_type, target_item_id, target_folder_id, title, color_token,
                 pos_x, pos_y, width, height, monitor_id, pin_layer, click_through,
-                edge_dock, opacity, collapsed, visible, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                edge_dock, opacity, collapsed, visible, tabs_json, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
             ON CONFLICT(id) DO UPDATE SET
                 widget_type = excluded.widget_type,
                 target_item_id = excluded.target_item_id,
@@ -1185,6 +1218,7 @@ impl SuMemoStore {
                 opacity = excluded.opacity,
                 collapsed = excluded.collapsed,
                 visible = excluded.visible,
+                tabs_json = excluded.tabs_json,
                 updated_at = excluded.updated_at",
             params![
                 config.id,
@@ -1204,6 +1238,7 @@ impl SuMemoStore {
                 config.opacity,
                 if config.collapsed { 1 } else { 0 },
                 if config.visible { 1 } else { 0 },
+                config.tabs_json,
                 config.updated_at
             ],
         )
@@ -1254,13 +1289,16 @@ impl SuMemoStore {
             config.edge_dock = edge_dock;
         }
         if let Some(opacity) = patch.opacity {
-            config.opacity = opacity.clamp(0.35, 1.0);
+            config.opacity = opacity.clamp(0.25, 1.0);
         }
         if let Some(collapsed) = patch.collapsed {
             config.collapsed = collapsed;
         }
         if let Some(visible) = patch.visible {
             config.visible = visible;
+        }
+        if let Some(tabs_json) = patch.tabs_json {
+            config.tabs_json = tabs_json;
         }
         config.updated_at = now;
 
@@ -1279,7 +1317,8 @@ impl SuMemoStore {
                 opacity = ?12,
                 collapsed = ?13,
                 visible = ?14,
-                updated_at = ?15
+                tabs_json = ?15,
+                updated_at = ?16
              WHERE id = ?1",
             params![
                 config.id,
@@ -1296,6 +1335,7 @@ impl SuMemoStore {
                 config.opacity,
                 if config.collapsed { 1 } else { 0 },
                 if config.visible { 1 } else { 0 },
+                config.tabs_json,
                 config.updated_at
             ],
         )
@@ -1454,11 +1494,13 @@ mod tests {
                 height: Some(380.0),
                 pin_layer: Some(PinLayer::DesktopEmbed),
                 opacity: Some(0.9),
+                tabs_json: Some("{\"activeTabId\":\"today\"}".to_string()),
                 origin_window_id: None,
             })
             .expect("upsert sticky");
         assert_eq!(win.pin_layer, PinLayer::DesktopEmbed);
         assert!(!win.click_through);
+        assert_eq!(win.tabs_json.as_deref(), Some("{\"activeTabId\":\"today\"}"));
 
         let (patched, _) = store
             .patch_sticky_window(PatchStickyInput {
@@ -1473,9 +1515,10 @@ mod tests {
                 pin_layer: Some(PinLayer::AlwaysOnTop),
                 click_through: Some(true),
                 edge_dock: Some(EdgeDock::Right),
-                opacity: Some(0.85),
+                opacity: Some(0.30),
                 collapsed: Some(false),
                 visible: Some(true),
+                tabs_json: None,
                 origin_window_id: None,
             })
             .expect("patch sticky");

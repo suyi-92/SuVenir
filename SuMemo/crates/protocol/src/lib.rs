@@ -236,6 +236,8 @@ pub struct StickyWindowConfig {
     pub opacity: f64,
     pub collapsed: bool,
     pub visible: bool,
+    #[serde(default)]
+    pub tabs_json: Option<String>,
     pub updated_at: i64,
 }
 
@@ -353,6 +355,7 @@ pub struct OpenStickyInput {
     pub height: Option<f64>,
     pub pin_layer: Option<PinLayer>,
     pub opacity: Option<f64>,
+    pub tabs_json: Option<String>,
     pub origin_window_id: Option<String>,
 }
 
@@ -373,6 +376,7 @@ pub struct PatchStickyInput {
     pub opacity: Option<f64>,
     pub collapsed: Option<bool>,
     pub visible: Option<bool>,
+    pub tabs_json: Option<Option<String>>,
     pub origin_window_id: Option<String>,
 }
 

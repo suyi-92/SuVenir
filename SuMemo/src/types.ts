@@ -59,6 +59,7 @@ export interface StickyWindowConfig {
   opacity: number;
   collapsed: boolean;
   visible: boolean;
+  tabsJson?: string | null;
   updatedAt: number;
 }
 
@@ -148,6 +149,7 @@ export interface OpenStickyInput {
   height?: number;
   pinLayer?: PinLayer;
   opacity?: number;
+  tabsJson?: string | null;
   originWindowId?: string;
 }
 
@@ -166,6 +168,7 @@ export interface PatchStickyInput {
   opacity?: number;
   collapsed?: boolean;
   visible?: boolean;
+  tabsJson?: string | null;
   originWindowId?: string;
 }
 

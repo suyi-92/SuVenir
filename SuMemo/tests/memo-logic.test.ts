@@ -6,9 +6,20 @@ import {
   filterItems,
   formatDueLabel,
   getQuadrant,
+  parseQuickCapture,
   quadrantFlags,
   searchItemsLocal,
 } from '../src/lib/memoLogic.ts';
+import {
+  createDefaultBoardState,
+  makeFolderTab,
+  makeItemTab,
+  makeTagTab,
+  parseBoardState,
+  removeBoardTab,
+  serializeBoardState,
+  upsertBoardTab,
+} from '../src/lib/stickyBoard.ts';
 import type { Item } from '../src/types.ts';
 
 function makeItem(partial: Partial<Item> & Pick<Item, 'id'>): Item {
@@ -126,4 +137,39 @@ test('formats due labels and generates 6-week calendar grid', () => {
   const grid = buildMonthGrid(2026, 10);
   assert.equal(grid.length, 42);
   assert.equal(grid.filter((c) => c.inCurrentMonth).length, 30);
+});
+
+test('manages multi-tab desktop sticky board state safely', () => {
+  const initial = createDefaultBoardState();
+  assert.equal(initial.activeTabId, 'today');
+  assert.equal(initial.tabs.length, 4);
+
+  const withTag = upsertBoardTab(initial, makeTagTab('重点'));
+  assert.equal(withTag.activeTabId, 'tag:重点');
+  assert.equal(withTag.tabs.length, 5);
+
+  const withFolder = upsertBoardTab(withTag, makeFolderTab({ id: 'work', name: '工作项目' }));
+  const withNote = upsertBoardTab(withFolder, makeItemTab({ id: 'n1', title: '一条非常非常长的便签标题' }));
+  assert.equal(withNote.tabs.at(-1)?.label, '一条非常非常长的…');
+
+  const roundtripped = parseBoardState(serializeBoardState(withNote));
+  assert.deepEqual(roundtripped, withNote);
+
+  const afterRemove = removeBoardTab(roundtripped, 'item:n1');
+  assert.equal(afterRemove.activeTabId, 'folder:work');
+  assert.equal(afterRemove.tabs.some((t) => t.id === 'item:n1'), false);
+
+  // Never removes the last remaining tab
+  const single = { activeTabId: 'today', tabs: [{ id: 'today', kind: 'today' as const, label: '今日' }] };
+  assert.equal(removeBoardTab(single, 'today').tabs.length, 1);
+});
+
+test('extracts inline #tags from quick capture cleanly', () => {
+  const res = parseQuickCapture('整理周报 #工作 #重点 #工作', ['今日']);
+  assert.equal(res.title, '整理周报');
+  assert.deepEqual(res.tags, ['今日', '工作', '重点']);
+
+  const tagOnly = parseQuickCapture('#仅标签');
+  assert.equal(tagOnly.title, '#仅标签');
+  assert.deepEqual(tagOnly.tags, ['仅标签']);
 });

@@ -23,8 +23,8 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
   {
     id: 'paper',
     name: 'Editorial Paper',
-    label: '人文纸墨（默认）',
-    description: '温润暖纸与暖炭，低噪护眼陶橙色',
+    label: '人文纸墨',
+    description: '温润暖纸与暖炭 · 低噪陶橙',
     swatches: {
       lightCanvas: '#f6f3ec',
       darkCanvas: '#181715',
@@ -38,21 +38,21 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     id: 'pure',
     name: 'Mintlify Pure',
     label: '无界纯白',
-    description: '纯白画布与墨黑，发丝细线碧青色',
+    description: '纯白画布与墨黑 · 极简细线',
     swatches: {
       lightCanvas: '#ffffff',
       darkCanvas: '#0b0c0e',
       lightSurface: '#eceff2',
       darkSurface: '#1d2229',
-      accent: '#0f766e',
-      darkAccent: '#2dd4bf',
+      accent: '#18181b',
+      darkAccent: '#e5e7eb',
     },
   },
   {
     id: 'silk',
     name: 'Mercury Silk',
     label: '水银柔紫',
-    description: '丝雾白卡与夜空，无框柔影靛紫色',
+    description: '丝雾白卡与夜空 · 无框柔影',
     swatches: {
       lightCanvas: '#f3f5fa',
       darkCanvas: '#11121d',
@@ -66,7 +66,7 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     id: 'botanical',
     name: 'Oura Botanical',
     label: '大地青瓷',
-    description: '亚麻燕麦与深森，温润草本青瓷色',
+    description: '亚麻燕麦与深森 · 温润青瓷',
     swatches: {
       lightCanvas: '#f3f0e8',
       darkCanvas: '#131714',
@@ -80,7 +80,7 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     id: 'glass',
     name: 'Spatial Glass',
     label: '空气玻璃',
-    description: '冰透磨砂与夜幕，顶部高光晴空色',
+    description: '冰透磨砂与夜幕 · 晴空高光',
     swatches: {
       lightCanvas: '#eef3fa',
       darkCanvas: '#0d1424',

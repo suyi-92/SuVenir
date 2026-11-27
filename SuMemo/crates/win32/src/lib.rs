@@ -135,7 +135,7 @@ mod imp {
         if hwnd_raw == 0 {
             return Err("Invalid HWND (0)".to_string());
         }
-        let clamped = opacity.clamp(0.35, 1.0);
+        let clamped = opacity.clamp(0.25, 1.0);
         let alpha = (clamped * 255.0).round() as u8;
         let hwnd = hwnd_from_raw(hwnd_raw);
         unsafe {
