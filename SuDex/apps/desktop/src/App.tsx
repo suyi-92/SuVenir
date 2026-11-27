@@ -100,6 +100,13 @@ function formatCompactTime(epochMs: number): string {
 function DesktopShell({ client }: { client: SuDexClient }) {
   const { toast } = useToast();
   const inTauri = React.useMemo(() => isTauriRuntime(), []);
+  const showFramelessWindowControls = React.useMemo(() => {
+    if (inTauri) return true;
+    if (typeof window !== 'undefined') {
+      return new URLSearchParams(window.location.search).get('tauriPreview') === '1';
+    }
+    return false;
+  }, [inTauri]);
   const layoutMode: LayoutPreviewMode = React.useMemo(() => {
     if (typeof window !== 'undefined') {
       const mode = new URLSearchParams(window.location.search).get('mode');
@@ -742,7 +749,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
 
     const triggerNode = isRail ? (
       <IconButton
-        icon={<FolderPlus size={13.5} strokeWidth={1.75} />}
+        icon={<Plus size={14} strokeWidth={1.8} />}
         size="xs"
         variant="ghost"
         label={
@@ -997,7 +1004,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     />
   ) : null;
 
-  const windowControlsNode = inTauri ? (
+  const windowControlsNode = showFramelessWindowControls ? (
     <div className="sudex-win-controls" aria-label="窗口控制" data-no-drag="true">
       <button
         type="button"
@@ -1144,8 +1151,8 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                     onClick={() => setWsPopoverOpen(true)}
                     data-testid="sudex-rail-empty-add-project"
                   >
-                    <FolderPlus size={13.5} strokeWidth={1.7} aria-hidden="true" />
-                    <span>添加项目文件夹…</span>
+                    <Folder size={14} strokeWidth={1.7} aria-hidden="true" />
+                    <span>添加项目文件夹</span>
                   </button>
                 ) : (
                   <div className="sudex-rail-project-groups">

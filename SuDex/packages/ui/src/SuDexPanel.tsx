@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  ChevronRight,
   Clock,
   Code2,
   Download,
@@ -10,6 +11,7 @@ import {
   FileDiff,
   Folder,
   Layers,
+  MoreHorizontal,
   Plus,
   RefreshCw,
   Save,
@@ -353,38 +355,54 @@ function formatRelativeTime(epochMs: number): string {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
+function formatTurnTimestamp(epochMs: number): string {
+  if (!Number.isFinite(epochMs) || epochMs <= 0) return '';
+  const d = new Date(epochMs);
+  const now = new Date();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const isToday =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (isToday) {
+    return `今天 ${hh}:${mm}`;
+  }
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
+}
+
 function ContextRingIcon({ percent }: { percent: number }) {
   const clamped = Math.max(0, Math.min(100, percent));
-  const r = 5.25;
+  const r = 5.6;
   const c = 2 * Math.PI * r;
   const dash = (clamped / 100) * c;
   return (
     <svg
-      width={14}
-      height={14}
-      viewBox="0 0 14 14"
+      width={15}
+      height={15}
+      viewBox="0 0 15 15"
       fill="none"
       aria-hidden="true"
       className="sudex-context-ring-svg"
     >
       <circle
-        cx="7"
-        cy="7"
+        cx="7.5"
+        cy="7.5"
         r={r}
         stroke="currentColor"
-        strokeOpacity={0.25}
-        strokeWidth="1.5"
+        strokeOpacity={0.48}
+        strokeWidth="1.6"
       />
       {clamped > 0 ? (
         <circle
-          cx="7"
-          cy="7"
+          cx="7.5"
+          cy="7.5"
           r={r}
           stroke={clamped >= 80 ? 'var(--sk-warning)' : 'var(--sk-accent)'}
-          strokeWidth="1.65"
+          strokeWidth="1.75"
           strokeLinecap="round"
           strokeDasharray={`${dash} ${c}`}
-          transform="rotate(-90 7 7)"
+          transform="rotate(-90 7.5 7.5)"
         />
       ) : null}
     </svg>
@@ -1795,6 +1813,17 @@ export function SuDexPanel({
     return presentation === 'sidebar' ? found.shortLabel : found.buttonLabel;
   }, [approvalMode, presentation]);
 
+  const turnDurationSecMap = React.useMemo(() => {
+    const map = new Map<string, number>();
+    if (!snapshot) return map;
+    for (const t of snapshot.turns) {
+      if (t.startedAt && t.finishedAt && t.finishedAt >= t.startedAt) {
+        map.set(t.id, Math.max(1, Math.round((t.finishedAt - t.startedAt) / 1000)));
+      }
+    }
+    return map;
+  }, [snapshot]);
+
   const failedTurnIds = React.useMemo(() => {
     const set = new Set<string>();
     if (!snapshot) return set;
@@ -2888,7 +2917,7 @@ export function SuDexPanel({
                           className="sudex-ref-chip"
                           data-testid="sudex-ref-file-chip"
                         >
-                          <Badge tone="accent">{`@${relPath}`}</Badge>
+                          <span className="sudex-ref-chip-label">{`@${relPath}`}</span>
                           <Tooltip content={`移除引用 ${relPath}`}>
                             <IconButton
                               icon={<X size={12} strokeWidth={1.8} />}
@@ -3140,6 +3169,7 @@ export function SuDexPanel({
                         variant="ghost"
                         size="xs"
                         className="sudex-composer-effort-btn"
+                        data-elevated={effectiveReasoningEffort !== 'auto' ? 'true' : 'false'}
                         data-testid="sudex-reasoning-selector"
                       >
                         {reasoningButtonLabel}
@@ -3193,7 +3223,7 @@ export function SuDexPanel({
             maxAutoHeight={200}
             aria-label="输入对话消息"
             placeholder="和 SuDex 一起工作…"
-            rows={2}
+            rows={1}
             value={draft}
             onBeforeInput={(e) => {
               const inputType = (e.nativeEvent as InputEvent).inputType;
@@ -3297,6 +3327,45 @@ export function SuDexPanel({
                 ? `${threadDiffActions.length}`
                 : `变更 (${threadDiffActions.length})`}
             </Button>
+          ) : null}
+          {view === 'chat' && presentation === 'workspace' && !isEmptyThread ? (
+            <DropdownMenu
+              side="bottom"
+              align="end"
+              tooltip="更多会话操作"
+              trigger={
+                <IconButton
+                  icon={<MoreHorizontal size={15} strokeWidth={1.75} />}
+                  label="更多会话操作"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="sudex-header-more-btn"
+                />
+              }
+              items={[
+                ...(client.compactThread
+                  ? [
+                      {
+                        id: 'header-compact',
+                        label: '压缩历史上下文 (/compact)',
+                        icon: <Layers size={14} strokeWidth={1.7} />,
+                        disabled: isStreaming || isAwaitingApproval || compacting,
+                        onSelect: () => {
+                          void handleCompactThread();
+                        },
+                      },
+                    ]
+                  : []),
+                {
+                  id: 'header-api-settings',
+                  label: '模型与 API 设置…',
+                  icon: <Settings size={14} strokeWidth={1.7} />,
+                  onSelect: () => {
+                    void handleOpenSettingsForProvider(activeProvider?.id);
+                  },
+                },
+              ]}
+            />
           ) : null}
           {headerExtra ? (
             <div className="sudex-panel-header-extra">{headerExtra}</div>
@@ -3475,34 +3544,51 @@ export function SuDexPanel({
                   )
                 ) : (
                   <div className="sudex-message-list">
-                    {snapshot.items.map((item) => {
-                      const failedRetryInfo =
-                        item.kind === 'systemNotice' &&
-                        item.tone === 'danger' &&
-                        item.turnId
-                          ? failedTurnRetryMap.get(item.turnId) ?? null
-                          : null;
-                      return (
-                        <ConversationItemRow
-                          key={item.id}
-                          item={item}
-                          highlighted={highlightedItemId === item.id}
-                          isTurnRunning={Boolean(item.turnId && runningTurnIds.has(item.turnId))}
-                          isFailedTurn={Boolean(item.turnId && failedTurnIds.has(item.turnId))}
-                          approvingId={approvingId}
-                          undoingItemId={undoingItemId}
-                          canUndo={Boolean(client.undoActionEdit)}
-                          isBusy={isStreaming || isAwaitingApproval || compacting}
-                          canRetry={!isStreaming && !isAwaitingApproval && !compacting}
-                          failedRetryInfo={failedRetryInfo}
-                          onCopyCode={handleCopyCode}
-                          onRespondApproval={handleRespondApproval}
-                          onUndoAction={handleUndoAction}
-                          onRetryTurn={handleRetryFailedTurn}
-                          onOpenProviderSettings={(pid) => void handleOpenSettingsForProvider(pid)}
-                        />
-                      );
-                    })}
+                    {(() => {
+                      let lastShownUserTs = 0;
+                      return snapshot.items.map((item) => {
+                        let userTimestampLabel: string | null = null;
+                        if (item.kind === 'userMessage' && item.createdAt > 0) {
+                          if (
+                            lastShownUserTs === 0 ||
+                            Math.abs(item.createdAt - lastShownUserTs) >= 10 * 60 * 1000
+                          ) {
+                            userTimestampLabel = formatTurnTimestamp(item.createdAt);
+                            lastShownUserTs = item.createdAt;
+                          }
+                        }
+                        const failedRetryInfo =
+                          item.kind === 'systemNotice' &&
+                          item.tone === 'danger' &&
+                          item.turnId
+                            ? failedTurnRetryMap.get(item.turnId) ?? null
+                            : null;
+                        return (
+                          <ConversationItemRow
+                            key={item.id}
+                            item={item}
+                            userTimestampLabel={userTimestampLabel}
+                            turnDurationSec={
+                              item.turnId ? (turnDurationSecMap.get(item.turnId) ?? null) : null
+                            }
+                            highlighted={highlightedItemId === item.id}
+                            isTurnRunning={Boolean(item.turnId && runningTurnIds.has(item.turnId))}
+                            isFailedTurn={Boolean(item.turnId && failedTurnIds.has(item.turnId))}
+                            approvingId={approvingId}
+                            undoingItemId={undoingItemId}
+                            canUndo={Boolean(client.undoActionEdit)}
+                            isBusy={isStreaming || isAwaitingApproval || compacting}
+                            canRetry={!isStreaming && !isAwaitingApproval && !compacting}
+                            failedRetryInfo={failedRetryInfo}
+                            onCopyCode={handleCopyCode}
+                            onRespondApproval={handleRespondApproval}
+                            onUndoAction={handleUndoAction}
+                            onRetryTurn={handleRetryFailedTurn}
+                            onOpenProviderSettings={(pid) => void handleOpenSettingsForProvider(pid)}
+                          />
+                        );
+                      });
+                    })()}
                   </div>
                 )}
 
@@ -4400,8 +4486,40 @@ function ActionItemRow({
   );
 }
 
+function ReasoningDisclosure({
+  title,
+  text,
+}: {
+  title: string;
+  text: string;
+}) {
+  const [open, setOpen] = React.useState(false);
+  return (
+    <div className="sudex-reasoning-wrap" data-testid="sudex-reasoning-block">
+      <button
+        type="button"
+        className="sudex-reasoning-trigger"
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <span>{title}</span>
+        <ChevronRight
+          size={13}
+          strokeWidth={1.8}
+          className="sudex-reasoning-chevron"
+          data-open={open ? 'true' : undefined}
+          aria-hidden="true"
+        />
+      </button>
+      {open ? <div className="sudex-reasoning-text">{text}</div> : null}
+    </div>
+  );
+}
+
 function ConversationItemRow({
   item,
+  userTimestampLabel,
+  turnDurationSec,
   highlighted,
   isTurnRunning,
   isFailedTurn,
@@ -4418,6 +4536,8 @@ function ConversationItemRow({
   onOpenProviderSettings,
 }: {
   item: ConversationItem;
+  userTimestampLabel?: string | null;
+  turnDurationSec: number | null;
   highlighted: boolean;
   isTurnRunning: boolean;
   isFailedTurn: boolean;
@@ -4446,12 +4566,17 @@ function ConversationItemRow({
         data-sudex-item-id={item.id}
         data-highlighted={highlighted ? 'true' : undefined}
       >
+        {userTimestampLabel ? (
+          <div className="sudex-turn-timestamp" aria-hidden="true">
+            {userTimestampLabel}
+          </div>
+        ) : null}
         <div className="sudex-user-bubble">
           {refs.length > 0 ? (
             <div className="sudex-user-context" data-testid="sudex-user-ref-files">
               <Inline gap={1} wrap>
                 {refs.map((rel) => (
-                  <Badge key={rel} tone="accent">{`@${rel}`}</Badge>
+                  <span key={rel} className="sudex-user-ref-pill">{`@${rel}`}</span>
                 ))}
               </Inline>
             </div>
@@ -4507,7 +4632,11 @@ function ConversationItemRow({
       }
     }
     const reasoningTitle =
-      item.streaming && !item.text.trim() ? '正在思考…' : '思考过程';
+      item.streaming && !item.text.trim()
+        ? '正在思考…'
+        : turnDurationSec
+          ? `思考过程 · ${turnDurationSec}s`
+          : '思考过程';
     return (
       <div
         className="sudex-item-wrap sudex-item-assistant"
@@ -4515,11 +4644,7 @@ function ConversationItemRow({
         data-highlighted={highlighted ? 'true' : undefined}
       >
         {hasReasoning ? (
-          <div className="sudex-reasoning-wrap" data-testid="sudex-reasoning-block">
-            <Collapsible flush title={reasoningTitle} defaultOpen={false}>
-              <div className="sudex-reasoning-text">{item.reasoningText}</div>
-            </Collapsible>
-          </div>
+          <ReasoningDisclosure title={reasoningTitle} text={item.reasoningText ?? ''} />
         ) : null}
         {item.text ? (
           <MarkdownContent text={item.text} onCopyCode={onCopyCode} />
@@ -4691,10 +4816,11 @@ function ConversationItemRow({
 
   return (
     <div className="sudex-item-wrap" data-sudex-item-id={item.id}>
-      <Notice tone={item.tone}>
-        <div className="sudex-failed-notice-layout">
-          <div className="sudex-notice-text">{item.text}</div>
-          {failedRetryInfo ? (
+      <Notice
+        tone={item.tone}
+        className={failedRetryInfo ? 'sudex-turn-error-notice' : undefined}
+        action={
+          failedRetryInfo ? (
             <div className="sudex-failed-actions-inline" data-testid="sudex-failed-turn-actions">
               {failedRetryInfo.canShowRetry ? (
                 <Button
@@ -4718,8 +4844,10 @@ function ConversationItemRow({
                 检查 API 设置
               </Button>
             </div>
-          ) : null}
-        </div>
+          ) : undefined
+        }
+      >
+        <div className="sudex-notice-text">{item.text}</div>
       </Notice>
     </div>
   );
