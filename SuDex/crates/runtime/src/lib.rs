@@ -31,8 +31,8 @@ use crate::mcp::{
     validate_mcp_server_record, McpManager,
 };
 use crate::providers::{
-    fetch_models_from_endpoint, probe_endpoint, stream_provider_response_with_reasoning,
-    CompletedToolCall, StreamTermination,
+    fetch_models_from_endpoint_with_fallback, probe_endpoint_with_fallback,
+    stream_provider_response_with_reasoning_and_fallback, CompletedToolCall, StreamTermination,
 };
 use crate::shared_providers::{
     providers_differ_from_defaults, SharedProvidersTracker, SharedReadError,
@@ -302,8 +302,22 @@ impl RuntimeCoordState {
             .get_provider(&snapshot.active_provider_id, secrets)
             .ok()
             .flatten()
-            .and_then(|p| p.capabilities.context_window)
-            .unwrap_or(128_000);
+            .map(|p| {
+                sudex_protocol::resolve_model_capabilities(
+                    p.protocol,
+                    &snapshot.active_model_id,
+                    Some(&p.capabilities),
+                )
+                .context_window
+            })
+            .unwrap_or_else(|| {
+                sudex_protocol::resolve_model_capabilities(
+                    sudex_protocol::WireProtocol::OpenAiResponses,
+                    &snapshot.active_model_id,
+                    None,
+                )
+                .context_window
+            });
         let row_opt = self.store.get_thread_row(&snapshot.id).ok().flatten();
         let cutoff_seq = row_opt.as_ref().and_then(|r| r.compaction_cutoff_seq);
         let summary = row_opt.as_ref().and_then(|r| r.compaction_summary.as_deref());
@@ -347,6 +361,7 @@ pub struct SuDexRuntime {
     tools: Arc<dyn ToolProvider>,
     attachments: Arc<AttachmentStore>,
     http: reqwest::Client,
+    http_h1: reqwest::Client,
     http_loopback: reqwest::Client,
     seq_counter: AtomicU64,
     id_counter: AtomicU64,
@@ -458,13 +473,28 @@ impl SuDexRuntime {
             }
         }
         let http = reqwest::Client::builder()
-            .https_only(true)
+            .user_agent("SuDex/0.2.0")
+            .tcp_nodelay(true)
+            .pool_idle_timeout(Duration::from_secs(20))
+            .http2_keep_alive_interval(Some(Duration::from_secs(20)))
+            .http2_keep_alive_while_idle(false)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| format!("初始化 HTTP 客户端失败：{e}"))?;
+        let http_h1 = reqwest::Client::builder()
+            .http1_only()
+            .user_agent("SuDex/0.2.0")
+            .tcp_nodelay(true)
+            .pool_idle_timeout(Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| format!("初始化 HTTP/1.1 兜底客户端失败：{e}"))?;
         let http_loopback = reqwest::Client::builder()
             .no_proxy()
+            .user_agent("SuDex/0.2.0")
+            .tcp_nodelay(true)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .build()
@@ -489,6 +519,7 @@ impl SuDexRuntime {
             tools,
             attachments,
             http,
+            http_h1,
             http_loopback,
             seq_counter: AtomicU64::new(0),
             id_counter: AtomicU64::new(1),
@@ -509,8 +540,23 @@ impl SuDexRuntime {
         }
     }
 
+    fn http_fallback_for_endpoint(&self, endpoint: &str) -> Option<&reqwest::Client> {
+        let is_loopback = validate_endpoint(endpoint)
+            .map(|v| v.is_local_loopback)
+            .unwrap_or(false);
+        if is_loopback {
+            None
+        } else {
+            Some(&self.http_h1)
+        }
+    }
+
     fn http_for(&self, provider: &ProviderProfile) -> &reqwest::Client {
         self.http_for_endpoint(&provider.endpoint)
+    }
+
+    fn http_fallback_for(&self, provider: &ProviderProfile) -> Option<&reqwest::Client> {
+        self.http_fallback_for_endpoint(&provider.endpoint)
     }
 
     pub fn get_workspace(&self) -> WorkspaceInfo {
@@ -821,8 +867,9 @@ impl SuDexRuntime {
             .ok()
             .map(|r| r.display_url);
 
-        match probe_endpoint(
+        match probe_endpoint_with_fallback(
             self.http_for(&provider),
+            self.http_fallback_for(&provider),
             provider.protocol,
             &provider.endpoint,
             api_key.as_deref().map(String::as_str),
@@ -936,8 +983,9 @@ impl SuDexRuntime {
             .ok()
             .map(|r| r.display_url);
 
-        match probe_endpoint(
+        match probe_endpoint_with_fallback(
             self.http_for_endpoint(&input.endpoint),
+            self.http_fallback_for_endpoint(&input.endpoint),
             input.protocol,
             &input.endpoint,
             effective_key,
@@ -1029,13 +1077,52 @@ impl SuDexRuntime {
             .filter(|s| !s.is_empty())
             .or_else(|| fallback_key.as_deref().map(String::as_str));
 
-        fetch_models_from_endpoint(
+        let res = fetch_models_from_endpoint_with_fallback(
             self.http_for_endpoint(&input.endpoint),
+            self.http_fallback_for_endpoint(&input.endpoint),
             input.protocol,
             &input.endpoint,
             effective_key,
         )
-        .await
+        .await?;
+
+        if !res.model_capabilities.is_empty() {
+            if let (Some(pid), Ok(validated)) = (
+                provider_id_clean,
+                validate_endpoint(&input.endpoint),
+            ) {
+                if let Ok(mut guard) = self.state.lock() {
+                    let _ = guard.sync_providers_from_shared(self.secrets.as_ref());
+                    if let Ok(Some(mut existing)) =
+                        guard.store.get_provider(pid, self.secrets.as_ref())
+                    {
+                        if existing.endpoint == validated.normalized {
+                            for (mid, mcap) in &res.model_capabilities {
+                                existing
+                                    .capabilities
+                                    .per_model
+                                    .insert(mid.clone(), mcap.clone());
+                            }
+                            let sort_order = guard
+                                .store
+                                .list_providers(self.secrets.as_ref())
+                                .ok()
+                                .and_then(|all| all.iter().position(|p| p.id == pid))
+                                .unwrap_or(0) as i64;
+                            if guard
+                                .store
+                                .upsert_provider_row(&existing, sort_order, now_millis())
+                                .is_ok()
+                            {
+                                let _ = guard.flush_providers_to_shared(self.secrets.as_ref());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(res)
     }
 
     pub fn import_codex_config(&self) -> Result<ImportCodexConfigResult, String> {
@@ -1102,6 +1189,25 @@ impl SuDexRuntime {
                     .is_some_and(|prev| prev.endpoint == validated.normalized && prev.external_consent_granted)
             };
 
+            let mut merged_caps = existing.as_ref().map(|p| p.capabilities.clone()).unwrap_or_default();
+            let resolved_default = sudex_protocol::resolve_model_capabilities(
+                item.protocol,
+                &item.default_model,
+                Some(&merged_caps),
+            );
+            merged_caps.supports_reasoning = resolved_default.supports_reasoning;
+            merged_caps.supports_vision = resolved_default.supports_vision;
+            if let Some(cw) = item.context_window {
+                merged_caps.context_window = Some(cw);
+                merged_caps
+                    .per_model
+                    .entry(item.default_model.clone())
+                    .or_default()
+                    .context_window = Some(cw);
+            } else if existing.is_none() {
+                merged_caps.context_window = Some(resolved_default.context_window);
+            }
+
             let profile = ProviderProfile {
                 id: item.sudex_id.clone(),
                 name: item.name.clone(),
@@ -1113,7 +1219,7 @@ impl SuDexRuntime {
                 default_model: item.default_model.clone(),
                 external_consent_granted,
                 verified_at: existing.as_ref().and_then(|p| p.verified_at),
-                capabilities: existing.map(|p| p.capabilities).unwrap_or_default(),
+                capabilities: merged_caps,
             };
             guard
                 .store
@@ -2382,8 +2488,9 @@ impl SuDexRuntime {
                 let (_cancel_tx, mut cancel_rx) = watch::channel(false);
                 match tokio::time::timeout(
                     Duration::from_secs(COMPACTION_MODEL_TIMEOUT_SECS),
-                    stream_provider_response_with_reasoning(
+                    stream_provider_response_with_reasoning_and_fallback(
                         self.http_for(provider),
+                        self.http_fallback_for(provider),
                         provider,
                         api_key.as_deref().map(String::as_str),
                         &compiled.body,
@@ -2799,8 +2906,9 @@ impl SuDexRuntime {
 
             let delta_item_id = step_assistant_id.clone();
             let reasoning_item_id = step_assistant_id.clone();
-            let stream_outcome = stream_provider_response_with_reasoning(
+            let stream_outcome = stream_provider_response_with_reasoning_and_fallback(
                 self.http_for(&provider),
+                self.http_fallback_for(&provider),
                 &provider,
                 api_key.as_deref().map(String::as_str),
                 &compiled.body,

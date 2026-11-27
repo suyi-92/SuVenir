@@ -256,8 +256,23 @@ test('Codex composer controls (reasoning effort, approval mode), collapsible rea
   await page.goto('/?streamDelay=15');
   await page.getByTestId('sudex-new-thread-btn').click();
 
-  // 1. Switch reasoning effort to "高" and send a turn -> collapsible reasoning block renders
+  // 1. Verify per-model auto-detected reasoning effort capabilities (GPT-5.4 -> 极高, Claude Sonnet 4.5 -> 高 without 极高, DeepSeek R1 -> fixed 思考, DeepSeek V3 -> hidden)
+  await page.getByTestId('sudex-model-selector').click();
+  await page.getByRole('menuitem', { name: 'DeepSeek / OpenAI 兼容 · DeepSeek R1' }).click();
+  await expect(page.getByTestId('sudex-reasoning-selector')).toHaveCount(0);
+  await expect(page.getByTestId('sudex-reasoning-fixed')).toBeVisible();
+
+  await page.getByTestId('sudex-model-selector').click();
+  await page.getByRole('menuitem', { name: /^Anthropic Claude · Claude Sonnet 4\.5$/ }).click();
   await page.getByTestId('sudex-reasoning-selector').click();
+  await expect(page.getByRole('menuitem', { name: '思考强度：高' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: '思考强度：极高' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  await page.getByTestId('sudex-model-selector').click();
+  await page.getByRole('menuitem', { name: /^OpenAI · GPT-5\.4$/ }).click();
+  await page.getByTestId('sudex-reasoning-selector').click();
+  await expect(page.getByRole('menuitem', { name: '思考强度：极高' })).toBeVisible();
   await page.getByRole('menuitem', { name: '思考强度：高' }).click();
   await expect(page.getByTestId('sudex-reasoning-selector')).toContainText('高');
 

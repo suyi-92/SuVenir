@@ -1,4 +1,5 @@
 import { resolveEndpointPreview } from './endpointPreview.ts';
+import { resolveModelCapabilities } from './modelCapabilities.ts';
 import {
   formatWorkspaceShortLabel,
   normalizeWorkspaceDisplayPath,
@@ -27,6 +28,7 @@ import type {
   McpToolInfo,
   ModelOption,
   ModelSelection,
+  PerModelCapability,
   PromptPreset,
   PromptsOverview,
   ProviderProfile,
@@ -668,7 +670,13 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
 
   function computeMockContextUsage(t: InternalThread): ContextUsage {
     const prov = providers.find((p) => p.id === t.activeProviderId);
-    const contextWindow = Math.max(1024, prov?.capabilities.contextWindow ?? 128_000);
+    const resolvedCaps = prov
+      ? resolveModelCapabilities(prov.protocol, t.activeModelId, prov.capabilities)
+      : null;
+    const contextWindow = Math.max(
+      1024,
+      resolvedCaps?.contextWindow ?? prov?.capabilities.contextWindow ?? 128_000,
+    );
     let tokens = 48; // base system prompt
     if (t.compactionSummary) {
       tokens += estimateMockTokens(t.compactionSummary) + 24;
@@ -1810,7 +1818,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         '  return "portable-items-only";\n',
         '}\n',
         '```\n\n',
-        '如需对比其他模型结论，可直接从左下角模型菜单切换后继续追问。',
+        '如需对比其他模型结论，可直接从输入框右下角模型菜单切换后继续追问。',
       ];
 
       let reasoningIdx = 0;
@@ -2305,10 +2313,23 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         ];
       }
 
+      const modelCapabilities: Record<string, PerModelCapability> = {};
+      for (const m of models) {
+        const resolved = resolveModelCapabilities(input.protocol, m.id, null);
+        modelCapabilities[m.id] = {
+          contextWindow: resolved.contextWindow,
+          supportsReasoning: resolved.supportsReasoning,
+          reasoningEfforts: resolved.reasoningEfforts,
+          supportsVision: resolved.supportsVision,
+          supportsTools: resolved.supportsTools,
+        };
+      }
+
       return {
         models,
         resolvedUrl: preview.modelsUrl,
         message: `已从 ${preview.modelsUrl} 拉取 ${models.length} 个可用模型`,
+        modelCapabilities,
       };
     },
 

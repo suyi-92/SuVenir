@@ -33,6 +33,7 @@ pub struct ParsedCodexProvider {
     pub endpoint: String,
     pub models: Vec<ModelOption>,
     pub default_model: String,
+    pub context_window: Option<u32>,
     pub api_key: Option<Zeroizing<String>>,
     pub is_selected: bool,
 }
@@ -47,6 +48,7 @@ impl fmt::Debug for ParsedCodexProvider {
             .field("endpoint", &self.endpoint)
             .field("models", &self.models)
             .field("default_model", &self.default_model)
+            .field("context_window", &self.context_window)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("is_selected", &self.is_selected)
             .finish()
@@ -98,6 +100,7 @@ pub fn parse_codex_config_dir(codex_dir: &Path) -> Result<ParsedCodexImport, Str
     let mut top_model: Option<String> = None;
     let mut top_provider: Option<String> = None;
     let mut top_effort: Option<ReasoningEffort> = None;
+    let mut top_context_window: Option<u32> = None;
 
     #[derive(Default)]
     struct RawProviderSection {
@@ -105,7 +108,9 @@ pub fn parse_codex_config_dir(codex_dir: &Path) -> Result<ParsedCodexImport, Str
         base_url: Option<String>,
         wire_api: Option<String>,
         env_key: Option<String>,
+        inline_api_key: Option<Zeroizing<String>>,
         model: Option<String>,
+        context_window: Option<u32>,
         requires_openai_auth: bool,
     }
 
@@ -181,6 +186,15 @@ pub fn parse_codex_config_dir(codex_dir: &Path) -> Result<ParsedCodexImport, Str
                     }
                     continue;
                 }
+                if matches!(
+                    key.as_str(),
+                    "model_context_window" | "context_window" | "contextWindow"
+                ) {
+                    if let Some(cw) = parse_toml_u32(raw_val) {
+                        sec.context_window = Some(cw);
+                    }
+                    continue;
+                }
                 let Some(val) = parse_toml_string(raw_val) else {
                     continue;
                 };
@@ -189,11 +203,29 @@ pub fn parse_codex_config_dir(codex_dir: &Path) -> Result<ParsedCodexImport, Str
                     "base_url" | "baseUrl" => sec.base_url = Some(val),
                     "wire_api" | "wireApi" => sec.wire_api = Some(val),
                     "env_key" | "envKey" => sec.env_key = Some(val),
+                    "api_key"
+                    | "apiKey"
+                    | "bearer_token"
+                    | "experimental_bearer_token" => {
+                        let clean = val.trim();
+                        if !clean.is_empty() {
+                            sec.inline_api_key = Some(Zeroizing::new(clean.to_string()));
+                        }
+                    }
                     "model" => sec.model = Some(val),
                     _ => {}
                 }
             }
         } else if !in_other_section {
+            if matches!(
+                key.as_str(),
+                "model_context_window" | "context_window" | "contextWindow"
+            ) {
+                if let Some(cw) = parse_toml_u32(raw_val) {
+                    top_context_window = Some(cw);
+                }
+                continue;
+            }
             let Some(val) = parse_toml_string(raw_val) else {
                 continue;
             };
@@ -263,14 +295,21 @@ pub fn parse_codex_config_dir(codex_dir: &Path) -> Result<ParsedCodexImport, Str
             .unwrap_or("gpt-5.4")
             .to_string();
 
-        let api_key = resolve_codex_secret(
-            &raw_id,
-            sec.env_key.as_deref(),
-            sec.requires_openai_auth,
-            is_selected,
-            validated.is_local_loopback,
-            &auth_map,
-        );
+        let api_key = sec.inline_api_key.or_else(|| {
+            resolve_codex_secret(
+                &raw_id,
+                sec.env_key.as_deref(),
+                sec.requires_openai_auth,
+                is_selected,
+                validated.is_local_loopback,
+                &auth_map,
+            )
+        });
+        let section_cw = sec.context_window.or(if is_selected {
+            top_context_window
+        } else {
+            None
+        });
 
         if is_selected {
             active_provider_id = Some(sudex_id.clone());
@@ -288,6 +327,7 @@ pub fn parse_codex_config_dir(codex_dir: &Path) -> Result<ParsedCodexImport, Str
                 label: chosen_model.clone(),
             }],
             default_model: chosen_model,
+            context_window: section_cw,
             api_key,
             is_selected,
         });
@@ -324,6 +364,7 @@ pub fn parse_codex_config_dir(codex_dir: &Path) -> Result<ParsedCodexImport, Str
                     label: model_id.clone(),
                 }],
                 default_model: model_id,
+                context_window: top_context_window,
                 api_key: fallback_key,
                 is_selected: true,
             });
@@ -410,9 +451,20 @@ fn read_codex_auth_json_readonly(path: &Path) -> BTreeMap<String, Zeroizing<Stri
     let Ok(serde_json::Value::Object(obj)) = serde_json::from_str::<serde_json::Value>(raw) else {
         return map;
     };
-    for (k, v) in obj {
+    for (k, v) in &obj {
         if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-            map.insert(k, Zeroizing::new(s.to_string()));
+            map.insert(k.clone(), Zeroizing::new(s.to_string()));
+        }
+    }
+    if !map.contains_key("OPENAI_API_KEY") {
+        if let Some(tok) = obj
+            .get("tokens")
+            .and_then(|t| t.get("access_token"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            map.insert("OPENAI_API_KEY".to_string(), Zeroizing::new(tok.to_string()));
         }
     }
     map
@@ -597,6 +649,16 @@ fn parse_toml_bool(raw: &str) -> Option<bool> {
         "true" => Some(true),
         "false" => Some(false),
         _ => None,
+    }
+}
+
+fn parse_toml_u32(raw: &str) -> Option<u32> {
+    let cleaned: String = raw.trim().chars().filter(|&c| c != '_').collect();
+    let val: u64 = cleaned.parse().ok()?;
+    if (4_096..=u64::from(u32::MAX)).contains(&val) {
+        Some(val as u32)
+    } else {
+        None
     }
 }
 

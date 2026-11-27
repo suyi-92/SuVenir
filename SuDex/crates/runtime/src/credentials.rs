@@ -540,6 +540,7 @@ pub fn default_provider_templates() -> Vec<ProviderProfile> {
                 supports_vision: true,
                 supports_reasoning: true,
                 context_window: Some(400_000),
+                ..Default::default()
             },
         },
         ProviderProfile {
@@ -567,6 +568,7 @@ pub fn default_provider_templates() -> Vec<ProviderProfile> {
                 supports_vision: true,
                 supports_reasoning: true,
                 context_window: Some(200_000),
+                ..Default::default()
             },
         },
         ProviderProfile {
@@ -594,6 +596,7 @@ pub fn default_provider_templates() -> Vec<ProviderProfile> {
                 supports_vision: false,
                 supports_reasoning: true,
                 context_window: Some(128_000),
+                ..Default::default()
             },
         },
         ProviderProfile {
@@ -621,6 +624,7 @@ pub fn default_provider_templates() -> Vec<ProviderProfile> {
                 supports_vision: true,
                 supports_reasoning: true,
                 context_window: Some(200_000),
+                ..Default::default()
             },
         },
         ProviderProfile {
@@ -648,6 +652,7 @@ pub fn default_provider_templates() -> Vec<ProviderProfile> {
                 supports_vision: false,
                 supports_reasoning: true,
                 context_window: Some(32_768),
+                ..Default::default()
             },
         },
     ]

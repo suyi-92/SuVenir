@@ -4,7 +4,10 @@ use crate::sse::{SseEvent, SseParser};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
-use sudex_protocol::{FetchModelsResult, ModelOption, ProviderProfile, WireProtocol};
+use sudex_protocol::{
+    FetchModelsResult, ModelOption, PerModelCapability, ProviderProfile, ReasoningEffort,
+    WireProtocol,
+};
 use tokio::sync::watch;
 
 pub const MAX_TOOL_ARGS_BYTES: usize = 512 * 1024;
@@ -290,8 +293,128 @@ async fn sniff_probe_response_bytes(
     Ok(buf)
 }
 
+async fn send_json_post_once(
+    client: &reqwest::Client,
+    url: &str,
+    protocol: WireProtocol,
+    api_key: Option<&str>,
+    body_val: &Value,
+    timeout_opt: Option<Duration>,
+) -> Result<Result<reqwest::Response, reqwest::Error>, String> {
+    let payload_bytes =
+        serde_json::to_vec(body_val).map_err(|e| format!("序列化请求体失败：{e}"))?;
+    let mut req = client
+        .post(url)
+        .header("Content-Type", "application/json")
+        .header("Accept", "text/event-stream, application/json");
+    if let Some(dur) = timeout_opt {
+        req = req.timeout(dur);
+    }
+    req = attach_auth_headers(req, protocol, api_key);
+    Ok(req.body(payload_bytes).send().await)
+}
+
+async fn send_models_get_once(
+    client: &reqwest::Client,
+    url: &str,
+    protocol: WireProtocol,
+    api_key: Option<&str>,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let mut req = client
+        .get(url)
+        .timeout(Duration::from_secs(15))
+        .header("Accept", "application/json");
+    req = attach_auth_headers(req, protocol, api_key);
+    req.send().await
+}
+
+fn is_retryable_pre_response_error(err: &reqwest::Error) -> bool {
+    err.is_connect() || err.is_request()
+}
+
+fn strip_rejected_optional_fields(
+    protocol: WireProtocol,
+    original: &Value,
+    err_body: &str,
+) -> Option<Value> {
+    let lower = err_body.to_ascii_lowercase();
+    let mut cloned = original.clone();
+    let obj = cloned.as_object_mut()?;
+    let mut changed = false;
+
+    match protocol {
+        WireProtocol::OpenAiResponses => {
+            if obj.contains_key("include")
+                && (lower.contains("include") || lower.contains("encrypted_content"))
+            {
+                obj.remove("include");
+                changed = true;
+            }
+            if let Some(r_obj) = obj.get_mut("reasoning").and_then(Value::as_object_mut) {
+                if r_obj.contains_key("summary") && lower.contains("summary") {
+                    r_obj.remove("summary");
+                    changed = true;
+                }
+            }
+            if obj.contains_key("store") && lower.contains("store") {
+                obj.remove("store");
+                changed = true;
+            }
+            if obj.contains_key("reasoning")
+                && (lower.contains("reasoning")
+                    || lower.contains("effort")
+                    || (!changed
+                        && (lower.contains("unsupported parameter")
+                            || lower.contains("unknown parameter")
+                            || lower.contains("unrecognized"))))
+            {
+                obj.remove("reasoning");
+                obj.remove("include");
+                changed = true;
+            }
+        }
+        WireProtocol::OpenAiChatCompletions => {
+            if obj.contains_key("reasoning_effort")
+                && (lower.contains("reasoning_effort")
+                    || lower.contains("reasoning")
+                    || lower.contains("unsupported")
+                    || lower.contains("unknown")
+                    || lower.contains("unrecognized"))
+            {
+                obj.remove("reasoning_effort");
+                changed = true;
+            }
+        }
+        WireProtocol::AnthropicMessages => {
+            if obj.contains_key("thinking")
+                && (lower.contains("thinking")
+                    || lower.contains("budget_tokens")
+                    || lower.contains("unsupported")
+                    || lower.contains("unknown"))
+            {
+                obj.remove("thinking");
+                obj.insert("max_tokens".to_string(), json!(8192));
+                changed = true;
+            }
+        }
+    }
+
+    changed.then_some(cloned)
+}
+
 pub async fn probe_endpoint(
     http: &reqwest::Client,
+    protocol: WireProtocol,
+    raw_endpoint: &str,
+    api_key: Option<&str>,
+    model_id: &str,
+) -> Result<(u64, String, String), String> {
+    probe_endpoint_with_fallback(http, None, protocol, raw_endpoint, api_key, model_id).await
+}
+
+pub async fn probe_endpoint_with_fallback(
+    http: &reqwest::Client,
+    http_fallback: Option<&reqwest::Client>,
     protocol: WireProtocol,
     raw_endpoint: &str,
     api_key: Option<&str>,
@@ -334,22 +457,78 @@ pub async fn probe_endpoint(
     };
 
     let started = Instant::now();
-    let mut req = http
-        .post(&resolved.url)
-        .timeout(Duration::from_secs(15))
-        .header("Content-Type", "application/json")
-        .header("Accept", "text/event-stream");
+    let mut active_client = http;
+    let first_res = send_json_post_once(
+        active_client,
+        &resolved.url,
+        protocol,
+        trimmed_key,
+        &probe_body,
+        Some(Duration::from_secs(15)),
+    )
+    .await?;
+    let mut resp = match first_res {
+        Ok(r) => r,
+        Err(err) => {
+            if let Some(fb) = http_fallback.filter(|_| is_retryable_pre_response_error(&err)) {
+                active_client = fb;
+                send_json_post_once(
+                    active_client,
+                    &resolved.url,
+                    protocol,
+                    trimmed_key,
+                    &probe_body,
+                    Some(Duration::from_secs(15)),
+                )
+                .await?
+                .map_err(|e2| format_network_error("POST", &resolved.display_url, e2))?
+            } else {
+                return Err(format_network_error("POST", &resolved.display_url, err));
+            }
+        }
+    };
 
-    let payload_bytes =
-        serde_json::to_vec(&probe_body).map_err(|e| format!("序列化探测请求失败：{e}"))?;
-    req = attach_auth_headers(req, protocol, trimmed_key);
-    let mut resp = req
-        .body(payload_bytes)
-        .send()
-        .await
-        .map_err(|e| format_network_error("POST", &resolved.display_url, e))?;
+    let mut status = resp.status();
+    if matches!(status.as_u16(), 400 | 422) {
+        let location = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let brief = read_bounded_error_body(resp, 240).await;
+        if let Some(stripped) = strip_rejected_optional_fields(protocol, &probe_body, &brief) {
+            if let Ok(r2) = send_json_post_once(
+                active_client,
+                &resolved.url,
+                protocol,
+                trimmed_key,
+                &stripped,
+                Some(Duration::from_secs(15)),
+            )
+            .await?
+            {
+                resp = r2;
+                status = resp.status();
+            } else {
+                return Err(format_http_error(
+                    "POST",
+                    &resolved.display_url,
+                    status,
+                    location.as_deref(),
+                    &brief,
+                ));
+            }
+        } else {
+            return Err(format_http_error(
+                "POST",
+                &resolved.display_url,
+                status,
+                location.as_deref(),
+                &brief,
+            ));
+        }
+    }
 
-    let status = resp.status();
     let latency_ms = started.elapsed().as_millis() as u64;
     if !status.is_success() {
         let location = resp
@@ -425,22 +604,34 @@ pub async fn fetch_models_from_endpoint(
     raw_endpoint: &str,
     api_key: Option<&str>,
 ) -> Result<FetchModelsResult, String> {
+    fetch_models_from_endpoint_with_fallback(http, None, protocol, raw_endpoint, api_key).await
+}
+
+pub async fn fetch_models_from_endpoint_with_fallback(
+    http: &reqwest::Client,
+    http_fallback: Option<&reqwest::Client>,
+    protocol: WireProtocol,
+    raw_endpoint: &str,
+    api_key: Option<&str>,
+) -> Result<FetchModelsResult, String> {
     let resolved = resolve_models_url(raw_endpoint, protocol)?;
     let trimmed_key = api_key.map(str::trim).filter(|s| !s.is_empty());
     if !resolved.is_local_loopback && trimmed_key.is_none() {
         return Err("公网服务商尚未配置 API 密钥，请先填写 API Key 再拉取模型列表".into());
     }
 
-    let mut req = http
-        .get(&resolved.url)
-        .timeout(Duration::from_secs(15))
-        .header("Accept", "application/json");
-    req = attach_auth_headers(req, protocol, trimmed_key);
-
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format_network_error("GET", &resolved.display_url, e))?;
+    let resp = match send_models_get_once(http, &resolved.url, protocol, trimmed_key).await {
+        Ok(r) => r,
+        Err(err) => {
+            if let Some(fb) = http_fallback.filter(|_| is_retryable_pre_response_error(&err)) {
+                send_models_get_once(fb, &resolved.url, protocol, trimmed_key)
+                    .await
+                    .map_err(|e2| format_network_error("GET", &resolved.display_url, e2))?
+            } else {
+                return Err(format_network_error("GET", &resolved.display_url, err));
+            }
+        }
+    };
 
     let status = resp.status();
     if !status.is_success() {
@@ -463,7 +654,7 @@ pub async fn fetch_models_from_endpoint(
     let val: Value = serde_json::from_slice(&body_bytes)
         .map_err(|e| format!("解析模型列表 JSON 失败（{}）：{e}", resolved.display_url))?;
 
-    let models = parse_model_list_payload(&val);
+    let (models, model_capabilities) = parse_model_list_payload_with_capabilities(&val);
     if models.is_empty() {
         return Err(format!(
             "GET {} 返回成功，但未解析出可用模型条目（可手动添加模型 ID）",
@@ -479,14 +670,128 @@ pub async fn fetch_models_from_endpoint(
             "已从 {} 拉取 {} 个可用模型",
             resolved.display_url, count
         )),
+        model_capabilities,
     })
 }
 
+fn extract_per_model_capability(item: &Value) -> Option<PerModelCapability> {
+    let obj = item.as_object()?;
+
+    let context_window = obj
+        .get("context_length")
+        .or_else(|| obj.get("max_context_length"))
+        .or_else(|| obj.get("context_window"))
+        .or_else(|| obj.get("max_input_tokens"))
+        .or_else(|| obj.get("input_token_limit"))
+        .or_else(|| item.pointer("/top_provider/context_length"))
+        .or_else(|| item.pointer("/limits/max_context_tokens"))
+        .and_then(Value::as_u64)
+        .filter(|&n| n >= 4_096 && n <= u64::from(u32::MAX))
+        .map(|n| n as u32);
+
+    let mut reasoning_efforts: Option<Vec<ReasoningEffort>> = None;
+    if let Some(arr) = obj
+        .get("supported_reasoning_efforts")
+        .or_else(|| obj.get("reasoning_efforts"))
+        .or_else(|| item.pointer("/capabilities/reasoning_efforts"))
+        .and_then(Value::as_array)
+    {
+        let mut parsed = vec![ReasoningEffort::Auto];
+        for entry in arr {
+            if let Some(s) = entry.as_str() {
+                let eff = ReasoningEffort::from_db(s);
+                if eff != ReasoningEffort::Auto && !parsed.contains(&eff) {
+                    parsed.push(eff);
+                }
+            }
+        }
+        if parsed.len() > 1 {
+            reasoning_efforts = Some(parsed);
+        }
+    }
+
+    let mut supports_reasoning = obj
+        .get("supports_reasoning")
+        .or_else(|| obj.get("reasoning"))
+        .or_else(|| obj.get("thinking"))
+        .or_else(|| item.pointer("/capabilities/reasoning"))
+        .or_else(|| item.pointer("/capabilities/thinking"))
+        .and_then(Value::as_bool);
+
+    if supports_reasoning.is_none() {
+        if let Some(params) = obj.get("supported_parameters").and_then(Value::as_array) {
+            let has_reasoning_param = params.iter().any(|p| {
+                p.as_str().is_some_and(|s| {
+                    matches!(
+                        s,
+                        "reasoning" | "reasoning_effort" | "include_reasoning" | "thinking"
+                    )
+                })
+            });
+            if has_reasoning_param {
+                supports_reasoning = Some(true);
+            }
+        }
+    }
+    if reasoning_efforts.is_some() {
+        supports_reasoning = Some(true);
+    }
+
+    let mut supports_vision = obj
+        .get("supports_vision")
+        .or_else(|| obj.get("vision"))
+        .or_else(|| item.pointer("/capabilities/vision"))
+        .and_then(Value::as_bool);
+
+    if supports_vision.is_none() {
+        if let Some(modalities) = item
+            .pointer("/architecture/input_modalities")
+            .or_else(|| obj.get("input_modalities"))
+            .and_then(Value::as_array)
+        {
+            supports_vision = Some(modalities.iter().any(|m| {
+                m.as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("image") || s.eq_ignore_ascii_case("vision"))
+            }));
+        }
+    }
+
+    let supports_tools = obj
+        .get("supports_tools")
+        .or_else(|| item.pointer("/capabilities/tools"))
+        .or_else(|| item.pointer("/capabilities/function_calling"))
+        .and_then(Value::as_bool);
+
+    if context_window.is_none()
+        && supports_reasoning.is_none()
+        && reasoning_efforts.is_none()
+        && supports_vision.is_none()
+        && supports_tools.is_none()
+    {
+        None
+    } else {
+        Some(PerModelCapability {
+            context_window,
+            supports_reasoning,
+            reasoning_efforts,
+            supports_vision,
+            supports_tools,
+        })
+    }
+}
+
 pub fn parse_model_list_payload(val: &Value) -> Vec<ModelOption> {
+    parse_model_list_payload_with_capabilities(val).0
+}
+
+pub fn parse_model_list_payload_with_capabilities(
+    val: &Value,
+) -> (Vec<ModelOption>, BTreeMap<String, PerModelCapability>) {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
+    let mut caps_map = BTreeMap::new();
 
-    let mut push_entry = |id_raw: &str, label_raw: Option<&str>| {
+    let mut push_entry = |id_raw: &str, label_raw: Option<&str>, item_opt: Option<&Value>| {
         let id = id_raw.trim();
         if id.is_empty() || !seen.insert(id.to_string()) {
             return;
@@ -495,6 +800,9 @@ pub fn parse_model_list_payload(val: &Value) -> Vec<ModelOption> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(id);
+        if let Some(cap) = item_opt.and_then(extract_per_model_capability) {
+            caps_map.insert(id.to_string(), cap);
+        }
         out.push(ModelOption {
             id: id.to_string(),
             label: label.to_string(),
@@ -508,9 +816,9 @@ pub fn parse_model_list_payload(val: &Value) -> Vec<ModelOption> {
                     .get("display_name")
                     .or_else(|| item.get("name"))
                     .and_then(Value::as_str);
-                push_entry(id, label);
+                push_entry(id, label, Some(item));
             } else if let Some(id) = item.as_str() {
-                push_entry(id, None);
+                push_entry(id, None, None);
             }
         }
     } else if let Some(arr) = val.get("models").and_then(Value::as_array) {
@@ -525,9 +833,9 @@ pub fn parse_model_list_payload(val: &Value) -> Vec<ModelOption> {
                     .get("display_name")
                     .or_else(|| item.get("name"))
                     .and_then(Value::as_str);
-                push_entry(id, label);
+                push_entry(id, label, Some(item));
             } else if let Some(id) = item.as_str() {
-                push_entry(id, None);
+                push_entry(id, None, None);
             }
         }
     } else if let Some(arr) = val.as_array() {
@@ -541,15 +849,15 @@ pub fn parse_model_list_payload(val: &Value) -> Vec<ModelOption> {
                     .get("display_name")
                     .or_else(|| item.get("name"))
                     .and_then(Value::as_str);
-                push_entry(id, label);
+                push_entry(id, label, Some(item));
             } else if let Some(id) = item.as_str() {
-                push_entry(id, None);
+                push_entry(id, None, None);
             }
         }
     }
 
     out.sort_by(|a, b| a.id.cmp(&b.id));
-    out
+    (out, caps_map)
 }
 
 pub async fn stream_provider_response<F>(
@@ -575,8 +883,277 @@ where
     .await
 }
 
+fn parse_non_streaming_json_response<FText, FReason>(
+    protocol: WireProtocol,
+    raw_bytes: &[u8],
+    on_text_delta: &mut FText,
+    on_reasoning_delta: &mut FReason,
+) -> Option<Result<ProviderStreamResult, String>>
+where
+    FText: FnMut(&str),
+    FReason: FnMut(&str),
+{
+    let text = std::str::from_utf8(raw_bytes).ok()?;
+    let trimmed = text.strip_prefix('\u{FEFF}').unwrap_or(text).trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let val: Value = serde_json::from_str(trimmed).ok()?;
+    if let Some(err_msg) = extract_json_error_detail(&val) {
+        return Some(Err(err_msg));
+    }
+
+    let mut full_text = String::new();
+    let mut reasoning_text = String::new();
+    let mut tool_calls = Vec::new();
+    let mut continuation = ContinuationData::default();
+
+    match protocol {
+        WireProtocol::OpenAiResponses => {
+            if let Some(id) = val.get("id").and_then(Value::as_str) {
+                continuation.response_id = Some(id.to_string());
+            }
+            let output_arr = val.get("output").and_then(Value::as_array)?;
+            for item in output_arr {
+                match item.get("type").and_then(Value::as_str) {
+                    Some("message") => {
+                        if let Some(content) = item.get("content").and_then(Value::as_array) {
+                            for part in content {
+                                if let Some(txt) = part.get("text").and_then(Value::as_str) {
+                                    if !txt.is_empty() {
+                                        full_text.push_str(txt);
+                                        on_text_delta(txt);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Some("reasoning") => {
+                        continuation.reasoning_items.push(item.clone());
+                        let summary = extract_responses_reasoning_summary(item);
+                        if !summary.is_empty() {
+                            if !reasoning_text.is_empty() {
+                                reasoning_text.push('\n');
+                            }
+                            reasoning_text.push_str(&summary);
+                            on_reasoning_delta(&summary);
+                        }
+                    }
+                    Some("function_call") => {
+                        let call_id = item
+                            .get("call_id")
+                            .or_else(|| item.get("id"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("call_0")
+                            .to_string();
+                        let name = item
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let raw_args = item.get("arguments").and_then(Value::as_str).unwrap_or("{}");
+                        match parse_tool_json(raw_args) {
+                            Ok(args) if !name.trim().is_empty() => {
+                                tool_calls.push(CompletedToolCall {
+                                    call_id,
+                                    name,
+                                    arguments: args,
+                                });
+                            }
+                            Err(reason) => {
+                                return Some(Ok(ProviderStreamResult {
+                                    full_text,
+                                    reasoning_text,
+                                    tool_calls: Vec::new(),
+                                    continuation: ContinuationData::default(),
+                                    termination: StreamTermination::Interrupted(reason),
+                                }));
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(st) = val.get("status").and_then(Value::as_str) {
+                if st != "completed" {
+                    return Some(Ok(ProviderStreamResult {
+                        full_text,
+                        reasoning_text,
+                        tool_calls: Vec::new(),
+                        continuation: ContinuationData::default(),
+                        termination: StreamTermination::Interrupted(format!(
+                            "OpenAI Responses 非流式响应状态为 {st}"
+                        )),
+                    }));
+                }
+            }
+        }
+        WireProtocol::OpenAiChatCompletions => {
+            let choice = val
+                .get("choices")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())?;
+            let msg = choice.get("message")?;
+            if let Some(rc) = msg
+                .get("reasoning_content")
+                .or_else(|| msg.get("reasoning"))
+                .and_then(Value::as_str)
+            {
+                if !rc.is_empty() {
+                    reasoning_text.push_str(rc);
+                    continuation.reasoning_content = Some(rc.to_string());
+                    on_reasoning_delta(rc);
+                }
+            }
+            if let Some(txt) = msg.get("content").and_then(Value::as_str) {
+                if !txt.is_empty() {
+                    full_text.push_str(txt);
+                    on_text_delta(txt);
+                }
+            }
+            if let Some(tcs) = msg.get("tool_calls").and_then(Value::as_array) {
+                for (idx, tc) in tcs.iter().enumerate() {
+                    let call_id = tc
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("call_{idx}"));
+                    let fn_obj = tc.get("function");
+                    let name = fn_obj
+                        .and_then(|f| f.get("name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let raw_args = fn_obj
+                        .and_then(|f| f.get("arguments"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("{}");
+                    match parse_tool_json(raw_args) {
+                        Ok(args) if !name.trim().is_empty() => {
+                            tool_calls.push(CompletedToolCall {
+                                call_id,
+                                name,
+                                arguments: args,
+                            });
+                        }
+                        Err(reason) => {
+                            return Some(Ok(ProviderStreamResult {
+                                full_text,
+                                reasoning_text,
+                                tool_calls: Vec::new(),
+                                continuation: ContinuationData::default(),
+                                termination: StreamTermination::Interrupted(reason),
+                            }));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        WireProtocol::AnthropicMessages => {
+            if let Some(id) = val.get("id").and_then(Value::as_str) {
+                continuation.response_id = Some(id.to_string());
+            }
+            let content = val.get("content").and_then(Value::as_array)?;
+            for block in content {
+                match block.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        if let Some(txt) = block.get("text").and_then(Value::as_str) {
+                            if !txt.is_empty() {
+                                full_text.push_str(txt);
+                                on_text_delta(txt);
+                            }
+                        }
+                    }
+                    Some("thinking") => {
+                        let th = block
+                            .get("thinking")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let sig = block
+                            .get("signature")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        if !th.is_empty() {
+                            reasoning_text.push_str(&th);
+                            on_reasoning_delta(&th);
+                            continuation
+                                .anthropic_thinking
+                                .push(AnthropicThinkingBlock {
+                                    thinking: th,
+                                    signature: sig,
+                                });
+                        }
+                    }
+                    Some("tool_use") => {
+                        let call_id = block
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("toolu_0")
+                            .to_string();
+                        let name = block
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let input_val = block.get("input").cloned().unwrap_or_else(|| json!({}));
+                        if !name.trim().is_empty() && input_val.is_object() {
+                            tool_calls.push(CompletedToolCall {
+                                call_id,
+                                name,
+                                arguments: input_val,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    Some(Ok(ProviderStreamResult {
+        full_text,
+        reasoning_text,
+        tool_calls,
+        continuation,
+        termination: StreamTermination::Completed,
+    }))
+}
+
 pub async fn stream_provider_response_with_reasoning<FText, FReason>(
     http: &reqwest::Client,
+    provider: &ProviderProfile,
+    api_key: Option<&str>,
+    request_body: &Value,
+    cancel_rx: &mut watch::Receiver<bool>,
+    on_text_delta: FText,
+    on_reasoning_delta: FReason,
+) -> Result<ProviderStreamResult, String>
+where
+    FText: FnMut(&str),
+    FReason: FnMut(&str),
+{
+    stream_provider_response_with_reasoning_and_fallback(
+        http,
+        None,
+        provider,
+        api_key,
+        request_body,
+        cancel_rx,
+        on_text_delta,
+        on_reasoning_delta,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn stream_provider_response_with_reasoning_and_fallback<FText, FReason>(
+    http: &reqwest::Client,
+    http_fallback: Option<&reqwest::Client>,
     provider: &ProviderProfile,
     api_key: Option<&str>,
     request_body: &Value,
@@ -607,15 +1184,8 @@ where
         });
     }
 
-    let payload_bytes =
-        serde_json::to_vec(request_body).map_err(|e| format!("序列化请求体失败：{e}"))?;
-    let mut req = http
-        .post(&resolved.url)
-        .header("Content-Type", "application/json")
-        .header("Accept", "text/event-stream");
-    req = attach_auth_headers(req, provider.protocol, trimmed_key);
-
-    let mut response = tokio::select! {
+    let mut active_client = http;
+    let first_send = tokio::select! {
         _ = wait_cancelled(cancel_rx) => {
             return Ok(ProviderStreamResult {
                 full_text: String::new(),
@@ -625,12 +1195,70 @@ where
                 termination: StreamTermination::Cancelled,
             });
         }
-        res = req.body(payload_bytes).send() => {
-            res.map_err(|e| format_network_error("POST", &resolved.display_url, e))?
+        res = send_json_post_once(active_client, &resolved.url, provider.protocol, trimmed_key, request_body, None) => res?,
+    };
+
+    let mut response = match first_send {
+        Ok(r) => r,
+        Err(err) => {
+            if let Some(fb) = http_fallback.filter(|_| is_retryable_pre_response_error(&err)) {
+                active_client = fb;
+                let retry_send = tokio::select! {
+                    _ = wait_cancelled(cancel_rx) => {
+                        return Ok(ProviderStreamResult {
+                            full_text: String::new(),
+                            reasoning_text: String::new(),
+                            tool_calls: Vec::new(),
+                            continuation: ContinuationData::default(),
+                            termination: StreamTermination::Cancelled,
+                        });
+                    }
+                    res = send_json_post_once(active_client, &resolved.url, provider.protocol, trimmed_key, request_body, None) => res?,
+                };
+                retry_send.map_err(|e2| format_network_error("POST", &resolved.display_url, e2))?
+            } else {
+                return Err(format_network_error("POST", &resolved.display_url, err));
+            }
         }
     };
 
-    let status = response.status();
+    let mut status = response.status();
+    if matches!(status.as_u16(), 400 | 422) {
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let brief = read_bounded_error_body(response, 320).await;
+        if let Some(stripped_body) =
+            strip_rejected_optional_fields(provider.protocol, request_body, &brief)
+        {
+            let retry_res = tokio::select! {
+                _ = wait_cancelled(cancel_rx) => {
+                    return Ok(ProviderStreamResult {
+                        full_text: String::new(),
+                        reasoning_text: String::new(),
+                        tool_calls: Vec::new(),
+                        continuation: ContinuationData::default(),
+                        termination: StreamTermination::Cancelled,
+                    });
+                }
+                res = send_json_post_once(active_client, &resolved.url, provider.protocol, trimmed_key, &stripped_body, None) => res?,
+            };
+            response =
+                retry_res.map_err(|e| format_network_error("POST", &resolved.display_url, e))?;
+            status = response.status();
+        } else {
+            return Err(format_http_error(
+                "POST",
+                &resolved.display_url,
+                status,
+                location.as_deref(),
+                &brief,
+            ));
+        }
+    }
+
     if !status.is_success() {
         let location = response
             .headers()
@@ -647,8 +1275,31 @@ where
         ));
     }
 
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if content_type.contains("application/json") && !content_type.contains("event-stream") {
+        let raw_json_bytes = read_bounded_body_bytes(response, 8 * 1024 * 1024, true).await?;
+        return match parse_non_streaming_json_response(
+            provider.protocol,
+            &raw_json_bytes,
+            &mut on_text_delta,
+            &mut on_reasoning_delta,
+        ) {
+            Some(parsed) => parsed,
+            None => Err(format!(
+                "POST {} 返回了无法解析的 JSON 响应结构",
+                resolved.display_url
+            )),
+        };
+    }
+
     let mut sse = SseParser::new();
     let mut state = ProtocolStreamState::new(provider.protocol);
+    let mut raw_fallback_buf: Vec<u8> = Vec::new();
 
     loop {
         let next_chunk = tokio::select! {
@@ -667,6 +1318,10 @@ where
 
         match next_chunk {
             Ok(Some(chunk)) => {
+                if !state.saw_clean_end && state.full_text.is_empty() && raw_fallback_buf.len() < 256 * 1024 {
+                    let take = chunk.len().min(256 * 1024 - raw_fallback_buf.len());
+                    raw_fallback_buf.extend_from_slice(&chunk[..take]);
+                }
                 let events = sse.push_bytes(&chunk)?;
                 for ev in events {
                     state.handle_event(ev, &mut on_text_delta, &mut on_reasoning_delta)?;
@@ -693,6 +1348,17 @@ where
                     )),
                 });
             }
+        }
+    }
+
+    if !state.saw_clean_end && state.full_text.is_empty() && !raw_fallback_buf.is_empty() {
+        if let Some(parsed) = parse_non_streaming_json_response(
+            provider.protocol,
+            &raw_fallback_buf,
+            &mut on_text_delta,
+            &mut on_reasoning_delta,
+        ) {
+            return parsed;
         }
     }
 
@@ -1688,5 +2354,70 @@ mod tests {
         assert!(ok.1.contains("连接成功"));
 
         server.await.unwrap();
+    }
+
+    #[test]
+    fn parse_model_list_extracts_per_model_capabilities_and_non_streaming_json_parses() {
+        let rich_models = json!({
+            "data": [
+                {
+                    "id": "openai/gpt-6.2-sol",
+                    "name": "GPT-6.2 Sol",
+                    "context_length": 400000,
+                    "supported_reasoning_efforts": ["low", "medium", "high", "xhigh"],
+                    "architecture": { "input_modalities": ["text", "image"] }
+                },
+                {
+                    "id": "deepseek/deepseek-chat",
+                    "context_length": 128000,
+                    "supports_reasoning": false
+                }
+            ]
+        });
+        let (models, caps) = parse_model_list_payload_with_capabilities(&rich_models);
+        assert_eq!(models.len(), 2);
+        let g6 = caps.get("openai/gpt-6.2-sol").unwrap();
+        assert_eq!(g6.context_window, Some(400_000));
+        assert_eq!(g6.supports_reasoning, Some(true));
+        assert_eq!(g6.supports_vision, Some(true));
+        assert!(g6
+            .reasoning_efforts
+            .as_ref()
+            .unwrap()
+            .contains(&ReasoningEffort::Xhigh));
+
+        let non_sse_resp = br#"{"id":"resp_1","status":"completed","output":[{"type":"reasoning","summary":[{"text":"step 1"}]},{"type":"message","content":[{"type":"output_text","text":"hello non-stream"}]}]}"#;
+        let mut text_out = String::new();
+        let mut reason_out = String::new();
+        let parsed = parse_non_streaming_json_response(
+            WireProtocol::OpenAiResponses,
+            non_sse_resp,
+            &mut |d| text_out.push_str(d),
+            &mut |r| reason_out.push_str(r),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(parsed.termination, StreamTermination::Completed);
+        assert_eq!(parsed.full_text, "hello non-stream");
+        assert_eq!(parsed.reasoning_text, "step 1");
+        assert_eq!(text_out, "hello non-stream");
+        assert_eq!(reason_out, "step 1");
+
+        let req_body = json!({
+            "model": "gpt-5.4",
+            "stream": true,
+            "store": false,
+            "reasoning": { "effort": "high", "summary": "auto" },
+            "include": ["reasoning.encrypted_content"],
+            "input": []
+        });
+        let stripped = strip_rejected_optional_fields(
+            WireProtocol::OpenAiResponses,
+            &req_body,
+            "Unsupported parameter: 'include' is not supported by this relay",
+        )
+        .unwrap();
+        assert!(stripped.get("include").is_none());
+        assert!(stripped.get("reasoning").is_some());
     }
 }

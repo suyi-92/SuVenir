@@ -651,7 +651,7 @@
 
   .sk-theme-preset-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(188px, 100%), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(228px, 100%), 1fr));
     grid-auto-rows: 1fr;
     gap: var(--sk-space-2);
   }

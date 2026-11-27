@@ -856,7 +856,41 @@ impl LocalCodingToolProvider {
 }
 
 impl ToolProvider for LocalCodingToolProvider {
+    fn system_instructions(&self) -> Option<String> {
+        let info = self.workspace_info();
+        match info.root_path.as_deref() {
+            Some(root) => {
+                let name = info.display_name.as_deref().unwrap_or(root);
+                let git_note = if info.is_git_repo { "Git 仓库" } else { "普通目录" };
+                let sukit_note = if info.has_sukit_skill || info.has_sukit_checker {
+                    "\n- 当前工程接入了 SuKit UI 体系：改动前端界面前请先调用 `sukit_context` 核对组件契约，完工后调用 `sukit_check` 确保 0 违例。"
+                } else {
+                    ""
+                };
+                Some(format!(
+                    "你是 SuDex，安静、准确、务实的桌面工程与编码助手。\n\
+                     [当前工作区环境]\n\
+                     - 项目名称：{name}（{git_note}）\n\
+                     - 工作区根目录：{root}\n\
+                     - 运行系统：Windows（命令工具默认在 PowerShell 下执行）\n\
+                     [工具与协作准则]\n\
+                     - 浏览或定位代码优先使用最小范围的 `workspace_list` 与 `workspace_search`，避免无差别全量遍历。\n\
+                     - 修改现有文件前必须先调用 `file_read` 获取最新内容与精确 `sha256`，再通过 `file_edit` 提交补丁。\n\
+                     - 严禁基于猜测编造文件内容、行号或命令输出；回答保持精炼清晰。{sukit_note}"
+                ))
+            }
+            None => Some(
+                "你是 SuDex，安静、准确、务实的桌面智能编码与工程助手。\n\
+                 当前会话尚未关联本地项目目录，未挂载本地工作区文件读写与命令工具；请直接基于用户提问清晰作答，不要声称可以直接读取当前未关联的本地项目文件（如用户需要操作本地仓库，可提示其在左侧「项目」添加或选择项目目录）。"
+                    .to_string(),
+            ),
+        }
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
+        if self.workspace_info().root_path.is_none() {
+            return Vec::new();
+        }
         vec![
             ToolSpec {
                 name: "workspace_list".into(),

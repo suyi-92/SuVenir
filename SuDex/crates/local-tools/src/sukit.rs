@@ -6,37 +6,49 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 pub fn locate_sukit_skill(workspace_root: &Path) -> Option<PathBuf> {
-    let direct = workspace_root.join("SuKit/skills/sukit-ui/SKILL.md");
-    if direct.is_file() {
-        return Some(direct);
-    }
-    let self_skill = workspace_root.join("skills/sukit-ui/SKILL.md");
-    if self_skill.is_file() {
-        return Some(self_skill);
-    }
-    // Fixed adjacent SuVenir sibling read-only lookup when workspace is bound to e.g. `SuTerm` or `SuDex`
-    if let Some(parent) = workspace_root.parent() {
-        let sibling = parent.join("SuKit/skills/sukit-ui/SKILL.md");
-        if sibling.is_file() {
-            return Some(sibling);
-        }
-    }
-    None
+    let candidates = [
+        Some(workspace_root.join("SuKit/DESIGN.md")),
+        (workspace_root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("SuKit")))
+        .then(|| workspace_root.join("DESIGN.md")),
+        workspace_root.parent().map(|p| p.join("SuKit/DESIGN.md")),
+        Some(workspace_root.join("SuKit/skills/sukit-ui/SKILL.md")),
+        Some(workspace_root.join("skills/sukit-ui/SKILL.md")),
+        workspace_root
+            .parent()
+            .map(|p| p.join("SuKit/skills/sukit-ui/SKILL.md")),
+    ];
+    candidates.into_iter().flatten().find(|p| p.is_file())
 }
 
 pub fn locate_sukit_checker(workspace_root: &Path) -> Option<PathBuf> {
-    let direct = workspace_root.join("SuKit/scripts/check-ui.mjs");
-    if direct.is_file() {
-        return Some(direct);
-    }
-    let self_checker = workspace_root.join("scripts/check-ui.mjs");
-    if self_checker.is_file() {
-        return Some(self_checker);
-    }
-    if let Some(parent) = workspace_root.parent() {
-        let sibling = parent.join("SuKit/scripts/check-ui.mjs");
-        if sibling.is_file() {
-            return Some(sibling);
+    let candidates = [
+        Some(workspace_root.join("SuKit/scripts/check-ui-boundaries.mjs")),
+        Some(workspace_root.join("scripts/check-ui-boundaries.mjs")),
+        workspace_root
+            .parent()
+            .map(|p| p.join("SuKit/scripts/check-ui-boundaries.mjs")),
+        Some(workspace_root.join("SuKit/scripts/check-ui.mjs")),
+        Some(workspace_root.join("scripts/check-ui.mjs")),
+        workspace_root
+            .parent()
+            .map(|p| p.join("SuKit/scripts/check-ui.mjs")),
+    ];
+    candidates.into_iter().flatten().find(|p| p.is_file())
+}
+
+fn package_json_uses_sukit(pkg_json_path: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(pkg_json_path).ok()?;
+    let parsed: Value = serde_json::from_str(&raw).ok()?;
+    for section in ["dependencies", "devDependencies", "peerDependencies"] {
+        if let Some(obj) = parsed.get(section).and_then(Value::as_object) {
+            for (k, v) in obj {
+                if k.starts_with("@sukit/") {
+                    return Some(v.as_str().unwrap_or("workspace").to_string());
+                }
+            }
         }
     }
     None
@@ -58,13 +70,11 @@ fn find_consumer_project_dir(workspace_root: &Path, explicit_rel: Option<&str>) 
     }
 
     if workspace_root.join("ui-system.json").is_file()
-        || (workspace_root.join("package.json").is_file()
-            && workspace_root.join("node_modules/@sukit/core/package.json").is_file())
+        || package_json_uses_sukit(&workspace_root.join("package.json")).is_some()
     {
         return Ok(workspace_root.to_path_buf());
     }
 
-    // Check 1-level child consumer project inside workspace (e.g. TempDir/SuTerm or SuVenir/SuTerm)
     if let Ok(entries) = std::fs::read_dir(workspace_root) {
         let mut candidates: Vec<PathBuf> = entries
             .filter_map(|e| e.ok())
@@ -72,7 +82,10 @@ fn find_consumer_project_dir(workspace_root: &Path, explicit_rel: Option<&str>) 
             .map(|e| e.path())
             .filter(|p| {
                 let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                name != "SuKit" && p.join("ui-system.json").is_file() && p.join("package.json").is_file()
+                name != "SuKit"
+                    && p.join("package.json").is_file()
+                    && (p.join("ui-system.json").is_file()
+                        || package_json_uses_sukit(&p.join("package.json")).is_some())
             })
             .collect();
         candidates.sort();
@@ -85,28 +98,105 @@ fn find_consumer_project_dir(workspace_root: &Path, explicit_rel: Option<&str>) 
         return Ok(workspace_root.to_path_buf());
     }
 
-    Err("在当前工作区内未找到包含 ui-system.json 或 package.json 的前端工程目录，可通过 project_path 指定子目录".into())
+    Err("在当前工作区内未找到包含 @sukit/* 依赖或 package.json 的前端工程目录，可通过 project_path 指定子目录".into())
 }
 
-fn find_installed_sukit_core_dir(workspace_root: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
-    let direct_pkg = workspace_root.join("node_modules/@sukit/core");
-    if direct_pkg.join("package.json").is_file() {
-        let ui_sys = workspace_root.join("ui-system.json");
-        return Some((direct_pkg, ui_sys.is_file().then_some(ui_sys)));
+struct SukitContractInfo {
+    summary_lines: Vec<String>,
+    version: String,
+    source_files: Vec<PathBuf>,
+}
+
+fn collect_sukit_contract_info(workspace_root: &Path) -> Option<SukitContractInfo> {
+    let sukit_roots: Vec<PathBuf> = [
+        Some(workspace_root.join("SuKit")),
+        (workspace_root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("SuKit")))
+        .then(|| workspace_root.to_path_buf()),
+        workspace_root.parent().map(|p| p.join("SuKit")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|p| p.join("packages").is_dir())
+    .collect();
+
+    if let Some(sukit_root) = sukit_roots.first() {
+        let mut summary_lines = Vec::new();
+        let mut detected_version = "2.0.0".to_string();
+        let mut source_files = Vec::new();
+
+        for pkg_short in ["tokens", "primitives", "workbench"] {
+            let pkg_dir = sukit_root.join("packages").join(pkg_short);
+            let pkg_json = pkg_dir.join("package.json");
+            if let Ok(raw) = std::fs::read_to_string(&pkg_json) {
+                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                    let name = v.get("name").and_then(Value::as_str).unwrap_or(pkg_short);
+                    let ver = v.get("version").and_then(Value::as_str).unwrap_or("2.0.0");
+                    detected_version = ver.to_string();
+                    summary_lines.push(format!(
+                        "- 包身份：`{name}@{ver}` (`{}`)",
+                        strip_verbatim_prefix(&pkg_dir)
+                    ));
+                }
+            }
+            for rel in ["dist/index.d.ts", "src/index.ts"] {
+                let f = pkg_dir.join(rel);
+                if f.is_file() {
+                    source_files.push(f);
+                    break;
+                }
+            }
+            let comp_dir = pkg_dir.join("src/components");
+            if let Ok(entries) = std::fs::read_dir(comp_dir) {
+                let mut paths: Vec<PathBuf> = entries
+                    .filter_map(|e| e.ok().map(|x| x.path()))
+                    .filter(|p| {
+                        p.extension()
+                            .and_then(|ext| ext.to_str())
+                            .is_some_and(|ext| ext == "ts" || ext == "tsx")
+                    })
+                    .collect();
+                paths.sort();
+                source_files.extend(paths);
+            }
+        }
+
+        if !summary_lines.is_empty() {
+            return Some(SukitContractInfo {
+                summary_lines,
+                version: detected_version,
+                source_files,
+            });
+        }
     }
 
-    if let Ok(entries) = std::fs::read_dir(workspace_root) {
-        let mut dirs: Vec<PathBuf> = entries
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().map(|ft| ft.is_dir() && !ft.is_symlink()).unwrap_or(false))
-            .map(|e| e.path())
-            .collect();
-        dirs.sort();
-        for dir in dirs {
-            let pkg = dir.join("node_modules/@sukit/core");
-            if pkg.join("package.json").is_file() {
-                let ui_sys = dir.join("ui-system.json");
-                return Some((pkg, ui_sys.is_file().then_some(ui_sys)));
+    // Fallback to node_modules/@sukit/primitives or @sukit/core
+    for pkg_rel in ["node_modules/@sukit/primitives", "node_modules/@sukit/core"] {
+        let pkg_dir = workspace_root.join(pkg_rel);
+        if let Ok(raw) = std::fs::read_to_string(pkg_dir.join("package.json")) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                let name = v
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("@sukit/primitives");
+                let ver = v.get("version").and_then(Value::as_str).unwrap_or("2.0.0");
+                let mut source_files = Vec::new();
+                for rel in ["dist/index.d.ts", "src/index.ts"] {
+                    let f = pkg_dir.join(rel);
+                    if f.is_file() {
+                        source_files.push(f);
+                    }
+                }
+                return Some(SukitContractInfo {
+                    summary_lines: vec![format!(
+                        "- 包身份：`{name}@{ver}` (`{}`)",
+                        strip_verbatim_prefix(&pkg_dir)
+                    )],
+                    version: ver.to_string(),
+                    source_files,
+                });
             }
         }
     }
@@ -134,48 +224,29 @@ pub fn build_sukit_context_output(
     }
 
     let skill_path = locate_sukit_skill(workspace_root);
-    let installed_pkg = find_installed_sukit_core_dir(workspace_root);
+    let contract_info = collect_sukit_contract_info(workspace_root);
 
-    if skill_path.is_none() && installed_pkg.is_none() {
-        return Err("当前工作区未检测到 SuKit Skill 或已安装的 @sukit/core 包合同".into());
+    if skill_path.is_none() && contract_info.is_none() {
+        return Err("当前工作区未检测到 SuKit DESIGN.md 或 @sukit/* 包合同".into());
     }
 
     let mut sections: Vec<String> = Vec::new();
 
-    if let Some((ref pkg_dir, ref ui_sys_opt)) = installed_pkg {
-        if let Ok(pkg_raw) = std::fs::read_to_string(pkg_dir.join("package.json")) {
-            if let Ok(v) = serde_json::from_str::<Value>(&pkg_raw) {
-                let name = v.get("name").and_then(Value::as_str).unwrap_or("@sukit/core");
-                let ver = v.get("version").and_then(Value::as_str).unwrap_or("unknown");
-                sections.push(format!(
-                    "## 已安装 UI 组件库合同\n- 包身份：`{name}@{ver}`\n- 本地路径：`{}`",
-                    strip_verbatim_prefix(pkg_dir)
-                ));
-            }
-        }
-        if let Some(ui_sys) = ui_sys_opt {
-            if let Ok(sys_raw) = std::fs::read_to_string(ui_sys) {
-                if let Ok(sv) = serde_json::from_str::<Value>(&sys_raw) {
-                    let archive = sv.get("archive").and_then(Value::as_str).unwrap_or("");
-                    let sha = sv.get("sha256").and_then(Value::as_str).unwrap_or("");
-                    let sha_preview: String = sha.chars().take(16).collect();
-                    sections.push(format!(
-                        "- 固定归档：`{archive}` (sha256: `{sha_preview}`)"
-                    ));
-                }
-            }
-        }
+    if let Some(ref info) = contract_info {
+        sections.push(format!(
+            "## 已安装 SuKit v2 组件库合同\n{}",
+            info.summary_lines.join("\n")
+        ));
     }
 
     sections.push(
         [
-            "## SuKit 组件所有权硬性红线（零违规门禁）",
-            "1. 严禁在 `.tsx` 中手写受管原生原语：`<button>`、`<input>`、`<textarea>`、`<select>`、`<dialog>`、`<details>`、`<summary>`，也严禁在非共享元素上使用 `role=\"button\"`。",
-            "2. 严禁向 `@sukit/core` 导出的任何共享组件传递 `className` 或 `style` 覆盖外观；外围间距与自适应排布由应用自有容器类名承担。",
-            "3. 严禁深层导入 `@sukit/core/src/*` 或 `@sukit/core/dist/*`，仅从 `'@sukit/core'` 顶层公开入口导入。",
-            "4. 严禁在 `.css` 中编写匹配私有 `.ui-*` 的选择器，或通过 `querySelector('.ui-...')` 篡改私有 DOM / 强抢焦点。",
-            "5. 任何在 `.css` 中声明了 `overflow: auto | scroll`（含 `overflow-x` / `overflow-y`）的简单类容器，JSX 必须同时挂载公开标记 `ui-scroll-area`（应用根部置于 `ThemeProvider` 下）。",
-            "6. 修改代码后必须调用 `sukit_check` 工具执行 `check-ui.mjs --strict --format json` 验证 `activeFindingsCount === 0`。",
+            "## SuKit v2 架构边界与视觉规范（零违规门禁）",
+            "1. 统一从 `@sukit/tokens`、`@sukit/primitives`、`@sukit/workbench` 顶层公开入口导入组件与令牌，严禁深层导入 `@sukit/*/src/...`。",
+            "2. 严禁在消费端引入第二套完整 UI 组件库（如 `antd`、`@mui/material`、`@chakra-ui/react`、`element-plus`）。",
+            "3. 严禁在业务 `.css` 中直接覆写 `.sk-*` 私有类选择器，全链路零 `!important`；通过语义 `--sk-*` CSS 变量、组件 `className` 或 `variant` / `size` / `tone` 属性扩展。",
+            "4. 图标统一使用 `lucide-react`（默认 `strokeWidth={1.65}`），控件遵循微方圆角与固定高度阶梯（`xs: 24px`、`sm: 28px`、`md: 34px`、`lg: 40px`）。",
+            "5. 修改前端代码后必须调用 `sukit_check` 工具执行 `check-ui-boundaries.mjs` 验证 `activeFindingsCount === 0`。",
         ]
         .join("\n"),
     );
@@ -184,7 +255,7 @@ pub fn build_sukit_context_output(
         if let Some(ref sp) = skill_path {
             if let Ok(skill_md) = std::fs::read_to_string(sp) {
                 let clipped: String = skill_md.lines().take(90).collect::<Vec<_>>().join("\n");
-                sections.push(format!("## sukit-ui 工作流摘录\n{clipped}"));
+                sections.push(format!("## SuKit 设计系统规范摘录\n{clipped}"));
             }
         }
     }
@@ -194,14 +265,14 @@ pub fn build_sukit_context_output(
             [
                 "## 360px 窄侧栏与宽屏双形态布局规范",
                 "- Flex/Grid 子项必须设置 `min-width: 0; max-width: 100%`，长路径与长文本设置 `overflow-wrap: anywhere` 或单行省略。",
-                "- 代码块与 Unified Diff 容器使用横向可滚动容器（如 `overflow-x: auto` + `ui-scroll-area`），确保外层面板 `scrollWidth <= clientWidth` 零横向溢出。",
-                "- 窄栏高频交互（搜索、审批确认、工作区绑定）优先采用内联卡片、`Collapsible` 或 `Popover`，避免模态弹窗遮挡或抢夺焦点。",
+                "- 代码块与 Diff 容器使用 `ScrollArea` 或独立横向滚动容器，确保外层面板 `scrollWidth <= clientWidth` 零横向溢出。",
+                "- 窄栏高频交互优先采用内联卡片、`Collapsible`、`DropdownMenu` 或 `Popover`，避免多余模态遮挡。",
             ]
             .join("\n"),
         );
     }
 
-    if let Some((ref pkg_dir, _)) = installed_pkg {
+    if let Some(ref info) = contract_info {
         if matches!(chosen_topic, "overview" | "components") || component_filter.is_some() {
             let filter_tokens: Vec<String> = component_filter
                 .unwrap_or("")
@@ -211,57 +282,36 @@ pub fn build_sukit_context_output(
                 .map(|s| s.to_ascii_lowercase())
                 .collect();
 
-            let mut type_files = vec![
-                pkg_dir.join("dist/index.d.ts"),
-                pkg_dir.join("dist/components.d.ts"),
-            ];
-            if let Ok(ext_entries) = std::fs::read_dir(pkg_dir.join("dist/extensions")) {
-                let mut ext_paths: Vec<PathBuf> = ext_entries
-                    .filter_map(|e| e.ok().map(|x| x.path()))
-                    .filter(|p| {
-                        p.file_name()
-                            .and_then(|n| n.to_str())
-                            .is_some_and(|n| n.ends_with(".d.ts"))
-                    })
-                    .collect();
-                ext_paths.sort();
-                type_files.extend(ext_paths);
-            }
-
             let mut matched_lines = Vec::new();
-            for tf in type_files {
-                let Ok(content) = std::fs::read_to_string(&tf) else {
+            for tf in &info.source_files {
+                let Ok(content) = std::fs::read_to_string(tf) else {
                     continue;
                 };
                 let fname = tf
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .unwrap_or("types.d.ts");
+                    .unwrap_or("index.ts");
 
                 if filter_tokens.is_empty() {
-                    for line in content.lines() {
-                        let trimmed = line.trim();
-                        if trimmed.starts_with("export ") {
-                            matched_lines.push(trimmed.to_string());
+                    if fname == "index.ts" || fname == "index.d.ts" {
+                        for line in content.lines() {
+                            let trimmed = line.trim();
+                            if trimmed.starts_with("export ") || trimmed.starts_with("  ") {
+                                matched_lines.push(line.to_string());
+                            }
                         }
                     }
                 } else {
-                    let fname_lower = fname.to_ascii_lowercase();
-                    let file_matches = filter_tokens.iter().any(|tok| fname_lower.contains(tok));
-                    if file_matches && fname != "components.d.ts" && fname != "index.d.ts" {
-                        matched_lines.push(format!("// {fname}\n{}", content.trim()));
-                    } else {
-                        let lines: Vec<&str> = content.lines().collect();
-                        let mut idx = 0;
-                        while idx < lines.len() {
-                            let line_lower = lines[idx].to_ascii_lowercase();
-                            if filter_tokens.iter().any(|tok| line_lower.contains(tok)) {
-                                let end = (idx + 12).min(lines.len());
-                                matched_lines.push(lines[idx..end].join("\n"));
-                                idx = end;
-                            } else {
-                                idx += 1;
-                            }
+                    let lines: Vec<&str> = content.lines().collect();
+                    let mut idx = 0;
+                    while idx < lines.len() {
+                        let line_lower = lines[idx].to_ascii_lowercase();
+                        if filter_tokens.iter().any(|tok| line_lower.contains(tok)) {
+                            let end = (idx + 14).min(lines.len());
+                            matched_lines.push(format!("// {fname}\n{}", lines[idx..end].join("\n")));
+                            idx = end;
+                        } else {
+                            idx += 1;
                         }
                     }
                 }
@@ -271,7 +321,7 @@ pub fn build_sukit_context_output(
                 let joined = matched_lines.join("\n");
                 let bounded: String = joined.chars().take(12_000).collect();
                 sections.push(format!(
-                    "## @sukit/core 公开导出与精确 Props 签名\n```ts\n{bounded}\n```"
+                    "## @sukit/* 公开导出与精确 Props 签名\n```ts\n{bounded}\n```"
                 ));
             }
         }
@@ -281,70 +331,30 @@ pub fn build_sukit_context_output(
 }
 
 fn classify_sukit_violation(message: &str) -> (&'static str, &'static str) {
-    if message.starts_with("Raw <button>") {
+    if message.contains("forbidden second UI kit") {
+        (
+            "forbidden-ui-kit",
+            "请从 package.json 移除第三方完整 UI 组件库依赖，统一使用 @sukit/primitives 与 @sukit/workbench。",
+        )
+    } else if message.contains("deep @sukit/") || message.contains("not component source internals") {
+        (
+            "deep-sukit-import",
+            "严禁深层导入 @sukit/*/src/... 内部路径；请仅从 '@sukit/tokens'、'@sukit/primitives' 或 '@sukit/workbench' 顶层包名导入。",
+        )
+    } else if message.contains("direct private class override") || message.contains("private core structure") {
+        (
+            "private-sk-css-override",
+            "严禁在消费端 .css 中编写 .sk-* 私有选择器；请改用业务自有类名、语义 --sk-* 变量或组件 props。",
+        )
+    } else if message.starts_with("Raw <button>") {
         (
             "raw-button",
-            "请移除原生 <button>，改用 @sukit/core 导出的 Button / IconButton / ActionButton（且不要传 className 或 style）。",
-        )
-    } else if message.starts_with("Raw <input>") {
-        (
-            "raw-input",
-            "请移除原生 <input>，改用 @sukit/core 的 TextField / SearchField / Checkbox / Toggle。",
-        )
-    } else if message.starts_with("Raw <textarea>") {
-        (
-            "raw-textarea",
-            "请移除原生 <textarea>，改用 @sukit/core 的 TextArea。",
-        )
-    } else if message.starts_with("Raw <select>") {
-        (
-            "raw-select",
-            "请移除原生 <select>，改用 @sukit/core 的 SelectField。",
-        )
-    } else if message.starts_with("Raw <dialog>") {
-        (
-            "raw-dialog",
-            "请移除原生 <dialog>，改用 @sukit/core 的 Dialog 或 ConfirmDialog。",
-        )
-    } else if message.starts_with("Raw <details>") || message.starts_with("Raw <summary>") {
-        (
-            "raw-disclosure",
-            "请移除原生 <details>/<summary>，改用 @sukit/core 的 Collapsible 或 Accordion。",
-        )
-    } else if message.contains("visually overridden") {
-        (
-            "shared-component-override",
-            "严禁向 @sukit/core 共享组件传递 className 或 style；请使用语义属性（variant/size/tone）或在外层自有 div 容器控制布局。",
-        )
-    } else if message.contains("custom button role") {
-        (
-            "custom-button-role",
-            "严禁在非共享元素上设置 role=\"button\"；请改用 @sukit/core 的 Button 或 IconButton。",
-        )
-    } else if message.contains("missing the public ui-scroll-area marker") {
-        (
-            "missing-scroll-area",
-            "CSS 声明了 overflow: auto/scroll 的容器类，在 JSX 中必须同时添加 ui-scroll-area 类名。",
-        )
-    } else if message.contains("private core structure") {
-        (
-            "private-css-selector",
-            "严禁在页面 CSS 中编写针对私有 .ui-* 类的样式选择器。",
-        )
-    } else if message.contains("private core DOM") {
-        (
-            "private-dom-mutation",
-            "严禁查询或修改组件私有 .ui-* DOM 节点或强抢内部焦点。",
-        )
-    } else if message.contains("not component source internals") {
-        (
-            "internal-import",
-            "请仅从 '@sukit/core' 顶层包名导入公开组件与类型。",
+            "请改用 @sukit/primitives 导出的 Button / IconButton / ActionButton。",
         )
     } else {
         (
-            "ownership-violation",
-            "请对照 sukit_context 所有权规范改用 @sukit/core 公开组件与属性。",
+            "boundary-violation",
+            "请对照 sukit_context 边界规范修复 @sukit/* 导入、依赖或样式边界违例。",
         )
     }
 }
@@ -362,8 +372,9 @@ pub async fn execute_sukit_check(
     scoped_files: &[String],
     cancel_rx: &mut watch::Receiver<bool>,
 ) -> Result<SukitCheckRun, String> {
-    let checker_script = locate_sukit_checker(workspace_root)
-        .ok_or_else(|| "未找到 SuKit/scripts/check-ui.mjs 检查脚本，无法运行 UI 所有权门禁".to_string())?;
+    let checker_script = locate_sukit_checker(workspace_root).ok_or_else(|| {
+        "未找到 SuKit/scripts/check-ui-boundaries.mjs 检查脚本，无法运行 UI 边界门禁".to_string()
+    })?;
     let target_project = find_consumer_project_dir(workspace_root, project_path)?;
     let target_canonical = std::fs::canonicalize(&target_project)
         .map_err(|e| format!("无法规范化目标工程目录：{e}"))?;
@@ -381,6 +392,126 @@ pub async fn execute_sukit_check(
         validated_rel_files.push(resolved.rel_posix);
     }
 
+    let is_v2_boundaries = checker_script
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n == "check-ui-boundaries.mjs");
+
+    if is_v2_boundaries {
+        let args = vec![
+            strip_verbatim_prefix(&checker_script),
+            "--project".to_string(),
+            strip_verbatim_prefix(&target_canonical),
+        ];
+
+        let proc_res = run_managed_process(
+            "node",
+            &args,
+            &target_canonical,
+            Duration::from_secs(45),
+            cancel_rx,
+        )
+        .await?;
+
+        if proc_res.cancelled {
+            return Err("检查已取消".into());
+        }
+        if proc_res.timed_out {
+            return Err("SuKit 边界门禁检查执行超时（> 45s）".into());
+        }
+
+        let exit_code = proc_res.exit_code.unwrap_or(1);
+        let contract_info = collect_sukit_contract_info(workspace_root);
+        let consumer_dep_spec = package_json_uses_sukit(&target_canonical.join("package.json"));
+        let installed_verified = consumer_dep_spec.is_some() || contract_info.is_some();
+        let installed_version = contract_info
+            .as_ref()
+            .map(|c| c.version.clone())
+            .or(consumer_dep_spec)
+            .unwrap_or_else(|| "2.0.0".to_string());
+
+        let mut structured_findings = Vec::new();
+        let mut rule_ids = Vec::new();
+        let combined_output = format!("{}\n{}", proc_res.stdout, proc_res.stderr);
+        for line in combined_output.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("- ") {
+                let (file, msg) = match rest.split_once(": ") {
+                    Some((f, m)) => (f.trim().replace('\\', "/"), m.trim()),
+                    None => (String::new(), rest),
+                };
+                if !validated_rel_files.is_empty()
+                    && !file.is_empty()
+                    && !validated_rel_files.iter().any(|rf| file.ends_with(rf))
+                {
+                    continue;
+                }
+                let (rule_id, suggestion) = classify_sukit_violation(msg);
+                if !rule_ids.contains(&rule_id) {
+                    rule_ids.push(rule_id);
+                }
+                structured_findings.push(json!({
+                    "ruleId": rule_id,
+                    "file": file,
+                    "line": 1,
+                    "message": msg,
+                    "suggestion": suggestion,
+                }));
+            }
+        }
+
+        let active_findings_count = structured_findings.len();
+        let effective_exit = if !validated_rel_files.is_empty() && active_findings_count == 0 {
+            0
+        } else {
+            exit_code
+        };
+        let ok = effective_exit == 0 && active_findings_count == 0 && installed_verified;
+        let status = if ok { "passed" } else { "failed" };
+        let proj_name = target_canonical
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("project");
+
+        let (target_label, detail) = if ok {
+            (
+                format!("{proj_name} (0 违例)"),
+                format!(
+                    "通过 · @sukit/primitives@{installed_version} 边界已校验 · activeFindingsCount = 0"
+                ),
+            )
+        } else {
+            (
+                format!("{proj_name} ({active_findings_count} 项违例)"),
+                format!(
+                    "检出 {active_findings_count} 项违例 [{}] · 请修复后重新检查",
+                    rule_ids.join(", ")
+                ),
+            )
+        };
+
+        let summary_json = serde_json::to_string_pretty(&json!({
+            "ok": ok,
+            "status": status,
+            "exitCode": effective_exit,
+            "project": proj_name,
+            "installedVersion": installed_version,
+            "installedVerified": installed_verified,
+            "identityError": Value::Null,
+            "activeFindingsCount": active_findings_count,
+            "findings": structured_findings,
+        }))
+        .unwrap_or_else(|_| combined_output);
+
+        return Ok(SukitCheckRun {
+            target_label,
+            detail,
+            output_json: summary_json,
+            exit_code: effective_exit,
+        });
+    }
+
+    // Legacy check-ui.mjs fallback
     let mut args = vec![
         strip_verbatim_prefix(&checker_script),
         "--project".to_string(),

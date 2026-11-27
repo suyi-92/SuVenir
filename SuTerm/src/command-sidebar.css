@@ -140,25 +140,37 @@
 }
 
 .command-sidebar .command-sidebar-row[data-command-drag-source] {
+  --drag-row-bg: color-mix(in srgb, var(--app-accent) 9%, color-mix(in srgb, var(--sk-bg-surface) 42%, var(--app-sidebar)));
+  --drag-row-ring: color-mix(in srgb, var(--app-accent) 30%, var(--sk-border));
   z-index: 4;
-  background: color-mix(in srgb, var(--sk-overlay-bg) 96%, var(--sk-bg-canvas));
-  box-shadow: var(--sk-shadow-md);
+  background: var(--drag-row-bg);
   border-radius: var(--sk-radius-sm);
-  outline: 1px solid var(--sk-border-strong);
+  outline: none;
+  box-shadow:
+    inset 0 0 0 1px var(--drag-row-ring),
+    0 6px 16px -8px rgba(15, 23, 42, 0.2),
+    0 2px 5px -2px rgba(15, 23, 42, 0.08);
   pointer-events: none;
 }
 
 .command-sidebar .command-sidebar-group[data-group-drag-source] {
+  --drag-group-bg: color-mix(in srgb, var(--app-accent) 7%, color-mix(in srgb, var(--sk-bg-surface) 38%, var(--app-sidebar)));
+  --drag-group-ring: color-mix(in srgb, var(--app-accent) 28%, var(--sk-border));
   z-index: 3;
-  background: color-mix(in srgb, var(--sk-overlay-bg) 96%, var(--sk-bg-canvas));
-  box-shadow: var(--sk-shadow-md);
-  border-radius: var(--sk-radius-md);
-  outline: 1px solid var(--sk-border-strong);
+  background: var(--drag-group-bg);
+  border-radius: var(--sk-radius-sm);
+  outline: none;
+  box-shadow:
+    0 0 0 3px var(--drag-group-bg),
+    0 0 0 4px var(--drag-group-ring),
+    0 10px 22px -8px rgba(15, 23, 42, 0.22),
+    0 2px 6px -2px rgba(15, 23, 42, 0.08);
   pointer-events: none;
 }
 
 .command-sidebar .command-sidebar-group[data-group-drag-source] .command-group-toggle button {
   --sk-bg-hover: transparent;
+  --sk-bg-selected: transparent;
   background: transparent;
 }
 

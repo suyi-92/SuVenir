@@ -148,9 +148,9 @@ button[data-shell-command-reorder]:hover,
 [data-command-reorder-list][data-command-dragging] > [data-command-drag-source] { transition: none; }
 [data-command-reorder-list] > [data-command-drag-source] {
   z-index: 2;
-  background: color-mix(in srgb, var(--sk-overlay-bg) 96%, var(--sk-bg-canvas));
-  border-color: var(--sk-border-strong);
-  box-shadow: var(--sk-shadow-md);
+  background: color-mix(in srgb, var(--sk-accent) 10%, var(--sk-bg-surface));
+  border-color: color-mix(in srgb, var(--sk-accent) 34%, var(--sk-border));
+  box-shadow: 0 6px 16px -8px rgba(15, 23, 42, 0.2), 0 2px 5px -2px rgba(15, 23, 42, 0.08);
 }
 
 @media (forced-colors: active) {

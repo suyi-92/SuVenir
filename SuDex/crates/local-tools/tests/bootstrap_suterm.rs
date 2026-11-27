@@ -86,68 +86,43 @@ fn build_isolated_suterm_bootstrap_workspace() -> IsolatedWorkspace {
     let tmp = tempfile::tempdir().expect("create TempDir");
     let ws = tmp.path();
     let repo_root = suvenir_root();
-    let mut junctions = Vec::new();
+    let junctions = Vec::new();
 
-    // 1. Copy SuKit skill & real check-ui.mjs scripts into TempDir/SuKit
+    // 1. Copy SuKit v2 DESIGN.md, real check-ui-boundaries.mjs & package contracts into TempDir/SuKit
     let sukit_src = repo_root.join("SuKit");
     let sukit_dst = ws.join("SuKit");
-    std::fs::create_dir_all(sukit_dst.join("skills/sukit-ui")).unwrap();
     std::fs::create_dir_all(sukit_dst.join("scripts")).unwrap();
-    std::fs::create_dir_all(sukit_dst.join("node_modules")).unwrap();
-    std::fs::write(
-        sukit_dst.join("package.json"),
-        "{\n  \"name\": \"sukit-isolated-checker\",\n  \"private\": true,\n  \"type\": \"module\"\n}\n",
-    )
-    .unwrap();
+    std::fs::copy(sukit_src.join("DESIGN.md"), sukit_dst.join("DESIGN.md")).unwrap();
     std::fs::copy(
-        sukit_src.join("skills/sukit-ui/SKILL.md"),
-        sukit_dst.join("skills/sukit-ui/SKILL.md"),
+        sukit_src.join("scripts/check-ui-boundaries.mjs"),
+        sukit_dst.join("scripts/check-ui-boundaries.mjs"),
     )
     .unwrap();
-    for script_name in ["check-ui.mjs", "ui-ownership.mjs", "lib.mjs"] {
-        std::fs::copy(
-            sukit_src.join("scripts").join(script_name),
-            sukit_dst.join("scripts").join(script_name),
-        )
-        .unwrap();
+
+    for pkg_name in ["tokens", "primitives", "workbench"] {
+        let pkg_src = sukit_src.join("packages").join(pkg_name);
+        let pkg_dst = sukit_dst.join("packages").join(pkg_name);
+        std::fs::create_dir_all(pkg_dst.join("src")).unwrap();
+        std::fs::copy(pkg_src.join("package.json"), pkg_dst.join("package.json")).unwrap();
+        std::fs::copy(pkg_src.join("src/index.ts"), pkg_dst.join("src/index.ts")).unwrap();
+        if pkg_src.join("src/components").is_dir() {
+            copy_dir_bounded(&pkg_src.join("src/components"), &pkg_dst.join("src/components"));
+        }
     }
 
-    // Mount read-only junction solely for `typescript` so check-ui.mjs resolves `import ts from 'typescript'`
-    let ts_pkg_src = repo_root.join("SuDex/node_modules/typescript");
-    let ts_pkg_link = sukit_dst.join("node_modules/typescript");
-    create_ntfs_junction(&ts_pkg_link, &ts_pkg_src);
-    junctions.push(ts_pkg_link);
-
-    // 2. Construct isolated SuTerm consumer slice with real verified @sukit/core@0.4.30 package
+    // 2. Construct isolated SuTerm consumer slice referencing @sukit/primitives v2
     let suterm_src = repo_root.join("SuTerm");
     let suterm_dst = ws.join("SuTerm");
-    std::fs::create_dir_all(suterm_dst.join("vendor")).unwrap();
-    std::fs::create_dir_all(suterm_dst.join("node_modules/@sukit")).unwrap();
     std::fs::create_dir_all(suterm_dst.join("src")).unwrap();
     std::fs::create_dir_all(suterm_dst.join("src-tauri/target/stable")).unwrap();
-
-    for meta_file in ["ui-system.json", "package.json", "package-lock.json"] {
-        std::fs::copy(suterm_src.join(meta_file), suterm_dst.join(meta_file)).unwrap();
-    }
-    for vendor_file in ["sukit-core-0.4.30.tgz", "sukit-core-0.4.30.tgz.json"] {
-        std::fs::copy(
-            suterm_src.join("vendor").join(vendor_file),
-            suterm_dst.join("vendor").join(vendor_file),
-        )
-        .unwrap();
-    }
-    // Copy only @sukit/core (~35 tiny dist/docs files) as real regular files so installedVerified === true
-    copy_dir_bounded(
-        &suterm_src.join("node_modules/@sukit/core"),
-        &suterm_dst.join("node_modules/@sukit/core"),
-    );
+    std::fs::copy(suterm_src.join("package.json"), suterm_dst.join("package.json")).unwrap();
 
     // Seed SuTerm component slice under development
     std::fs::write(
         suterm_dst.join("src/SessionLatencyHint.tsx"),
         concat!(
             "import React from 'react';\r\n",
-            "import { Text } from '@sukit/core';\r\n",
+            "import { Text } from '@sukit/primitives';\r\n",
             "\r\n",
             "export interface SessionLatencyHintProps {\r\n",
             "  latencyMs: number;\r\n",
@@ -155,7 +130,7 @@ fn build_isolated_suterm_bootstrap_workspace() -> IsolatedWorkspace {
             "}\r\n",
             "\r\n",
             "export function SessionLatencyHint({ latencyMs }: SessionLatencyHintProps) {\r\n",
-            "  return <Text size=\"small\">SSH 延迟: {latencyMs} ms</Text>;\r\n",
+            "  return <Text size=\"sm\">SSH 延迟: {latencyMs} ms</Text>;\r\n",
             "}\r\n",
         ),
     )
@@ -165,7 +140,7 @@ fn build_isolated_suterm_bootstrap_workspace() -> IsolatedWorkspace {
         suterm_dst.join("src/App.tsx"),
         concat!(
             "import React from 'react';\r\n",
-            "import { ThemeProvider } from '@sukit/core';\r\n",
+            "import { ThemeProvider } from '@sukit/primitives';\r\n",
             "import { SessionLatencyHint } from './SessionLatencyHint';\r\n",
             "\r\n",
             "export function App() {\r\n",
@@ -384,7 +359,7 @@ async fn test_sudex_bootstraps_suterm_component_with_sukit_gate_self_healing_and
             let (mut sock, _) = listener.accept().await.unwrap();
             let req = read_http_json_body(&mut sock).await;
             let ctx_res = find_latest_anthropic_tool_result(&req, "toolu_ctx_1");
-            assert!(ctx_res.contains("@sukit/core@0.4.30"));
+            assert!(ctx_res.contains("@sukit/primitives@"));
             assert!(ctx_res.contains("Button"));
             let search_res = find_latest_anthropic_tool_result(&req, "toolu_search_1");
             assert!(search_res.contains("SuTerm/src/SessionLatencyHint.tsx"));
@@ -413,7 +388,7 @@ async fn test_sudex_bootstraps_suterm_component_with_sukit_gate_self_healing_and
             write_sse_response(&mut sock, &sse).await;
         }
 
-        // Round 3: Extract sha256 v0 -> intentionally write raw `<button className="raw-btn">` to trigger gate failure
+        // Round 3: Extract sha256 v0 -> intentionally introduce deep `@sukit/primitives/src/...` import to trigger SuKit v2 gate failure
         {
             let (mut sock, _) = listener.accept().await.unwrap();
             let req = read_http_json_body(&mut sock).await;
@@ -431,17 +406,23 @@ async fn test_sudex_bootstraps_suterm_component_with_sukit_gate_self_healing_and
                     json!({
                         "path": "SuTerm/src/SessionLatencyHint.tsx",
                         "expected_sha256": sha_v0,
-                        "edits": [{
-                            "old_text": "export function SessionLatencyHint({ latencyMs }: SessionLatencyHintProps) {\n  return <Text size=\"small\">SSH 延迟: {latencyMs} ms</Text>;\n}",
-                            "new_text": "export function SessionLatencyHint({ latencyMs, onRefresh }: SessionLatencyHintProps) {\n  return (\n    <div>\n      <Text size=\"small\">SSH 延迟: {latencyMs} ms</Text>\n      <button className=\"raw-btn\" onClick={onRefresh}>刷新延迟</button>\n    </div>\n  );\n}"
-                        }]
+                        "edits": [
+                            {
+                                "old_text": "import { Text } from '@sukit/primitives';",
+                                "new_text": "import { Text } from '@sukit/primitives';\nimport { Button } from '@sukit/primitives/src/components/Button.tsx';"
+                            },
+                            {
+                                "old_text": "export function SessionLatencyHint({ latencyMs }: SessionLatencyHintProps) {\n  return <Text size=\"sm\">SSH 延迟: {latencyMs} ms</Text>;\n}",
+                                "new_text": "export function SessionLatencyHint({ latencyMs, onRefresh }: SessionLatencyHintProps) {\n  return (\n    <div>\n      <Text size=\"sm\">SSH 延迟: {latencyMs} ms</Text>\n      <button className=\"raw-btn\" onClick={onRefresh}>刷新延迟</button>\n    </div>\n  );\n}"
+                            }
+                        ]
                     }),
                 )],
             );
             write_sse_response(&mut sock, &sse).await;
         }
 
-        // Round 4: After user ApproveOnce, run `sukit_check` -> real check-ui.mjs catches `raw-button`!
+        // Round 4: After user ApproveOnce, run `sukit_check` -> real check-ui-boundaries.mjs catches `deep-sukit-import`!
         {
             let (mut sock, _) = listener.accept().await.unwrap();
             let req = read_http_json_body(&mut sock).await;
@@ -463,7 +444,7 @@ async fn test_sudex_bootstraps_suterm_component_with_sukit_gate_self_healing_and
             write_sse_response(&mut sock, &sse).await;
         }
 
-        // Round 5: Inspect `raw-button` JSON diagnostic, read latest sha256 via `file_read`
+        // Round 5: Inspect `deep-sukit-import` JSON diagnostic, read latest sha256 via `file_read`
         {
             let (mut sock, _) = listener.accept().await.unwrap();
             let req = read_http_json_body(&mut sock).await;
@@ -472,13 +453,13 @@ async fn test_sudex_bootstraps_suterm_component_with_sukit_gate_self_healing_and
             assert_eq!(check1_json["installedVerified"], true);
             assert_eq!(check1_json["exitCode"], 1);
             assert_eq!(check1_json["activeFindingsCount"], 1);
-            assert_eq!(check1_json["findings"][0]["ruleId"], "raw-button");
+            assert_eq!(check1_json["findings"][0]["ruleId"], "deep-sukit-import");
             recorded_clone.lock().unwrap().push(req);
 
             let sse = anthropic_tool_sse(
                 "msg_r5",
                 None,
-                "门禁检出 raw-button 违例，我立即读取最新摘要并改用 @sukit/core 的 Button 与 Badge。",
+                "门禁检出 deep-sukit-import 违例，我立即读取最新摘要并改用 @sukit/primitives 公开导出。",
                 &[(
                     "toolu_read_2",
                     "file_read",
@@ -488,7 +469,7 @@ async fn test_sudex_bootstraps_suterm_component_with_sukit_gate_self_healing_and
             write_sse_response(&mut sock, &sse).await;
         }
 
-        // Round 6: Second `file_edit` replacing `<button>` with `@sukit/core` `<Button variant="ghost" size="sm">` + `<Badge tone="neutral">`
+        // Round 6: Second `file_edit` fixing deep import and using `@sukit/primitives` `<Button variant="ghost" size="sm">` + `<Badge tone="neutral">`
         {
             let (mut sock, _) = listener.accept().await.unwrap();
             let req = read_http_json_body(&mut sock).await;
@@ -508,11 +489,11 @@ async fn test_sudex_bootstraps_suterm_component_with_sukit_gate_self_healing_and
                         "expected_sha256": sha_v1,
                         "edits": [
                             {
-                                "old_text": "import { Text } from '@sukit/core';",
-                                "new_text": "import { Badge, Button, Inline } from '@sukit/core';"
+                                "old_text": "import { Text } from '@sukit/primitives';\nimport { Button } from '@sukit/primitives/src/components/Button.tsx';",
+                                "new_text": "import { Badge, Button, Inline } from '@sukit/primitives';"
                             },
                             {
-                                "old_text": "    <div>\n      <Text size=\"small\">SSH 延迟: {latencyMs} ms</Text>\n      <button className=\"raw-btn\" onClick={onRefresh}>刷新延迟</button>\n    </div>",
+                                "old_text": "    <div>\n      <Text size=\"sm\">SSH 延迟: {latencyMs} ms</Text>\n      <button className=\"raw-btn\" onClick={onRefresh}>刷新延迟</button>\n    </div>",
                                 "new_text": "    <Inline gap={2} wrap>\n      <Badge tone=\"neutral\">SSH 延迟 {latencyMs} ms</Badge>\n      <Button variant=\"ghost\" size=\"sm\" onClick={onRefresh}>刷新延迟</Button>\n    </Inline>"
                             }
                         ]

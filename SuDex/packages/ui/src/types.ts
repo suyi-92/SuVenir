@@ -12,11 +12,28 @@ export interface ModelOption {
   label: string;
 }
 
+export interface PerModelCapability {
+  contextWindow?: number | null;
+  supportsReasoning?: boolean | null;
+  reasoningEfforts?: ReasoningEffort[];
+  supportsVision?: boolean | null;
+  supportsTools?: boolean | null;
+}
+
+export interface ResolvedModelCapabilities {
+  supportsTools: boolean;
+  supportsVision: boolean;
+  supportsReasoning: boolean;
+  reasoningEfforts: ReasoningEffort[];
+  contextWindow: number;
+}
+
 export interface ModelCapabilities {
   supportsTools: boolean;
   supportsVision: boolean;
   supportsReasoning: boolean;
   contextWindow: number | null;
+  perModel?: Record<string, PerModelCapability>;
 }
 
 export interface ProviderProfile {
@@ -75,6 +92,7 @@ export interface FetchModelsResult {
   models: ModelOption[];
   resolvedUrl: string;
   message?: string | null;
+  modelCapabilities?: Record<string, PerModelCapability>;
 }
 
 export interface ImportCodexConfigResult {

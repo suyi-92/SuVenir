@@ -9,7 +9,8 @@ use sudex_protocol::{
 };
 
 pub const ADAPTER_VERSION: &str = "sudex-adapter-v1";
-pub const DEFAULT_RESPONSES_INSTRUCTIONS: &str = "你是 SuDex，安静、准确、务实的桌面智能助手。";
+pub const DEFAULT_RESPONSES_INSTRUCTIONS: &str =
+    "你是 SuDex，安静、准确、务实的桌面智能助手。";
 const ESTIMATED_TOKENS_PER_IMAGE: u32 = 1024;
 
 pub type AttachmentLoader<'a> = dyn Fn(&str) -> Option<(String, String)> + 'a;
@@ -894,6 +895,7 @@ pub fn compile_provider_request_full(
             active_segment_turn_ids,
             clean_system,
             turn_contexts,
+            reasoning_effort,
             compaction_summary,
             attachment_loader,
         ),
@@ -909,6 +911,7 @@ pub fn compile_provider_request_full(
             active_segment_turn_ids,
             clean_system,
             turn_contexts,
+            reasoning_effort,
             compaction_summary,
             attachment_loader,
         ),
@@ -1117,12 +1120,28 @@ fn compile_openai_responses(
         "input": input,
     });
 
-    if reasoning_effort != ReasoningEffort::Auto {
-        body["reasoning"] = json!({
-            "effort": reasoning_effort.as_str(),
-            "summary": "auto",
-        });
-        body["include"] = json!(["reasoning.encrypted_content"]);
+    let resolved_caps = sudex_protocol::resolve_model_capabilities(
+        WireProtocol::OpenAiResponses,
+        model_id,
+        Some(&provider.capabilities),
+    );
+    if resolved_caps.supports_reasoning && reasoning_effort != ReasoningEffort::Auto {
+        let clamped_effort = if resolved_caps.reasoning_efforts.contains(&reasoning_effort) {
+            reasoning_effort
+        } else if reasoning_effort == ReasoningEffort::Xhigh
+            && resolved_caps.reasoning_efforts.contains(&ReasoningEffort::High)
+        {
+            ReasoningEffort::High
+        } else {
+            ReasoningEffort::Auto
+        };
+        if clamped_effort != ReasoningEffort::Auto {
+            body["reasoning"] = json!({
+                "effort": clamped_effort.as_str(),
+                "summary": "auto",
+            });
+            body["include"] = json!(["reasoning.encrypted_content"]);
+        }
     }
 
     if !tools.is_empty() {
@@ -1159,6 +1178,7 @@ fn compile_anthropic_messages(
     active_segment_turn_ids: Option<&HashSet<String>>,
     system_instructions: Option<&str>,
     turn_contexts: Option<&HashMap<String, String>>,
+    reasoning_effort: ReasoningEffort,
     compaction_summary: Option<&str>,
     attachment_loader: Option<&AttachmentLoader<'_>>,
 ) -> CompiledProviderRequest {
@@ -1306,12 +1326,39 @@ fn compile_anthropic_messages(
         })
         .collect();
 
+    let resolved_caps = sudex_protocol::resolve_model_capabilities(
+        WireProtocol::AnthropicMessages,
+        model_id,
+        Some(&provider.capabilities),
+    );
+    let thinking_budget = if resolved_caps.supports_reasoning
+        && reasoning_effort != ReasoningEffort::Auto
+        && current_turn_items.len() <= 1
+    {
+        match reasoning_effort {
+            ReasoningEffort::Low => Some(2_048u32),
+            ReasoningEffort::Medium => Some(6_144u32),
+            ReasoningEffort::High | ReasoningEffort::Xhigh => Some(12_288u32),
+            ReasoningEffort::Auto => None,
+        }
+    } else {
+        None
+    };
+
+    let max_tokens = thinking_budget.map(|b| b + 8_192).unwrap_or(8_192);
     let mut body = json!({
         "model": model_id,
-        "max_tokens": 4096,
+        "max_tokens": max_tokens,
         "stream": true,
         "messages": messages_json,
     });
+
+    if let Some(budget) = thinking_budget {
+        body["thinking"] = json!({
+            "type": "enabled",
+            "budget_tokens": budget,
+        });
+    }
 
     if let Some(sys) = system_instructions {
         body["system"] = json!(sys);
@@ -1364,6 +1411,7 @@ fn compile_chat_completions(
     active_segment_turn_ids: Option<&HashSet<String>>,
     system_instructions: Option<&str>,
     turn_contexts: Option<&HashMap<String, String>>,
+    reasoning_effort: ReasoningEffort,
     compaction_summary: Option<&str>,
     attachment_loader: Option<&AttachmentLoader<'_>>,
 ) -> CompiledProviderRequest {
@@ -1558,6 +1606,29 @@ fn compile_chat_completions(
         "stream": true,
         "messages": messages,
     });
+
+    let resolved_caps = sudex_protocol::resolve_model_capabilities(
+        WireProtocol::OpenAiChatCompletions,
+        model_id,
+        Some(&provider.capabilities),
+    );
+    if resolved_caps.supports_reasoning
+        && reasoning_effort != ReasoningEffort::Auto
+        && resolved_caps.reasoning_efforts.len() > 1
+    {
+        let clamped_effort = if resolved_caps.reasoning_efforts.contains(&reasoning_effort) {
+            reasoning_effort
+        } else if reasoning_effort == ReasoningEffort::Xhigh
+            && resolved_caps.reasoning_efforts.contains(&ReasoningEffort::High)
+        {
+            ReasoningEffort::High
+        } else {
+            ReasoningEffort::Auto
+        };
+        if clamped_effort != ReasoningEffort::Auto {
+            body["reasoning_effort"] = json!(clamped_effort.as_str());
+        }
+    }
 
     if !tools.is_empty() {
         let mapped_tools: Vec<Value> = tools

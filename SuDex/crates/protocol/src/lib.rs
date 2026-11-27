@@ -60,13 +60,38 @@ impl ReasoningEffort {
 
     pub fn from_db(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
-            "low" => Self::Low,
+            "minimal" | "low" => Self::Low,
             "medium" => Self::Medium,
             "high" => Self::High,
-            "xhigh" | "x-high" | "very_high" => Self::Xhigh,
+            "xhigh" | "x-high" | "very_high" | "ultra" | "max" => Self::Xhigh,
             _ => Self::Auto,
         }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerModelCapability {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_reasoning: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_efforts: Option<Vec<ReasoningEffort>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_vision: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_tools: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedModelCapabilities {
+    pub context_window: u32,
+    pub supports_reasoning: bool,
+    pub reasoning_efforts: Vec<ReasoningEffort>,
+    pub supports_vision: bool,
+    pub supports_tools: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +132,8 @@ pub struct ModelCapabilities {
     pub supports_vision: bool,
     pub supports_reasoning: bool,
     pub context_window: Option<u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_model: BTreeMap<String, PerModelCapability>,
 }
 
 impl Default for ModelCapabilities {
@@ -116,7 +143,259 @@ impl Default for ModelCapabilities {
             supports_vision: false,
             supports_reasoning: false,
             context_window: Some(128_000),
+            per_model: BTreeMap::new(),
         }
+    }
+}
+
+pub fn resolve_model_capabilities(
+    protocol: WireProtocol,
+    model_id: &str,
+    provider_caps: Option<&ModelCapabilities>,
+) -> ResolvedModelCapabilities {
+    let trimmed = model_id.trim();
+    let per_model = provider_caps.and_then(|caps| {
+        caps.per_model.get(trimmed).or_else(|| {
+            let lower_key = trimmed.to_ascii_lowercase();
+            caps.per_model
+                .iter()
+                .find(|(k, _)| k.to_ascii_lowercase() == lower_key)
+                .map(|(_, v)| v)
+        })
+    });
+
+    let lower = trimmed.to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(lower.as_str());
+
+    let inferred_window: Option<u32> = if bare.starts_with("gemini-1.5")
+        || bare.starts_with("gemini-2")
+        || bare.starts_with("gemini-3")
+        || bare.starts_with("gpt-4.1")
+    {
+        Some(1_048_576)
+    } else if bare.starts_with("gpt-5")
+        || bare.starts_with("gpt-6")
+        || bare.contains("codex")
+    {
+        Some(400_000)
+    } else if bare.starts_with("grok-4") || bare.starts_with("kimi-k2") {
+        Some(256_000)
+    } else if bare.starts_with("o1")
+        || bare.starts_with("o3")
+        || bare.starts_with("o4")
+        || bare.starts_with("claude-")
+    {
+        Some(200_000)
+    } else if bare.contains(":7b")
+        || bare.contains(":8b")
+        || bare.contains(":14b")
+        || bare.contains(":32b")
+    {
+        None
+    } else if bare.starts_with("deepseek")
+        || bare.starts_with("gpt-4o")
+        || bare.starts_with("qwen")
+        || bare.starts_with("glm-")
+    {
+        Some(128_000)
+    } else {
+        None
+    };
+
+    let context_window = per_model
+        .and_then(|m| m.context_window)
+        .or(inferred_window)
+        .or_else(|| provider_caps.and_then(|c| c.context_window))
+        .unwrap_or(128_000)
+        .max(4_096);
+
+    let is_explicit_non_reasoning = bare.starts_with("gpt-4o")
+        || bare.starts_with("gpt-4-turbo")
+        || bare.starts_with("gpt-4.1")
+        || bare.starts_with("gpt-3.5")
+        || bare.ends_with("-chat-latest")
+        || bare.starts_with("deepseek-chat")
+        || bare.starts_with("deepseek-v3")
+        || bare.starts_with("claude-3-5")
+        || bare.starts_with("claude-3.5")
+        || bare.starts_with("claude-3-haiku")
+        || bare.starts_with("claude-3-sonnet")
+        || bare.starts_with("claude-3-opus")
+        || bare.starts_with("qwen2.5")
+        || bare.starts_with("qwen-plus")
+        || bare.starts_with("qwen-max")
+        || bare.starts_with("qwen-turbo")
+        || bare.starts_with("llama-3");
+
+    let is_xhigh_family = bare.starts_with("gpt-5")
+        || bare.starts_with("gpt-6")
+        || bare.contains("codex");
+
+    let is_standard_effort_family = bare.starts_with("o1")
+        || bare.starts_with("o3")
+        || bare.starts_with("o4")
+        || bare.starts_with("claude-3-7")
+        || bare.starts_with("claude-3.7")
+        || bare.starts_with("claude-sonnet-4")
+        || bare.starts_with("claude-opus-4")
+        || bare.starts_with("claude-haiku-4")
+        || bare.starts_with("claude-4")
+        || bare.starts_with("gemini-2.5")
+        || bare.starts_with("gemini-3")
+        || bare.starts_with("grok-3-mini")
+        || bare.starts_with("grok-4")
+        || bare.starts_with("qwq")
+        || bare.starts_with("qwen3")
+        || bare.contains("thinking")
+        || bare.starts_with("glm-z1")
+        || bare.starts_with("glm-4.5")
+        || bare.starts_with("glm-5");
+
+    let is_fixed_reasoner = bare.starts_with("deepseek-reasoner")
+        || bare.starts_with("deepseek-r1")
+        || bare.ends_with("-r1")
+        || bare.contains("-r1:");
+
+    let (supports_reasoning, reasoning_efforts) = if let Some(explicit_efforts) = per_model
+        .and_then(|m| m.reasoning_efforts.as_ref())
+        .filter(|v| !v.is_empty())
+    {
+        let mut norm = vec![ReasoningEffort::Auto];
+        for &eff in explicit_efforts {
+            if eff != ReasoningEffort::Auto && !norm.contains(&eff) {
+                norm.push(eff);
+            }
+        }
+        (true, norm)
+    } else if per_model.and_then(|m| m.supports_reasoning) == Some(false) {
+        (false, Vec::new())
+    } else if is_explicit_non_reasoning {
+        (false, Vec::new())
+    } else if is_xhigh_family {
+        (
+            true,
+            vec![
+                ReasoningEffort::Auto,
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+                ReasoningEffort::Xhigh,
+            ],
+        )
+    } else if is_standard_effort_family {
+        (
+            true,
+            vec![
+                ReasoningEffort::Auto,
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+            ],
+        )
+    } else if is_fixed_reasoner {
+        if protocol == WireProtocol::OpenAiResponses {
+            (
+                true,
+                vec![
+                    ReasoningEffort::Auto,
+                    ReasoningEffort::Low,
+                    ReasoningEffort::Medium,
+                    ReasoningEffort::High,
+                ],
+            )
+        } else {
+            (true, vec![ReasoningEffort::Auto])
+        }
+    } else if per_model.and_then(|m| m.supports_reasoning) == Some(true) {
+        let efforts = if protocol == WireProtocol::OpenAiResponses {
+            vec![
+                ReasoningEffort::Auto,
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+                ReasoningEffort::Xhigh,
+            ]
+        } else {
+            vec![
+                ReasoningEffort::Auto,
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+            ]
+        };
+        (true, efforts)
+    } else if protocol == WireProtocol::OpenAiResponses {
+        (
+            true,
+            vec![
+                ReasoningEffort::Auto,
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+                ReasoningEffort::Xhigh,
+            ],
+        )
+    } else if protocol == WireProtocol::AnthropicMessages
+        && provider_caps.is_some_and(|c| c.supports_reasoning)
+    {
+        (
+            true,
+            vec![
+                ReasoningEffort::Auto,
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+            ],
+        )
+    } else {
+        (false, Vec::new())
+    };
+
+    let inferred_vision = if bare.starts_with("deepseek-chat")
+        || bare.starts_with("deepseek-reasoner")
+        || bare.starts_with("deepseek-r1")
+        || bare.contains("-r1:")
+        || bare.starts_with("o1-mini")
+        || bare.starts_with("o3-mini")
+        || bare.starts_with("qwen2.5-coder")
+    {
+        Some(false)
+    } else if bare.starts_with("gpt-4o")
+        || bare.starts_with("gpt-4.1")
+        || bare.starts_with("gpt-5")
+        || bare.starts_with("gpt-6")
+        || bare.starts_with("o1")
+        || bare.starts_with("o3")
+        || bare.starts_with("o4")
+        || bare.starts_with("claude-")
+        || bare.starts_with("gemini-")
+        || bare.starts_with("grok-4")
+        || bare.contains("vl")
+        || bare.contains("vision")
+        || bare.starts_with("pixtral")
+    {
+        Some(true)
+    } else {
+        None
+    };
+
+    let supports_vision = per_model
+        .and_then(|m| m.supports_vision)
+        .or(inferred_vision)
+        .or_else(|| provider_caps.map(|c| c.supports_vision))
+        .unwrap_or(false);
+
+    let supports_tools = per_model
+        .and_then(|m| m.supports_tools)
+        .or_else(|| provider_caps.map(|c| c.supports_tools))
+        .unwrap_or(true);
+
+    ResolvedModelCapabilities {
+        context_window,
+        supports_reasoning,
+        reasoning_efforts,
+        supports_vision,
+        supports_tools,
     }
 }
 
@@ -198,6 +477,8 @@ pub struct FetchModelsResult {
     pub resolved_url: String,
     #[serde(default)]
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_capabilities: BTreeMap<String, PerModelCapability>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1159,5 +1440,68 @@ mod tests {
             }
             _ => panic!("expected Approval"),
         }
+    }
+
+    #[test]
+    fn resolve_model_capabilities_recognizes_families_and_respects_per_model_overrides() {
+        let gpt6 = resolve_model_capabilities(WireProtocol::OpenAiResponses, "gpt-6.2-sol", None);
+        assert!(gpt6.supports_reasoning);
+        assert_eq!(gpt6.context_window, 400_000);
+        assert!(gpt6.reasoning_efforts.contains(&ReasoningEffort::Xhigh));
+        assert!(gpt6.supports_vision);
+
+        let o4 = resolve_model_capabilities(WireProtocol::OpenAiResponses, "o4-mini", None);
+        assert!(o4.supports_reasoning);
+        assert_eq!(o4.context_window, 200_000);
+        assert!(o4.reasoning_efforts.contains(&ReasoningEffort::High));
+        assert!(!o4.reasoning_efforts.contains(&ReasoningEffort::Xhigh));
+
+        let gpt4o = resolve_model_capabilities(WireProtocol::OpenAiResponses, "gpt-4o", None);
+        assert!(!gpt4o.supports_reasoning);
+        assert!(gpt4o.reasoning_efforts.is_empty());
+
+        let ds_chat = resolve_model_capabilities(
+            WireProtocol::OpenAiChatCompletions,
+            "deepseek-chat",
+            None,
+        );
+        assert!(!ds_chat.supports_reasoning);
+        assert!(ds_chat.reasoning_efforts.is_empty());
+
+        let ds_r1 = resolve_model_capabilities(
+            WireProtocol::OpenAiChatCompletions,
+            "deepseek-reasoner",
+            None,
+        );
+        assert!(ds_r1.supports_reasoning);
+        assert_eq!(ds_r1.reasoning_efforts, vec![ReasoningEffort::Auto]);
+
+        let mut custom_caps = ModelCapabilities::default();
+        custom_caps.per_model.insert(
+            "my-custom-thinker".into(),
+            PerModelCapability {
+                context_window: Some(512_000),
+                supports_reasoning: Some(true),
+                reasoning_efforts: Some(vec![ReasoningEffort::Low, ReasoningEffort::High]),
+                supports_vision: Some(true),
+                supports_tools: Some(true),
+            },
+        );
+        let custom = resolve_model_capabilities(
+            WireProtocol::OpenAiChatCompletions,
+            "my-custom-thinker",
+            Some(&custom_caps),
+        );
+        assert_eq!(custom.context_window, 512_000);
+        assert!(custom.supports_reasoning);
+        assert_eq!(
+            custom.reasoning_efforts,
+            vec![
+                ReasoningEffort::Auto,
+                ReasoningEffort::Low,
+                ReasoningEffort::High
+            ]
+        );
+        assert!(custom.supports_vision);
     }
 }

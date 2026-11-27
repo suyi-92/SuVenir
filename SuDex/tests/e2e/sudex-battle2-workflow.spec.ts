@@ -28,22 +28,26 @@ test('Battle 2 wide mode: workspace-grouped rail, auto-switch & missing-dir read
     '/?streamDelay=60&workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuTerm&seedMissingWorkspace=1',
   );
 
-  // 1. Grouped rail: current bound workspace pinned & highlighted at top, plus SuDex, ArchivedRepo, and 通用对话
+  // 1. Grouped rail: current bound workspace pinned & highlighted at top, plus SuDex, ArchivedRepo, and 最近
   const railList = page.getByTestId('sudex-rail-list');
   await expect(railList).toBeVisible();
   const firstGroup = railList.locator('section.sudex-rail-group').first();
   await expect(firstGroup).toHaveAttribute('data-active-workspace', 'true');
   await expect(firstGroup).toHaveAttribute('data-workspace-label', 'SuTerm');
-  await expect(page.getByTestId('sudex-rail-group-general')).toContainText('通用对话');
+  await expect(page.getByTestId('sudex-rail-group-general')).toContainText('最近');
 
   // Clicking a thread in SuDex automatically switches bound workspace to SuDex
   await page.getByTestId('sudex-rail-thread-thread-seed-lock').click();
-  await expect(page.getByTestId('sudex-workspace-trigger')).toContainText('工作区 · SuDex');
+  await expect(
+    railList.locator('section.sudex-rail-group[data-workspace-label="SuDex"]'),
+  ).toHaveAttribute('data-active-workspace', 'true');
 
   // Clicking a thread whose workspace directory no longer exists shows gentle toast & opens read-only history
   await page.getByTestId('sudex-rail-thread-thread-seed-missing').click();
   await expect(page.locator('.sudex-item-assistant').first()).toContainText('只读查阅');
-  await expect(page.getByTestId('sudex-workspace-trigger')).toContainText('工作区 · SuDex');
+  await expect(
+    railList.locator('section.sudex-rail-group[data-workspace-label="SuDex"]'),
+  ).toHaveAttribute('data-active-workspace', 'true');
 
   // Create a fresh thread inside SuDex group via group '+' button
   await page.getByTestId('sudex-rail-group-new-SuDex').click();
@@ -102,9 +106,10 @@ test('Battle 2 wide mode: workspace-grouped rail, auto-switch & missing-dir read
   await page.getByRole('menuitem', { name: /附加图片/ }).click();
   await expect(page.getByTestId('sudex-pending-images')).toContainText('screenshot-demo.png');
 
-  // Switch to DeepSeek (supportsVision: false) -> gentle non-blocking info Notice appears
+  // Switch to DeepSeek V3 (supportsVision: false, supportsReasoning: false) -> gentle non-blocking info Notice appears & reasoning selector hides automatically
   await page.getByTestId('sudex-model-selector').click();
   await page.getByRole('menuitem', { name: /DeepSeek V3/ }).click();
+  await expect(page.getByTestId('sudex-reasoning-selector')).toHaveCount(0);
   await expect(page.getByTestId('sudex-vision-hint')).toBeVisible();
   await expect(page.getByTestId('sudex-vision-hint')).toContainText('不支持识图');
 
