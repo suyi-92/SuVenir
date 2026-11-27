@@ -17,6 +17,9 @@ import type {
   EnqueuePromptInput,
   FetchModelsResult,
   FetchProviderModelsInput,
+  FileChangeSource,
+  FileNetDiffEntry,
+  FilePreviewResult,
   ForkThreadInput,
   HistoryGroup,
   HistoryOverview,
@@ -38,8 +41,11 @@ import type {
   ProviderProfile,
   ProviderTestResult,
   QueuedPromptItem,
+  ReadFilePreviewInput,
   ReasoningEffort,
   RespondApprovalInput,
+  RevertFileInput,
+  RevertFileResult,
   RuntimeEvent,
   RuntimeEventPayload,
   SaveMcpServerInput,
@@ -57,8 +63,11 @@ import type {
   TestProviderDraftInput,
   ThreadSnapshot,
   ThreadSummary,
+  TodoItem,
   TurnRecord,
   UndoActionInput,
+  UndoTurnInput,
+  UndoTurnResult,
   UpdateThreadSettingsInput,
   WorkspaceInfo,
 } from './types.ts';
@@ -85,6 +94,108 @@ const MOCK_WORKSPACE_FILES: readonly string[] = [
   'README.md',
 ];
 
+interface MockFileChange {
+  id: string;
+  turnId: string;
+  actionItemId: string;
+  undoToken: string | null;
+  filePath: string;
+  existedBefore: boolean;
+  oldContent: string;
+  newContent: string;
+  source: FileChangeSource;
+  undone: boolean;
+}
+
+const INITIAL_MOCK_FILES: Record<string, string> = {
+  'src/App.tsx': [
+    'import React from "react";',
+    'import { SessionLatencyHint } from "./SessionLatencyHint";',
+    '',
+    'export function App() {',
+    '  return (',
+    '    <main className="app-shell">',
+    '      <SessionLatencyHint latencyMs={18} />',
+    '    </main>',
+    '  );',
+    '}',
+  ].join('\n'),
+  'src/SessionLatencyHint.tsx': [
+    'import React from "react";',
+    '',
+    'export function SessionLatencyHint({ latencyMs }: { latencyMs: number }) {',
+    '  return <span>{`${latencyMs} ms`}</span>;',
+    '}',
+  ].join('\n'),
+  'packages/ui/src/SuDexPanel.tsx': [
+    'import React from "react";',
+    'import { Badge, Button, Stack } from "@sukit/primitives";',
+    'import { ComposerCard, DiffView } from "@sukit/workbench";',
+    '',
+    'export function SuDexPanel() {',
+    '  // PlanOnly 模式与右栏净变更抽屉主组件入口',
+    '  const [changesDrawerOpen, setChangesDrawerOpen] = React.useState(false);',
+    '  return <div data-testid="sudex-panel-preview" />;',
+    '}',
+  ].join('\n'),
+  'crates/runtime/src/lib.rs': [
+    'pub const MAX_TOOL_ROUNDS: usize = 16;',
+    '',
+    'pub struct SuDexRuntime {',
+    '    // SQLite 单事务开轮与持久化编辑快照协调器',
+    '}',
+  ].join('\n'),
+};
+
+function buildSimpleMockDiff(relPath: string, oldText: string, newText: string): {
+  unifiedDiff: string;
+  addedLines: number;
+  removedLines: number;
+} {
+  const oldLines = oldText ? oldText.split('\n') : [];
+  const newLines = newText ? newText.split('\n') : [];
+  if (oldText === newText) {
+    return {
+      unifiedDiff: `--- a/${relPath}\n+++ b/${relPath}\n@@ 无行内容变更 @@\n`,
+      addedLines: 0,
+      removedLines: 0,
+    };
+  }
+  let p = 0;
+  while (p < oldLines.length && p < newLines.length && oldLines[p] === newLines[p]) {
+    p += 1;
+  }
+  let s = 0;
+  while (
+    s < oldLines.length - p &&
+    s < newLines.length - p &&
+    oldLines[oldLines.length - 1 - s] === newLines[newLines.length - 1 - s]
+  ) {
+    s += 1;
+  }
+  const delSlice = oldLines.slice(p, oldLines.length - s);
+  const addSlice = newLines.slice(p, newLines.length - s);
+  const ctxStart = Math.max(0, p - 2);
+  const ctxBefore = oldLines.slice(ctxStart, p);
+  const ctxAfter = oldLines.slice(oldLines.length - s, Math.min(oldLines.length, oldLines.length - s + 2));
+  const oldCount = ctxBefore.length + delSlice.length + ctxAfter.length;
+  const newCount = ctxBefore.length + addSlice.length + ctxAfter.length;
+  const lines = [
+    `--- a/${relPath}`,
+    `+++ b/${relPath}`,
+    `@@ -${ctxStart + 1},${oldCount} +${ctxStart + 1},${newCount} @@`,
+    ...ctxBefore.map((l) => ` ${l}`),
+    ...delSlice.map((l) => `-${l}`),
+    ...addSlice.map((l) => `+${l}`),
+    ...ctxAfter.map((l) => ` ${l}`),
+  ];
+  return {
+    unifiedDiff: `${lines.join('\n')}\n`,
+    addedLines: addSlice.length,
+    removedLines: delSlice.length,
+  };
+}
+
 interface InternalThread {
   id: string;
   title: string;
@@ -99,6 +210,8 @@ interface InternalThread {
   compactionSummary: string | null;
   compactionCutoffIndex: number;
   queuedPrompts: QueuedPromptItem[];
+  todos: TodoItem[];
+  fileChanges: MockFileChange[];
   turns: TurnRecord[];
   items: ConversationItem[];
   updatedAt: number;
@@ -405,6 +518,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
   ];
 
   const threads = new Map<string, InternalThread>();
+  const mockFiles = new Map<string, string>(Object.entries(INITIAL_MOCK_FILES));
   const failOnceTriggered = new Set<string>();
   const runningTimers = new Map<string, { turnId: string; cancel: () => void }>();
   const pendingApprovals = new Map<
@@ -478,6 +592,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       compactionSummary: null,
       compactionCutoffIndex: 0,
       queuedPrompts: [],
+      todos: [],
+      fileChanges: [],
       updatedAt: earlierToday,
       turns: [
         {
@@ -558,6 +674,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       compactionSummary: null,
       compactionCutoffIndex: 0,
       queuedPrompts: [],
+      todos: [],
+      fileChanges: [],
       updatedAt: yesterday,
       turns: [
         {
@@ -620,6 +738,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         compactionSummary: null,
         compactionCutoffIndex: 0,
         queuedPrompts: [],
+        todos: [],
+        fileChanges: [],
         updatedAt: twoDaysAgo,
         turns: [
           {
@@ -829,6 +949,65 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
     };
   }
 
+  function computeMockNetDiffs(t: InternalThread): FileNetDiffEntry[] {
+    const active = t.fileChanges.filter((c) => !c.undone);
+    const order: string[] = [];
+    const grouped = new Map<string, MockFileChange[]>();
+    for (const ch of active) {
+      if (!grouped.has(ch.filePath)) {
+        order.push(ch.filePath);
+        grouped.set(ch.filePath, []);
+      }
+      grouped.get(ch.filePath)!.push(ch);
+    }
+    const entries: FileNetDiffEntry[] = [];
+    for (const filePath of order) {
+      const rows = grouped.get(filePath) ?? [];
+      const turnIds = [...new Set(rows.map((r) => r.turnId))];
+      const editRows = rows.filter((r) => r.source === 'fileEdit');
+      if (editRows.length === 0) {
+        entries.push({
+          filePath,
+          source: 'shellDetected',
+          editCount: rows.length,
+          addedLines: 0,
+          removedLines: 0,
+          unifiedDiff: null,
+          canRevertFile: false,
+          conflictReason: '由命令行工具产生的变更，未托管编辑前基线快照',
+          turnIds,
+        });
+        continue;
+      }
+      const first = editRows[0]!;
+      const last = editRows[editRows.length - 1]!;
+      const liveContent = mockFiles.get(filePath);
+      if (first.existedBefore && first.oldContent === last.newContent && liveContent === first.oldContent) {
+        continue;
+      }
+      if (!first.existedBefore && liveContent === undefined) {
+        continue;
+      }
+      const canRevertFile = liveContent === last.newContent;
+      const conflictReason = canRevertFile
+        ? null
+        : '文件已在外部被修改，回退已锁定以保护最新内容';
+      const diff = buildSimpleMockDiff(filePath, first.oldContent, last.newContent);
+      entries.push({
+        filePath,
+        source: 'fileEdit',
+        editCount: editRows.length,
+        addedLines: diff.addedLines,
+        removedLines: diff.removedLines,
+        unifiedDiff: diff.unifiedDiff,
+        canRevertFile,
+        conflictReason,
+        turnIds,
+      });
+    }
+    return entries;
+  }
+
   function toSnapshot(t: InternalThread): ThreadSnapshot {
     return {
       id: t.id,
@@ -842,6 +1021,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       turns: t.turns.map((tr) => ({ ...tr })),
       items: t.items.map((it) => structuredClone(it)),
       queuedPrompts: structuredClone(t.queuedPrompts),
+      todos: structuredClone(t.todos),
+      netFileDiffs: computeMockNetDiffs(t),
       latestSeq: seq,
       updatedAt: t.updatedAt,
       reasoningEffort: t.reasoningEffort,
@@ -989,10 +1170,18 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       };
     },
 
-    async searchHistory(query: string): Promise<HistorySearchResult> {
+    async searchHistory(
+      query: string,
+      workspaceRoot?: string | null,
+    ): Promise<HistorySearchResult> {
       const trimmed = query.trim();
+      const wsFilterKey = workspaceRoot ? normalizeWorkspaceKey(workspaceRoot) : null;
+      const matchesWs = (candidate: string | null | undefined) =>
+        !wsFilterKey || normalizeWorkspaceKey(candidate) === wsFilterKey;
       if (!trimmed) {
-        const list = [...threads.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+        const list = [...threads.values()]
+          .filter((t) => matchesWs(t.workspaceRoot))
+          .sort((a, b) => b.updatedAt - a.updatedAt);
         return {
           query: '',
           matchStrategy: 'recentOverview',
@@ -1010,7 +1199,9 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
 
       const lower = trimmed.toLowerCase();
       const hits: HistorySearchHit[] = [];
-      const sorted = [...threads.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+      const sorted = [...threads.values()]
+        .filter((t) => matchesWs(t.workspaceRoot))
+        .sort((a, b) => b.updatedAt - a.updatedAt);
 
       for (const t of sorted) {
         let matchedItem = false;
@@ -1081,6 +1272,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         compactionSummary: null,
         compactionCutoffIndex: 0,
         queuedPrompts: [],
+        todos: [],
+        fileChanges: [],
         turns: [],
         items: [],
         updatedAt: now,
@@ -1320,6 +1513,391 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           emit(t.id, { type: 'itemUpserted', item: swItem });
         }
       };
+
+      const isPlanModeTurn = t.approvalMode === 'planOnly' || text.includes('[plan]');
+      if (isPlanModeTurn) {
+        const runPlanStep = () => {
+          if (cancelled) return;
+          const firstAsst = t.items.find(
+            (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
+              it.kind === 'assistantMessage' && it.id === assistantId,
+          );
+          if (firstAsst) {
+            firstAsst.text = '正在以只读规划模式核对目标模块并生成分步执行清单。';
+            firstAsst.streaming = false;
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(firstAsst) });
+          }
+
+          const searchAct: ConversationItem = {
+            kind: 'action',
+            id: nextId('item'),
+            turnId: turn.id,
+            assistantItemId: assistantId,
+            toolCallId: nextId('call'),
+            toolName: 'workspace_search',
+            argumentsJson: '{"query":"SuDexPanel","is_regex":false}',
+            verb: '搜索代码',
+            targetLabel: '`SuDexPanel` (.)',
+            detail: '扫描 12 个文本文件，命中 2 处',
+            outputText: 'packages/ui/src/SuDexPanel.tsx:5: export function SuDexPanel()',
+            diffPreview: null,
+            exitCode: 0,
+            state: 'succeeded',
+            operationId: nextId('op'),
+            artifactRef: null,
+            createdAt: Date.now(),
+          };
+          t.items.push(searchAct);
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(searchAct) });
+
+          if (text.includes('[try-write]')) {
+            const blockedAct: ConversationItem = {
+              kind: 'action',
+              id: nextId('item'),
+              turnId: turn.id,
+              assistantItemId: assistantId,
+              toolCallId: nextId('call'),
+              toolName: 'file_edit',
+              argumentsJson: '{"path":"src/App.tsx"}',
+              verb: '调用工具',
+              targetLabel: 'file_edit',
+              detail:
+                '安全拦截（规划只读模式）：当前处于 Plan 只读模式，运行时已硬性禁止调用 `file_edit` 等写文件、运行命令或非只读工具。',
+              outputText:
+                '工具准备失败：安全拦截（规划只读模式）：当前处于 Plan 只读模式，运行时已硬性禁止调用 `file_edit` 等写文件、运行命令或非只读工具。',
+              diffPreview: null,
+              exitCode: null,
+              state: 'failed',
+              operationId: null,
+              artifactRef: null,
+              createdAt: Date.now(),
+            };
+            t.items.push(blockedAct);
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(blockedAct) });
+          }
+
+          const planTodos: TodoItem[] = [
+            { id: 'step-1', content: '只读核查入口组件与运行态协议定义', status: 'completed' },
+            { id: 'step-2', content: '升级 SessionLatencyHint 与 App 组件属性边界', status: 'pending' },
+            { id: 'step-3', content: '补充类型检查与界面回归测试', status: 'pending' },
+          ];
+          t.todos = planTodos;
+          const todoAct: ConversationItem = {
+            kind: 'action',
+            id: nextId('item'),
+            turnId: turn.id,
+            assistantItemId: assistantId,
+            toolCallId: nextId('call'),
+            toolName: 'todo_write',
+            argumentsJson: JSON.stringify({ todos: planTodos }),
+            verb: '更新计划',
+            targetLabel: '共 3 项任务步骤',
+            detail: '已完成 1/3 步',
+            outputText: JSON.stringify({ ok: true, total: 3, completed: 1 }, null, 2),
+            diffPreview: null,
+            exitCode: 0,
+            state: 'succeeded',
+            operationId: nextId('op'),
+            artifactRef: null,
+            createdAt: Date.now(),
+          };
+          t.items.push(todoAct);
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(todoAct) });
+          emit(t.id, {
+            type: 'planUpdated',
+            threadId: t.id,
+            todos: structuredClone(planTodos),
+          });
+
+          const planReply: ConversationItem = {
+            kind: 'assistantMessage',
+            id: nextId('item'),
+            turnId: turn.id,
+            text: [
+              '### 实施规划方案',
+              '1. **入口与状态审计**：已定位 `packages/ui/src/SuDexPanel.tsx:6` 与 `crates/runtime/src/lib.rs:4` 的核心协调边界。',
+              '2. **组件改造范围**：在 `src/SessionLatencyHint.tsx:4` 中替换为 `@sukit/primitives` 语义徽章，并在 `src/App.tsx:7` 同步属性传入。',
+              '3. **验证计划**：执行类型检查与 UI 边界门禁确保 0 违例。',
+            ].join('\n'),
+            providerId: provider.id,
+            modelId: t.activeModelId,
+            streaming: false,
+            interrupted: false,
+            createdAt: Date.now(),
+          };
+          t.items.push(planReply);
+          turn.status = 'completed';
+          turn.finishedAt = Date.now();
+          t.updatedAt = turn.finishedAt;
+          runningTimers.delete(t.id);
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(planReply) });
+          emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+          finalizePendingSwitch();
+          emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+          drainNextFollowUpIfIdle(t);
+        };
+
+        runningTimers.set(t.id, {
+          turnId: turn.id,
+          cancel: () => {
+            cancelled = true;
+            if (timerId !== null) clearTimeout(timerId);
+            turn.status = 'cancelled';
+            turn.error = '用户已停止生成';
+            turn.finishedAt = Date.now();
+            t.updatedAt = turn.finishedAt;
+            runningTimers.delete(t.id);
+            emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+            emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+          },
+        });
+        timerId = setTimeout(runPlanStep, Math.max(20, chunkDelayMs));
+        return {
+          status: 'started',
+          turn: { ...turn },
+          snapshot: toSnapshot(t),
+        };
+      }
+
+      if (text.includes('[multi-edit]')) {
+        const runMultiEdit = () => {
+          if (cancelled) return;
+          const firstAsst = t.items.find(
+            (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
+              it.kind === 'assistantMessage' && it.id === assistantId,
+          );
+          if (firstAsst) {
+            firstAsst.text = '开始按计划分步修改组件代码并同步任务进度。';
+            firstAsst.streaming = false;
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(firstAsst) });
+          }
+
+          const hintPath = 'src/SessionLatencyHint.tsx';
+          const v0 = mockFiles.get(hintPath) ?? INITIAL_MOCK_FILES[hintPath]!;
+          const v1 = [
+            'import React from "react";',
+            'import { Badge } from "@sukit/primitives";',
+            '',
+            'export function SessionLatencyHint({ latencyMs }: { latencyMs: number }) {',
+            '  return <Badge tone="neutral">{`${latencyMs} ms`}</Badge>;',
+            '}',
+          ].join('\n');
+          const v2 = [
+            'import React from "react";',
+            'import { Badge } from "@sukit/primitives";',
+            '',
+            'export function SessionLatencyHint({ latencyMs }: { latencyMs: number }) {',
+            '  const tone = latencyMs <= 50 ? "positive" : "neutral";',
+            '  return <Badge tone={tone}>{`延迟 ${latencyMs} ms`}</Badge>;',
+            '}',
+          ].join('\n');
+          const diff1 = buildSimpleMockDiff(hintPath, v0, v1);
+          const diff2 = buildSimpleMockDiff(hintPath, v1, v2);
+          mockFiles.set(hintPath, v2);
+
+          const undoTok1 = nextId('undo');
+          const act1Id = nextId('item');
+          const act1: ConversationItem = {
+            kind: 'action',
+            id: act1Id,
+            turnId: turn.id,
+            assistantItemId: assistantId,
+            toolCallId: nextId('call'),
+            toolName: 'file_edit',
+            argumentsJson: JSON.stringify({ path: hintPath }),
+            verb: '修改文件',
+            targetLabel: hintPath,
+            detail: `+${diff1.addedLines} / -${diff1.removedLines} 行 · 初次接入 Badge`,
+            outputText: JSON.stringify({ ok: true, path: hintPath }, null, 2),
+            diffPreview: diff1.unifiedDiff,
+            exitCode: 0,
+            state: 'succeeded',
+            operationId: nextId('op'),
+            artifactRef: hintPath,
+            undoToken: undoTok1,
+            undone: false,
+            createdAt: Date.now(),
+          };
+          const undoTok2 = nextId('undo');
+          const act2Id = nextId('item');
+          const act2: ConversationItem = {
+            kind: 'action',
+            id: act2Id,
+            turnId: turn.id,
+            assistantItemId: assistantId,
+            toolCallId: nextId('call'),
+            toolName: 'file_edit',
+            argumentsJson: JSON.stringify({ path: hintPath }),
+            verb: '修改文件',
+            targetLabel: hintPath,
+            detail: `+${diff2.addedLines} / -${diff2.removedLines} 行 · 补充延迟阈值配色`,
+            outputText: JSON.stringify({ ok: true, path: hintPath }, null, 2),
+            diffPreview: diff2.unifiedDiff,
+            exitCode: 0,
+            state: 'succeeded',
+            operationId: nextId('op'),
+            artifactRef: hintPath,
+            undoToken: undoTok2,
+            undone: false,
+            createdAt: Date.now() + 1,
+          };
+
+          const appPath = 'src/App.tsx';
+          const appV0 = mockFiles.get(appPath) ?? INITIAL_MOCK_FILES[appPath]!;
+          const appV1 = appV0.replace('latencyMs={18}', 'latencyMs={16}');
+          const diffApp = buildSimpleMockDiff(appPath, appV0, appV1);
+          mockFiles.set(appPath, appV1);
+          const undoTokApp = nextId('undo');
+          const actAppId = nextId('item');
+          const actApp: ConversationItem = {
+            kind: 'action',
+            id: actAppId,
+            turnId: turn.id,
+            assistantItemId: assistantId,
+            toolCallId: nextId('call'),
+            toolName: 'file_edit',
+            argumentsJson: JSON.stringify({ path: appPath }),
+            verb: '修改文件',
+            targetLabel: appPath,
+            detail: `+${diffApp.addedLines} / -${diffApp.removedLines} 行 · 更新示例入参`,
+            outputText: JSON.stringify({ ok: true, path: appPath }, null, 2),
+            diffPreview: diffApp.unifiedDiff,
+            exitCode: 0,
+            state: 'succeeded',
+            operationId: nextId('op'),
+            artifactRef: appPath,
+            undoToken: undoTokApp,
+            undone: false,
+            createdAt: Date.now() + 2,
+          };
+
+          t.fileChanges.push(
+            {
+              id: nextId('fchg'),
+              turnId: turn.id,
+              actionItemId: act1Id,
+              undoToken: undoTok1,
+              filePath: hintPath,
+              existedBefore: true,
+              oldContent: v0,
+              newContent: v1,
+              source: 'fileEdit',
+              undone: false,
+            },
+            {
+              id: nextId('fchg'),
+              turnId: turn.id,
+              actionItemId: act2Id,
+              undoToken: undoTok2,
+              filePath: hintPath,
+              existedBefore: true,
+              oldContent: v1,
+              newContent: v2,
+              source: 'fileEdit',
+              undone: false,
+            },
+            {
+              id: nextId('fchg'),
+              turnId: turn.id,
+              actionItemId: actAppId,
+              undoToken: undoTokApp,
+              filePath: appPath,
+              existedBefore: true,
+              oldContent: appV0,
+              newContent: appV1,
+              source: 'fileEdit',
+              undone: false,
+            },
+          );
+          t.items.push(act1, act2, actApp);
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(act1) });
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(act2) });
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(actApp) });
+
+          if (t.todos.length > 0) {
+            t.todos = t.todos.map((td) => ({ ...td, status: 'completed' }));
+            emit(t.id, {
+              type: 'planUpdated',
+              threadId: t.id,
+              todos: structuredClone(t.todos),
+            });
+          }
+
+          const doneMsg: ConversationItem = {
+            kind: 'assistantMessage',
+            id: nextId('item'),
+            turnId: turn.id,
+            text: '已完成多文件迭代重构：对 `src/SessionLatencyHint.tsx:5` 连续优化 2 次并同步更新 `src/App.tsx:7`。可在右侧变更抽屉查看按文件合并后的净 Diff，或按单文件 / 整轮一键回退。',
+            providerId: provider.id,
+            modelId: t.activeModelId,
+            streaming: false,
+            interrupted: false,
+            createdAt: Date.now() + 3,
+          };
+          t.items.push(doneMsg);
+          turn.status = 'completed';
+          turn.finishedAt = Date.now() + 4;
+          t.updatedAt = turn.finishedAt;
+          runningTimers.delete(t.id);
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(doneMsg) });
+          emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+          finalizePendingSwitch();
+          emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+          drainNextFollowUpIfIdle(t);
+        };
+
+        runningTimers.set(t.id, {
+          turnId: turn.id,
+          cancel: () => {
+            cancelled = true;
+            if (timerId !== null) clearTimeout(timerId);
+            runningTimers.delete(t.id);
+          },
+        });
+        timerId = setTimeout(runMultiEdit, Math.max(20, chunkDelayMs));
+        return {
+          status: 'started',
+          turn: { ...turn },
+          snapshot: toSnapshot(t),
+        };
+      }
+
+      if (text.includes('[budget-pause]')) {
+        timerId = setTimeout(() => {
+          if (cancelled) return;
+          const firstAsst = t.items.find(
+            (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
+              it.kind === 'assistantMessage' && it.id === assistantId,
+          );
+          if (firstAsst) {
+            firstAsst.text = '已完成前 16 步模块排查，剩余子模块待继续检查。';
+            firstAsst.streaming = false;
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(firstAsst) });
+          }
+          const pauseNotice: ConversationItem = {
+            kind: 'systemNotice',
+            id: nextId('item'),
+            turnId: turn.id,
+            tone: 'warning',
+            text: '已达到单轮工具调用安全上限（16 步），任务已自动暂停。请核对当前进展，可点击「继续执行」让助手接着完成剩余步骤。',
+            createdAt: Date.now(),
+          };
+          t.items.push(pauseNotice);
+          turn.status = 'interrupted';
+          turn.error = '已达到单轮工具调用上限（16 步），已暂停自动执行';
+          turn.finishedAt = Date.now();
+          t.updatedAt = turn.finishedAt;
+          runningTimers.delete(t.id);
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(pauseNotice) });
+          emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+          emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+        }, Math.max(20, chunkDelayMs));
+        return {
+          status: 'started',
+          turn: { ...turn },
+          snapshot: toSnapshot(t),
+        };
+      }
 
       const isCmdStreamPrompt = text.includes('[cmd-stream]');
       if (isCmdStreamPrompt) {
@@ -1664,12 +2242,29 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           }
 
           if (editAct) {
+            const hintPath = 'src/SessionLatencyHint.tsx';
+            const oldHint = mockFiles.get(hintPath) ?? INITIAL_MOCK_FILES[hintPath]!;
+            const newHint = [
+              'import React from "react";',
+              'import { Badge, Button, Inline } from "@sukit/primitives";',
+              '',
+              'export function SessionLatencyHint({ latencyMs }: { latencyMs: number }) {',
+              '  return (',
+              '    <Inline gap={2}>',
+              '      <Badge tone="positive">{`${latencyMs} ms`}</Badge>',
+              '      <Button variant="ghost" size="xs">详情</Button>',
+              '    </Inline>',
+              '  );',
+              '}',
+            ].join('\n');
+            mockFiles.set(hintPath, newHint);
+            const undoTok = nextId('undo');
             editAct.state = 'succeeded';
             editAct.detail = '+7 / -1 行 · 新 sha256 9f2c8d41b30a';
             editAct.outputText = JSON.stringify(
               {
                 ok: true,
-                path: 'src/SessionLatencyHint.tsx',
+                path: hintPath,
                 newSha256: '9f2c8d41b30a77e12904bc8812ef0034aa91bc228833445566778899aabbccdd',
                 addedLines: 8,
                 removedLines: 1,
@@ -1678,8 +2273,20 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
               2,
             );
             editAct.exitCode = 0;
-            editAct.undoToken = nextId('undo');
+            editAct.undoToken = undoTok;
             editAct.undone = false;
+            t.fileChanges.push({
+              id: nextId('fchg'),
+              turnId: turn.id,
+              actionItemId: editAct.id,
+              undoToken: undoTok,
+              filePath: hintPath,
+              existedBefore: true,
+              oldContent: oldHint,
+              newContent: newHint,
+              source: 'fileEdit',
+              undone: false,
+            });
             emit(t.id, { type: 'itemUpserted', item: structuredClone(editAct) });
           }
 
@@ -2390,6 +2997,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         compactionCutoffIndex:
           clonedItems.length > 0 ? Math.min(src.compactionCutoffIndex, clonedItems.length) : 0,
         queuedPrompts: [],
+        todos: structuredClone(src.todos),
+        fileChanges: [],
         turns: clonedTurns,
         items: clonedItems,
         updatedAt: now,
@@ -2564,6 +3173,23 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       if (!target || target.state !== 'succeeded' || !target.undoToken || target.undone) {
         throw new Error('该操作不可撤销或已被撤销');
       }
+      const ledgerEntry = t.fileChanges.find(
+        (c) => c.actionItemId === target.id && !c.undone,
+      );
+      if (ledgerEntry) {
+        const current = mockFiles.get(ledgerEntry.filePath);
+        if (current !== ledgerEntry.newContent) {
+          throw new Error(
+            `安全拒绝撤销：文件 \`${ledgerEntry.filePath}\` 已被后续操作修改，请使用按文件回退`,
+          );
+        }
+        if (ledgerEntry.existedBefore) {
+          mockFiles.set(ledgerEntry.filePath, ledgerEntry.oldContent);
+        } else {
+          mockFiles.delete(ledgerEntry.filePath);
+        }
+        ledgerEntry.undone = true;
+      }
       target.undone = true;
       target.undoToken = null;
       target.detail = target.detail ? `${target.detail} · 已撤销` : '已撤销';
@@ -2581,6 +3207,162 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       emit(t.id, { type: 'itemUpserted', item: structuredClone(notice) });
       emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
       return toSnapshot(t);
+    },
+
+    async revertFile(input: RevertFileInput): Promise<RevertFileResult> {
+      const t = threads.get(input.threadId);
+      if (!t) throw new Error(`未找到会话：${input.threadId}`);
+      if (runningTimers.has(t.id)) {
+        throw new Error('当前对话正在运行，请先等待完成或停止后再回退文件');
+      }
+      const matching = t.fileChanges.filter(
+        (c) => !c.undone && c.filePath === input.filePath && c.source === 'fileEdit',
+      );
+      if (matching.length === 0) {
+        throw new Error(`文件 \`${input.filePath}\` 当前没有可回退的修改记录`);
+      }
+      const first = matching[0]!;
+      const last = matching[matching.length - 1]!;
+      if (mockFiles.get(input.filePath) !== last.newContent) {
+        throw new Error(`安全拒绝回退：文件 \`${input.filePath}\` 已在外部被修改`);
+      }
+      if (first.existedBefore) {
+        mockFiles.set(input.filePath, first.oldContent);
+      } else {
+        mockFiles.delete(input.filePath);
+      }
+      for (const ch of matching) {
+        ch.undone = true;
+        const act = t.items.find(
+          (it): it is Extract<ConversationItem, { kind: 'action' }> =>
+            it.kind === 'action' && it.id === ch.actionItemId,
+        );
+        if (act) {
+          act.undone = true;
+          act.undoToken = null;
+          if (!act.detail?.includes('已撤销')) {
+            act.detail = act.detail ? `${act.detail} · 已撤销` : '已撤销';
+          }
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(act) });
+        }
+      }
+      const detail = `已合并回退 ${matching.length} 次修改并恢复初始基线`;
+      const notice: ConversationItem = {
+        kind: 'systemNotice',
+        id: nextId('item'),
+        turnId: null,
+        tone: 'info',
+        text: `已将 \`${input.filePath}\` 回退至对话初始基线（${detail}）`,
+        createdAt: Date.now(),
+      };
+      t.items.push(notice);
+      t.updatedAt = notice.createdAt;
+      emit(t.id, { type: 'itemUpserted', item: structuredClone(notice) });
+      emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+      return {
+        filePath: input.filePath,
+        detail,
+        snapshot: toSnapshot(t),
+      };
+    },
+
+    async undoTurnEdits(input: UndoTurnInput): Promise<UndoTurnResult> {
+      const t = threads.get(input.threadId);
+      if (!t) throw new Error(`未找到会话：${input.threadId}`);
+      if (runningTimers.has(t.id)) {
+        throw new Error('当前对话正在运行，请先等待完成或停止后再回退整轮修改');
+      }
+      const active = t.fileChanges.filter((c) => !c.undone && c.source === 'fileEdit');
+      const turnRows = active.filter((c) => c.turnId === input.turnId);
+      if (turnRows.length === 0) {
+        throw new Error('该轮次没有可回退的受管文件修改记录');
+      }
+      const fileOrder = [...new Set(turnRows.map((r) => r.filePath))];
+      for (const fp of fileOrder) {
+        const rowsForFile = turnRows.filter((r) => r.filePath === fp);
+        const lastInTurn = rowsForFile[rowsForFile.length - 1]!;
+        const globalRows = active.filter((r) => r.filePath === fp);
+        const globalLast = globalRows[globalRows.length - 1]!;
+        if (globalLast.id !== lastInTurn.id || mockFiles.get(fp) !== lastInTurn.newContent) {
+          throw new Error(`安全拒绝整轮回退：文件 \`${fp}\` 在后续轮次或外部已有新修改`);
+        }
+      }
+      for (const fp of [...fileOrder].reverse()) {
+        const rowsForFile = turnRows.filter((r) => r.filePath === fp);
+        const firstInTurn = rowsForFile[0]!;
+        if (firstInTurn.existedBefore) {
+          mockFiles.set(fp, firstInTurn.oldContent);
+        } else {
+          mockFiles.delete(fp);
+        }
+        for (const ch of rowsForFile) {
+          ch.undone = true;
+          const act = t.items.find(
+            (it): it is Extract<ConversationItem, { kind: 'action' }> =>
+              it.kind === 'action' && it.id === ch.actionItemId,
+          );
+          if (act) {
+            act.undone = true;
+            act.undoToken = null;
+            if (!act.detail?.includes('已撤销')) {
+              act.detail = act.detail ? `${act.detail} · 已撤销` : '已撤销';
+            }
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(act) });
+          }
+        }
+      }
+      const detail = `已原子回退该轮修改的 ${fileOrder.length} 个文件：${fileOrder.join('、')}`;
+      const notice: ConversationItem = {
+        kind: 'systemNotice',
+        id: nextId('item'),
+        turnId: input.turnId,
+        tone: 'info',
+        text: detail,
+        createdAt: Date.now(),
+      };
+      t.items.push(notice);
+      t.updatedAt = notice.createdAt;
+      emit(t.id, { type: 'itemUpserted', item: structuredClone(notice) });
+      emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+      return {
+        revertedFiles: fileOrder,
+        detail,
+        snapshot: toSnapshot(t),
+      };
+    },
+
+    async readFilePreview(input: ReadFilePreviewInput): Promise<FilePreviewResult> {
+      const cleanPath = input.path.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+      const content =
+        mockFiles.get(cleanPath) ??
+        INITIAL_MOCK_FILES[cleanPath] ??
+        `// ${cleanPath}\nexport const placeholder = true;`;
+      const rawLines = content.split('\n');
+      const totalLines = rawLines.length;
+      const radius = Math.min(80, Math.max(5, input.contextLines ?? 20));
+      const focusLine =
+        typeof input.line === 'number' && input.line >= 1
+          ? Math.min(totalLines, Math.max(1, input.line))
+          : null;
+      const startLine = focusLine ? Math.max(1, focusLine - radius) : 1;
+      const endLine = focusLine
+        ? Math.min(totalLines, focusLine + radius)
+        : Math.min(totalLines, radius * 2);
+      const lines = [];
+      for (let ln = startLine; ln <= endLine; ln += 1) {
+        lines.push({
+          lineNumber: ln,
+          text: rawLines[ln - 1] ?? '',
+        });
+      }
+      return {
+        path: cleanPath,
+        totalLines,
+        startLine,
+        endLine,
+        focusLine,
+        lines,
+      };
     },
 
     async listProviders(): Promise<ProviderProfile[]> {

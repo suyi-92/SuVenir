@@ -2,14 +2,39 @@ import React from 'react';
 import { CodeCard } from '@sukit/workbench';
 import {
   parseMarkdownBlocks,
+  parseWorkspaceFileRef,
   type InlineToken,
 } from './markdownParser.ts';
 
 export * from './markdownParser.ts';
 
-function renderInline(tokens: InlineToken[]): React.ReactNode {
+function renderInline(
+  tokens: InlineToken[],
+  onOpenFileRef?: (path: string, line: number | null) => void,
+): React.ReactNode {
   return tokens.map((tok, idx) => {
     if (tok.type === 'code') {
+      if (onOpenFileRef) {
+        const fileRef = parseWorkspaceFileRef(tok.value);
+        if (fileRef) {
+          return (
+            <button
+              key={idx}
+              type="button"
+              className="sudex-inline-code sudex-file-ref-link"
+              title={
+                fileRef.line
+                  ? `在右侧预览 ${fileRef.path} 第 ${fileRef.line} 行`
+                  : `在右侧预览 ${fileRef.path}`
+              }
+              onClick={() => onOpenFileRef(fileRef.path, fileRef.line)}
+              data-testid="sudex-file-ref-link"
+            >
+              {tok.value}
+            </button>
+          );
+        }
+      }
       return (
         <code key={idx} className="sudex-inline-code">
           {tok.value}
@@ -35,9 +60,11 @@ function isNumericCellText(raw: string): boolean {
 export function MarkdownContent({
   text,
   onCopyCode,
+  onOpenFileRef,
 }: {
   text: string;
   onCopyCode?: (code: string) => void;
+  onOpenFileRef?: (path: string, line: number | null) => void;
 }) {
   const blocks = React.useMemo(() => parseMarkdownBlocks(text), [text]);
 
@@ -59,7 +86,7 @@ export function MarkdownContent({
         if (block.type === 'heading') {
           return (
             <div key={idx} className="sudex-md-heading" data-level={block.level}>
-              {renderInline(block.tokens)}
+              {renderInline(block.tokens, onOpenFileRef)}
             </div>
           );
         }
@@ -76,7 +103,7 @@ export function MarkdownContent({
                   <tr>
                     {block.headers.map((cell, ci) => (
                       <th key={ci} data-numeric={numericCols[ci] ? 'true' : undefined}>
-                        {renderInline(cell)}
+                        {renderInline(cell, onOpenFileRef)}
                       </th>
                     ))}
                   </tr>
@@ -86,7 +113,7 @@ export function MarkdownContent({
                     <tr key={ri}>
                       {row.map((cell, ci) => (
                         <td key={ci} data-numeric={numericCols[ci] ? 'true' : undefined}>
-                          {renderInline(cell)}
+                          {renderInline(cell, onOpenFileRef)}
                         </td>
                       ))}
                     </tr>
@@ -105,7 +132,7 @@ export function MarkdownContent({
                   key={itemIdx}
                   style={item.indent > 0 ? { marginLeft: `${item.indent * 16}px` } : undefined}
                 >
-                  {renderInline(item.tokens)}
+                  {renderInline(item.tokens, onOpenFileRef)}
                 </li>
               ))}
             </ul>
@@ -120,7 +147,7 @@ export function MarkdownContent({
                   key={itemIdx}
                   style={item.indent > 0 ? { marginLeft: `${item.indent * 16}px` } : undefined}
                 >
-                  {renderInline(item.tokens)}
+                  {renderInline(item.tokens, onOpenFileRef)}
                 </li>
               ))}
             </ol>
@@ -129,7 +156,7 @@ export function MarkdownContent({
 
         return (
           <p key={idx} className="sudex-md-paragraph">
-            {renderInline(block.tokens)}
+            {renderInline(block.tokens, onOpenFileRef)}
           </p>
         );
       })}

@@ -3460,6 +3460,8 @@ dependencies = [
 name = "sudex-local-tools"
 version = "0.1.0"
 dependencies = [
+ "glob",
+ "regex",
  "serde",
  "serde_json",
  "sha2",

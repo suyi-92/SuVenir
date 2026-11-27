@@ -14,15 +14,16 @@ use crate::sukit::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use sudex_protocol::{OperationState, WorkspaceInfo};
+use sudex_protocol::{FilePreviewLine, FilePreviewResult, OperationState, WorkspaceInfo};
 use sudex_runtime::tools::{
-    BoxToolFuture, ExecutionPermit, OutputChunkSink, PreparedAction, ToolCallRequest,
-    ToolExecutionOutput, ToolProvider, ToolSpec, UndoEditResult,
+    BoxToolFuture, ExecutionPermit, OutputChunkSink, PreparedAction, RecordedFileEdit,
+    ToolCallRequest, ToolExecutionOutput, ToolProvider, ToolSpec, UndoEditResult,
+    WorkspaceFileDigest,
 };
 use tokio::sync::watch;
 
@@ -101,6 +102,9 @@ pub struct LocalCodingToolProvider {
         Mutex<(VecDeque<(String, String)>, HashMap<(String, String), StagedCommandRun>)>,
     undo_records: Mutex<(VecDeque<String>, HashMap<String, UndoFileEditRecord>)>,
     call_undo_tokens: Mutex<(VecDeque<(String, String)>, HashMap<(String, String), String>)>,
+    call_ledger_entries:
+        Mutex<(VecDeque<(String, String)>, HashMap<(String, String), RecordedFileEdit>)>,
+    path_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
     undo_exec_lock: Mutex<()>,
     undo_seq: AtomicU64,
 }
@@ -119,6 +123,8 @@ impl LocalCodingToolProvider {
             staged_commands: Mutex::new((VecDeque::new(), HashMap::new())),
             undo_records: Mutex::new((VecDeque::new(), HashMap::new())),
             call_undo_tokens: Mutex::new((VecDeque::new(), HashMap::new())),
+            call_ledger_entries: Mutex::new((VecDeque::new(), HashMap::new())),
+            path_locks: Mutex::new(HashMap::new()),
             undo_exec_lock: Mutex::new(()),
             undo_seq: AtomicU64::new(1),
         };
@@ -126,6 +132,71 @@ impl LocalCodingToolProvider {
             let _ = provider.set_workspace_path(Some(ws));
         }
         provider
+    }
+
+    fn lock_for_path(&self, full_path: &Path) -> Arc<Mutex<()>> {
+        let mut guard = self
+            .path_locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.len() > 256 {
+            guard.retain(|_, arc| Arc::strong_count(arc) > 1);
+        }
+        guard
+            .entry(full_path.to_path_buf())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
+    fn atomic_write_bytes(&self, target: &Path, rel_posix: &str, bytes: &[u8]) -> Result<(), String> {
+        let parent = target
+            .parent()
+            .ok_or_else(|| format!("无法解析目标文件父目录 ({rel_posix})"))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("创建父目录失败 ({rel_posix})：{e}"))?;
+        let tmp_name = format!(
+            ".sudex-atomic-{}-{}.tmp",
+            std::process::id(),
+            self.undo_seq.fetch_add(1, Ordering::Relaxed)
+        );
+        let tmp_path = parent.join(tmp_name);
+        {
+            use std::io::Write;
+            let mut file = std::fs::File::create(&tmp_path)
+                .map_err(|e| format!("创建原子写临时文件失败 ({rel_posix})：{e}"))?;
+            file.write_all(bytes)
+                .map_err(|e| {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    format!("写入原子写临时文件失败 ({rel_posix})：{e}")
+                })?;
+            let _ = file.sync_all();
+        }
+        let mut renamed = false;
+        let mut last_err = None;
+        for attempt in 0..3 {
+            match std::fs::rename(&tmp_path, target) {
+                Ok(()) => {
+                    renamed = true;
+                    break;
+                }
+                Err(err) => {
+                    last_err = Some(err);
+                    if attempt < 2 {
+                        std::thread::sleep(Duration::from_millis(15 * (attempt as u64 + 1)));
+                    }
+                }
+            }
+        }
+        if !renamed {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!(
+                "原子替换目标文件失败 ({rel_posix})：{}",
+                last_err
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "未知 I/O 错误".into())
+            ));
+        }
+        Ok(())
     }
 
     pub fn set_workspace_path(&self, root: Option<PathBuf>) -> Result<WorkspaceInfo, String> {
@@ -230,6 +301,7 @@ impl LocalCodingToolProvider {
         &self,
         call_key: (String, String),
         entry: UndoFileEditRecord,
+        new_bytes: Vec<u8>,
     ) -> String {
         let seq = self.undo_seq.fetch_add(1, Ordering::Relaxed);
         let ts = SystemTime::now()
@@ -237,6 +309,16 @@ impl LocalCodingToolProvider {
             .map(|d| d.as_millis())
             .unwrap_or(0);
         let token = format!("undo-{ts}-{seq}");
+
+        let ledger = RecordedFileEdit {
+            undo_token: token.clone(),
+            file_path: entry.rel_posix.clone(),
+            existed_before: entry.existed_before,
+            old_sha256: entry.old_sha256.clone(),
+            new_sha256: entry.new_sha256.clone(),
+            old_bytes: entry.old_bytes.clone(),
+            new_bytes,
+        };
 
         if let Ok(mut guard) = self.undo_records.lock() {
             let (order, map) = &mut *guard;
@@ -259,7 +341,20 @@ impl LocalCodingToolProvider {
                 }
                 order.push_back(call_key.clone());
             }
-            map.insert(call_key, token.clone());
+            map.insert(call_key.clone(), token.clone());
+        }
+
+        if let Ok(mut guard) = self.call_ledger_entries.lock() {
+            let (order, map) = &mut *guard;
+            if !map.contains_key(&call_key) {
+                if order.len() >= MAX_UNDO_RECORDS {
+                    if let Some(oldest) = order.pop_front() {
+                        map.remove(&oldest);
+                    }
+                }
+                order.push_back(call_key.clone());
+            }
+            map.insert(call_key, ledger);
         }
 
         token
@@ -348,23 +443,13 @@ impl LocalCodingToolProvider {
                     }
                     let norm_old = raw_old.replace("\r\n", "\n");
                     let norm_new = raw_new.replace("\r\n", "\n");
-                    let match_count = working.matches(&norm_old).count();
-                    if match_count == 0 {
-                        return Err(format!(
-                            "第 {} 处编辑的 old_text 在 {} 中未找到匹配（0 次命中），请先 file_read 核对精确源码缩进与内容",
-                            idx + 1,
-                            resolved.rel_posix
-                        ));
-                    }
-                    if match_count > 1 {
-                        return Err(format!(
-                            "第 {} 处编辑的 old_text 在 {} 中命中了 {} 处（非唯一），请增加前后上下文行以确保精确替换",
-                            idx + 1,
-                            resolved.rel_posix,
-                            match_count
-                        ));
-                    }
-                    working = working.replacen(&norm_old, &norm_new, 1);
+                    working = apply_edit_block_tiered(
+                        &working,
+                        &norm_old,
+                        &norm_new,
+                        idx + 1,
+                        &resolved.rel_posix,
+                    )?;
                 }
 
                 let restored_clean = if uses_crlf {
@@ -512,6 +597,11 @@ impl LocalCodingToolProvider {
             ));
         }
 
+        let path_lock = self.lock_for_path(&rechecked.full_path);
+        let _file_guard = path_lock
+            .lock()
+            .map_err(|_| format!("获取文件写入串行锁失败 ({})", staged.rel_posix))?;
+
         // Mandatory TOCTOU verification against concurrent external modifications during approval wait
         if staged.existed_at_prepare {
             if !rechecked.full_path.is_file() {
@@ -536,13 +626,7 @@ impl LocalCodingToolProvider {
             ));
         }
 
-        if let Some(parent) = rechecked.full_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("创建父目录失败 ({})：{e}", staged.rel_posix))?;
-        }
-
-        std::fs::write(&rechecked.full_path, &staged.final_bytes)
-            .map_err(|e| format!("写入文件失败 ({})：{e}", staged.rel_posix))?;
+        self.atomic_write_bytes(&rechecked.full_path, &staged.rel_posix, &staged.final_bytes)?;
 
         let verify_bytes = std::fs::read(&rechecked.full_path)
             .map_err(|e| format!("写入后核对文件失败：{e}"))?;
@@ -562,6 +646,7 @@ impl LocalCodingToolProvider {
                 new_sha256: disk_new_sha.clone(),
                 old_bytes: staged.old_bytes,
             },
+            verify_bytes,
         );
 
         let output_json = serde_json::to_string_pretty(&json!({
@@ -644,11 +729,39 @@ impl LocalCodingToolProvider {
                     let case_sensitive = call
                         .arguments
                         .get("case_sensitive")
+                        .or_else(|| call.arguments.get("caseSensitive"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let is_regex = call
+                        .arguments
+                        .get("is_regex")
+                        .or_else(|| call.arguments.get("isRegex"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let glob_pattern = call
+                        .arguments
+                        .get("glob")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let context_lines = call
+                        .arguments
+                        .get("context_lines")
+                        .or_else(|| call.arguments.get("contextLines"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        .min(5) as usize;
+                    let include_ignored = call
+                        .arguments
+                        .get("include_ignored")
+                        .or_else(|| call.arguments.get("includeIgnored"))
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
                     let max_results = call
                         .arguments
                         .get("max_results")
+                        .or_else(|| call.arguments.get("maxResults"))
                         .and_then(Value::as_u64)
                         .unwrap_or(40)
                         .clamp(1, 100) as usize;
@@ -673,10 +786,16 @@ impl LocalCodingToolProvider {
                         execute_workspace_search(
                             &root_bg,
                             &full_bg,
-                            &query,
-                            &extensions,
-                            case_sensitive,
-                            max_results,
+                            WorkspaceSearchOptions {
+                                query: &query,
+                                extensions: &extensions,
+                                glob_pattern: glob_pattern.as_deref(),
+                                case_sensitive,
+                                is_regex,
+                                context_lines,
+                                include_ignored,
+                                max_results,
+                            },
                         )
                     })
                     .await
@@ -960,14 +1079,18 @@ impl ToolProvider for LocalCodingToolProvider {
             },
             ToolSpec {
                 name: "workspace_search".into(),
-                description: "在工作区文本源码中按关键词精确检索（只读免审批，最小范围扫描，最多返回行号与片段）。".into(),
+                description: "在工作区文本源码中按字面量或正则表达式检索（只读免审批，默认遵循 .gitignore，支持 glob 文件过滤、前后上下文行与截断原因回执）。".into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
-                        "query": { "type": "string", "description": "要检索的关键字或代码片段" },
+                        "query": { "type": "string", "description": "要检索的关键字、代码片段或正则表达式" },
                         "path": { "type": "string", "description": "限定子目录或文件路径（可选）" },
+                        "glob": { "type": "string", "description": "可选 glob 文件路径过滤，如 \"*.tsx\" 或 \"packages/ui/**/*.ts\"" },
                         "extensions": { "type": "array", "items": { "type": "string" }, "description": "限定文件扩展名，例如 [\"tsx\", \"ts\", \"css\"]" },
+                        "is_regex": { "type": "boolean", "description": "是否按正则表达式匹配，默认 false" },
                         "case_sensitive": { "type": "boolean", "description": "是否区分大小写，默认 false" },
+                        "context_lines": { "type": "integer", "minimum": 0, "maximum": 5, "description": "每处命中附带的前后上下文行数 (0..=5)，默认 0" },
+                        "include_ignored": { "type": "boolean", "description": "是否包含 .gitignore 忽略的普通文本文件，默认 false" },
                         "max_results": { "type": "integer", "minimum": 1, "maximum": 100, "description": "最大返回条数，默认 40" }
                     },
                     "required": ["query"]
@@ -1271,6 +1394,25 @@ impl ToolProvider for LocalCodingToolProvider {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .ok_or_else(|| "workspace_search 缺少非空查询词 query".to_string())?;
+                    let is_regex = call
+                        .arguments
+                        .get("is_regex")
+                        .or_else(|| call.arguments.get("isRegex"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if is_regex {
+                        regex::RegexBuilder::new(query)
+                            .size_limit(1 << 20)
+                            .build()
+                            .map_err(|e| format!("workspace_search 正则表达式语法无效：{e}"))?;
+                    }
+                    if let Some(g) = call.arguments.get("glob").and_then(Value::as_str) {
+                        let g_trim = g.trim();
+                        if !g_trim.is_empty() {
+                            glob::Pattern::new(g_trim)
+                                .map_err(|e| format!("workspace_search glob 模式无效：{e}"))?;
+                        }
+                    }
                     let raw_path = call.arguments.get("path").and_then(Value::as_str);
                     let resolved =
                         resolve_workspace_path(&root, raw_path, true, AccessMode::Read)?;
@@ -1525,6 +1667,11 @@ impl ToolProvider for LocalCodingToolProvider {
             ));
         }
 
+        let path_lock = self.lock_for_path(&rechecked.full_path);
+        let _file_guard = path_lock
+            .lock()
+            .map_err(|_| format!("获取文件撤销锁失败 ({})", record.rel_posix))?;
+
         let current_bytes = std::fs::read(&rechecked.full_path)
             .map_err(|e| format!("撤销前读取文件失败 ({})：{e}", record.rel_posix))?;
         let current_sha = sha256_hex(&current_bytes);
@@ -1538,46 +1685,7 @@ impl ToolProvider for LocalCodingToolProvider {
         }
 
         let detail = if record.existed_before {
-            let parent = rechecked
-                .full_path
-                .parent()
-                .ok_or_else(|| "无法解析目标文件父目录".to_string())?;
-            let tmp_name = format!(
-                ".sudex-undo-{}-{}.tmp",
-                std::process::id(),
-                self.undo_seq.fetch_add(1, Ordering::Relaxed)
-            );
-            let tmp_path = parent.join(tmp_name);
-            std::fs::write(&tmp_path, &record.old_bytes)
-                .map_err(|e| format!("写入撤销临时文件失败 ({})：{e}", record.rel_posix))?;
-
-            let mut renamed = false;
-            let mut last_err = None;
-            for attempt in 0..3 {
-                match std::fs::rename(&tmp_path, &rechecked.full_path) {
-                    Ok(()) => {
-                        renamed = true;
-                        break;
-                    }
-                    Err(err) => {
-                        last_err = Some(err);
-                        if attempt < 2 {
-                            std::thread::sleep(Duration::from_millis(15 * (attempt as u64 + 1)));
-                        }
-                    }
-                }
-            }
-            if !renamed {
-                let _ = std::fs::remove_file(&tmp_path);
-                return Err(format!(
-                    "原子恢复原文件失败 ({})：{}",
-                    record.rel_posix,
-                    last_err
-                        .map(|e| e.to_string())
-                        .unwrap_or_else(|| "未知 I/O 错误".into())
-                ));
-            }
-
+            self.atomic_write_bytes(&rechecked.full_path, &record.rel_posix, &record.old_bytes)?;
             let verify_bytes = std::fs::read(&rechecked.full_path)
                 .map_err(|e| format!("撤销后校验文件失败 ({})：{e}", record.rel_posix))?;
             if sha256_hex(&verify_bytes) != record.old_sha256 {
@@ -1603,6 +1711,141 @@ impl ToolProvider for LocalCodingToolProvider {
             file_path: record.rel_posix,
             detail,
         })
+    }
+
+    fn take_edit_ledger_entry(&self, turn_id: &str, tool_call_id: &str) -> Option<RecordedFileEdit> {
+        let mut guard = self.call_ledger_entries.lock().ok()?;
+        let key = (turn_id.to_string(), tool_call_id.to_string());
+        let (order, map) = &mut *guard;
+        order.retain(|k| k != &key);
+        map.remove(&key)
+    }
+
+    fn restore_file_bytes_in(
+        &self,
+        workspace_root: Option<&str>,
+        rel_path: &str,
+        expected_current_sha256: &str,
+        existed_before: bool,
+        target_bytes: &[u8],
+        target_sha256: &str,
+    ) -> Result<UndoEditResult, String> {
+        let _exec_guard = self
+            .undo_exec_lock
+            .lock()
+            .map_err(|_| "恢复执行串行锁异常".to_string())?;
+        let current_root = self.resolve_call_workspace_root(workspace_root)?;
+        reject_lexical_symlinks_under_root(&current_root, rel_path)?;
+        let rechecked =
+            resolve_workspace_path(&current_root, Some(rel_path), false, AccessMode::Write)?;
+
+        let path_lock = self.lock_for_path(&rechecked.full_path);
+        let _file_guard = path_lock
+            .lock()
+            .map_err(|_| format!("获取文件恢复锁失败 ({})", rechecked.rel_posix))?;
+
+        if !rechecked.full_path.is_file() {
+            return Err(format!(
+                "安全拒绝回退：文件 `{}` 当前不存在，可能已被外部删除或移动",
+                rechecked.rel_posix
+            ));
+        }
+
+        let current_bytes = std::fs::read(&rechecked.full_path)
+            .map_err(|e| format!("回退前读取文件失败 ({})：{e}", rechecked.rel_posix))?;
+        let current_sha = sha256_hex(&current_bytes);
+        if !current_sha.eq_ignore_ascii_case(expected_current_sha256) {
+            return Err(format!(
+                "安全拒绝回退：文件 `{}` 已被外部或后续操作修改（当前 sha256 {} 与账本最新摘要 {} 不一致），已中止回退以保护最新内容",
+                rechecked.rel_posix,
+                safe_char_prefix(&current_sha, 12),
+                safe_char_prefix(expected_current_sha256, 12)
+            ));
+        }
+
+        let detail = if existed_before {
+            self.atomic_write_bytes(&rechecked.full_path, &rechecked.rel_posix, target_bytes)?;
+            let verify_bytes = std::fs::read(&rechecked.full_path)
+                .map_err(|e| format!("回退后校验文件失败 ({})：{e}", rechecked.rel_posix))?;
+            if !sha256_hex(&verify_bytes).eq_ignore_ascii_case(target_sha256) {
+                return Err("回退写回后 SHA-256 与目标基线不一致".into());
+            }
+            format!(
+                "已原子恢复至基线 sha256 {}",
+                safe_char_prefix(target_sha256, 12)
+            )
+        } else {
+            std::fs::remove_file(&rechecked.full_path)
+                .map_err(|e| format!("删除新建文件失败 ({})：{e}", rechecked.rel_posix))?;
+            "已移除由会话新建的文件".to_string()
+        };
+
+        Ok(UndoEditResult {
+            file_path: rechecked.rel_posix,
+            detail,
+        })
+    }
+
+    fn inspect_workspace_file_sha256(
+        &self,
+        workspace_root: Option<&str>,
+        rel_path: &str,
+    ) -> Result<Option<String>, String> {
+        let root = self.resolve_call_workspace_root(workspace_root)?;
+        reject_lexical_symlinks_under_root(&root, rel_path)?;
+        let resolved = resolve_workspace_path(&root, Some(rel_path), false, AccessMode::Read)?;
+        if !resolved.full_path.exists() {
+            return Ok(None);
+        }
+        let meta = std::fs::metadata(&resolved.full_path)
+            .map_err(|e| format!("读取文件元数据失败 ({})：{e}", resolved.rel_posix))?;
+        if !meta.is_file() || meta.len() > MAX_READ_FILE_BYTES {
+            return Ok(None);
+        }
+        let bytes = std::fs::read(&resolved.full_path)
+            .map_err(|e| format!("读取文件校验摘要失败 ({})：{e}", resolved.rel_posix))?;
+        Ok(Some(sha256_hex(&bytes)))
+    }
+
+    fn capture_workspace_dirty_digest(
+        &self,
+        workspace_root: Option<&str>,
+    ) -> Option<BTreeMap<String, WorkspaceFileDigest>> {
+        let root = self.resolve_call_workspace_root(workspace_root).ok()?;
+        Some(capture_workspace_dirty_digest_impl(&root))
+    }
+
+    fn compute_unified_diff(
+        &self,
+        rel_path: &str,
+        old_text: &str,
+        new_text: &str,
+    ) -> Option<(String, u32, u32)> {
+        let summary = generate_unified_diff(rel_path, old_text, new_text, 3);
+        Some((
+            summary.unified_diff,
+            summary.added_lines as u32,
+            summary.removed_lines as u32,
+        ))
+    }
+
+    fn read_file_preview_in(
+        &self,
+        workspace_root: Option<&str>,
+        rel_path: &str,
+        focus_line: Option<usize>,
+        context_lines: usize,
+    ) -> Result<FilePreviewResult, String> {
+        let root = self.resolve_call_workspace_root(workspace_root)?;
+        reject_lexical_symlinks_under_root(&root, rel_path)?;
+        let resolved = resolve_workspace_path(&root, Some(rel_path), false, AccessMode::Read)?;
+        if is_forbidden_reference_path(&resolved.rel_posix) {
+            return Err(format!(
+                "安全拦截：禁止预览敏感或封存路径 ({})",
+                resolved.rel_posix
+            ));
+        }
+        execute_file_preview(&resolved.full_path, &resolved.rel_posix, focus_line, context_lines)
     }
 
     fn query<'a>(&'a self, _operation_id: &'a str) -> BoxToolFuture<'a, OperationState> {
@@ -1912,40 +2155,383 @@ fn execute_workspace_list(
     Ok((out, count))
 }
 
+fn split_logical_lines(text: &str) -> (Vec<&str>, bool) {
+    if text.is_empty() {
+        return (Vec::new(), false);
+    }
+    let had_trailing_nl = text.ends_with('\n');
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if had_trailing_nl && !lines.is_empty() {
+        lines.pop();
+    }
+    (lines, had_trailing_nl)
+}
+
+fn leading_whitespace_prefix(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+        i += 1;
+    }
+    &line[..i]
+}
+
+fn find_nearest_candidate_lines(work_lines: &[&str], old_lines: &[&str]) -> Vec<usize> {
+    let probes: Vec<String> = old_lines
+        .iter()
+        .map(|l| l.trim().to_lowercase())
+        .filter(|l| l.len() >= 3)
+        .take(6)
+        .collect();
+    if probes.is_empty() {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    for (idx, line) in work_lines.iter().enumerate() {
+        let lt = line.trim().to_lowercase();
+        if lt.is_empty() {
+            continue;
+        }
+        let matched = probes.iter().any(|p| {
+            let prefix10: String = p.chars().take(10).collect();
+            lt.contains(p)
+                || (prefix10.chars().count() >= 6 && lt.contains(&prefix10))
+                || (lt.len() >= 6 && p.contains(&lt))
+        });
+        if matched {
+            hits.push(idx + 1);
+            if hits.len() >= 4 {
+                break;
+            }
+        }
+    }
+    hits
+}
+
+fn apply_edit_block_tiered(
+    working: &str,
+    norm_old: &str,
+    norm_new: &str,
+    edit_no: usize,
+    rel_posix: &str,
+) -> Result<String, String> {
+    // Tier 1: Exact substring match
+    let exact_positions: Vec<usize> = working.match_indices(norm_old).map(|(pos, _)| pos).collect();
+    if exact_positions.len() == 1 {
+        return Ok(working.replacen(norm_old, norm_new, 1));
+    }
+    if exact_positions.len() > 1 {
+        let line_locs: Vec<String> = exact_positions
+            .iter()
+            .take(5)
+            .map(|&pos| {
+                let ln = 1 + working[..pos].bytes().filter(|&b| b == b'\n').count();
+                format!("L{ln}")
+            })
+            .collect();
+        return Err(format!(
+            "第 {edit_no} 处编辑的 old_text 在 {rel_posix} 中命中了 {} 处（位置：{}），请增加前后上下文行以确保唯一替换",
+            exact_positions.len(),
+            line_locs.join(", ")
+        ));
+    }
+
+    let (work_lines, work_trailing_nl) = split_logical_lines(working);
+    let (old_lines, _) = split_logical_lines(norm_old);
+    let (new_lines, _) = split_logical_lines(norm_new);
+
+    if !old_lines.is_empty() && old_lines.len() <= work_lines.len() {
+        let win_len = old_lines.len();
+
+        // Tier 2: Line-level trailing-whitespace-tolerant match
+        let mut rtrim_hits = Vec::new();
+        for start in 0..=(work_lines.len() - win_len) {
+            if (0..win_len)
+                .all(|k| work_lines[start + k].trim_end() == old_lines[k].trim_end())
+            {
+                rtrim_hits.push(start);
+            }
+        }
+        if rtrim_hits.len() == 1 {
+            let start = rtrim_hits[0];
+            let mut merged: Vec<String> = Vec::with_capacity(work_lines.len() + new_lines.len());
+            merged.extend(work_lines[..start].iter().map(|s| (*s).to_string()));
+            merged.extend(new_lines.iter().map(|s| (*s).to_string()));
+            merged.extend(work_lines[start + win_len..].iter().map(|s| (*s).to_string()));
+            let mut out = merged.join("\n");
+            if work_trailing_nl && !out.is_empty() {
+                out.push('\n');
+            }
+            return Ok(out);
+        }
+        if rtrim_hits.len() > 1 {
+            let locs: Vec<String> = rtrim_hits
+                .iter()
+                .take(5)
+                .map(|&s| format!("L{}", s + 1))
+                .collect();
+            return Err(format!(
+                "第 {edit_no} 处编辑的 old_text 在 {rel_posix} 中忽略行尾空白后命中了 {} 处（位置：{}），请补充前后上下文行",
+                rtrim_hits.len(),
+                locs.join(", ")
+            ));
+        }
+
+        // Tier 3: Unique trimmed-indentation line match with relative indentation preservation
+        if old_lines.iter().any(|l| !l.trim().is_empty()) {
+            let mut trim_hits = Vec::new();
+            for start in 0..=(work_lines.len() - win_len) {
+                if (0..win_len).all(|k| work_lines[start + k].trim() == old_lines[k].trim()) {
+                    trim_hits.push(start);
+                }
+            }
+            if trim_hits.len() == 1 {
+                let start = trim_hits[0];
+                let anchor_offset = old_lines
+                    .iter()
+                    .position(|l| !l.trim().is_empty())
+                    .unwrap_or(0);
+                let old_lead = leading_whitespace_prefix(old_lines[anchor_offset]);
+                let actual_lead = leading_whitespace_prefix(work_lines[start + anchor_offset]);
+
+                let adjusted_new: Vec<String> = new_lines
+                    .iter()
+                    .map(|nl| {
+                        if nl.trim().is_empty() {
+                            String::new()
+                        } else if old_lead == actual_lead {
+                            (*nl).to_string()
+                        } else if !old_lead.is_empty() && nl.starts_with(old_lead) {
+                            format!("{actual_lead}{}", &nl[old_lead.len()..])
+                        } else if old_lead.is_empty() && !actual_lead.is_empty() {
+                            format!("{actual_lead}{nl}")
+                        } else {
+                            (*nl).to_string()
+                        }
+                    })
+                    .collect();
+
+                let mut merged: Vec<String> =
+                    Vec::with_capacity(work_lines.len() + adjusted_new.len());
+                merged.extend(work_lines[..start].iter().map(|s| (*s).to_string()));
+                merged.extend(adjusted_new);
+                merged.extend(work_lines[start + win_len..].iter().map(|s| (*s).to_string()));
+                let mut out = merged.join("\n");
+                if work_trailing_nl && !out.is_empty() {
+                    out.push('\n');
+                }
+                return Ok(out);
+            }
+            if trim_hits.len() > 1 {
+                let locs: Vec<String> = trim_hits
+                    .iter()
+                    .take(5)
+                    .map(|&s| format!("L{}", s + 1))
+                    .collect();
+                return Err(format!(
+                    "第 {edit_no} 处编辑的 old_text 在 {rel_posix} 中忽略缩进后存在 {} 处相似片段（位置：{}），请补充前后上下文行",
+                    trim_hits.len(),
+                    locs.join(", ")
+                ));
+            }
+        }
+    }
+
+    let candidates = find_nearest_candidate_lines(&work_lines, &old_lines);
+    let candidate_hint = if candidates.is_empty() {
+        String::new()
+    } else {
+        let labels: Vec<String> = candidates.into_iter().map(|ln| format!("L{ln}")).collect();
+        format!("；最近似候选行：{}", labels.join(", "))
+    };
+    Err(format!(
+        "第 {edit_no} 处编辑的 old_text 在 {rel_posix} 中未找到匹配（0 次命中{candidate_hint}），请调用 file_read 核对目标行最新内容"
+    ))
+}
+
+struct GitignoreRule {
+    negated: bool,
+    dir_only: bool,
+    anchored: bool,
+    raw_body: String,
+    pattern: Option<glob::Pattern>,
+}
+
+fn load_gitignore_rules(workspace_root: &Path, target_path: &Path) -> Vec<GitignoreRule> {
+    let mut gitignore_files = vec![workspace_root.join(".gitignore")];
+    if target_path.is_dir() && target_path != workspace_root {
+        let sub = target_path.join(".gitignore");
+        if sub.is_file() {
+            gitignore_files.push(sub);
+        }
+    }
+    let mut rules = Vec::new();
+    for gf in gitignore_files {
+        let Ok(content) = std::fs::read_to_string(&gf) else {
+            continue;
+        };
+        for raw_line in content.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let (negated, rest) = match trimmed.strip_prefix('!') {
+                Some(r) => (true, r.trim()),
+                None => (false, trimmed),
+            };
+            if rest.is_empty() {
+                continue;
+            }
+            let dir_only = rest.ends_with('/');
+            let clean = rest.trim_end_matches('/');
+            let anchored = clean.starts_with('/');
+            let body = clean.trim_start_matches('/').to_string();
+            if body.is_empty() {
+                continue;
+            }
+            let pat = glob::Pattern::new(&body).ok();
+            rules.push(GitignoreRule {
+                negated,
+                dir_only,
+                anchored,
+                raw_body: body,
+                pattern: pat,
+            });
+        }
+    }
+    rules
+}
+
+fn is_ignored_by_rules(rel_posix: &str, is_dir: bool, rules: &[GitignoreRule]) -> bool {
+    if rules.is_empty() || rel_posix.is_empty() || rel_posix == "." {
+        return false;
+    }
+    let segs: Vec<&str> = rel_posix.split('/').filter(|s| !s.is_empty()).collect();
+    if segs.is_empty() {
+        return false;
+    }
+    let file_name = *segs.last().unwrap();
+    let dir_segs = if is_dir {
+        &segs[..]
+    } else {
+        &segs[..segs.len().saturating_sub(1)]
+    };
+    let mut ignored = false;
+    for rule in rules {
+        if rule.dir_only && dir_segs.is_empty() {
+            continue;
+        }
+        let matched = if rule.anchored || rule.raw_body.contains('/') {
+            if rule.dir_only && !is_dir {
+                rel_posix.starts_with(&format!("{}/", rule.raw_body))
+            } else if let Some(pat) = &rule.pattern {
+                pat.matches(rel_posix)
+                    || rel_posix.starts_with(&format!("{}/", rule.raw_body))
+            } else {
+                rel_posix == rule.raw_body
+                    || rel_posix.starts_with(&format!("{}/", rule.raw_body))
+            }
+        } else if rule.dir_only {
+            if let Some(pat) = &rule.pattern {
+                dir_segs.iter().any(|seg| pat.matches(seg))
+            } else {
+                dir_segs.contains(&rule.raw_body.as_str())
+            }
+        } else if let Some(pat) = &rule.pattern {
+            pat.matches(file_name) || segs.iter().any(|seg| pat.matches(seg))
+        } else {
+            file_name == rule.raw_body || segs.contains(&rule.raw_body.as_str())
+        };
+        if matched {
+            ignored = !rule.negated;
+        }
+    }
+    ignored
+}
+
+struct WorkspaceSearchOptions<'a> {
+    query: &'a str,
+    extensions: &'a [String],
+    glob_pattern: Option<&'a str>,
+    case_sensitive: bool,
+    is_regex: bool,
+    context_lines: usize,
+    include_ignored: bool,
+    max_results: usize,
+}
+
 fn execute_workspace_search(
     workspace_root: &Path,
     target_path: &Path,
-    query: &str,
-    extensions: &[String],
-    case_sensitive: bool,
-    max_results: usize,
+    opts: WorkspaceSearchOptions<'_>,
 ) -> Result<(String, usize, usize), String> {
+    let canon_ws = std::fs::canonicalize(workspace_root)
+        .unwrap_or_else(|_| workspace_root.to_path_buf());
+    let canon_target =
+        std::fs::canonicalize(target_path).unwrap_or_else(|_| target_path.to_path_buf());
+    let workspace_root = canon_ws.as_path();
+    let target_path = canon_target.as_path();
+    let compiled_regex = if opts.is_regex {
+        Some(
+            regex::RegexBuilder::new(opts.query)
+                .case_insensitive(!opts.case_sensitive)
+                .size_limit(1 << 20)
+                .build()
+                .map_err(|e| format!("正则表达式语法无效：{e}"))?,
+        )
+    } else {
+        None
+    };
+    let compiled_glob = match opts.glob_pattern {
+        Some(g) if !g.trim().is_empty() => Some(
+            glob::Pattern::new(g.trim())
+                .map_err(|e| format!("glob 过滤模式语法无效：{e}"))?,
+        ),
+        _ => None,
+    };
+    let gitignore_rules = if opts.include_ignored {
+        Vec::new()
+    } else {
+        load_gitignore_rules(workspace_root, target_path)
+    };
+
     let mut files_scanned = 0usize;
+    let mut total_hits = 0usize;
     let mut matches_out: Vec<String> = Vec::new();
-    let query_lower = query.to_lowercase();
+    let mut hit_scan_cap = false;
+    let mut hit_result_cap = false;
+    let query_lower = opts.query.to_lowercase();
 
     #[allow(clippy::too_many_arguments)]
     fn search_file(
         ws_root: &Path,
         file_path: &Path,
-        query: &str,
+        opts: &WorkspaceSearchOptions<'_>,
+        compiled_regex: Option<&regex::Regex>,
+        compiled_glob: Option<&glob::Pattern>,
+        gitignore_rules: &[GitignoreRule],
         query_lower: &str,
-        extensions: &[String],
-        case_sensitive: bool,
-        max_results: usize,
         files_scanned: &mut usize,
+        total_hits: &mut usize,
         matches_out: &mut Vec<String>,
+        hit_scan_cap: &mut bool,
+        hit_result_cap: &mut bool,
     ) {
-        if *files_scanned >= MAX_SEARCH_FILES_SCANNED || matches_out.len() >= max_results {
+        if *files_scanned >= MAX_SEARCH_FILES_SCANNED {
+            *hit_scan_cap = true;
             return;
         }
-        if !extensions.is_empty() {
+        if *total_hits >= opts.max_results {
+            *hit_result_cap = true;
+            return;
+        }
+        if !opts.extensions.is_empty() {
             let ext = file_path
                 .extension()
                 .and_then(|e| e.to_str())
                 .map(|e| e.to_ascii_lowercase())
                 .unwrap_or_default();
-            if !extensions.contains(&ext) {
+            if !opts.extensions.contains(&ext) {
                 return;
             }
         }
@@ -1963,6 +2549,21 @@ fn execute_workspace_search(
         ) else {
             return;
         };
+        if !opts.include_ignored && is_ignored_by_rules(&rel.rel_posix, false, gitignore_rules) {
+            return;
+        }
+        if let Some(gpat) = compiled_glob {
+            let fname = rel.rel_posix.rsplit('/').next().unwrap_or(&rel.rel_posix);
+            let glob_str = gpat.as_str();
+            let glob_ok = if glob_str.contains('/') {
+                gpat.matches(&rel.rel_posix)
+            } else {
+                gpat.matches(fname) || gpat.matches(&rel.rel_posix)
+            };
+            if !glob_ok {
+                return;
+            }
+        }
         let Ok(bytes) = std::fs::read(file_path) else {
             return;
         };
@@ -1974,17 +2575,61 @@ fn execute_workspace_search(
         };
         *files_scanned += 1;
 
-        for (idx, line) in content.lines().enumerate() {
-            let matched = if case_sensitive {
-                line.contains(query)
+        let all_lines: Vec<&str> = content.lines().collect();
+        let mut matched_indices: Vec<usize> = Vec::new();
+        for (idx, line) in all_lines.iter().enumerate() {
+            let matched = if let Some(re) = compiled_regex {
+                re.is_match(line)
+            } else if opts.case_sensitive {
+                line.contains(opts.query)
             } else {
                 line.to_lowercase().contains(query_lower)
             };
             if matched {
-                let snippet: String = line.trim().chars().take(200).collect();
-                matches_out.push(format!("{}:{}: {}", rel.rel_posix, idx + 1, snippet));
-                if matches_out.len() >= max_results {
+                matched_indices.push(idx);
+                *total_hits += 1;
+                if *total_hits >= opts.max_results {
+                    *hit_result_cap = true;
                     break;
+                }
+            }
+        }
+
+        if matched_indices.is_empty() {
+            return;
+        }
+
+        if opts.context_lines == 0 {
+            for idx in matched_indices {
+                let snippet: String = all_lines[idx].trim().chars().take(200).collect();
+                matches_out.push(format!("{}:{}: {}", rel.rel_posix, idx + 1, snippet));
+            }
+        } else {
+            let matched_set: std::collections::HashSet<usize> =
+                matched_indices.iter().copied().collect();
+            let mut windows: Vec<(usize, usize)> = Vec::new();
+            for &idx in &matched_indices {
+                let s = idx.saturating_sub(opts.context_lines);
+                let e = (idx + opts.context_lines).min(all_lines.len().saturating_sub(1));
+                if let Some(last) = windows.last_mut() {
+                    if s <= last.1 + 1 {
+                        last.1 = last.1.max(e);
+                        continue;
+                    }
+                }
+                windows.push((s, e));
+            }
+            for (w_idx, (s, e)) in windows.into_iter().enumerate() {
+                if w_idx > 0 {
+                    matches_out.push("--".to_string());
+                }
+                for line_idx in s..=e {
+                    let snippet: String = all_lines[line_idx].trim_end().chars().take(200).collect();
+                    if matched_set.contains(&line_idx) {
+                        matches_out.push(format!("{}:{}: {}", rel.rel_posix, line_idx + 1, snippet));
+                    } else {
+                        matches_out.push(format!("{}:{}- {}", rel.rel_posix, line_idx + 1, snippet));
+                    }
                 }
             }
         }
@@ -1994,15 +2639,23 @@ fn execute_workspace_search(
     fn walk_search(
         ws_root: &Path,
         dir: &Path,
-        query: &str,
+        opts: &WorkspaceSearchOptions<'_>,
+        compiled_regex: Option<&regex::Regex>,
+        compiled_glob: Option<&glob::Pattern>,
+        gitignore_rules: &[GitignoreRule],
         query_lower: &str,
-        extensions: &[String],
-        case_sensitive: bool,
-        max_results: usize,
         files_scanned: &mut usize,
+        total_hits: &mut usize,
         matches_out: &mut Vec<String>,
+        hit_scan_cap: &mut bool,
+        hit_result_cap: &mut bool,
     ) {
-        if *files_scanned >= MAX_SEARCH_FILES_SCANNED || matches_out.len() >= max_results {
+        if *files_scanned >= MAX_SEARCH_FILES_SCANNED {
+            *hit_scan_cap = true;
+            return;
+        }
+        if *total_hits >= opts.max_results {
+            *hit_result_cap = true;
             return;
         }
         let Ok(rd) = std::fs::read_dir(dir) else {
@@ -2012,7 +2665,12 @@ fn execute_workspace_search(
         entries.sort_by_key(|e| e.file_name().to_string_lossy().to_ascii_lowercase());
 
         for entry in entries {
-            if *files_scanned >= MAX_SEARCH_FILES_SCANNED || matches_out.len() >= max_results {
+            if *files_scanned >= MAX_SEARCH_FILES_SCANNED {
+                *hit_scan_cap = true;
+                return;
+            }
+            if *total_hits >= opts.max_results {
+                *hit_result_cap = true;
                 return;
             }
             let Ok(ft) = entry.file_type() else {
@@ -2024,30 +2682,49 @@ fn execute_workspace_search(
             let name = entry.file_name().to_string_lossy().into_owned();
             let path = entry.path();
             if ft.is_dir() {
-                if !should_skip_dir_name(&name) {
-                    walk_search(
-                        ws_root,
-                        &path,
-                        query,
-                        query_lower,
-                        extensions,
-                        case_sensitive,
-                        max_results,
-                        files_scanned,
-                        matches_out,
-                    );
+                if should_skip_dir_name(&name) {
+                    continue;
                 }
+                if !opts.include_ignored {
+                    if let Ok(rel) = resolve_workspace_path(
+                        ws_root,
+                        Some(&path.to_string_lossy()),
+                        true,
+                        AccessMode::Read,
+                    ) {
+                        if is_ignored_by_rules(&rel.rel_posix, true, gitignore_rules) {
+                            continue;
+                        }
+                    }
+                }
+                walk_search(
+                    ws_root,
+                    &path,
+                    opts,
+                    compiled_regex,
+                    compiled_glob,
+                    gitignore_rules,
+                    query_lower,
+                    files_scanned,
+                    total_hits,
+                    matches_out,
+                    hit_scan_cap,
+                    hit_result_cap,
+                );
             } else if ft.is_file() {
                 search_file(
                     ws_root,
                     &path,
-                    query,
+                    opts,
+                    compiled_regex,
+                    compiled_glob,
+                    gitignore_rules,
                     query_lower,
-                    extensions,
-                    case_sensitive,
-                    max_results,
                     files_scanned,
+                    total_hits,
                     matches_out,
+                    hit_scan_cap,
+                    hit_result_cap,
                 );
             }
         }
@@ -2057,38 +2734,255 @@ fn execute_workspace_search(
         search_file(
             workspace_root,
             target_path,
-            query,
+            &opts,
+            compiled_regex.as_ref(),
+            compiled_glob.as_ref(),
+            &gitignore_rules,
             &query_lower,
-            extensions,
-            case_sensitive,
-            max_results,
             &mut files_scanned,
+            &mut total_hits,
             &mut matches_out,
+            &mut hit_scan_cap,
+            &mut hit_result_cap,
         );
     } else {
         walk_search(
             workspace_root,
             target_path,
-            query,
+            &opts,
+            compiled_regex.as_ref(),
+            compiled_glob.as_ref(),
+            &gitignore_rules,
             &query_lower,
-            extensions,
-            case_sensitive,
-            max_results,
             &mut files_scanned,
+            &mut total_hits,
             &mut matches_out,
+            &mut hit_scan_cap,
+            &mut hit_result_cap,
         );
     }
 
-    let hit_count = matches_out.len();
     let mut output = if matches_out.is_empty() {
-        format!("未找到匹配 `{query}` 的结果（共扫描 {files_scanned} 个文件）")
+        format!(
+            "未找到匹配 `{}` 的结果（共扫描 {files_scanned} 个文件）",
+            opts.query
+        )
     } else {
         matches_out.join("\n")
     };
     output.push_str(&format!(
-        "\n---\n共扫描 {files_scanned} 个文本文件，返回 {hit_count} 条匹配"
+        "\n---\n共扫描 {files_scanned} 个文本文件，返回 {total_hits} 条匹配"
     ));
-    Ok((output, files_scanned, hit_count))
+    if hit_scan_cap {
+        output.push_str(&format!(
+            "\n[截断原因: 已达单次扫描文件上限 {MAX_SEARCH_FILES_SCANNED}，请通过 path / glob / extensions 缩小检索范围]"
+        ));
+    } else if hit_result_cap {
+        output.push_str(&format!(
+            "\n[截断原因: 已达返回结果上限 {} 条，可缩小检索条件或调大 max_results]",
+            opts.max_results
+        ));
+    }
+    Ok((output, files_scanned, total_hits))
+}
+
+fn capture_workspace_dirty_digest_impl(root: &Path) -> BTreeMap<String, WorkspaceFileDigest> {
+    let is_git = root.join(".git").exists()
+        || root
+            .parent()
+            .is_some_and(|parent| parent.join(".git").exists());
+    if is_git {
+        let mut cmd = std::process::Command::new("git");
+        cmd.args([
+            "-C",
+            &strip_verbatim_prefix(root),
+            "status",
+            "--porcelain=v1",
+            "-uall",
+        ]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                let mut map = BTreeMap::new();
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines().take(300) {
+                    if line.len() < 4 {
+                        continue;
+                    }
+                    let code = line[..2].trim().to_string();
+                    let raw_rel = line[3..].trim();
+                    let target_rel = match raw_rel.rsplit_once(" -> ") {
+                        Some((_, after)) => after.trim().trim_matches('"'),
+                        None => raw_rel.trim_matches('"'),
+                    };
+                    let Ok(resolved) =
+                        resolve_workspace_path(root, Some(target_rel), false, AccessMode::Read)
+                    else {
+                        continue;
+                    };
+                    if is_forbidden_reference_path(&resolved.rel_posix) {
+                        continue;
+                    }
+                    let sha256 = std::fs::metadata(&resolved.full_path)
+                        .ok()
+                        .filter(|m| m.is_file() && m.len() <= MAX_READ_FILE_BYTES)
+                        .and_then(|_| std::fs::read(&resolved.full_path).ok())
+                        .map(|b| sha256_hex(&b));
+                    map.insert(
+                        resolved.rel_posix,
+                        WorkspaceFileDigest {
+                            status_code: if code.is_empty() { "M".into() } else { code },
+                            sha256,
+                        },
+                    );
+                }
+                return map;
+            }
+        }
+    }
+
+    // Bounded non-Git fallback so temporary / non-Git folders also detect shell-induced file mutations
+    let mut map = BTreeMap::new();
+    let mut scanned = 0usize;
+    fn walk_non_git(
+        ws_root: &Path,
+        dir: &Path,
+        depth: usize,
+        scanned: &mut usize,
+        out: &mut BTreeMap<String, WorkspaceFileDigest>,
+    ) {
+        if depth > 5 || *scanned >= 600 {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in rd.flatten() {
+            if *scanned >= 600 {
+                return;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path();
+            if ft.is_dir() {
+                if !should_skip_dir_name(&name)
+                    && !name.starts_with(".sudex-atomic-")
+                    && !name.eq_ignore_ascii_case(".ssh")
+                    && !name.eq_ignore_ascii_case(".gnupg")
+                {
+                    walk_non_git(ws_root, &path, depth + 1, scanned, out);
+                }
+            } else if ft.is_file() && !name.starts_with(".sudex-atomic-") {
+                let Ok(meta) = entry.metadata() else {
+                    continue;
+                };
+                if meta.len() > MAX_SEARCH_FILE_BYTES {
+                    continue;
+                }
+                let Ok(rel) = resolve_workspace_path(
+                    ws_root,
+                    Some(&path.to_string_lossy()),
+                    false,
+                    AccessMode::Read,
+                ) else {
+                    continue;
+                };
+                if is_forbidden_reference_path(&rel.rel_posix) {
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(&path) else {
+                    continue;
+                };
+                *scanned += 1;
+                out.insert(
+                    rel.rel_posix,
+                    WorkspaceFileDigest {
+                        status_code: "F".into(),
+                        sha256: Some(sha256_hex(&bytes)),
+                    },
+                );
+            }
+        }
+    }
+    walk_non_git(root, root, 0, &mut scanned, &mut map);
+    map
+}
+
+fn execute_file_preview(
+    full_path: &Path,
+    rel_posix: &str,
+    focus_line: Option<usize>,
+    context_lines: usize,
+) -> Result<FilePreviewResult, String> {
+    let meta =
+        std::fs::metadata(full_path).map_err(|e| format!("读取预览文件元数据失败 ({rel_posix})：{e}"))?;
+    if !meta.is_file() {
+        return Err(format!("预览目标不是普通文件：{rel_posix}"));
+    }
+    if meta.len() > MAX_READ_FILE_BYTES {
+        return Err(format!(
+            "文件体积超出 2 MiB 预览上限 ({} bytes)：{rel_posix}",
+            meta.len()
+        ));
+    }
+    let bytes =
+        std::fs::read(full_path).map_err(|e| format!("读取预览文件失败 ({rel_posix})：{e}"))?;
+    if is_probably_binary(&bytes) {
+        return Err(format!("无法以代码模式预览二进制文件 ({rel_posix})"));
+    }
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| format!("预览文件非有效 UTF-8 文本 ({rel_posix})"))?;
+    let clean = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let norm = clean.replace("\r\n", "\n");
+    let (raw_lines, _) = split_logical_lines(&norm);
+    let total_lines = raw_lines.len();
+    if total_lines == 0 {
+        return Ok(FilePreviewResult {
+            path: rel_posix.to_string(),
+            total_lines: 0,
+            start_line: 1,
+            end_line: 0,
+            focus_line: None,
+            lines: Vec::new(),
+        });
+    }
+
+    let radius = context_lines.clamp(5, 80);
+    let resolved_focus = focus_line.map(|ln| ln.clamp(1, total_lines));
+    let (start_line, end_line) = match resolved_focus {
+        Some(focus) => {
+            let s = focus.saturating_sub(radius).max(1);
+            let e = (focus + radius).min(total_lines);
+            (s, e)
+        }
+        None => (1, total_lines.min(radius * 2)),
+    };
+
+    let mut lines = Vec::with_capacity(end_line.saturating_sub(start_line) + 1);
+    for ln in start_line..=end_line {
+        lines.push(FilePreviewLine {
+            line_number: ln,
+            text: raw_lines[ln - 1].to_string(),
+        });
+    }
+
+    Ok(FilePreviewResult {
+        path: rel_posix.to_string(),
+        total_lines,
+        start_line,
+        end_line,
+        focus_line: resolved_focus,
+        lines,
+    })
 }
 
 fn execute_file_read(
@@ -2319,5 +3213,196 @@ mod tests {
         assert_ne!(cat_chained_1, cat_chained_2);
         assert_eq!(cat_npm_build, "command_run:family:.:npm run build");
         assert_ne!(cat_npm_build, cat_npm_verify);
+    }
+
+    struct ScopedTempDir(PathBuf);
+
+    impl ScopedTempDir {
+        fn new(tag: &str) -> Self {
+            let unique = format!(
+                "sudex-lt-{tag}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            );
+            let p = std::env::temp_dir().join(unique);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for ScopedTempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn unified_diff_detects_eof_newline_changes_and_tiered_file_edit_preserves_indent() {
+        let d_add_nl =
+            crate::diff::generate_unified_diff("src/main.rs", "fn main() {}", "fn main() {}\n", 3);
+        assert_eq!(d_add_nl.added_lines, 1);
+        assert_eq!(d_add_nl.removed_lines, 1);
+        assert!(
+            d_add_nl.unified_diff.contains("\\ No newline at end of file"),
+            "EOF newline addition must emit standard marker, got:\n{}",
+            d_add_nl.unified_diff
+        );
+
+        let src = [
+            "pub fn compute(flag: bool) -> i32 {   ",
+            "    if flag {",
+            "        let base = 10;",
+            "        base + 1",
+            "    } else {",
+            "        0",
+            "    }",
+            "}",
+            "",
+        ]
+        .join("\n");
+
+        // Tier 2: trailing whitespace mismatch on line 1 (`{` without trailing 3 spaces)
+        let after_t2 = apply_edit_block_tiered(
+            &src,
+            "pub fn compute(flag: bool) -> i32 {\n    if flag {",
+            "pub fn compute(flag: bool) -> i32 {\n    if !flag {",
+            1,
+            "src/lib.rs",
+        )
+        .unwrap();
+        assert!(after_t2.contains("    if !flag {"));
+
+        // Tier 3: unindented block supplied by model -> matches uniquely & shifts relative indent by +8 spaces!
+        let after_t3 = apply_edit_block_tiered(
+            &src,
+            "let base = 10;\nbase + 1",
+            "let base = 40;\n\nbase + 2",
+            1,
+            "src/lib.rs",
+        )
+        .unwrap();
+        assert!(
+            after_t3.contains("        let base = 40;\n\n        base + 2"),
+            "Tier 3 must preserve 8-space base indentation and keep blank lines clean:\n{after_t3}"
+        );
+
+        // Candidate line hint when old_text does not match
+        let err = apply_edit_block_tiered(&src, "let base = 999;\nbase + 1", "0", 1, "src/lib.rs")
+            .expect_err("mismatched line should fail with candidate line hint");
+        assert!(
+            err.contains("L3") || err.contains("L4"),
+            "expected candidate line number hint in error, got: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn atomic_file_edit_ledger_and_ripgrep_grade_workspace_search() {
+        let dir = ScopedTempDir::new("edit-search");
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::create_dir_all(dir.path().join("ignored_out")).unwrap();
+        std::fs::write(dir.path().join(".gitignore"), "ignored_out/\n*.log\n").unwrap();
+        std::fs::write(
+            dir.path().join("src/alpha.rs"),
+            "fn alpha_one() {}\nfn alpha_two() {\n    let target_val = 42;\n}\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("src/notes.md"), "target_val in markdown\n").unwrap();
+        std::fs::write(
+            dir.path().join("ignored_out/gen.rs"),
+            "fn alpha_ignored() { let target_val = 99; }\n",
+        )
+        .unwrap();
+
+        let provider = LocalCodingToolProvider::new(Some(dir.path().to_path_buf()));
+
+        // 1) Regex + glob + context_lines + .gitignore filtering
+        let (out_filtered, scanned, hits) = execute_workspace_search(
+            dir.path(),
+            dir.path(),
+            WorkspaceSearchOptions {
+                query: r"target_val\s*=\s*\d+",
+                is_regex: true,
+                case_sensitive: true,
+                glob_pattern: Some("*.rs"),
+                extensions: &[],
+                context_lines: 1,
+                include_ignored: false,
+                max_results: 20,
+            },
+        )
+        .unwrap();
+        assert_eq!(scanned, 1, ".gitignore + *.rs glob should scan only src/alpha.rs");
+        assert_eq!(hits, 1);
+        assert!(out_filtered.contains("src/alpha.rs:2- fn alpha_two() {"));
+        assert!(out_filtered.contains("src/alpha.rs:3:     let target_val = 42;"));
+        assert!(!out_filtered.contains("ignored_out"));
+
+        // Truncation reason when max_results = 1 against 2 matches
+        let (out_trunc, _, _) = execute_workspace_search(
+            dir.path(),
+            dir.path(),
+            WorkspaceSearchOptions {
+                query: "fn alpha_",
+                is_regex: false,
+                case_sensitive: false,
+                glob_pattern: None,
+                extensions: &[],
+                context_lines: 0,
+                include_ignored: false,
+                max_results: 1,
+            },
+        )
+        .unwrap();
+        assert!(out_trunc.contains("[截断原因: 已达返回结果上限 1 条"));
+
+        // 2) Atomic write + `restore_file_bytes_in` + `read_file_preview_in` + zero leftover temp files
+        let alpha_path = dir.path().join("src/alpha.rs");
+        let old_bytes = std::fs::read(&alpha_path).unwrap();
+        let old_sha = sha256_hex(&old_bytes);
+        let new_bytes = b"fn alpha_one() {}\nfn alpha_two() {\n    let target_val = 100;\n}\n";
+        let new_sha = sha256_hex(new_bytes);
+        provider
+            .atomic_write_bytes(&alpha_path, "src/alpha.rs", new_bytes)
+            .unwrap();
+
+        let leftover_tmp = std::fs::read_dir(dir.path().join("src"))
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(".sudex-atomic-"));
+        assert!(!leftover_tmp, "atomic rename must not leave temp files behind");
+
+        let preview = provider
+            .read_file_preview_in(
+                Some(&dir.path().to_string_lossy()),
+                "src/alpha.rs",
+                Some(3),
+                5,
+            )
+            .unwrap();
+        assert_eq!(preview.focus_line, Some(3));
+        assert!(preview
+            .lines
+            .iter()
+            .any(|l| l.line_number == 3 && l.text.contains("100")));
+
+        provider
+            .restore_file_bytes_in(
+                Some(&dir.path().to_string_lossy()),
+                "src/alpha.rs",
+                &new_sha,
+                true,
+                &old_bytes,
+                &old_sha,
+            )
+            .unwrap();
+        let restored = std::fs::read_to_string(&alpha_path).unwrap();
+        assert!(restored.contains("let target_val = 42;"));
     }
 }

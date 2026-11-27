@@ -5,7 +5,7 @@ export type WireProtocol =
 
 export type ReasoningEffort = 'auto' | 'low' | 'medium' | 'high' | 'xhigh';
 
-export type ApprovalMode = 'confirmWrites' | 'workspaceAuto';
+export type ApprovalMode = 'confirmWrites' | 'workspaceAuto' | 'planOnly';
 
 export interface ModelOption {
   id: string;
@@ -381,6 +381,71 @@ export interface ForkThreadInput {
   title?: string | null;
 }
 
+export type TodoStatus = 'pending' | 'inProgress' | 'completed' | 'blocked';
+
+export interface TodoItem {
+  id: string;
+  content: string;
+  status: TodoStatus;
+}
+
+export type FileChangeSource = 'fileEdit' | 'shellDetected';
+
+export interface FileNetDiffEntry {
+  filePath: string;
+  source: FileChangeSource;
+  editCount: number;
+  addedLines: number;
+  removedLines: number;
+  unifiedDiff?: string | null;
+  canRevertFile: boolean;
+  conflictReason?: string | null;
+  turnIds: string[];
+}
+
+export interface RevertFileInput {
+  threadId: string;
+  filePath: string;
+}
+
+export interface RevertFileResult {
+  filePath: string;
+  detail: string;
+  snapshot: ThreadSnapshot;
+}
+
+export interface UndoTurnInput {
+  threadId: string;
+  turnId: string;
+}
+
+export interface UndoTurnResult {
+  revertedFiles: string[];
+  detail: string;
+  snapshot: ThreadSnapshot;
+}
+
+export interface ReadFilePreviewInput {
+  workspaceRoot?: string | null;
+  path: string;
+  line?: number | null;
+  contextLines?: number | null;
+}
+
+export interface FilePreviewLine {
+  lineNumber: number;
+  text: string;
+}
+
+export interface FilePreviewResult {
+  path: string;
+  totalLines: number;
+  startLine: number;
+  endLine: number;
+  focusLine?: number | null;
+  lines: FilePreviewLine[];
+}
+
 export interface ThreadSnapshot {
   id: string;
   title: string;
@@ -393,6 +458,8 @@ export interface ThreadSnapshot {
   turns: TurnRecord[];
   items: ConversationItem[];
   queuedPrompts?: QueuedPromptItem[];
+  todos?: TodoItem[];
+  netFileDiffs?: FileNetDiffEntry[];
   latestSeq: number;
   updatedAt: number;
   reasoningEffort?: ReasoningEffort;
@@ -502,6 +569,11 @@ export type RuntimeEventPayload =
       type: 'queueUpdated';
       threadId: string;
       queuedPrompts: QueuedPromptItem[];
+    }
+  | {
+      type: 'planUpdated';
+      threadId: string;
+      todos: TodoItem[];
     };
 
 export interface RuntimeEvent {
@@ -662,7 +734,7 @@ export interface SubscribeOptions {
 export interface SuDexClient {
   listThreads(): Promise<ThreadSummary[]>;
   historyOverview(): Promise<HistoryOverview>;
-  searchHistory(query: string): Promise<HistorySearchResult>;
+  searchHistory(query: string, workspaceRoot?: string | null): Promise<HistorySearchResult>;
   createThread(input?: CreateThreadInput): Promise<ThreadSnapshot>;
   openThread(threadId: string): Promise<ThreadSnapshot>;
   deleteThread(threadId: string): Promise<void>;
@@ -679,6 +751,9 @@ export interface SuDexClient {
   pickImageFiles?(): Promise<ImageAttachmentInput[]>;
   compactThread?(input: CompactThreadInput): Promise<CompactThreadResult>;
   undoActionEdit?(input: UndoActionInput): Promise<ThreadSnapshot>;
+  revertFile?(input: RevertFileInput): Promise<RevertFileResult>;
+  undoTurnEdits?(input: UndoTurnInput): Promise<UndoTurnResult>;
+  readFilePreview?(input: ReadFilePreviewInput): Promise<FilePreviewResult>;
   selectModel(input: SelectModelInput): Promise<SelectModelResult>;
   updateThreadSettings?(input: UpdateThreadSettingsInput): Promise<ThreadSnapshot>;
   grantExternalDestination(providerId: string): Promise<ProviderProfile>;

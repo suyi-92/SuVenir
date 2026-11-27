@@ -3,6 +3,56 @@ export type InlineToken =
   | { type: 'code'; value: string }
   | { type: 'strong'; value: string };
 
+export interface WorkspaceFileRef {
+  path: string;
+  line: number | null;
+}
+
+const WORKSPACE_FILE_REF_RE =
+  /^(?:\.\/)?([A-Za-z0-9_.\-/\\]+\.(?:ts|tsx|js|jsx|mjs|cjs|css|scss|less|html|vue|svelte|rs|toml|json|yaml|yml|md|py|go|java|kt|c|cc|cpp|h|hpp|cs|sh|ps1|sql|xml))(?::(\d+)(?::\d+|-\d+)?|#L(\d+)(?:-L?\d+)?)?$/i;
+
+/**
+ * Recognizes workspace-relative source file references inside inline code spans
+ * such as `packages/ui/src/SuDexPanel.tsx:120`, `crates/runtime/src/lib.rs#L42`,
+ * or `src/SessionLatencyHint.tsx`.
+ */
+export function parseWorkspaceFileRef(raw: string): WorkspaceFileRef | null {
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 220 ||
+    trimmed.includes('://') ||
+    trimmed.startsWith('@') ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('\\') ||
+    trimmed.startsWith('-') ||
+    /\s/.test(trimmed)
+  ) {
+    return null;
+  }
+  const match = WORKSPACE_FILE_REF_RE.exec(trimmed);
+  if (!match) return null;
+  const rawPath = (match[1] ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!rawPath) return null;
+  const segments = rawPath.split('/').filter(Boolean);
+  if (segments.length === 0 || segments.includes('..') || segments.includes('.')) {
+    return null;
+  }
+  const lineStr = match[2] ?? match[3] ?? null;
+  const parsedLine = lineStr ? Number.parseInt(lineStr, 10) : null;
+  const line =
+    parsedLine !== null && Number.isFinite(parsedLine) && parsedLine >= 1 ? parsedLine : null;
+  // Require either an explicit line anchor (`:line` / `#Lline`) or a directory path segment
+  // so bare tool/script filenames like `check-ui-boundaries.mjs` aren't treated as jump links.
+  if (line === null && segments.length < 2) {
+    return null;
+  }
+  return {
+    path: segments.join('/'),
+    line,
+  };
+}
+
 export interface MarkdownListItem {
   indent: number;
   tokens: InlineToken[];

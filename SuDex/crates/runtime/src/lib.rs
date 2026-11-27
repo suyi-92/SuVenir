@@ -2,6 +2,7 @@ pub mod attachments;
 pub mod codex_import;
 pub mod context;
 pub mod credentials;
+pub mod edit_blobs;
 pub mod extensions;
 pub mod history;
 pub mod mcp;
@@ -22,11 +23,12 @@ use crate::context::{
     ADAPTER_VERSION,
 };
 use crate::credentials::{resolve_request_url, validate_endpoint, SecretStore};
+use crate::edit_blobs::{EditBlobStore, EMPTY_SHA256};
 use crate::extensions::{
     is_builtin_preset_id, merged_prompt_presets, resolve_active_prompt_preset, ExtensionsTracker,
     McpServerRecord, MAX_PROMPT_PRESET_CHARS,
 };
-use crate::history::HistoryStore;
+use crate::history::{FileChangeRow, HistoryStore};
 use crate::mcp::{
     describe_mcp_target_sanitized, mcp_tool_requires_approval, normalize_mcp_input_schema,
     qualify_mcp_tool_name, sanitize_mcp_server_id, server_config_fingerprint,
@@ -60,16 +62,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sudex_protocol::{
     ActionState, ApprovalChoice, ApprovalMode, CancelQueuedPromptInput, CompactThreadInput,
     CompactThreadResult, ConversationItem, CreateThreadInput, EnqueuePromptInput,
-    FetchModelsResult, FetchProviderModelsInput, ForkThreadInput, HistoryOverview,
-    HistorySearchResult, ImageAttachmentMeta, ImportCodexConfigResult, ImportCodexMcpResult,
-    InboxDeliveryMode, McpApprovalPolicy, McpServerProfile, McpServerTestResult, McpToolInfo,
-    McpTransportKind, ModelSelection, NoticeTone, OperationState, PromptPreset, PromptsOverview,
-    ProviderProfile, ProviderTestResult, QueuedPromptItem, ReasoningEffort, RespondApprovalInput,
-    RuntimeEvent, RuntimeEventPayload, SaveMcpServerInput, SavePromptPresetInput,
+    FetchModelsResult, FetchProviderModelsInput, FileChangeSource, FileNetDiffEntry,
+    FilePreviewResult, ForkThreadInput, HistoryOverview, HistorySearchResult, ImageAttachmentMeta,
+    ImportCodexConfigResult, ImportCodexMcpResult, InboxDeliveryMode, McpApprovalPolicy,
+    McpServerProfile, McpServerTestResult, McpToolInfo, McpTransportKind, ModelSelection,
+    NoticeTone, OperationState, PromptPreset, PromptsOverview, ProviderProfile, ProviderTestResult,
+    QueuedPromptItem, ReadFilePreviewInput, ReasoningEffort, RespondApprovalInput, RevertFileInput,
+    RevertFileResult, RuntimeEvent, RuntimeEventPayload, SaveMcpServerInput, SavePromptPresetInput,
     SaveProviderInput, SelectModelInput, SelectModelResult, SetWorkspaceInput, SkillEntry,
     SkillsOverview, StartTurnInput, StartTurnOutcome, TestProviderDraftInput, ThreadSnapshot,
-    ThreadSummary, TurnRecord, TurnStatus, UndoActionInput, UpdateThreadSettingsInput,
-    WorkspaceInfo,
+    ThreadSummary, TodoItem, TodoStatus, TurnRecord, TurnStatus, UndoActionInput, UndoTurnInput,
+    UndoTurnResult, UpdateThreadSettingsInput, WorkspaceInfo,
 };
 use tokio::sync::{broadcast, oneshot, watch, Notify};
 
@@ -93,6 +96,7 @@ enum AutoCompactTrigger {
 enum ToolDispatchRoute {
     BuiltinSkillRead,
     BuiltinToolOutputRead,
+    BuiltinTodoWrite,
     ExternalMcp {
         server: McpServerRecord,
         tool: McpToolInfo,
@@ -263,6 +267,7 @@ struct ActiveTurnState {
 struct RuntimeCoordState {
     store: HistoryStore,
     shared_providers: Option<SharedProvidersTracker>,
+    edit_blobs: Arc<EditBlobStore>,
     running_turns: HashMap<String, ActiveTurnState>,
     /// Threads currently executing exclusive maintenance (`compact_thread` or `undo_action_edit`)
     busy_threads: HashSet<String>,
@@ -451,22 +456,38 @@ impl RuntimeCoordState {
         secrets: &dyn SecretStore,
         system_instructions: Option<&str>,
     ) {
-        // Strip stale in-memory undo tokens from the returned snapshot without mutating SQLite
-        // so restarted sessions or evicted FIFO tokens never surface a dead "Undo" button.
+        let ledger_rows = self
+            .store
+            .list_file_changes(&snapshot.id)
+            .unwrap_or_default();
+        let valid_ledger_tokens: HashSet<&str> = ledger_rows
+            .iter()
+            .filter(|r| !r.undone && (!r.existed_before || self.edit_blobs.has_blob(&r.old_sha256)))
+            .filter_map(|r| r.undo_token.as_deref())
+            .collect();
+
+        // Preserve persistent ledger undo tokens across restarts while stripping undone/missing ones.
         for item in &mut snapshot.items {
             if let ConversationItem::Action {
                 undo_token, undone, ..
             } = item
             {
                 if *undone
-                    || undo_token
-                        .as_deref()
-                        .is_some_and(|tok| !tools.has_undo_token(tok))
+                    || undo_token.as_deref().is_some_and(|tok| {
+                        !valid_ledger_tokens.contains(tok) && !tools.has_undo_token(tok)
+                    })
                 {
                     *undo_token = None;
                 }
             }
         }
+
+        snapshot.net_file_diffs = build_net_file_diffs(
+            &ledger_rows,
+            snapshot.workspace_root.as_deref(),
+            tools,
+            self.edit_blobs.as_ref(),
+        );
 
         let context_window = self
             .store
@@ -534,6 +555,7 @@ pub struct SuDexRuntime {
     tools: Arc<dyn ToolProvider>,
     attachments: Arc<AttachmentStore>,
     spills: Arc<SpillStore>,
+    edit_blobs: Arc<EditBlobStore>,
     http: reqwest::Client,
     http_h1: reqwest::Client,
     http_loopback: reqwest::Client,
@@ -584,6 +606,7 @@ impl SuDexRuntime {
             .unwrap_or_else(|| Path::new("."));
         let attachments_dir = base_dir.join("attachments");
         let spills_dir = base_dir.join("spills");
+        let edit_blobs_dir = base_dir.join("edit-blobs");
         let extensions = match config.extensions_path {
             Some(path) => ExtensionsTracker::on_disk(path),
             None => ExtensionsTracker::in_memory(),
@@ -597,6 +620,7 @@ impl SuDexRuntime {
             tools,
             Arc::new(AttachmentStore::disk(attachments_dir)),
             Arc::new(SpillStore::disk(spills_dir)),
+            Arc::new(EditBlobStore::disk(edit_blobs_dir)),
         )
     }
 
@@ -627,9 +651,11 @@ impl SuDexRuntime {
             tool_impl,
             Arc::new(AttachmentStore::memory()),
             Arc::new(SpillStore::memory()),
+            Arc::new(EditBlobStore::memory()),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn from_store(
         store: HistoryStore,
         shared_providers: Option<SharedProvidersTracker>,
@@ -639,6 +665,7 @@ impl SuDexRuntime {
         tools: Arc<dyn ToolProvider>,
         attachments: Arc<AttachmentStore>,
         spills: Arc<SpillStore>,
+        edit_blobs: Arc<EditBlobStore>,
     ) -> Result<Arc<Self>, String> {
         if let Ok(Some(saved_ws)) = store.get_metadata("workspace_root") {
             let trimmed = saved_ws.trim();
@@ -682,6 +709,7 @@ impl SuDexRuntime {
         let mut coord = RuntimeCoordState {
             store,
             shared_providers,
+            edit_blobs: Arc::clone(&edit_blobs),
             running_turns: HashMap::new(),
             busy_threads: HashSet::new(),
             thread_approvals: HashSet::new(),
@@ -697,6 +725,7 @@ impl SuDexRuntime {
             tools,
             attachments,
             spills,
+            edit_blobs,
             http,
             http_h1,
             http_loopback,
@@ -1482,8 +1511,26 @@ impl SuDexRuntime {
     }
 
     pub fn search_history(&self, query: &str) -> Result<HistorySearchResult, String> {
+        self.search_history_in_workspace(query, None)
+    }
+
+    pub fn search_history_in_workspace(
+        &self,
+        query: &str,
+        workspace_root: Option<&str>,
+    ) -> Result<HistorySearchResult, String> {
         let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
-        guard.store.search_history(query, 40)
+        guard.store.search_history_scoped(query, workspace_root, 40)
+    }
+
+    pub fn read_file_preview(&self, input: ReadFilePreviewInput) -> Result<FilePreviewResult, String> {
+        let ctx = input.context_lines.unwrap_or(28).clamp(5, 80);
+        self.tools.read_file_preview_in(
+            input.workspace_root.as_deref(),
+            &input.path,
+            input.line,
+            ctx,
+        )
     }
 
     pub fn create_thread(&self, input: CreateThreadInput) -> Result<ThreadSnapshot, String> {
@@ -2090,7 +2137,7 @@ impl SuDexRuntime {
                 });
             }
 
-            // 4. Persist TurnRecord and initial User/Assistant items
+            // 4. Atomically persist TurnRecord, title/loopback state, turn_context, and initial User/Assistant items in ONE SQLite transaction
             let now_ms = now_millis();
             let existing_snap = guard
                 .store
@@ -2101,28 +2148,22 @@ impl SuDexRuntime {
                 .iter()
                 .any(|it| matches!(it, ConversationItem::UserMessage { .. }));
 
-            if !had_user_msg && (row.title == "新对话" || row.title.trim().is_empty()) {
-                let derived = if !prompt_text.is_empty() {
-                    derive_thread_title(prompt_text)
-                } else if let Some(first_img) = saved_attachments.first() {
-                    derive_thread_title(&format!("图片 · {}", first_img.name))
+            let derived_title =
+                if !had_user_msg && (row.title == "新对话" || row.title.trim().is_empty()) {
+                    Some(if !prompt_text.is_empty() {
+                        derive_thread_title(prompt_text)
+                    } else if let Some(first_img) = saved_attachments.first() {
+                        derive_thread_title(&format!("图片 · {}", first_img.name))
+                    } else {
+                        "新对话".to_string()
+                    })
                 } else {
-                    "新对话".to_string()
+                    None
                 };
-                guard.store.update_thread_title(&row.id, &derived, now_ms)?;
-            }
 
-            if provider.is_local_loopback && !row.has_local_history {
+            let loopback_state_needed = provider.is_local_loopback && !row.has_local_history;
+            if loopback_state_needed {
                 row.has_local_history = true;
-                guard.store.update_thread_model_state(
-                    &row.id,
-                    &row.active_provider_id,
-                    &row.active_model_id,
-                    &row.active_segment_id,
-                    row.pending_model_switch.as_ref(),
-                    true,
-                    now_ms,
-                )?;
             }
 
             let turn_id = self.next_id("turn");
@@ -2137,7 +2178,6 @@ impl SuDexRuntime {
                 started_at: now_ms,
                 finished_at: None,
             };
-            guard.store.insert_turn(&turn_record, &row.active_segment_id)?;
 
             let clean_context_label = input
                 .context_label
@@ -2154,12 +2194,8 @@ impl SuDexRuntime {
                 }
             }
             turn_context_sections.extend(ref_context_blocks);
-            if !turn_context_sections.is_empty() {
-                let merged_ctx = turn_context_sections.join("\n\n");
-                guard
-                    .store
-                    .upsert_turn_context(&row.id, &turn_id, &merged_ctx)?;
-            }
+            let merged_ctx_opt = (!turn_context_sections.is_empty())
+                .then(|| turn_context_sections.join("\n\n"));
 
             let user_item_for_db = ConversationItem::UserMessage {
                 id: self.next_id("item"),
@@ -2170,9 +2206,6 @@ impl SuDexRuntime {
                 attachments: saved_attachments,
                 created_at: now_ms,
             };
-            guard.store.upsert_item(&row.id, &user_item_for_db)?;
-
-            let user_item_for_emit = user_item_for_db;
 
             let assistant_item_id = self.next_id("item");
             let assistant_item = ConversationItem::AssistantMessage {
@@ -2187,7 +2220,30 @@ impl SuDexRuntime {
                 usage: None,
                 created_at: now_ms + 1,
             };
-            guard.store.upsert_item(&row.id, &assistant_item)?;
+
+            let model_state_for_tx = loopback_state_needed.then_some((
+                row.active_provider_id.as_str(),
+                row.active_model_id.as_str(),
+                row.active_segment_id.as_str(),
+                row.pending_model_switch.as_ref(),
+                true,
+            ));
+
+            guard.store.begin_turn_atomic(
+                &row.id,
+                derived_title.as_deref(),
+                None,
+                model_state_for_tx,
+                None,
+                &turn_record,
+                &row.active_segment_id,
+                merged_ctx_opt.as_deref(),
+                &user_item_for_db,
+                &assistant_item,
+                now_ms,
+            )?;
+
+            let user_item_for_emit = user_item_for_db;
 
             let summary = guard
                 .store
@@ -3514,7 +3570,7 @@ impl SuDexRuntime {
             "当前对话正在运行或等待审批，请等待完成或停止后再撤销文件修改",
         )?;
 
-        let (token, thread_ws_root) = {
+        let (token, thread_ws_root, ledger_row_opt) = {
             let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
             let row_ws = guard
                 .store
@@ -3542,45 +3598,43 @@ impl SuDexRuntime {
                 }
                 _ => return Err("指定条目不是可撤销的文件修改操作".into()),
             };
-            (tok, row_ws)
+            let ledger_row = guard
+                .store
+                .get_file_change_by_undo_token(&input.thread_id, &tok)?;
+            (tok, row_ws, ledger_row)
         };
 
-        let undo_res = self
-            .tools
-            .undo_file_edit_in(thread_ws_root.as_deref(), &token)?;
+        let undo_res = if let Some(ref lrow) = ledger_row_opt {
+            if lrow.undone {
+                return Err("该次文件修改已经被撤销，无需重复操作".into());
+            }
+            let old_bytes = if lrow.existed_before {
+                self.edit_blobs
+                    .get_bytes(&lrow.old_sha256)
+                    .ok_or_else(|| "未找到持久化编辑前快照文件，无法恢复".to_string())?
+            } else {
+                Vec::new()
+            };
+            self.tools.restore_file_bytes_in(
+                thread_ws_root.as_deref(),
+                &lrow.file_path,
+                &lrow.new_sha256,
+                lrow.existed_before,
+                &old_bytes,
+                &lrow.old_sha256,
+            )?
+        } else {
+            self.tools
+                .undo_file_edit_in(thread_ws_root.as_deref(), &token)?
+        };
         let sys_instructions = self.compose_system_instructions_for(thread_ws_root.as_deref());
 
-        let (updated_action, notice_item, summary, mut snapshot) = {
+        let (updated_actions, notice_item, summary, mut snapshot) = {
             let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
             if guard.running_turns.contains_key(&input.thread_id) {
                 return Err("撤销期间对话已启动新轮次，状态已变化".into());
             }
-            let mut item = guard
-                .store
-                .get_item_for_thread(&input.thread_id, &input.item_id)?
-                .ok_or_else(|| "读取待更新的操作记录失败".to_string())?;
-            if let ConversationItem::Action {
-                ref mut undone,
-                ref mut undo_token,
-                ref mut detail,
-                ..
-            } = item
-            {
-                if *undone {
-                    return Err("该次文件修改已经被撤销，无需重复操作".into());
-                }
-                *undone = true;
-                *undo_token = None;
-                *detail = Some(match detail.take() {
-                    Some(prev) if !prev.trim().is_empty() => format!("{prev} · 已撤销"),
-                    _ => "已撤销".to_string(),
-                });
-            } else {
-                return Err("指定条目不是可撤销的文件修改操作".into());
-            }
             let now_ms = now_millis();
-            guard.store.upsert_item(&input.thread_id, &item)?;
-
             let notice_item = ConversationItem::SystemNotice {
                 id: self.next_id("item"),
                 turn_id: None,
@@ -3591,7 +3645,18 @@ impl SuDexRuntime {
                 ),
                 created_at: now_ms,
             };
-            guard.store.upsert_item(&input.thread_id, &notice_item)?;
+            let change_ids: Vec<String> = ledger_row_opt
+                .iter()
+                .map(|r| r.id.clone())
+                .collect();
+            let action_ids = vec![input.item_id.clone()];
+            let updated_actions = guard.store.mark_file_changes_undone(
+                &input.thread_id,
+                &change_ids,
+                &action_ids,
+                &notice_item,
+                now_ms,
+            )?;
 
             let summary = guard
                 .store
@@ -3607,17 +3672,19 @@ impl SuDexRuntime {
                 self.secrets.as_ref(),
                 sys_instructions.as_deref(),
             );
-            (item, notice_item, summary, snapshot)
+            (updated_actions, notice_item, summary, snapshot)
         };
         drop(_busy_guard);
         hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
 
-        self.emit_event(
-            &input.thread_id,
-            RuntimeEventPayload::ItemUpserted {
-                item: updated_action,
-            },
-        );
+        for updated_action in updated_actions {
+            self.emit_event(
+                &input.thread_id,
+                RuntimeEventPayload::ItemUpserted {
+                    item: updated_action,
+                },
+            );
+        }
         self.emit_event(
             &input.thread_id,
             RuntimeEventPayload::ItemUpserted { item: notice_item },
@@ -3628,6 +3695,303 @@ impl SuDexRuntime {
         );
         snapshot.latest_seq = ev.seq;
         Ok(snapshot)
+    }
+
+    pub fn revert_file_changes(&self, input: RevertFileInput) -> Result<RevertFileResult, String> {
+        let target_file = input.file_path.trim();
+        if target_file.is_empty() {
+            return Err("待回退的文件路径不能为空".into());
+        }
+        let _busy_guard = self.acquire_thread_busy_guard(
+            &input.thread_id,
+            "当前对话正在运行或等待审批，请先等待完成或停止后再回退文件修改",
+        )?;
+
+        let (thread_ws_root, active_rows) = {
+            let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let row_ws = guard
+                .store
+                .get_thread_row(&input.thread_id)?
+                .ok_or_else(|| format!("未找到会话：{}", input.thread_id))?
+                .workspace_root
+                .filter(|s| !s.trim().is_empty());
+            let all_rows = guard.store.list_file_changes(&input.thread_id)?;
+            let matching: Vec<FileChangeRow> = all_rows
+                .into_iter()
+                .filter(|r| !r.undone && r.file_path == target_file)
+                .collect();
+            (row_ws, matching)
+        };
+
+        let edit_rows: Vec<&FileChangeRow> = active_rows
+            .iter()
+            .filter(|r| r.source == FileChangeSource::FileEdit)
+            .collect();
+        if edit_rows.is_empty() {
+            return Err(format!("文件 `{target_file}` 当前没有可回退的受管编辑记录"));
+        }
+        if active_rows
+            .last()
+            .is_some_and(|r| r.source == FileChangeSource::ShellDetected)
+        {
+            return Err(format!(
+                "安全拒绝回退：文件 `{target_file}` 在编辑后又被命令行工具修改，请先人工核查当前内容"
+            ));
+        }
+
+        let first = edit_rows[0];
+        let last = *edit_rows.last().unwrap();
+        let baseline_bytes = if first.existed_before {
+            self.edit_blobs
+                .get_bytes(&first.old_sha256)
+                .ok_or_else(|| format!("缺少 `{target_file}` 的初始基线快照，无法自动回退"))?
+        } else {
+            Vec::new()
+        };
+
+        let undo_res = self.tools.restore_file_bytes_in(
+            thread_ws_root.as_deref(),
+            &first.file_path,
+            &last.new_sha256,
+            first.existed_before,
+            &baseline_bytes,
+            &first.old_sha256,
+        )?;
+        let sys_instructions = self.compose_system_instructions_for(thread_ws_root.as_deref());
+
+        let change_ids: Vec<String> = edit_rows.iter().map(|r| r.id.clone()).collect();
+        let action_ids: Vec<String> = edit_rows.iter().map(|r| r.action_item_id.clone()).collect();
+        let edit_count = edit_rows.len();
+
+        let (updated_actions, notice_item, summary, mut snapshot) = {
+            let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let now_ms = now_millis();
+            let notice_item = ConversationItem::SystemNotice {
+                id: self.next_id("item"),
+                turn_id: None,
+                tone: NoticeTone::Info,
+                text: format!(
+                    "已将 `{}` 回退至对话初始基线（共合并回退 {edit_count} 次修改，{}）",
+                    undo_res.file_path, undo_res.detail
+                ),
+                created_at: now_ms,
+            };
+            let updated_actions = guard.store.mark_file_changes_undone(
+                &input.thread_id,
+                &change_ids,
+                &action_ids,
+                &notice_item,
+                now_ms,
+            )?;
+            let summary = guard
+                .store
+                .get_thread_summary(&input.thread_id, None)?
+                .ok_or_else(|| "回退后读取会话摘要失败".to_string())?;
+            let mut snapshot = guard
+                .store
+                .load_snapshot(&input.thread_id, self.current_seq())?
+                .ok_or_else(|| "回退后读取会话快照失败".to_string())?;
+            guard.populate_snapshot_metadata(
+                &mut snapshot,
+                self.tools.as_ref(),
+                self.secrets.as_ref(),
+                sys_instructions.as_deref(),
+            );
+            (updated_actions, notice_item, summary, snapshot)
+        };
+        drop(_busy_guard);
+        hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
+
+        for item in updated_actions {
+            self.emit_event(&input.thread_id, RuntimeEventPayload::ItemUpserted { item });
+        }
+        self.emit_event(
+            &input.thread_id,
+            RuntimeEventPayload::ItemUpserted { item: notice_item },
+        );
+        let ev = self.emit_event(
+            &input.thread_id,
+            RuntimeEventPayload::ThreadSummaryUpdated { summary },
+        );
+        snapshot.latest_seq = ev.seq;
+
+        Ok(RevertFileResult {
+            file_path: undo_res.file_path,
+            detail: undo_res.detail,
+            snapshot,
+        })
+    }
+
+    pub fn undo_turn_edits(&self, input: UndoTurnInput) -> Result<UndoTurnResult, String> {
+        let _busy_guard = self.acquire_thread_busy_guard(
+            &input.thread_id,
+            "当前对话正在运行或等待审批，请先等待完成或停止后再回退整轮修改",
+        )?;
+
+        let (thread_ws_root, all_active_rows) = {
+            let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let row_ws = guard
+                .store
+                .get_thread_row(&input.thread_id)?
+                .ok_or_else(|| format!("未找到会话：{}", input.thread_id))?
+                .workspace_root
+                .filter(|s| !s.trim().is_empty());
+            let all_rows = guard.store.list_file_changes(&input.thread_id)?;
+            let active: Vec<FileChangeRow> = all_rows.into_iter().filter(|r| !r.undone).collect();
+            (row_ws, active)
+        };
+
+        let mut file_order: Vec<String> = Vec::new();
+        let mut turn_file_rows: HashMap<String, Vec<FileChangeRow>> = HashMap::new();
+        for r in &all_active_rows {
+            if r.turn_id == input.turn_id && r.source == FileChangeSource::FileEdit {
+                if !turn_file_rows.contains_key(&r.file_path) {
+                    file_order.push(r.file_path.clone());
+                }
+                turn_file_rows
+                    .entry(r.file_path.clone())
+                    .or_default()
+                    .push(r.clone());
+            }
+        }
+        if file_order.is_empty() {
+            return Err("该轮次没有可回退的受管文件修改记录".into());
+        }
+
+        // Phase 1: Pre-flight conflict verification across ALL files in this turn BEFORE mutating disk!
+        struct FileRestorePlan {
+            file_path: String,
+            expected_current_sha: String,
+            existed_before: bool,
+            target_bytes: Vec<u8>,
+            target_sha: String,
+            change_ids: Vec<String>,
+            action_ids: Vec<String>,
+        }
+        let mut plans: Vec<FileRestorePlan> = Vec::with_capacity(file_order.len());
+        for fp in &file_order {
+            let turn_rows = turn_file_rows.get(fp).unwrap();
+            let first = &turn_rows[0];
+            let last = turn_rows.last().unwrap();
+
+            // Ensure no later un-reverted change (from a subsequent turn or shell command) sits on top of `last`
+            let global_last_for_file = all_active_rows
+                .iter()
+                .rev()
+                .find(|r| &r.file_path == fp)
+                .unwrap();
+            if global_last_for_file.id != last.id {
+                return Err(format!(
+                    "安全拒绝整轮回退：文件 `{fp}` 在后续轮次或命令行中又有新改动，请先回退后续修改或按单文件回退"
+                ));
+            }
+
+            let live_sha = self
+                .tools
+                .inspect_workspace_file_sha256(thread_ws_root.as_deref(), fp)?;
+            if live_sha.as_deref() != Some(last.new_sha256.as_str()) {
+                return Err(format!(
+                    "安全拒绝整轮回退：文件 `{fp}` 已在外部被修改或移除，已中止整轮回退以防产生部分写入状态"
+                ));
+            }
+            let target_bytes = if first.existed_before {
+                self.edit_blobs
+                    .get_bytes(&first.old_sha256)
+                    .ok_or_else(|| format!("缺少 `{fp}` 在该轮前的快照数据，已中止整轮回退"))?
+            } else {
+                Vec::new()
+            };
+            plans.push(FileRestorePlan {
+                file_path: fp.clone(),
+                expected_current_sha: last.new_sha256.clone(),
+                existed_before: first.existed_before,
+                target_bytes,
+                target_sha: first.old_sha256.clone(),
+                change_ids: turn_rows.iter().map(|r| r.id.clone()).collect(),
+                action_ids: turn_rows.iter().map(|r| r.action_item_id.clone()).collect(),
+            });
+        }
+
+        // Phase 2: Execute verified restores in reverse order
+        let mut reverted_files = Vec::with_capacity(plans.len());
+        let mut all_change_ids = Vec::new();
+        let mut all_action_ids = Vec::new();
+        for plan in plans.into_iter().rev() {
+            let res = self.tools.restore_file_bytes_in(
+                thread_ws_root.as_deref(),
+                &plan.file_path,
+                &plan.expected_current_sha,
+                plan.existed_before,
+                &plan.target_bytes,
+                &plan.target_sha,
+            )?;
+            reverted_files.push(res.file_path);
+            all_change_ids.extend(plan.change_ids);
+            all_action_ids.extend(plan.action_ids);
+        }
+        reverted_files.reverse();
+
+        let sys_instructions = self.compose_system_instructions_for(thread_ws_root.as_deref());
+        let detail_msg = format!(
+            "已原子回退该轮修改的 {} 个文件：{}",
+            reverted_files.len(),
+            reverted_files.join("、")
+        );
+
+        let (updated_actions, notice_item, summary, mut snapshot) = {
+            let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let now_ms = now_millis();
+            let notice_item = ConversationItem::SystemNotice {
+                id: self.next_id("item"),
+                turn_id: Some(input.turn_id.clone()),
+                tone: NoticeTone::Info,
+                text: detail_msg.clone(),
+                created_at: now_ms,
+            };
+            let updated_actions = guard.store.mark_file_changes_undone(
+                &input.thread_id,
+                &all_change_ids,
+                &all_action_ids,
+                &notice_item,
+                now_ms,
+            )?;
+            let summary = guard
+                .store
+                .get_thread_summary(&input.thread_id, None)?
+                .ok_or_else(|| "整轮回退后读取会话摘要失败".to_string())?;
+            let mut snapshot = guard
+                .store
+                .load_snapshot(&input.thread_id, self.current_seq())?
+                .ok_or_else(|| "整轮回退后读取会话快照失败".to_string())?;
+            guard.populate_snapshot_metadata(
+                &mut snapshot,
+                self.tools.as_ref(),
+                self.secrets.as_ref(),
+                sys_instructions.as_deref(),
+            );
+            (updated_actions, notice_item, summary, snapshot)
+        };
+        drop(_busy_guard);
+        hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
+
+        for item in updated_actions {
+            self.emit_event(&input.thread_id, RuntimeEventPayload::ItemUpserted { item });
+        }
+        self.emit_event(
+            &input.thread_id,
+            RuntimeEventPayload::ItemUpserted { item: notice_item },
+        );
+        let ev = self.emit_event(
+            &input.thread_id,
+            RuntimeEventPayload::ThreadSummaryUpdated { summary },
+        );
+        snapshot.latest_seq = ev.seq;
+
+        Ok(UndoTurnResult {
+            reverted_files,
+            detail: detail_msg,
+            snapshot,
+        })
     }
 
     pub async fn wait_for_turn(&self, turn_id: &str) -> Result<TurnRecord, String> {
@@ -3716,7 +4080,10 @@ impl SuDexRuntime {
             };
 
             let (sys_instructions, tool_specs, round_skills, round_mcp_map, round_mcp_servers) =
-                self.compose_system_instructions_and_tools_for(turn_workspace_root.as_deref());
+                self.compose_system_instructions_and_tools_with_mode(
+                    turn_workspace_root.as_deref(),
+                    approval_mode,
+                );
             let effective_tool_specs: &[ToolSpec] = if model_supports_tools {
                 &tool_specs
             } else {
@@ -4095,12 +4462,39 @@ impl SuDexRuntime {
                                 match route {
                                     ToolDispatchRoute::BuiltinSkillRead
                                     | ToolDispatchRoute::BuiltinToolOutputRead => true,
+                                    ToolDispatchRoute::BuiltinTodoWrite => false,
                                     ToolDispatchRoute::ExternalMcp { tool, .. } => {
                                         tool.read_only_hint && !tool.destructive_hint
                                     }
                                     ToolDispatchRoute::HostProvider => {
                                         self.tools.is_parallel_read_only(req, prepared)
                                     }
+                                }
+                            };
+                        let check_plan_only_gate =
+                            |route: &ToolDispatchRoute, tool_name: &str| -> Result<(), String> {
+                                if approval_mode != ApprovalMode::PlanOnly {
+                                    return Ok(());
+                                }
+                                let allowed = match route {
+                                    ToolDispatchRoute::BuiltinSkillRead
+                                    | ToolDispatchRoute::BuiltinToolOutputRead
+                                    | ToolDispatchRoute::BuiltinTodoWrite => true,
+                                    ToolDispatchRoute::ExternalMcp { server, tool } => {
+                                        !mcp_tool_requires_approval(server, tool)
+                                            && tool.read_only_hint
+                                            && !tool.destructive_hint
+                                    }
+                                    ToolDispatchRoute::HostProvider => {
+                                        self.tools.is_read_only_tool_name(tool_name)
+                                    }
+                                };
+                                if allowed {
+                                    Ok(())
+                                } else {
+                                    Err(format!(
+                                        "安全拦截（规划只读模式）：当前处于 Plan 只读模式，运行时已硬性禁止调用 `{tool_name}` 等写文件、运行命令或非只读工具。请仅使用只读工具与 `todo_write` 输出实施方案，待用户点击「确认方案并切换执行」后再落地修改。"
+                                    ))
                                 }
                             };
 
@@ -4144,13 +4538,16 @@ impl SuDexRuntime {
                                 workspace_root: turn_workspace_root.clone(),
                             };
 
-                            let (dispatch_route, prep_result) = if tc.name == "skill_read" {
+                            let (dispatch_route, mut prep_result) = if tc.name == "skill_read" {
                                 let prep = prepare_builtin_skill_read(&round_skills, &req);
                                 (ToolDispatchRoute::BuiltinSkillRead, prep)
                             } else if tc.name == "tool_output_read" {
                                 let prep =
                                     prepare_builtin_tool_output_read(self.spills.as_ref(), &req);
                                 (ToolDispatchRoute::BuiltinToolOutputRead, prep)
+                            } else if tc.name == "todo_write" {
+                                let prep = prepare_builtin_todo_write(&req);
+                                (ToolDispatchRoute::BuiltinTodoWrite, prep)
                             } else if tc.name.starts_with("mcp__") {
                                 match resolve_round_mcp_tool(
                                     &round_mcp_map,
@@ -4168,8 +4565,22 @@ impl SuDexRuntime {
                                     Err(err) => (ToolDispatchRoute::HostProvider, Err(err)),
                                 }
                             } else {
-                                (ToolDispatchRoute::HostProvider, self.tools.prepare(&req).await)
+                                // Enforce PlanOnly hard gate BEFORE `self.tools.prepare` so staging caches
+                                // or write-access checks are never even entered in read-only Plan mode!
+                                if let Err(gate_err) =
+                                    check_plan_only_gate(&ToolDispatchRoute::HostProvider, &tc.name)
+                                {
+                                    (ToolDispatchRoute::HostProvider, Err(gate_err))
+                                } else {
+                                    (ToolDispatchRoute::HostProvider, self.tools.prepare(&req).await)
+                                }
                             };
+                            if prep_result.is_ok() {
+                                if let Err(gate_err) = check_plan_only_gate(&dispatch_route, &tc.name)
+                                {
+                                    prep_result = Err(gate_err);
+                                }
+                            }
 
                             // Fast path: if this call is an approval-free read-only tool and followed by
                             // more read-only calls, collect the contiguous read-only batch and execute concurrently!
@@ -4433,6 +4844,9 @@ impl SuDexRuntime {
                                                                 rt_task.spills.as_ref(),
                                                                 &entry.req,
                                                             )
+                                                        }
+                                                        ToolDispatchRoute::BuiltinTodoWrite => {
+                                                            Err("todo_write 不参与只读并行批次".into())
                                                         }
                                                         ToolDispatchRoute::ExternalMcp {
                                                             ref server,
@@ -5180,6 +5594,18 @@ impl SuDexRuntime {
                                         })
                                     };
 
+                                    let pre_cmd_digest = if matches!(
+                                        dispatch_route,
+                                        ToolDispatchRoute::HostProvider
+                                    ) && tc.name == "command_run"
+                                    {
+                                        self.tools.capture_workspace_dirty_digest(
+                                            turn_workspace_root.as_deref(),
+                                        )
+                                    } else {
+                                        None
+                                    };
+
                                     let permit = ExecutionPermit::mint(&turn_id, &tc.call_id);
                                     let exec_res = match dispatch_route {
                                         ToolDispatchRoute::BuiltinSkillRead => {
@@ -5211,6 +5637,9 @@ impl SuDexRuntime {
                                                 self.spills.as_ref(),
                                                 &req,
                                             )
+                                        }
+                                        ToolDispatchRoute::BuiltinTodoWrite => {
+                                            self.execute_builtin_todo_write(&thread_id, &req)
                                         }
                                         ToolDispatchRoute::ExternalMcp {
                                             ref server,
@@ -5464,6 +5893,84 @@ impl SuDexRuntime {
                                         }
                                     };
 
+                                    let recorded_edit_opt = if final_state == ActionState::Succeeded
+                                    {
+                                        self.tools.take_edit_ledger_entry(&turn_id, &tc.call_id)
+                                    } else {
+                                        let _ =
+                                            self.tools.take_edit_ledger_entry(&turn_id, &tc.call_id);
+                                        None
+                                    };
+                                    if let Some(ref rec) = recorded_edit_opt {
+                                        if rec.existed_before {
+                                            let _ = self.edit_blobs.put_bytes(&rec.old_bytes);
+                                        }
+                                        let _ = self.edit_blobs.put_bytes(&rec.new_bytes);
+                                    }
+
+                                    let mut shell_dirty_rows: Vec<FileChangeRow> = Vec::new();
+                                    if let Some(ref pre_map) = pre_cmd_digest {
+                                        if let Some(post_map) = self
+                                            .tools
+                                            .capture_workspace_dirty_digest(
+                                                turn_workspace_root.as_deref(),
+                                            )
+                                        {
+                                            let mut candidate_paths: BTreeMap<&String, ()> =
+                                                BTreeMap::new();
+                                            for k in pre_map.keys() {
+                                                candidate_paths.insert(k, ());
+                                            }
+                                            for k in post_map.keys() {
+                                                candidate_paths.insert(k, ());
+                                            }
+                                            for path_key in candidate_paths.keys() {
+                                                let before_entry = pre_map.get(*path_key);
+                                                let after_entry = post_map.get(*path_key);
+                                                if before_entry != after_entry {
+                                                    let existed_before = before_entry
+                                                        .and_then(|d| d.sha256.as_ref())
+                                                        .is_some();
+                                                    let old_sha = before_entry
+                                                        .and_then(|d| d.sha256.clone())
+                                                        .unwrap_or_else(|| EMPTY_SHA256.to_string());
+                                                    let new_sha = after_entry
+                                                        .and_then(|d| d.sha256.clone())
+                                                        .unwrap_or_else(|| EMPTY_SHA256.to_string());
+                                                    shell_dirty_rows.push(FileChangeRow {
+                                                        id: self.next_id("fchg"),
+                                                        thread_id: thread_id.clone(),
+                                                        turn_id: turn_id.clone(),
+                                                        action_item_id: action_item_id.clone(),
+                                                        undo_token: None,
+                                                        file_path: (*path_key).clone(),
+                                                        existed_before,
+                                                        old_sha256: old_sha,
+                                                        new_sha256: new_sha,
+                                                        source: FileChangeSource::ShellDetected,
+                                                        undone: false,
+                                                        created_at: now_millis(),
+                                                    });
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    let detail_with_shell_note = if !shell_dirty_rows.is_empty() {
+                                        let note = format!(
+                                            "检测到命令改动 {} 个工作区文件",
+                                            shell_dirty_rows.len()
+                                        );
+                                        Some(match detail_out {
+                                            Some(prev) if !prev.trim().is_empty() => {
+                                                format!("{prev} · {note}")
+                                            }
+                                            _ => note,
+                                        })
+                                    } else {
+                                        detail_out
+                                    };
+
                                     let done_action = ConversationItem::Action {
                                         id: action_item_id.clone(),
                                         turn_id: turn_id.clone(),
@@ -5473,14 +5980,14 @@ impl SuDexRuntime {
                                         arguments_json: Some(args_json_str),
                                         verb: prepared.verb,
                                         target_label: prepared.target_label,
-                                        detail: detail_out.clone(),
+                                        detail: detail_with_shell_note.clone(),
                                         output_text: bounded_output,
                                         diff_preview: diff_out,
                                         exit_code: exit_out,
                                         state: final_state,
                                         operation_id: Some(effective_op_id.clone()),
                                         artifact_ref: artifact_out,
-                                        undo_token: undo_token_out,
+                                        undo_token: undo_token_out.clone(),
                                         undone: false,
                                         created_at: action_created_at,
                                     };
@@ -5489,13 +5996,32 @@ impl SuDexRuntime {
                                             let _ = guard.store.delete_operation(&op_id);
                                         }
                                         let _ = guard.store.upsert_item(&thread_id, &done_action);
+                                        if let Some(rec) = recorded_edit_opt {
+                                            let _ = guard.store.insert_file_change(&FileChangeRow {
+                                                id: self.next_id("fchg"),
+                                                thread_id: thread_id.clone(),
+                                                turn_id: turn_id.clone(),
+                                                action_item_id: action_item_id.clone(),
+                                                undo_token: undo_token_out.or(Some(rec.undo_token)),
+                                                file_path: rec.file_path,
+                                                existed_before: rec.existed_before,
+                                                old_sha256: rec.old_sha256,
+                                                new_sha256: rec.new_sha256,
+                                                source: FileChangeSource::FileEdit,
+                                                undone: false,
+                                                created_at: action_created_at,
+                                            });
+                                        }
+                                        for srow in &shell_dirty_rows {
+                                            let _ = guard.store.insert_file_change(srow);
+                                        }
                                         let _ = guard.store.upsert_operation(
                                             &effective_op_id,
                                             &thread_id,
                                             &turn_id,
                                             &action_item_id,
                                             op_state,
-                                            detail_out.as_deref(),
+                                            detail_with_shell_note.as_deref(),
                                             now_millis(),
                                         );
                                         self.emit_event(
@@ -5590,12 +6116,15 @@ impl SuDexRuntime {
                         }
 
                         if round + 1 == MAX_TOOL_ROUNDS {
+                            let pause_reason = format!(
+                                "已达到单轮工具调用上限（{MAX_TOOL_ROUNDS} 步），已暂停自动执行"
+                            );
                             let budget_notice = ConversationItem::SystemNotice {
                                 id: self.next_id("item"),
                                 turn_id: Some(turn_id.clone()),
                                 tone: NoticeTone::Warning,
                                 text: format!(
-                                    "已达到单轮工具调用安全上限（{MAX_TOOL_ROUNDS} 步），已停止自动循环，请核对当前结果后继续追问。"
+                                    "已达到单轮工具调用安全上限（{MAX_TOOL_ROUNDS} 步），任务已自动暂停。请核对当前进展，可点击「继续执行」让助手接着完成剩余步骤。"
                                 ),
                                 created_at: now_millis(),
                             };
@@ -5606,8 +6135,8 @@ impl SuDexRuntime {
                                     .store
                                     .update_turn(
                                         &turn_id,
-                                        TurnStatus::Completed,
-                                        None,
+                                        TurnStatus::Interrupted,
+                                        Some(&pause_reason),
                                         Some(now_millis()),
                                     )
                                     .ok();
@@ -6570,6 +7099,23 @@ impl SuDexRuntime {
         HashMap<String, (McpServerRecord, McpToolInfo)>,
         Vec<McpServerRecord>,
     ) {
+        self.compose_system_instructions_and_tools_with_mode(
+            workspace_root_override,
+            ApprovalMode::ConfirmWrites,
+        )
+    }
+
+    fn compose_system_instructions_and_tools_with_mode(
+        &self,
+        workspace_root_override: Option<&str>,
+        approval_mode: ApprovalMode,
+    ) -> (
+        Option<String>,
+        Vec<ToolSpec>,
+        Vec<SkillEntry>,
+        HashMap<String, (McpServerRecord, McpToolInfo)>,
+        Vec<McpServerRecord>,
+    ) {
         let (disabled_skill_ids, active_preset, enabled_mcp_servers) = {
             if let Ok(mut ext) = self.extensions.lock() {
                 ext.sync_from_disk_graceful();
@@ -6641,12 +7187,19 @@ impl SuDexRuntime {
             sections.push(lines.join("\n"));
         }
 
-        // Assemble tool specs: host tools + built-in `tool_output_read` (when tools exist) + `skill_read` + enabled MCP tools
+        // Assemble tool specs: host tools + built-in `tool_output_read` + `todo_write` + `skill_read` + enabled MCP tools
         let mut tool_specs = self.tools.tools();
         if (!tool_specs.is_empty() || !enabled_mcp_servers.is_empty())
             && !tool_specs.iter().any(|t| t.name == "tool_output_read")
         {
             tool_specs.push(tool_output_read_spec());
+        }
+        if (!tool_specs.is_empty()
+            || !enabled_mcp_servers.is_empty()
+            || approval_mode == ApprovalMode::PlanOnly)
+            && !tool_specs.iter().any(|t| t.name == "todo_write")
+        {
+            tool_specs.push(todo_write_spec());
         }
         if !enabled_skills.is_empty() && !tool_specs.iter().any(|t| t.name == "skill_read") {
             tool_specs.push(ToolSpec {
@@ -6725,6 +7278,33 @@ impl SuDexRuntime {
             sections.push(block.join("\n"));
         }
 
+        // 6. PlanOnly mode enforcement & structured planning guidance
+        if approval_mode == ApprovalMode::PlanOnly {
+            tool_specs.retain(|t| {
+                if t.name == "skill_read"
+                    || t.name == "tool_output_read"
+                    || t.name == "todo_write"
+                {
+                    return true;
+                }
+                if t.name.starts_with("mcp__") {
+                    return round_mcp_map.get(&t.name).is_some_and(|(srv, tl)| {
+                        !mcp_tool_requires_approval(srv, tl)
+                            && tl.read_only_hint
+                            && !tl.destructive_hint
+                    });
+                }
+                self.tools.is_read_only_tool_name(&t.name)
+            });
+            sections.push(
+                "[当前会话模式：规划只读模式 (Plan Mode)]\n\
+                 - 当前会话处于严格只读规划阶段：禁止修改任何文件或执行终端命令。\n\
+                 - 请先使用只读工具（如 `workspace_list`、`workspace_search`、`file_read`）核对真实代码与行号，并调用 `todo_write` 更新结构化实施步骤清单。\n\
+                 - 请给出清晰的实施方案（涉及文件、关键改动点、风险与验证方式），供用户确认后一键切换至执行模式落地。"
+                    .to_string(),
+            );
+        }
+
         let composed = if sections.is_empty() {
             None
         } else {
@@ -6738,6 +7318,321 @@ impl SuDexRuntime {
             enabled_mcp_servers,
         )
     }
+
+    fn execute_builtin_todo_write(
+        &self,
+        thread_id: &str,
+        call: &ToolCallRequest,
+    ) -> Result<ToolExecutionOutput, String> {
+        let todos = parse_todo_write_arguments(&call.arguments)?;
+        let now_ms = now_millis();
+        {
+            let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            guard
+                .store
+                .update_thread_todos(thread_id, &todos, now_ms)?;
+        }
+        self.emit_event(
+            thread_id,
+            RuntimeEventPayload::PlanUpdated {
+                thread_id: thread_id.to_string(),
+                todos: todos.clone(),
+            },
+        );
+        let done_cnt = todos
+            .iter()
+            .filter(|t| t.status == TodoStatus::Completed)
+            .count();
+        let active_label = todos
+            .iter()
+            .find(|t| t.status == TodoStatus::InProgress)
+            .map(|t| format!(" · 当前：{}", t.content))
+            .unwrap_or_default();
+        let out_json = serde_json::to_string_pretty(&serde_json::json!({
+            "ok": true,
+            "total": todos.len(),
+            "completed": done_cnt,
+            "todos": todos,
+        }))
+        .unwrap_or_default();
+        Ok(ToolExecutionOutput {
+            operation_id: None,
+            state: OperationState::Succeeded,
+            output_text: out_json,
+            detail: Some(format!(
+                "已完成 {done_cnt}/{} 步{active_label}",
+                todos.len()
+            )),
+            diff_preview: None,
+            exit_code: Some(0),
+            artifact_ref: None,
+        })
+    }
+}
+
+fn todo_write_spec() -> ToolSpec {
+    ToolSpec {
+        name: "todo_write".into(),
+        description: "创建或更新当前会话的结构化任务进度清单（只读安全免审批，每次传入完整步骤列表以同步进度）。".into(),
+        input_schema: serde_json::json!({
+            "type": "object",
+            "properties": {
+                "todos": {
+                    "type": "array",
+                    "description": "完整有序的任务步骤列表（最多 24 项）",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string", "description": "步骤标识，例如 step-1" },
+                            "content": { "type": "string", "description": "简明清晰的步骤标题" },
+                            "status": {
+                                "type": "string",
+                                "enum": ["pending", "inProgress", "completed", "blocked"],
+                                "description": "当前步骤状态"
+                            }
+                        },
+                        "required": ["content", "status"]
+                    }
+                }
+            },
+            "required": ["todos"]
+        }),
+    }
+}
+
+fn parse_todo_write_arguments(args: &serde_json::Value) -> Result<Vec<TodoItem>, String> {
+    let arr = args
+        .get("todos")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "todo_write 缺少必填数组参数 todos".to_string())?;
+    if arr.len() > 24 {
+        return Err("todo_write 单次最多支持 24 个步骤项".into());
+    }
+    let mut items = Vec::with_capacity(arr.len());
+    for (idx, raw) in arr.iter().enumerate() {
+        let content = raw
+            .get("content")
+            .or_else(|| raw.get("title"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("第 {} 个 todo 项缺少非空 content", idx + 1))?;
+        let id = raw
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("todo-{}", idx + 1));
+        let status = raw
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .map(TodoStatus::from_loose)
+            .unwrap_or(TodoStatus::Pending);
+        items.push(TodoItem {
+            id,
+            content: content.chars().take(200).collect(),
+            status,
+        });
+    }
+    Ok(items)
+}
+
+fn prepare_builtin_todo_write(call: &ToolCallRequest) -> Result<PreparedAction, String> {
+    let todos = parse_todo_write_arguments(&call.arguments)?;
+    let done_cnt = todos
+        .iter()
+        .filter(|t| t.status == TodoStatus::Completed)
+        .count();
+    let target = todos
+        .iter()
+        .find(|t| t.status == TodoStatus::InProgress)
+        .map(|t| t.content.clone())
+        .unwrap_or_else(|| format!("共 {} 项任务步骤", todos.len()));
+    Ok(PreparedAction {
+        verb: "更新计划".into(),
+        target_label: target,
+        detail: Some(format!("进度 {done_cnt}/{}", todos.len())),
+        requires_approval: false,
+        approval_category: None,
+        approval_title: None,
+        approval_steps: Vec::new(),
+        plan_digest: None,
+        diff_preview: None,
+    })
+}
+
+fn simple_fallback_unified_diff(rel_path: &str, old_text: &str, new_text: &str) -> (String, u32, u32) {
+    let old_norm = old_text.replace("\r\n", "\n");
+    let new_norm = new_text.replace("\r\n", "\n");
+    if old_norm == new_norm {
+        return (
+            format!("--- a/{rel_path}\n+++ b/{rel_path}\n@@ 无行内容变更 @@\n"),
+            0,
+            0,
+        );
+    }
+    let old_lines: Vec<&str> = old_norm.lines().collect();
+    let new_lines: Vec<&str> = new_norm.lines().collect();
+    let mut out = format!(
+        "--- a/{rel_path}\n+++ b/{rel_path}\n@@ -1,{} +1,{} @@\n",
+        old_lines.len(),
+        new_lines.len()
+    );
+    for l in &old_lines {
+        out.push('-');
+        out.push_str(l);
+        out.push('\n');
+    }
+    for l in &new_lines {
+        out.push('+');
+        out.push_str(l);
+        out.push('\n');
+    }
+    (out, new_lines.len() as u32, old_lines.len() as u32)
+}
+
+fn build_net_file_diffs(
+    ledger_rows: &[FileChangeRow],
+    workspace_root: Option<&str>,
+    tools: &dyn ToolProvider,
+    edit_blobs: &EditBlobStore,
+) -> Vec<FileNetDiffEntry> {
+    let mut order: Vec<String> = Vec::new();
+    let mut grouped: HashMap<String, Vec<&FileChangeRow>> = HashMap::new();
+    for r in ledger_rows {
+        if r.undone {
+            continue;
+        }
+        if !grouped.contains_key(&r.file_path) {
+            order.push(r.file_path.clone());
+        }
+        grouped.entry(r.file_path.clone()).or_default().push(r);
+    }
+
+    let mut entries = Vec::with_capacity(order.len());
+    for file_path in order {
+        let Some(rows) = grouped.get(&file_path) else {
+            continue;
+        };
+        let mut turn_ids: Vec<String> = Vec::new();
+        for r in rows {
+            if !turn_ids.contains(&r.turn_id) {
+                turn_ids.push(r.turn_id.clone());
+            }
+        }
+        let edit_rows: Vec<&&FileChangeRow> = rows
+            .iter()
+            .filter(|r| r.source == FileChangeSource::FileEdit)
+            .collect();
+
+        if edit_rows.is_empty() {
+            entries.push(FileNetDiffEntry {
+                file_path,
+                source: FileChangeSource::ShellDetected,
+                edit_count: rows.len() as u32,
+                added_lines: 0,
+                removed_lines: 0,
+                unified_diff: None,
+                can_revert_file: false,
+                conflict_reason: Some(
+                    "由命令行工具产生的变更，未托管编辑前基线快照，请人工核查工作区".into(),
+                ),
+                turn_ids,
+            });
+            continue;
+        }
+
+        let first = edit_rows[0];
+        let last = *edit_rows.last().unwrap();
+        let live_sha = tools
+            .inspect_workspace_file_sha256(workspace_root, &file_path)
+            .ok()
+            .flatten();
+
+        // If net edits returned file to exact baseline AND disk matches baseline, omit zero-net-change noise
+        if first.existed_before
+            && first.old_sha256.eq_ignore_ascii_case(&last.new_sha256)
+            && live_sha
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&first.old_sha256))
+        {
+            continue;
+        }
+        if !first.existed_before && live_sha.is_none() {
+            continue;
+        }
+        // Also omit if user already manually reverted disk file back to exact baseline
+        if first.existed_before
+            && live_sha
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&first.old_sha256))
+        {
+            continue;
+        }
+
+        let has_baseline_blob = !first.existed_before || edit_blobs.has_blob(&first.old_sha256);
+        let shell_after_last_edit = rows
+            .last()
+            .is_some_and(|r| r.source == FileChangeSource::ShellDetected);
+
+        let (can_revert_file, conflict_reason) = if !has_baseline_blob {
+            (false, Some("缺少初始基线快照，无法自动回退".into()))
+        } else if shell_after_last_edit {
+            (
+                false,
+                Some("该文件在编辑后又被命令行工具修改，回退已锁定以防覆盖".into()),
+            )
+        } else if live_sha
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case(&last.new_sha256))
+        {
+            (true, None)
+        } else if live_sha.is_none() {
+            (false, Some("文件已在工作区外部被移除".into()))
+        } else {
+            (
+                false,
+                Some("文件已在外部被修改，回退已锁定以保护最新内容".into()),
+            )
+        };
+
+        let old_bytes_opt = if first.existed_before {
+            edit_blobs.get_bytes(&first.old_sha256)
+        } else {
+            Some(Vec::new())
+        };
+        let new_bytes_opt = edit_blobs.get_bytes(&last.new_sha256);
+
+        let (unified_diff, added_lines, removed_lines) = match (old_bytes_opt, new_bytes_opt) {
+            (Some(ob), Some(nb)) => match (std::str::from_utf8(&ob), std::str::from_utf8(&nb)) {
+                (Ok(os), Ok(ns)) => {
+                    let oc = os.strip_prefix('\u{FEFF}').unwrap_or(os);
+                    let nc = ns.strip_prefix('\u{FEFF}').unwrap_or(ns);
+                    let (diff_str, add_n, rem_n) = tools
+                        .compute_unified_diff(&file_path, oc, nc)
+                        .unwrap_or_else(|| simple_fallback_unified_diff(&file_path, oc, nc));
+                    (Some(diff_str), add_n, rem_n)
+                }
+                _ => (None, 0, 0),
+            },
+            _ => (None, 0, 0),
+        };
+
+        entries.push(FileNetDiffEntry {
+            file_path,
+            source: FileChangeSource::FileEdit,
+            edit_count: edit_rows.len() as u32,
+            added_lines,
+            removed_lines,
+            unified_diff,
+            can_revert_file,
+            conflict_reason,
+            turn_ids,
+        });
+    }
+
+    entries
 }
 
 fn prepare_builtin_skill_read(
@@ -12144,5 +13039,599 @@ mod tests {
             search_res.hits.iter().any(|h| h.thread_id == forked_full.id),
             "Forked thread items must be FTS-searchable!"
         );
+    }
+
+    struct Batch3FsToolProvider {
+        root: PathBuf,
+        completed_edits: Mutex<HashMap<(String, String), crate::tools::RecordedFileEdit>>,
+    }
+
+    impl Batch3FsToolProvider {
+        fn new(root: PathBuf) -> Self {
+            Self {
+                root,
+                completed_edits: Mutex::new(HashMap::new()),
+            }
+        }
+
+        fn sha256_bytes(bytes: &[u8]) -> String {
+            use sha2::{Digest, Sha256};
+            let mut h = Sha256::new();
+            h.update(bytes);
+            format!("{:x}", h.finalize())
+        }
+    }
+
+    impl ToolProvider for Batch3FsToolProvider {
+        fn tools(&self) -> Vec<ToolSpec> {
+            vec![
+                ToolSpec {
+                    name: "workspace_search".into(),
+                    description: "只读搜索".into(),
+                    input_schema: serde_json::json!({ "type": "object" }),
+                },
+                ToolSpec {
+                    name: "file_edit".into(),
+                    description: "受控写文件".into(),
+                    input_schema: serde_json::json!({ "type": "object" }),
+                },
+                ToolSpec {
+                    name: "command_run".into(),
+                    description: "运行命令".into(),
+                    input_schema: serde_json::json!({ "type": "object" }),
+                },
+            ]
+        }
+
+        fn is_read_only_tool_name(&self, tool_name: &str) -> bool {
+            tool_name == "workspace_search"
+        }
+
+        fn supports_workspace_auto(
+            &self,
+            call: &ToolCallRequest,
+            _prepared: &PreparedAction,
+        ) -> bool {
+            call.name == "file_edit"
+        }
+
+        fn prepare<'a>(&'a self, call: &'a ToolCallRequest) -> BoxToolFuture<'a, PreparedAction> {
+            let name = call.name.clone();
+            let path = call
+                .arguments
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown")
+                .to_string();
+            Box::pin(async move {
+                match name.as_str() {
+                    "workspace_search" => Ok(PreparedAction {
+                        verb: "搜索代码".into(),
+                        target_label: ".".into(),
+                        detail: None,
+                        requires_approval: false,
+                        approval_category: None,
+                        approval_title: None,
+                        approval_steps: Vec::new(),
+                        plan_digest: None,
+                        diff_preview: None,
+                    }),
+                    "file_edit" => Ok(PreparedAction {
+                        verb: "修改文件".into(),
+                        target_label: path.clone(),
+                        detail: None,
+                        requires_approval: true,
+                        approval_category: Some("file_edit".into()),
+                        approval_title: Some(format!("确认修改 {path}")),
+                        approval_steps: vec![format!("修改 {path}")],
+                        plan_digest: Some(format!("digest-{path}")),
+                        diff_preview: Some(format!("--- a/{path}\n+++ b/{path}\n")),
+                    }),
+                    "command_run" => Ok(PreparedAction {
+                        verb: "运行命令".into(),
+                        target_label: "gen-dirty".into(),
+                        detail: None,
+                        requires_approval: false,
+                        approval_category: None,
+                        approval_title: None,
+                        approval_steps: Vec::new(),
+                        plan_digest: None,
+                        diff_preview: None,
+                    }),
+                    other => Err(format!("未知工具: {other}")),
+                }
+            })
+        }
+
+        fn execute<'a>(
+            &'a self,
+            call: &'a ToolCallRequest,
+            _permit: ExecutionPermit,
+            _cancel_rx: &'a mut tokio::sync::watch::Receiver<bool>,
+        ) -> BoxToolFuture<'a, ToolExecutionOutput> {
+            let call_clone = call.clone();
+            Box::pin(async move {
+                match call_clone.name.as_str() {
+                    "workspace_search" => Ok(ToolExecutionOutput {
+                        operation_id: None,
+                        state: OperationState::Succeeded,
+                        output_text: "src/a.rs:1: pub fn a() {}".into(),
+                        detail: Some("命中 1 处".into()),
+                        diff_preview: None,
+                        exit_code: Some(0),
+                        artifact_ref: None,
+                    }),
+                    "file_edit" => {
+                        let rel = call_clone
+                            .arguments
+                            .get("path")
+                            .and_then(|v| v.as_str())
+                            .unwrap()
+                            .to_string();
+                        let content = call_clone
+                            .arguments
+                            .get("content")
+                            .and_then(|v| v.as_str())
+                            .unwrap();
+                        let full = self.root.join(&rel);
+                        if let Some(parent) = full.parent() {
+                            std::fs::create_dir_all(parent).unwrap();
+                        }
+                        let existed_before = full.exists();
+                        let old_bytes = if existed_before {
+                            std::fs::read(&full).unwrap()
+                        } else {
+                            Vec::new()
+                        };
+                        let new_bytes = content.as_bytes().to_vec();
+                        std::fs::write(&full, &new_bytes).unwrap();
+                        let undo_tok = format!("undo-{}-{}", call_clone.turn_id, call_clone.tool_call_id);
+                        let rec = crate::tools::RecordedFileEdit {
+                            undo_token: undo_tok,
+                            file_path: rel.clone(),
+                            existed_before,
+                            old_sha256: Self::sha256_bytes(&old_bytes),
+                            new_sha256: Self::sha256_bytes(&new_bytes),
+                            old_bytes,
+                            new_bytes,
+                        };
+                        self.completed_edits
+                            .lock()
+                            .unwrap()
+                            .insert((call_clone.turn_id, call_clone.tool_call_id), rec);
+                        Ok(ToolExecutionOutput {
+                            operation_id: None,
+                            state: OperationState::Succeeded,
+                            output_text: format!("updated {rel}"),
+                            detail: Some(format!("已更新 {rel}")),
+                            diff_preview: Some(format!("--- a/{rel}\n+++ b/{rel}\n+{content}\n")),
+                            exit_code: Some(0),
+                            artifact_ref: Some(rel),
+                        })
+                    }
+                    "command_run" => {
+                        let dirty_file = self.root.join("generated_by_shell.txt");
+                        std::fs::write(&dirty_file, b"shell-output\n").unwrap();
+                        Ok(ToolExecutionOutput {
+                            operation_id: None,
+                            state: OperationState::Succeeded,
+                            output_text: "wrote generated_by_shell.txt".into(),
+                            detail: None,
+                            diff_preview: None,
+                            exit_code: Some(0),
+                            artifact_ref: None,
+                        })
+                    }
+                    other => Err(format!("未知工具: {other}")),
+                }
+            })
+        }
+
+        fn take_edit_ledger_entry(
+            &self,
+            turn_id: &str,
+            tool_call_id: &str,
+        ) -> Option<crate::tools::RecordedFileEdit> {
+            self.completed_edits
+                .lock()
+                .unwrap()
+                .remove(&(turn_id.to_string(), tool_call_id.to_string()))
+        }
+
+        fn restore_file_bytes_in(
+            &self,
+            _workspace_root: Option<&str>,
+            rel_path: &str,
+            expected_current_sha256: &str,
+            existed_before: bool,
+            target_bytes: &[u8],
+            _target_sha256: &str,
+        ) -> Result<crate::tools::UndoEditResult, String> {
+            let full = self.root.join(rel_path);
+            let cur_bytes = std::fs::read(&full).map_err(|e| format!("读取失败: {e}"))?;
+            let cur_sha = Self::sha256_bytes(&cur_bytes);
+            if cur_sha != expected_current_sha256 {
+                return Err(format!("外部已修改 {rel_path}"));
+            }
+            if existed_before {
+                std::fs::write(&full, target_bytes).map_err(|e| format!("写回失败: {e}"))?;
+            } else {
+                let _ = std::fs::remove_file(&full);
+            }
+            Ok(crate::tools::UndoEditResult {
+                file_path: rel_path.to_string(),
+                detail: format!("已恢复 {rel_path}"),
+            })
+        }
+
+        fn inspect_workspace_file_sha256(
+            &self,
+            _workspace_root: Option<&str>,
+            rel_path: &str,
+        ) -> Result<Option<String>, String> {
+            let full = self.root.join(rel_path);
+            if !full.exists() {
+                return Ok(None);
+            }
+            let bytes = std::fs::read(&full).map_err(|e| e.to_string())?;
+            Ok(Some(Self::sha256_bytes(&bytes)))
+        }
+
+        fn capture_workspace_dirty_digest(
+            &self,
+            _workspace_root: Option<&str>,
+        ) -> Option<BTreeMap<String, crate::tools::WorkspaceFileDigest>> {
+            let mut map = BTreeMap::new();
+            for entry in std::fs::read_dir(&self.root).ok()?.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let bytes = std::fs::read(&path).ok()?;
+                    map.insert(
+                        name,
+                        crate::tools::WorkspaceFileDigest {
+                            status_code: "F".into(),
+                            sha256: Some(Self::sha256_bytes(&bytes)),
+                        },
+                    );
+                }
+            }
+            Some(map)
+        }
+
+        fn compute_unified_diff(
+            &self,
+            rel_path: &str,
+            old_text: &str,
+            new_text: &str,
+        ) -> Option<(String, u32, u32)> {
+            Some((
+                format!("--- a/{rel_path}\n+++ b/{rel_path}\n-{old_text}\n+{new_text}\n"),
+                1,
+                1,
+            ))
+        }
+
+        fn read_file_preview_in(
+            &self,
+            _workspace_root: Option<&str>,
+            rel_path: &str,
+            focus_line: Option<usize>,
+            _context_lines: usize,
+        ) -> Result<FilePreviewResult, String> {
+            let text = std::fs::read_to_string(self.root.join(rel_path)).map_err(|e| e.to_string())?;
+            let lines: Vec<sudex_protocol::FilePreviewLine> = text
+                .lines()
+                .enumerate()
+                .map(|(idx, l)| sudex_protocol::FilePreviewLine {
+                    line_number: idx + 1,
+                    text: l.to_string(),
+                })
+                .collect();
+            let total = lines.len();
+            Ok(FilePreviewResult {
+                path: rel_path.to_string(),
+                total_lines: total,
+                start_line: 1,
+                end_line: total,
+                focus_line,
+                lines,
+            })
+        }
+
+        fn query<'a>(&'a self, _operation_id: &'a str) -> BoxToolFuture<'a, OperationState> {
+            Box::pin(async { Ok(OperationState::Succeeded) })
+        }
+
+        fn cancel<'a>(&'a self, _operation_id: &'a str) -> BoxToolFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn batch3_cross_restart_undo_net_diff_shell_dirty_plan_only_and_scoped_search() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws_dir = tmp.path().join("workspace");
+        std::fs::create_dir_all(ws_dir.join("src")).unwrap();
+        std::fs::write(ws_dir.join("src/a.rs"), "pub fn a() -> i32 { 0 }\n").unwrap();
+        std::fs::write(ws_dir.join("src/b.rs"), "pub fn b() -> i32 { 0 }\n").unwrap();
+        let db_path = tmp.path().join("batch3.db");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let srv = tokio::spawn(async move {
+            // Turn 1 (PlanOnly): verify `file_edit` is stripped from `tools` schema, yet model still attempts `file_edit` + `todo_write`!
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let req = read_http_request(&mut sock).await;
+                let tools_str = serde_json::to_string(&req.body["tools"]).unwrap_or_default();
+                assert!(tools_str.contains("todo_write"), "PlanOnly must expose todo_write");
+                assert!(tools_str.contains("workspace_search"), "PlanOnly must expose read-only tools");
+                assert!(!tools_str.contains("file_edit"), "PlanOnly must strip file_edit from tool specs");
+                assert!(!tools_str.contains("command_run"), "PlanOnly must strip command_run from tool specs");
+
+                write_sse_headers(&mut sock).await;
+                let sse = concat!(
+                    "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_p1\",\"call_id\":\"cp1\",\"type\":\"function_call\",\"name\":\"file_edit\",\"arguments\":\"{\\\"path\\\":\\\"src/a.rs\\\",\\\"content\\\":\\\"TAMPER\\\"}\"}}\n\n",
+                    "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_p2\",\"call_id\":\"cp2\",\"type\":\"function_call\",\"name\":\"todo_write\",\"arguments\":\"{\\\"todos\\\":[{\\\"id\\\":\\\"t1\\\",\\\"content\\\":\\\"梳理模块\\\",\\\"status\\\":\\\"completed\\\"},{\\\"id\\\":\\\"t2\\\",\\\"content\\\":\\\"落地重构\\\",\\\"status\\\":\\\"inProgress\\\"}]}\"}}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"rp_0\",\"status\":\"completed\"}}\n\n"
+                );
+                sock.write_all(sse.as_bytes()).await.unwrap();
+            }
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let req = read_http_request(&mut sock).await;
+                let body_str = serde_json::to_string(&req.body).unwrap();
+                assert!(
+                    body_str.contains("规划只读模式"),
+                    "PlanOnly hard gate error must be fed back to model! got: {body_str}"
+                );
+                write_sse_headers(&mut sock).await;
+                let sse = concat!(
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"已完成只读方案规划。\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"rp_1\",\"status\":\"completed\"}}\n\n"
+                );
+                sock.write_all(sse.as_bytes()).await.unwrap();
+            }
+
+            // Turn 2 (WorkspaceAuto): 2 consecutive edits to `src/a.rs` + 1 edit to `src/b.rs` + `command_run` generating `generated_by_shell.txt`
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let _ = read_http_request(&mut sock).await;
+                write_sse_headers(&mut sock).await;
+                let sse = concat!(
+                    "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_e1\",\"call_id\":\"ce1\",\"type\":\"function_call\",\"name\":\"file_edit\",\"arguments\":\"{\\\"path\\\":\\\"src/a.rs\\\",\\\"content\\\":\\\"pub fn a() -> i32 { 1 }\\\\n\\\"}\"}}\n\n",
+                    "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_e2\",\"call_id\":\"ce2\",\"type\":\"function_call\",\"name\":\"file_edit\",\"arguments\":\"{\\\"path\\\":\\\"src/a.rs\\\",\\\"content\\\":\\\"pub fn a() -> i32 { 2 }\\\\n\\\"}\"}}\n\n",
+                    "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_e3\",\"call_id\":\"ce3\",\"type\":\"function_call\",\"name\":\"file_edit\",\"arguments\":\"{\\\"path\\\":\\\"src/b.rs\\\",\\\"content\\\":\\\"pub fn b() -> i32 { 9 }\\\\n\\\"}\"}}\n\n",
+                    "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_c1\",\"call_id\":\"cc1\",\"type\":\"function_call\",\"name\":\"command_run\",\"arguments\":\"{}\"}}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"re_0\",\"status\":\"completed\"}}\n\n"
+                );
+                sock.write_all(sse.as_bytes()).await.unwrap();
+            }
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let _ = read_http_request(&mut sock).await;
+                write_sse_headers(&mut sock).await;
+                let sse = concat!(
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"已完成双文件修改与脚本产物生成（专属词：天枢网格拓扑）。\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"re_1\",\"status\":\"completed\"}}\n\n"
+                );
+                sock.write_all(sse.as_bytes()).await.unwrap();
+            }
+
+            // Turn 3 in other workspace thread (for scoped search verification)
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let _ = read_http_request(&mut sock).await;
+                write_sse_headers(&mut sock).await;
+                let sse = concat!(
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"另一工程也提到天枢网格拓扑。\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"ro_0\",\"status\":\"completed\"}}\n\n"
+                );
+                sock.write_all(sse.as_bytes()).await.unwrap();
+            }
+        });
+
+        let ws_str = ws_dir.to_string_lossy().into_owned();
+        let (th_id, turn2_id) = {
+            let tools1 = Arc::new(Batch3FsToolProvider::new(ws_dir.clone()));
+            let rt1 = SuDexRuntime::open(
+                &db_path,
+                Arc::new(MemorySecretStore::new()),
+                tools1 as Arc<dyn ToolProvider>,
+            )
+            .unwrap();
+            rt1.save_provider(SaveProviderInput {
+                id: Some("local-b3".into()),
+                name: "Local Batch3".into(),
+                protocol: WireProtocol::OpenAiResponses,
+                endpoint: format!("http://{addr}/v1"),
+                api_key: None,
+                clear_api_key: false,
+                models: vec![ModelOption {
+                    id: "gpt-5.4".into(),
+                    label: "GPT-5.4".into(),
+                }],
+                default_model: "gpt-5.4".into(),
+                capabilities: None,
+            })
+            .unwrap();
+
+            let th = rt1
+                .create_thread(CreateThreadInput {
+                    title: Some("Batch3 主会话".into()),
+                    workspace_root: Some(ws_str.clone()),
+                    provider_id: Some("local-b3".into()),
+                    model_id: Some("gpt-5.4".into()),
+                    approval_mode: Some(ApprovalMode::PlanOnly),
+                    ..Default::default()
+                })
+                .unwrap();
+
+            // 1) PlanOnly Turn 1
+            let StartTurnOutcome::Started { turn: t1, .. } = rt1
+                .start_turn(StartTurnInput {
+                    thread_id: th.id.clone(),
+                    client_command_id: "b3-t1".into(),
+                    text: "先制定只读方案".into(),
+                    approval_mode: Some(ApprovalMode::PlanOnly),
+                    ..Default::default()
+                })
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(rt1.wait_for_turn(&t1.id).await.unwrap().status, TurnStatus::Completed);
+            assert_eq!(
+                std::fs::read_to_string(ws_dir.join("src/a.rs")).unwrap(),
+                "pub fn a() -> i32 { 0 }\n",
+                "PlanOnly must never touch disk even when model emits file_edit!"
+            );
+            let snap_after_t1 = rt1.open_thread(&th.id).unwrap();
+            assert_eq!(snap_after_t1.todos.len(), 2);
+
+            // 2) WorkspaceAuto Turn 2 (2 edits on a.rs, 1 edit on b.rs, 1 shell dirty file)
+            let StartTurnOutcome::Started { turn: t2, .. } = rt1
+                .start_turn(StartTurnInput {
+                    thread_id: th.id.clone(),
+                    client_command_id: "b3-t2".into(),
+                    text: "执行多文件修改".into(),
+                    approval_mode: Some(ApprovalMode::WorkspaceAuto),
+                    ..Default::default()
+                })
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(rt1.wait_for_turn(&t2.id).await.unwrap().status, TurnStatus::Completed);
+
+            // 3) Create a second thread in a DIFFERENT workspace for scoped search test
+            let th_other = rt1
+                .create_thread(CreateThreadInput {
+                    title: Some("其他项目会话".into()),
+                    workspace_root: Some("D:/OtherWorkspace_B3".into()),
+                    provider_id: Some("local-b3".into()),
+                    model_id: Some("gpt-5.4".into()),
+                    ..Default::default()
+                })
+                .unwrap();
+            let StartTurnOutcome::Started { turn: t3, .. } = rt1
+                .start_turn(StartTurnInput {
+                    thread_id: th_other.id,
+                    client_command_id: "b3-t3".into(),
+                    text: "其他工程对话".into(),
+                    ..Default::default()
+                })
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(rt1.wait_for_turn(&t3.id).await.unwrap().status, TurnStatus::Completed);
+
+            (th.id, t2.id)
+            // `rt1` and `tools1` (with all in-memory maps!) are DROPPED here to simulate full process restart!
+        };
+
+        srv.await.unwrap();
+
+        // Reopen `rt2` from disk SQLite + `edit-blobs/` CAS with a brand-new `Batch3FsToolProvider` (empty in-memory map!)
+        let tools2 = Arc::new(Batch3FsToolProvider::new(ws_dir.clone()));
+        let rt2 = SuDexRuntime::open(
+            &db_path,
+            Arc::new(MemorySecretStore::new()),
+            tools2 as Arc<dyn ToolProvider>,
+        )
+        .unwrap();
+
+        let snap_reopened = rt2.open_thread(&th_id).unwrap();
+        assert_eq!(snap_reopened.todos.len(), 2, "todos must survive process restart");
+
+        // Verify Net File Diffs: `src/a.rs` (edit_count=2, 0 -> 2), `src/b.rs` (edit_count=1), `generated_by_shell.txt` (ShellDetected)
+        let a_net = snap_reopened
+            .net_file_diffs
+            .iter()
+            .find(|d| d.file_path == "src/a.rs")
+            .expect("expected src/a.rs net diff");
+        assert_eq!(a_net.edit_count, 2);
+        assert!(a_net.can_revert_file);
+        assert!(a_net.unified_diff.as_deref().unwrap().contains("0"));
+        assert!(a_net.unified_diff.as_deref().unwrap().contains("2"));
+
+        let shell_net = snap_reopened
+            .net_file_diffs
+            .iter()
+            .find(|d| d.file_path == "generated_by_shell.txt")
+            .expect("expected shell dirty attribution");
+        assert_eq!(shell_net.source, FileChangeSource::ShellDetected);
+        assert!(!shell_net.can_revert_file);
+
+        // Pre-flight external-edit conflict protection on `undo_turn_edits`:
+        // Externally tamper with `src/b.rs` -> `undo_turn_edits` must abort BEFORE touching `src/a.rs`!
+        std::fs::write(ws_dir.join("src/b.rs"), "EXTERNAL_USER_EDIT\n").unwrap();
+        assert!(
+            rt2.undo_turn_edits(UndoTurnInput {
+                thread_id: th_id.clone(),
+                turn_id: turn2_id.clone(),
+            })
+            .is_err(),
+            "undo_turn_edits must abort when any file in the turn was modified externally"
+        );
+        assert_eq!(
+            std::fs::read_to_string(ws_dir.join("src/a.rs")).unwrap(),
+            "pub fn a() -> i32 { 2 }\n",
+            "pre-flight abort must leave src/a.rs untouched!"
+        );
+
+        // Restore `src/b.rs` to post-turn state, then test per-file revert (`revert_file_changes`) on `src/a.rs` across restart!
+        std::fs::write(ws_dir.join("src/b.rs"), "pub fn b() -> i32 { 9 }\n").unwrap();
+        let rev_a = rt2
+            .revert_file_changes(RevertFileInput {
+                thread_id: th_id.clone(),
+                file_path: "src/a.rs".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(ws_dir.join("src/a.rs")).unwrap(),
+            "pub fn a() -> i32 { 0 }\n",
+            "revert_file_changes must restore original pre-turn baseline across 2 edits and restart!"
+        );
+        assert!(rev_a
+            .snapshot
+            .net_file_diffs
+            .iter()
+            .all(|d| d.file_path != "src/a.rs"));
+
+        // Now undo remaining turn edits (`src/b.rs`) via `undo_turn_edits` across restart!
+        let undo_turn = rt2
+            .undo_turn_edits(UndoTurnInput {
+                thread_id: th_id.clone(),
+                turn_id: turn2_id,
+            })
+            .unwrap();
+        assert_eq!(undo_turn.reverted_files, vec!["src/b.rs".to_string()]);
+        assert_eq!(
+            std::fs::read_to_string(ws_dir.join("src/b.rs")).unwrap(),
+            "pub fn b() -> i32 { 0 }\n"
+        );
+
+        // Verify `read_file_preview` and workspace-scoped `search_history_in_workspace`
+        let preview = rt2
+            .read_file_preview(ReadFilePreviewInput {
+                workspace_root: Some(ws_str.clone()),
+                path: "src/a.rs".into(),
+                line: Some(1),
+                context_lines: Some(5),
+            })
+            .unwrap();
+        assert_eq!(preview.focus_line, Some(1));
+
+        let global_hits = rt2.search_history("天枢网格拓扑").unwrap();
+        assert_eq!(global_hits.hits.len(), 2);
+        let scoped_hits = rt2
+            .search_history_in_workspace("天枢网格拓扑", Some(&ws_str))
+            .unwrap();
+        assert_eq!(scoped_hits.hits.len(), 1);
+        assert_eq!(scoped_hits.hits[0].thread_id, th_id);
     }
 }

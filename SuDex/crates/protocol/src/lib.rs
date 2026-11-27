@@ -100,6 +100,7 @@ pub enum ApprovalMode {
     #[default]
     ConfirmWrites,
     WorkspaceAuto,
+    PlanOnly,
 }
 
 impl ApprovalMode {
@@ -107,12 +108,14 @@ impl ApprovalMode {
         match self {
             Self::ConfirmWrites => "confirmWrites",
             Self::WorkspaceAuto => "workspaceAuto",
+            Self::PlanOnly => "planOnly",
         }
     }
 
     pub fn from_db(value: &str) -> Self {
         match value.trim() {
             "workspaceAuto" => Self::WorkspaceAuto,
+            "planOnly" | "plan_only" => Self::PlanOnly,
             _ => Self::ConfirmWrites,
         }
     }
@@ -1030,6 +1033,147 @@ pub struct CancelQueuedPromptInput {
     pub queue_id: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TodoStatus {
+    #[default]
+    Pending,
+    InProgress,
+    Completed,
+    Blocked,
+}
+
+impl TodoStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::InProgress => "inProgress",
+            Self::Completed => "completed",
+            Self::Blocked => "blocked",
+        }
+    }
+
+    pub fn from_loose(raw: &str) -> Self {
+        match raw.trim() {
+            "inProgress" | "in_progress" | "running" | "active" => Self::InProgress,
+            "completed" | "done" | "finished" => Self::Completed,
+            "blocked" | "failed" | "skipped" => Self::Blocked,
+            _ => Self::Pending,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoItem {
+    pub id: String,
+    pub content: String,
+    #[serde(default)]
+    pub status: TodoStatus,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FileChangeSource {
+    #[default]
+    FileEdit,
+    ShellDetected,
+}
+
+impl FileChangeSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FileEdit => "fileEdit",
+            Self::ShellDetected => "shellDetected",
+        }
+    }
+
+    pub fn from_db(raw: &str) -> Self {
+        match raw.trim() {
+            "shellDetected" | "shell_detected" => Self::ShellDetected,
+            _ => Self::FileEdit,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileNetDiffEntry {
+    pub file_path: String,
+    pub source: FileChangeSource,
+    pub edit_count: u32,
+    pub added_lines: u32,
+    pub removed_lines: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unified_diff: Option<String>,
+    pub can_revert_file: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_reason: Option<String>,
+    #[serde(default)]
+    pub turn_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoTurnInput {
+    pub thread_id: String,
+    pub turn_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoTurnResult {
+    pub reverted_files: Vec<String>,
+    pub detail: String,
+    pub snapshot: ThreadSnapshot,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevertFileInput {
+    pub thread_id: String,
+    pub file_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevertFileResult {
+    pub file_path: String,
+    pub detail: String,
+    pub snapshot: ThreadSnapshot,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadFilePreviewInput {
+    #[serde(default)]
+    pub workspace_root: Option<String>,
+    pub path: String,
+    #[serde(default)]
+    pub line: Option<usize>,
+    #[serde(default)]
+    pub context_lines: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilePreviewLine {
+    pub line_number: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilePreviewResult {
+    pub path: String,
+    pub total_lines: usize,
+    pub start_line: usize,
+    pub end_line: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_line: Option<usize>,
+    pub lines: Vec<FilePreviewLine>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ForkThreadInput {
@@ -1084,6 +1228,10 @@ pub struct ThreadSnapshot {
     pub items: Vec<ConversationItem>,
     #[serde(default)]
     pub queued_prompts: Vec<QueuedPromptItem>,
+    #[serde(default)]
+    pub todos: Vec<TodoItem>,
+    #[serde(default)]
+    pub net_file_diffs: Vec<FileNetDiffEntry>,
     pub latest_seq: u64,
     pub updated_at: i64,
     #[serde(default)]
@@ -1213,6 +1361,10 @@ pub enum RuntimeEventPayload {
     QueueUpdated {
         thread_id: String,
         queued_prompts: Vec<QueuedPromptItem>,
+    },
+    PlanUpdated {
+        thread_id: String,
+        todos: Vec<TodoItem>,
     },
 }
 

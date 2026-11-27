@@ -10,6 +10,7 @@ import {
   type EnqueuePromptInput,
   type FetchModelsResult,
   type FetchProviderModelsInput,
+  type FilePreviewResult,
   type ForkThreadInput,
   type HistoryOverview,
   type HistorySearchResult,
@@ -21,7 +22,10 @@ import {
   type PromptsOverview,
   type ProviderProfile,
   type ProviderTestResult,
+  type ReadFilePreviewInput,
   type RespondApprovalInput,
+  type RevertFileInput,
+  type RevertFileResult,
   type RuntimeEvent,
   type SaveMcpServerInput,
   type SavePromptPresetInput,
@@ -38,6 +42,8 @@ import {
   type ThreadSnapshot,
   type ThreadSummary,
   type UndoActionInput,
+  type UndoTurnInput,
+  type UndoTurnResult,
   type UpdateThreadSettingsInput,
   type WorkspaceInfo,
 } from '@sudex/ui';
@@ -57,8 +63,11 @@ export function createTauriSuDexClient(): SuDexClient {
     historyOverview() {
       return invoke<HistoryOverview>('sudex_history_overview');
     },
-    searchHistory(query: string) {
-      return invoke<HistorySearchResult>('sudex_search_history', { query });
+    searchHistory(query: string, workspaceRoot?: string | null) {
+      return invoke<HistorySearchResult>('sudex_search_history', {
+        query,
+        workspaceRoot: workspaceRoot ?? null,
+      });
     },
     createThread(input: CreateThreadInput = {}) {
       return invoke<ThreadSnapshot>('sudex_create_thread', { input });
@@ -107,6 +116,15 @@ export function createTauriSuDexClient(): SuDexClient {
     },
     undoActionEdit(input: UndoActionInput) {
       return invoke<ThreadSnapshot>('sudex_undo_action_edit', { input });
+    },
+    revertFile(input: RevertFileInput) {
+      return invoke<RevertFileResult>('sudex_revert_file', { input });
+    },
+    undoTurnEdits(input: UndoTurnInput) {
+      return invoke<UndoTurnResult>('sudex_undo_turn_edits', { input });
+    },
+    readFilePreview(input: ReadFilePreviewInput) {
+      return invoke<FilePreviewResult>('sudex_read_file_preview', { input });
     },
     selectModel(input: SelectModelInput) {
       return invoke<SelectModelResult>('sudex_select_model', { input });

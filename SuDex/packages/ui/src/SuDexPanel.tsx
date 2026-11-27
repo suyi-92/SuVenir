@@ -83,6 +83,7 @@ import type {
   ApprovalChoice,
   ApprovalMode,
   ConversationItem,
+  FilePreviewResult,
   HistoryOverview,
   HistorySearchResult,
   ImageAttachmentInput,
@@ -104,6 +105,7 @@ import type {
   SuDexClient,
   ThinkingWireFormat,
   ThreadSnapshot,
+  TodoStatus,
   TurnRecord,
   WireProtocol,
 } from './types.ts';
@@ -243,6 +245,12 @@ const APPROVAL_MODE_OPTIONS: ReadonlyArray<{
     label: '工作区改文件自动批准（命令仍确认）',
     buttonLabel: '工作区自动改文件',
     shortLabel: '改文件自动',
+  },
+  {
+    value: 'planOnly',
+    label: '规划只读模式（仅分析与制定计划，禁写与命令）',
+    buttonLabel: '规划模式',
+    shortLabel: '规划',
   },
 ];
 
@@ -508,11 +516,14 @@ function buildProcessGroupSummary(
   let searchCount = 0;
   let editCount = 0;
   let cmdCount = 0;
+  let planCount = 0;
   let otherCount = 0;
   for (const act of actionItems) {
     const tName = act.toolName ?? '';
     const verb = act.verb ?? '';
-    if (
+    if (tName === 'todo_write' || verb.includes('更新计划')) {
+      planCount += 1;
+    } else if (
       tName === 'workspace_search' ||
       tName.includes('search') ||
       verb.includes('检索') ||
@@ -555,6 +566,7 @@ function buildProcessGroupSummary(
   }
   if (searchCount > 0) parts.push(`检索 ${searchCount} 次`);
   if (readCount > 0) parts.push(`读取 ${readCount} 项`);
+  if (planCount > 0) parts.push(`规划 ${planCount} 次`);
   if (editCount > 0) parts.push(`修改 ${editCount} 处`);
   if (cmdCount > 0) parts.push(`命令/检查 ${cmdCount} 次`);
   if (otherCount > 0) parts.push(`工具 ${otherCount} 次`);
@@ -942,7 +954,10 @@ export function SuDexPanel({
   const [slashDismissed, setSlashDismissed] = React.useState(false);
   const [compacting, setCompacting] = React.useState(false);
   const [undoingItemId, setUndoingItemId] = React.useState<string | null>(null);
+  const [revertingFilePath, setRevertingFilePath] = React.useState<string | null>(null);
+  const [undoingTurnId, setUndoingTurnId] = React.useState<string | null>(null);
   const [forkingTurnId, setForkingTurnId] = React.useState<string | null>(null);
+  const [planCardOpen, setPlanCardOpen] = React.useState(true);
   const [contextChipActive, setContextChipActive] = React.useState<boolean>(
     Boolean(defaultScopeLabel),
   );
@@ -1004,6 +1019,7 @@ export function SuDexPanel({
 
   // History view state
   const [historyQuery, setHistoryQuery] = React.useState('');
+  const [historyCurrentProjectOnly, setHistoryCurrentProjectOnly] = React.useState(false);
   const [historyOverview, setHistoryOverview] = React.useState<HistoryOverview>({
     groups: [],
   });
@@ -1047,6 +1063,13 @@ export function SuDexPanel({
     [],
   );
   const [changesDrawerOpen, setChangesDrawerOpen] = React.useState(false);
+  const [changesDrawerTab, setChangesDrawerTab] = React.useState<'net' | 'steps' | 'preview'>(
+    'net',
+  );
+  const [filePreview, setFilePreview] = React.useState<FilePreviewResult | null>(null);
+  const [filePreviewLoading, setFilePreviewLoading] = React.useState(false);
+  const [filePreviewError, setFilePreviewError] = React.useState<string | null>(null);
+  const previewContainerRef = React.useRef<HTMLDivElement | null>(null);
   const [inspectorCardOpen, setInspectorCardOpen] = React.useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth > 900 : true,
   );
@@ -1112,6 +1135,24 @@ export function SuDexPanel({
   React.useEffect(() => {
     onThreadsChangedRef.current = onThreadsChanged;
   }, [onThreadsChanged]);
+
+  React.useEffect(() => {
+    setFilePreview(null);
+    setFilePreviewError(null);
+    setFilePreviewLoading(false);
+    setChangesDrawerTab((cur) => (cur === 'preview' ? 'net' : cur));
+  }, [snapshot?.id]);
+
+  React.useEffect(() => {
+    if (changesDrawerTab !== 'preview' || !filePreview?.focusLine) return;
+    const container = previewContainerRef.current;
+    if (!container) return;
+    const frame = requestAnimationFrame(() => {
+      const target = container.querySelector<HTMLElement>('[data-focus="true"]');
+      target?.scrollIntoView({ block: 'center' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [changesDrawerTab, filePreview]);
 
   React.useEffect(() => {
     if (!snapshot) return;
@@ -1636,6 +1677,8 @@ export function SuDexPanel({
                           contextUsage: fresh.contextUsage,
                           workspaceRoot: fresh.workspaceRoot,
                           queuedPrompts: fresh.queuedPrompts ?? prev.queuedPrompts,
+                          todos: fresh.todos ?? prev.todos,
+                          netFileDiffs: fresh.netFileDiffs ?? prev.netFileDiffs,
                           latestSeq: Math.max(prev.latestSeq, fresh.latestSeq),
                         }
                       : prev,
@@ -1650,6 +1693,15 @@ export function SuDexPanel({
             return {
               ...prev,
               queuedPrompts: payload.queuedPrompts,
+              latestSeq: Math.max(prev.latestSeq, ev.seq),
+            };
+          });
+        } else if (payload.type === 'planUpdated') {
+          setSnapshot((prev) => {
+            if (!prev || prev.id !== ev.threadId) return prev;
+            return {
+              ...prev,
+              todos: payload.todos,
               latestSeq: Math.max(prev.latestSeq, ev.seq),
             };
           });
@@ -1706,6 +1758,11 @@ export function SuDexPanel({
     return () => clearTimeout(timer);
   }, [view, highlightedItemId, snapshot?.id]);
 
+  const activeWorkspaceFilter = React.useMemo(() => {
+    const root = snapshot?.workspaceRoot?.trim() || defaultWorkspaceRoot?.trim() || '';
+    return historyCurrentProjectOnly && root ? root : null;
+  }, [defaultWorkspaceRoot, historyCurrentProjectOnly, snapshot?.workspaceRoot]);
+
   // Load history overview & debounced search when in history view
   React.useEffect(() => {
     if (view !== 'history') return;
@@ -1723,7 +1780,7 @@ export function SuDexPanel({
     }
 
     const timer = setTimeout(() => {
-      void client.searchHistory(trimmed).then((res) => {
+      void client.searchHistory(trimmed, activeWorkspaceFilter).then((res) => {
         if (!cancelled) setSearchResult(res);
       });
     }, 60);
@@ -1732,7 +1789,7 @@ export function SuDexPanel({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [client, view, historyQuery]);
+  }, [activeWorkspaceFilter, client, view, historyQuery]);
 
   const openHistoryView = React.useCallback(() => {
     setHistoryQuery('');
@@ -1884,7 +1941,16 @@ export function SuDexPanel({
   const handleUndoAction = React.useCallback(
     async (itemId: string) => {
       if (!snapshot || !client.undoActionEdit) return;
-      if (isStreaming || isAwaitingApproval || compacting || undoingItemId) return;
+      if (
+        isStreaming ||
+        isAwaitingApproval ||
+        compacting ||
+        undoingItemId ||
+        revertingFilePath ||
+        undoingTurnId
+      ) {
+        return;
+      }
       const targetThreadId = snapshot.id;
       setUndoingItemId(itemId);
       setStatusBanner(null);
@@ -1910,7 +1976,145 @@ export function SuDexPanel({
         setUndoingItemId((cur) => (cur === itemId ? null : cur));
       }
     },
-    [client, compacting, isAwaitingApproval, isStreaming, snapshot, toast, undoingItemId],
+    [
+      client,
+      compacting,
+      isAwaitingApproval,
+      isStreaming,
+      revertingFilePath,
+      snapshot,
+      toast,
+      undoingItemId,
+      undoingTurnId,
+    ],
+  );
+
+  const handleRevertFile = React.useCallback(
+    async (filePath: string) => {
+      if (!snapshot || !client.revertFile) return;
+      if (
+        isStreaming ||
+        isAwaitingApproval ||
+        compacting ||
+        undoingItemId ||
+        revertingFilePath ||
+        undoingTurnId
+      ) {
+        return;
+      }
+      const targetThreadId = snapshot.id;
+      setRevertingFilePath(filePath);
+      setStatusBanner(null);
+      try {
+        const res = await client.revertFile({
+          threadId: targetThreadId,
+          filePath,
+        });
+        if (activeThreadIdRef.current === targetThreadId) {
+          latestSeqRef.current = Math.max(latestSeqRef.current, res.snapshot.latestSeq);
+          setSnapshot(res.snapshot);
+        }
+        onThreadsChangedRef.current?.();
+        toast(res.detail, { tone: 'positive' });
+      } catch (err) {
+        if (activeThreadIdRef.current === targetThreadId) {
+          setStatusBanner({
+            tone: 'danger',
+            text: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } finally {
+        setRevertingFilePath((cur) => (cur === filePath ? null : cur));
+      }
+    },
+    [
+      client,
+      compacting,
+      isAwaitingApproval,
+      isStreaming,
+      revertingFilePath,
+      snapshot,
+      toast,
+      undoingItemId,
+      undoingTurnId,
+    ],
+  );
+
+  const handleUndoTurnEdits = React.useCallback(
+    async (turnId: string) => {
+      if (!snapshot || !client.undoTurnEdits) return;
+      if (
+        isStreaming ||
+        isAwaitingApproval ||
+        compacting ||
+        undoingItemId ||
+        revertingFilePath ||
+        undoingTurnId
+      ) {
+        return;
+      }
+      const targetThreadId = snapshot.id;
+      setUndoingTurnId(turnId);
+      setStatusBanner(null);
+      try {
+        const res = await client.undoTurnEdits({
+          threadId: targetThreadId,
+          turnId,
+        });
+        if (activeThreadIdRef.current === targetThreadId) {
+          latestSeqRef.current = Math.max(latestSeqRef.current, res.snapshot.latestSeq);
+          setSnapshot(res.snapshot);
+        }
+        onThreadsChangedRef.current?.();
+        toast(res.detail, { tone: 'positive' });
+      } catch (err) {
+        if (activeThreadIdRef.current === targetThreadId) {
+          setStatusBanner({
+            tone: 'danger',
+            text: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } finally {
+        setUndoingTurnId((cur) => (cur === turnId ? null : cur));
+      }
+    },
+    [
+      client,
+      compacting,
+      isAwaitingApproval,
+      isStreaming,
+      revertingFilePath,
+      snapshot,
+      toast,
+      undoingItemId,
+      undoingTurnId,
+    ],
+  );
+
+  const handleOpenFileRef = React.useCallback(
+    async (relPath: string, line: number | null) => {
+      if (!client.readFilePreview) return;
+      const wsRoot = snapshot?.workspaceRoot?.trim() || defaultWorkspaceRoot?.trim() || null;
+      setChangesDrawerOpen(true);
+      setChangesDrawerTab('preview');
+      setFilePreviewLoading(true);
+      setFilePreviewError(null);
+      try {
+        const res = await client.readFilePreview({
+          workspaceRoot: wsRoot,
+          path: relPath,
+          line,
+          contextLines: 22,
+        });
+        setFilePreview(res);
+      } catch (err) {
+        setFilePreview(null);
+        setFilePreviewError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setFilePreviewLoading(false);
+      }
+    },
+    [client, defaultWorkspaceRoot, snapshot?.workspaceRoot],
   );
 
   const handlePickImages = React.useCallback(async () => {
@@ -2222,9 +2426,11 @@ export function SuDexPanel({
         referencedFilesOverride?: string[];
         attachmentsOverride?: ImageAttachmentInput[];
         skipSlashCheck?: boolean;
+        approvalModeOverride?: ApprovalMode;
       },
     ) => {
       const trimmed = textToSend.trim();
+      const effectiveApprovalMode = options?.approvalModeOverride ?? approvalMode;
       const refsToSend = options?.referencedFilesOverride ?? referencedFiles;
       const attachmentsToSend: ImageAttachmentInput[] =
         options?.attachmentsOverride ??
@@ -2271,7 +2477,7 @@ export function SuDexPanel({
             providerId: activeProvider?.id ?? null,
             modelId: activeModelId || null,
             reasoningEffort: effectiveReasoningEffort,
-            approvalMode,
+            approvalMode: effectiveApprovalMode,
           });
           targetThreadId = created.id;
           sessionDraftsRef.current.delete(prevDraftKey);
@@ -2291,7 +2497,7 @@ export function SuDexPanel({
           text: trimmed,
           contextLabel,
           reasoningEffort: effectiveReasoningEffort,
-          approvalMode,
+          approvalMode: effectiveApprovalMode,
           referencedFiles: refsToSend.length > 0 ? refsToSend : undefined,
           attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
         });
@@ -2716,7 +2922,7 @@ export function SuDexPanel({
   );
 
   const handleSelectApprovalMode = React.useCallback(
-    async (nextMode: ApprovalMode) => {
+    async (nextMode: ApprovalMode, options?: { silentToast?: boolean }) => {
       const prevMode = approvalMode;
       setApprovalMode(nextMode);
       if (snapshot && client.updateThreadSettings) {
@@ -2738,9 +2944,11 @@ export function SuDexPanel({
           return;
         }
       }
-      const label =
-        APPROVAL_MODE_OPTIONS.find((o) => o.value === nextMode)?.label ?? nextMode;
-      toast(`审批策略已切换为「${label}」`, { tone: 'neutral' });
+      if (!options?.silentToast) {
+        const label =
+          APPROVAL_MODE_OPTIONS.find((o) => o.value === nextMode)?.label ?? nextMode;
+        toast(`审批策略已切换为「${label}」`, { tone: 'neutral' });
+      }
     },
     [approvalMode, client, snapshot, toast],
   );
@@ -2896,6 +3104,55 @@ export function SuDexPanel({
     ],
   );
 
+  const handleConfirmPlanAndExecute = React.useCallback(async () => {
+    if (isStreaming || isAwaitingApproval || compacting) return;
+    const nextMode: ApprovalMode = 'confirmWrites';
+    setApprovalMode(nextMode);
+    if (snapshot && client.updateThreadSettings) {
+      try {
+        const updated = await client.updateThreadSettings({
+          threadId: snapshot.id,
+          approvalMode: nextMode,
+        });
+        if (activeThreadIdRef.current === snapshot.id) {
+          latestSeqRef.current = Math.max(latestSeqRef.current, updated.latestSeq);
+          setSnapshot(updated);
+        }
+      } catch (err) {
+        setStatusBanner({
+          tone: 'danger',
+          text: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+    }
+    const customPrompt = draft.trim();
+    await submitPrompt(
+      customPrompt || '请按上述规划方案开始逐步执行。',
+      undefined,
+      {
+        clearDraft: Boolean(customPrompt),
+        skipSlashCheck: true,
+        approvalModeOverride: nextMode,
+      },
+    );
+  }, [
+    client,
+    compacting,
+    draft,
+    isAwaitingApproval,
+    isStreaming,
+    snapshot,
+    submitPrompt,
+  ]);
+
+  const handleContinueBudgetTurn = React.useCallback(async () => {
+    if (isStreaming || isAwaitingApproval || compacting) return;
+    await submitPrompt('请继续执行剩余步骤。', undefined, {
+      clearDraft: false,
+      skipSlashCheck: true,
+    });
+  }, [compacting, isAwaitingApproval, isStreaming, submitPrompt]);
   const handleRetryFailedTurn = React.useCallback(
     async (retryInfo: FailedTurnRetryInfo) => {
       if (isStreaming || isAwaitingApproval || compacting) return;
@@ -3096,6 +3353,23 @@ export function SuDexPanel({
       }
 
       if (
+        e.key === 'Tab' &&
+        e.shiftKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        !e.nativeEvent.isComposing &&
+        supportsApprovalModeToggle
+      ) {
+        e.preventDefault();
+        const curIdx = APPROVAL_MODE_OPTIONS.findIndex((o) => o.value === approvalMode);
+        const nextOpt =
+          APPROVAL_MODE_OPTIONS[(curIdx + 1 + APPROVAL_MODE_OPTIONS.length) % APPROVAL_MODE_OPTIONS.length]!;
+        void handleSelectApprovalMode(nextOpt.value, { silentToast: true });
+        return;
+      }
+
+      if (
         e.key === 'Enter' &&
         e.altKey &&
         !e.shiftKey &&
@@ -3131,12 +3405,14 @@ export function SuDexPanel({
       }
     },
     [
+      approvalMode,
       canInFlightEnqueue,
       canSendDraft,
       compacting,
       draft,
       executeSlashCommand,
       handleEnqueueInFlightPrompt,
+      handleSelectApprovalMode,
       isAwaitingApproval,
       isStreaming,
       mentionActiveIdx,
@@ -3147,6 +3423,7 @@ export function SuDexPanel({
       slashMatches,
       slashPopupOpen,
       submitPrompt,
+      supportsApprovalModeToggle,
     ],
   );
 
@@ -3211,7 +3488,7 @@ export function SuDexPanel({
         const ov = await client.historyOverview();
         setHistoryOverview(ov);
         if (historyQuery.trim()) {
-          const sr = await client.searchHistory(historyQuery.trim());
+          const sr = await client.searchHistory(historyQuery.trim(), activeWorkspaceFilter);
           setSearchResult(sr);
         }
         if (activeThreadIdRef.current === threadId) {
@@ -3236,6 +3513,7 @@ export function SuDexPanel({
       }
     },
     [
+      activeWorkspaceFilter,
       client,
       defaultScopeLabel,
       historyQuery,
@@ -3869,6 +4147,8 @@ export function SuDexPanel({
     enabledSkillsCount,
   ]);
 
+  const netFileDiffs = snapshot?.netFileDiffs ?? [];
+
   const threadDiffActions = React.useMemo(
     () =>
       (snapshot?.items ?? []).filter(
@@ -3882,6 +4162,62 @@ export function SuDexPanel({
       ),
     [snapshot?.items],
   );
+
+  const changesCount = netFileDiffs.length > 0 ? netFileDiffs.length : threadDiffActions.length;
+
+  const reversibleTurnIds = React.useMemo(() => {
+    const set = new Set<string>();
+    for (const entry of netFileDiffs) {
+      if (entry.source === 'fileEdit' && entry.canRevertFile) {
+        for (const tid of entry.turnIds) {
+          set.add(tid);
+        }
+      }
+    }
+    return set;
+  }, [netFileDiffs]);
+
+  const lastAssistantItemIds = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const it of snapshot?.items ?? []) {
+      if (it.kind === 'assistantMessage' && it.turnId && it.text.trim()) {
+        map.set(it.turnId, it.id);
+      }
+    }
+    return new Set(map.values());
+  }, [snapshot?.items]);
+
+  const showPlanExecuteBanner = React.useMemo(() => {
+    if (
+      approvalMode !== 'planOnly' ||
+      isStreaming ||
+      isAwaitingApproval ||
+      compacting ||
+      !snapshot ||
+      snapshot.turns.length === 0
+    ) {
+      return false;
+    }
+    const lastTurn = snapshot.turns[snapshot.turns.length - 1]!;
+    if (lastTurn.status !== 'completed') return false;
+    return snapshot.items.some(
+      (it) =>
+        it.kind === 'assistantMessage' &&
+        it.turnId === lastTurn.id &&
+        Boolean(it.text.trim()),
+    );
+  }, [approvalMode, compacting, isAwaitingApproval, isStreaming, snapshot]);
+
+  const filteredHistoryGroups = React.useMemo(() => {
+    if (!activeWorkspaceFilter) return historyOverview.groups;
+    const filterKey = normalizeWorkspaceKey(activeWorkspaceFilter);
+    return historyOverview.groups
+      .map((g) => ({
+        ...g,
+        threads: g.threads.filter((th) => normalizeWorkspaceKey(th.workspaceRoot) === filterKey),
+      }))
+      .filter((g) => g.threads.length > 0);
+  }, [activeWorkspaceFilter, historyOverview.groups]);
 
   const threadArtifacts = React.useMemo(() => {
     const out: Array<{
@@ -4146,6 +4482,109 @@ export function SuDexPanel({
         </div>
       ) : null}
 
+      {(snapshot?.todos?.length ?? 0) > 0 ? (() => {
+        const todos = snapshot?.todos ?? [];
+        const completedCount = todos.filter((t) => t.status === 'completed').length;
+        const activeStep =
+          todos.find((t) => t.status === 'inProgress') ??
+          todos.find((t) => t.status === 'pending') ??
+          null;
+        const formatTodoBadge = (status: TodoStatus): string => {
+          switch (status) {
+            case 'completed':
+              return '已完成';
+            case 'inProgress':
+              return '进行中';
+            case 'blocked':
+              return '受阻';
+            default:
+              return '待办';
+          }
+        };
+        return (
+          <div className="sudex-plan-card" data-testid="sudex-plan-card">
+            <button
+              type="button"
+              className="sudex-plan-card-head"
+              aria-expanded={planCardOpen}
+              onClick={() => setPlanCardOpen((v) => !v)}
+              data-testid="sudex-plan-card-toggle"
+            >
+              <span className="sudex-plan-card-title-group">
+                <ListTodo size={13.5} strokeWidth={1.85} />
+                <span className="sudex-plan-card-title">
+                  {`任务计划 · ${completedCount}/${todos.length}`}
+                </span>
+                {!planCardOpen && activeStep ? (
+                  <span className="sudex-plan-card-current">{activeStep.content}</span>
+                ) : null}
+              </span>
+              <ChevronRight
+                size={13}
+                strokeWidth={1.85}
+                className="sudex-plan-card-chevron"
+                data-open={planCardOpen ? 'true' : undefined}
+                aria-hidden="true"
+              />
+            </button>
+            {planCardOpen ? (
+              <div className="sudex-plan-card-list" data-testid="sudex-plan-card-list">
+                {todos.map((td) => (
+                  <div
+                    key={td.id}
+                    className="sudex-plan-todo-row"
+                    data-status={td.status}
+                    data-testid="sudex-plan-todo-item"
+                  >
+                    <span className="sudex-plan-todo-status" data-status={td.status}>
+                      {td.status === 'completed' ? (
+                        <Check size={11} strokeWidth={2.3} />
+                      ) : (
+                        formatTodoBadge(td.status)
+                      )}
+                    </span>
+                    <span className="sudex-plan-todo-text">{td.content}</span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        );
+      })() : null}
+
+      {showPlanExecuteBanner ? (
+        <div
+          className="sudex-plan-execute-banner"
+          data-testid="sudex-plan-execute-banner"
+        >
+          <div className="sudex-plan-execute-copy">
+            <span className="sudex-plan-execute-title">规划方案已就绪（当前为只读模式）</span>
+            <span className="sudex-plan-execute-sub">
+              可在输入框补充调整意见后一键切换至写确认模式并开始执行
+            </span>
+          </div>
+          <div className="sudex-plan-execute-actions">
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => void handleSelectApprovalMode('confirmWrites')}
+              data-testid="sudex-plan-switch-only-btn"
+            >
+              仅切回写确认
+            </Button>
+            <Button
+              variant="primary"
+              size="xs"
+              icon={<CornerDownRight size={12} strokeWidth={2} />}
+              onClick={() => void handleConfirmPlanAndExecute()}
+              data-testid="sudex-plan-execute-btn"
+            >
+              确认方案并切换执行
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       {(snapshot?.queuedPrompts?.length ?? 0) > 0 ? (
         <div className="sudex-queue-bar" data-testid="sudex-queue-bar">
           {(snapshot?.queuedPrompts ?? []).map((qItem) => {
@@ -4347,7 +4786,7 @@ export function SuDexPanel({
                 <DropdownMenu
                   side="top"
                   align="start"
-                  tooltip="写操作确认 / 工作区改文件自动批准（受保护路径与运行命令始终需确认）"
+                  tooltip="写操作确认 / 自动改文件 / 规划只读模式（输入框按 Shift+Tab 快速切换）"
                   trigger={
                     <Button
                       variant="ghost"
@@ -4355,7 +4794,9 @@ export function SuDexPanel({
                       className="sudex-composer-approval-btn"
                       data-mode={approvalMode}
                       icon={
-                        approvalMode === 'workspaceAuto' ? (
+                        approvalMode === 'planOnly' ? (
+                          <ListTodo size={13.5} strokeWidth={1.85} />
+                        ) : approvalMode === 'workspaceAuto' ? (
                           <SlidersHorizontal size={13} strokeWidth={1.8} />
                         ) : (
                           <ShieldCheck size={13.5} strokeWidth={1.75} />
@@ -4632,7 +5073,9 @@ export function SuDexPanel({
                 ? isAwaitingApproval
                   ? '可先输入插话纠偏或按 Alt+Enter 排队下一轮…'
                   : '补充插话纠偏 (Enter)，或按 Alt+Enter 排队下一轮…'
-                : '和 SuDex 一起工作…'
+                : approvalMode === 'planOnly'
+                  ? '先只读分析代码并制定计划（禁写与运行命令，Shift+Tab 切换模式）…'
+                  : '和 SuDex 一起工作…'
             }
             rows={1}
             value={draft}
@@ -4866,8 +5309,8 @@ export function SuDexPanel({
                 </Tooltip>
                 <Tooltip
                   content={
-                    threadDiffActions.length > 0
-                      ? `变更侧栏 (${threadDiffActions.length})`
+                    changesCount > 0
+                      ? `变更侧栏 (${changesCount})`
                       : '展开/收起变更侧栏'
                   }
                   side="bottom"
@@ -4875,29 +5318,37 @@ export function SuDexPanel({
                   <IconButton
                     icon={<PanelRight size={16} strokeWidth={1.75} />}
                     label={
-                      threadDiffActions.length > 0
-                        ? `本会话变更 (${threadDiffActions.length})`
+                      changesCount > 0
+                        ? `本会话变更 (${changesCount})`
                         : '展开变更侧栏'
                     }
                     variant="ghost"
                     size="sm"
                     active={changesDrawerOpen}
                     className="sudex-header-pill-toggle"
-                    onClick={() => setChangesDrawerOpen((v) => !v)}
+                    onClick={() => {
+                      setChangesDrawerOpen((v) => {
+                        const next = !v;
+                        if (next && changesCount > 0 && changesDrawerTab === 'preview') {
+                          setChangesDrawerTab('net');
+                        }
+                        return next;
+                      });
+                    }}
                     data-testid="sudex-changes-drawer-toggle"
                   />
                 </Tooltip>
               </div>
-            ) : view === 'chat' && presentation === 'sidebar' && threadDiffActions.length > 0 ? (
+            ) : view === 'chat' && presentation === 'sidebar' && changesCount > 0 ? (
               <Button
                 variant={changesDrawerOpen ? 'secondary' : 'ghost'}
                 size="xs"
                 icon={<FileDiff size={13} strokeWidth={1.7} />}
-                aria-label={`本会话变更 (${threadDiffActions.length})`}
+                aria-label={`本会话变更 (${changesCount})`}
                 onClick={() => setChangesDrawerOpen((v) => !v)}
                 data-testid="sudex-changes-drawer-toggle"
               >
-                {`${threadDiffActions.length}`}
+                {`${changesCount}`}
               </Button>
             ) : null}
             {headerExtra ? (
@@ -5104,6 +5555,26 @@ export function SuDexPanel({
                           item.turnId
                             ? failedTurnRetryMap.get(item.turnId) ?? null
                             : null;
+                        const lastTurnId =
+                          snapshot.turns.length > 0
+                            ? snapshot.turns[snapshot.turns.length - 1]!.id
+                            : null;
+                        const showBudgetContinue = Boolean(
+                          item.kind === 'systemNotice' &&
+                            item.tone === 'warning' &&
+                            item.turnId &&
+                            item.turnId === lastTurnId &&
+                            (item.text.includes('工具调用安全上限') ||
+                              item.text.includes('工具调用上限')),
+                        );
+                        const canUndoTurn = Boolean(
+                          client.undoTurnEdits &&
+                            item.kind === 'assistantMessage' &&
+                            item.turnId &&
+                            lastAssistantItemIds.has(item.id) &&
+                            reversibleTurnIds.has(item.turnId) &&
+                            !runningTurnIds.has(item.turnId),
+                        );
                         return (
                           <ConversationItemRow
                             key={item.id}
@@ -5117,16 +5588,36 @@ export function SuDexPanel({
                             isFailedTurn={Boolean(item.turnId && failedTurnIds.has(item.turnId))}
                             approvingId={approvingId}
                             undoingItemId={undoingItemId}
+                            undoingTurnId={undoingTurnId}
                             canUndo={Boolean(client.undoActionEdit)}
+                            canUndoTurn={canUndoTurn}
                             canFork={Boolean(client.forkThread) && !forkingTurnId}
-                            isBusy={isStreaming || isAwaitingApproval || compacting}
-                            canRetry={!isStreaming && !isAwaitingApproval && !compacting}
+                            isBusy={
+                              isStreaming ||
+                              isAwaitingApproval ||
+                              compacting ||
+                              Boolean(revertingFilePath) ||
+                              Boolean(undoingTurnId)
+                            }
+                            canRetry={
+                              !isStreaming &&
+                              !isAwaitingApproval &&
+                              !compacting &&
+                              !revertingFilePath &&
+                              !undoingTurnId
+                            }
                             failedRetryInfo={failedRetryInfo}
+                            showBudgetContinue={showBudgetContinue}
                             onCopyCode={handleCopyCode}
                             onCopyMessage={handleCopyPlainText}
+                            onOpenFileRef={
+                              client.readFilePreview ? handleOpenFileRef : undefined
+                            }
                             onForkFromTurn={handleForkFromTurn}
                             onRespondApproval={handleRespondApproval}
                             onUndoAction={handleUndoAction}
+                            onUndoTurn={handleUndoTurnEdits}
+                            onContinueBudgetTurn={handleContinueBudgetTurn}
                             onRetryTurn={handleRetryFailedTurn}
                             onOpenProviderSettings={(pid) => void handleOpenSettingsForProvider(pid)}
                           />
@@ -5326,11 +5817,23 @@ export function SuDexPanel({
           ) : null}
 
           {changesDrawerOpen ? (
-            <aside className="sudex-changes-drawer" data-testid="sudex-changes-drawer" aria-label="本会话代码变更">
+            <aside
+              className="sudex-changes-drawer"
+              data-testid="sudex-changes-drawer"
+              aria-label="本会话代码变更与源码预览"
+            >
               <div className="sudex-changes-drawer-head">
                 <Inline gap={2}>
-                  <FileDiff size={14} strokeWidth={1.7} />
-                  <Text size="label">{`本会话变更 (${threadDiffActions.length})`}</Text>
+                  {changesDrawerTab === 'preview' ? (
+                    <FileCode2 size={14} strokeWidth={1.75} />
+                  ) : (
+                    <FileDiff size={14} strokeWidth={1.7} />
+                  )}
+                  <Text size="label">
+                    {changesDrawerTab === 'preview'
+                      ? '源码证据预览'
+                      : `本会话变更 (${changesCount})`}
+                  </Text>
                 </Inline>
                 <IconButton
                   icon={<X size={13} strokeWidth={1.8} />}
@@ -5340,8 +5843,176 @@ export function SuDexPanel({
                   onClick={() => setChangesDrawerOpen(false)}
                 />
               </div>
-              <div className="sudex-changes-drawer-body sk-scroll">
-                {threadDiffActions.length > 0 ? (
+
+              {changesCount > 0 ||
+              filePreview !== null ||
+              filePreviewLoading ||
+              filePreviewError !== null ? (
+                <div className="sudex-changes-drawer-tabs">
+                  <SegmentedControl
+                    size="sm"
+                    aria-label="变更审阅视图切换"
+                    value={changesDrawerTab}
+                    onValueChange={(next) =>
+                      setChangesDrawerTab(next as 'net' | 'steps' | 'preview')
+                    }
+                    options={[
+                      { value: 'net', label: `按文件净变更 (${changesCount})` },
+                      { value: 'steps', label: `逐次记录 (${threadDiffActions.length})` },
+                      ...(filePreview || filePreviewLoading || filePreviewError
+                        ? [{ value: 'preview', label: '源码预览' }]
+                        : []),
+                    ]}
+                  />
+                </div>
+              ) : null}
+
+              <div
+                ref={previewContainerRef}
+                className="sudex-changes-drawer-body sk-scroll"
+              >
+                {changesDrawerTab === 'preview' ? (
+                  filePreviewLoading ? (
+                    <div className="sudex-thinking-placeholder">
+                      <Spinner size={14} />
+                      <Text size="small" tone="muted">
+                        正在读取源码片段…
+                      </Text>
+                    </div>
+                  ) : filePreviewError ? (
+                    <Notice tone="danger">{filePreviewError}</Notice>
+                  ) : filePreview ? (
+                    <div
+                      className="sudex-file-preview-pane"
+                      data-testid="sudex-file-preview-pane"
+                    >
+                      <div className="sudex-file-preview-head">
+                        <span className="sudex-file-preview-path" title={filePreview.path}>
+                          {filePreview.path}
+                        </span>
+                        <Inline gap={1} wrap>
+                          {filePreview.focusLine ? (
+                            <Badge tone="accent">{`定位第 ${filePreview.focusLine} 行`}</Badge>
+                          ) : null}
+                          <span className="sudex-file-preview-range">
+                            {`L${filePreview.startLine}–L${filePreview.endLine} / 共 ${filePreview.totalLines} 行`}
+                          </span>
+                        </Inline>
+                      </div>
+                      <div className="sudex-file-preview-lines sk-scroll">
+                        {filePreview.lines.map((ln) => {
+                          const isFocus = filePreview.focusLine === ln.lineNumber;
+                          return (
+                            <div
+                              key={ln.lineNumber}
+                              className="sudex-file-preview-row"
+                              data-line={ln.lineNumber}
+                              data-focus={isFocus ? 'true' : undefined}
+                              data-testid={
+                                isFocus ? 'sudex-preview-focus-line' : undefined
+                              }
+                            >
+                              <span className="sudex-file-preview-ln">{ln.lineNumber}</span>
+                              <span className="sudex-file-preview-code">{ln.text || ' '}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <EmptyState
+                      icon={<FileCode2 size={16} strokeWidth={1.7} />}
+                      title="暂无源码预览"
+                      description="点击回复中的代码路径引用（如 file.ts:42）即可在此处定位源码上下文。"
+                    />
+                  )
+                ) : changesDrawerTab === 'steps' ? (
+                  threadDiffActions.length > 0 ? (
+                    threadDiffActions.map((act) => (
+                      <DiffView key={act.id} filename={act.targetLabel} diff={act.diffPreview!} />
+                    ))
+                  ) : (
+                    <EmptyState
+                      icon={<FileDiff size={16} strokeWidth={1.7} />}
+                      title="暂无分步变更记录"
+                      description="模型每次执行受控文件编辑后，此处可回看单步操作对应的差异快照。"
+                    />
+                  )
+                ) : netFileDiffs.length > 0 ? (
+                  netFileDiffs.map((entry) => (
+                    <div
+                      key={entry.filePath}
+                      className="sudex-net-diff-card"
+                      data-filepath={entry.filePath}
+                      data-source={entry.source}
+                      data-testid="sudex-net-diff-card"
+                    >
+                      <div className="sudex-net-diff-head">
+                        <div className="sudex-net-diff-meta">
+                          {client.readFilePreview ? (
+                            <button
+                              type="button"
+                              className="sudex-net-diff-path-btn"
+                              onClick={() => void handleOpenFileRef(entry.filePath, null)}
+                              title={`点击预览 ${entry.filePath}`}
+                            >
+                              {entry.filePath}
+                            </button>
+                          ) : (
+                            <span className="sudex-net-diff-path" title={entry.filePath}>
+                              {entry.filePath}
+                            </span>
+                          )}
+                          <Inline gap={1} wrap>
+                            {entry.source === 'shellDetected' ? (
+                              <Badge tone="neutral">命令行改动</Badge>
+                            ) : entry.editCount > 1 ? (
+                              <Badge tone="accent">{`合并 ${entry.editCount} 次修改`}</Badge>
+                            ) : null}
+                            {entry.source === 'fileEdit' ? (
+                              <span className="sudex-net-diff-stats">
+                                <span className="sudex-diff-stat-add">{`+${entry.addedLines}`}</span>
+                                <span className="sudex-diff-stat-del">{`-${entry.removedLines}`}</span>
+                              </span>
+                            ) : null}
+                          </Inline>
+                        </div>
+                        {client.revertFile && entry.source === 'fileEdit' ? (
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            icon={<RefreshCw size={12} strokeWidth={1.75} />}
+                            disabled={
+                              !entry.canRevertFile ||
+                              isStreaming ||
+                              isAwaitingApproval ||
+                              compacting ||
+                              Boolean(undoingItemId) ||
+                              Boolean(revertingFilePath) ||
+                              Boolean(undoingTurnId)
+                            }
+                            loading={revertingFilePath === entry.filePath}
+                            onClick={() => void handleRevertFile(entry.filePath)}
+                            data-testid="sudex-revert-file-btn"
+                          >
+                            回退此文件
+                          </Button>
+                        ) : null}
+                      </div>
+
+                      {entry.conflictReason ? (
+                        <div
+                          className="sudex-net-diff-conflict"
+                          data-testid="sudex-net-diff-conflict"
+                        >
+                          {entry.conflictReason}
+                        </div>
+                      ) : null}
+
+                      {entry.unifiedDiff ? <DiffView diff={entry.unifiedDiff} /> : null}
+                    </div>
+                  ))
+                ) : threadDiffActions.length > 0 ? (
                   threadDiffActions.map((act) => (
                     <DiffView key={act.id} filename={act.targetLabel} diff={act.diffPreview!} />
                   ))
@@ -5349,7 +6020,7 @@ export function SuDexPanel({
                   <EmptyState
                     icon={<FileDiff size={16} strokeWidth={1.7} />}
                     title="暂无文件变更"
-                    description="执行受控改码后，此处将集中展示所有 Unified Diff 变更对比。"
+                    description="执行受控改码后，此处将按文件聚合展示净 Unified Diff 并支持按文件回退。"
                   />
                 )}
               </div>
@@ -5390,6 +6061,30 @@ export function SuDexPanel({
                   ) : undefined
                 }
               />
+              {threadWorkspaceRoot ? (
+                <div className="sudex-history-filter-bar" data-testid="sudex-history-filter-bar">
+                  <button
+                    type="button"
+                    className="sudex-codex-pill sudex-history-filter-pill"
+                    data-active={!historyCurrentProjectOnly ? 'true' : undefined}
+                    aria-pressed={!historyCurrentProjectOnly}
+                    onClick={() => setHistoryCurrentProjectOnly(false)}
+                    data-testid="sudex-history-all-filter"
+                  >
+                    全部项目
+                  </button>
+                  <button
+                    type="button"
+                    className="sudex-codex-pill sudex-history-filter-pill"
+                    data-active={historyCurrentProjectOnly ? 'true' : undefined}
+                    aria-pressed={historyCurrentProjectOnly}
+                    onClick={() => setHistoryCurrentProjectOnly((v) => !v)}
+                    data-testid="sudex-history-project-filter"
+                  >
+                    {`仅当前项目 · ${threadWorkspaceTag ?? threadWorkspaceRoot}`}
+                  </button>
+                </div>
+              ) : null}
             </div>
           </div>
 
@@ -5454,9 +6149,9 @@ export function SuDexPanel({
                     description="可尝试更短的关键词（支持 1～2 字中文短词检索）或清空搜索词浏览全部会话。"
                   />
                 )
-              ) : historyOverview.groups.length > 0 ? (
+              ) : filteredHistoryGroups.length > 0 ? (
                 <Stack gap={5}>
-                  {historyOverview.groups.map((group) => (
+                  {filteredHistoryGroups.map((group) => (
                     <div key={group.bucket} className="sudex-history-group">
                       <div className="sudex-history-group-title">
                         <Text size="small" tone="muted">
@@ -5828,6 +6523,18 @@ export function SuDexPanel({
                           <Inline gap={1}>
                             <Kbd>Shift</Kbd>
                             <Kbd>Enter</Kbd>
+                          </Inline>
+                        </div>
+                        <div className="sudex-codex-flat-row">
+                          <div className="sudex-codex-flat-meta">
+                            <div className="sudex-codex-flat-label">切换审批与规划只读模式</div>
+                            <div className="sudex-codex-flat-hint">
+                              在输入框中循环切换写确认、自动改文件与 Plan 只读规划模式
+                            </div>
+                          </div>
+                          <Inline gap={1}>
+                            <Kbd>Shift</Kbd>
+                            <Kbd>Tab</Kbd>
                           </Inline>
                         </div>
                         <div className="sudex-codex-flat-row">
@@ -6908,16 +7615,22 @@ function ConversationItemRow({
   isFailedTurn,
   approvingId,
   undoingItemId,
+  undoingTurnId,
   canUndo,
+  canUndoTurn,
   canFork,
   isBusy,
   canRetry,
   failedRetryInfo,
+  showBudgetContinue,
   onCopyCode,
   onCopyMessage,
+  onOpenFileRef,
   onForkFromTurn,
   onRespondApproval,
   onUndoAction,
+  onUndoTurn,
+  onContinueBudgetTurn,
   onRetryTurn,
   onOpenProviderSettings,
 }: {
@@ -6929,13 +7642,17 @@ function ConversationItemRow({
   isFailedTurn: boolean;
   approvingId: string | null;
   undoingItemId: string | null;
+  undoingTurnId: string | null;
   canUndo: boolean;
+  canUndoTurn: boolean;
   canFork: boolean;
   isBusy: boolean;
   canRetry: boolean;
   failedRetryInfo: FailedTurnRetryInfo | null;
+  showBudgetContinue: boolean;
   onCopyCode: (code: string) => void;
   onCopyMessage: (content: string, label: string) => void;
+  onOpenFileRef?: (path: string, line: number | null) => void;
   onForkFromTurn: (
     turnId: string,
     beforeTurn: boolean,
@@ -6947,6 +7664,8 @@ function ConversationItemRow({
     planDigest: string,
   ) => Promise<void>;
   onUndoAction: (itemId: string) => Promise<void>;
+  onUndoTurn: (turnId: string) => Promise<void>;
+  onContinueBudgetTurn: () => Promise<void>;
   onRetryTurn: (retryInfo: FailedTurnRetryInfo) => Promise<void>;
   onOpenProviderSettings: (providerId?: string | null) => void;
 }) {
@@ -7070,7 +7789,11 @@ function ConversationItemRow({
           <ReasoningDisclosure title={reasoningTitle} text={item.reasoningText ?? ''} />
         ) : null}
         {item.text ? (
-          <MarkdownContent text={item.text} onCopyCode={onCopyCode} />
+          <MarkdownContent
+            text={item.text}
+            onCopyCode={onCopyCode}
+            onOpenFileRef={onOpenFileRef}
+          />
         ) : item.streaming ? (
           <div className="sudex-thinking-placeholder">
             <Spinner size={14} />
@@ -7109,6 +7832,20 @@ function ConversationItemRow({
                   >
                     <GitBranch size={12} strokeWidth={1.8} />
                     <span>分叉</span>
+                  </button>
+                ) : null}
+                {canUndoTurn && item.turnId ? (
+                  <button
+                    type="button"
+                    className="sudex-msg-action-btn"
+                    title="原子回退本轮修改过的所有工作区文件"
+                    aria-label="回退本轮修改"
+                    disabled={isBusy}
+                    onClick={() => void onUndoTurn(item.turnId)}
+                    data-testid="sudex-undo-turn-btn"
+                  >
+                    <RefreshCw size={12} strokeWidth={1.8} />
+                    <span>{undoingTurnId === item.turnId ? '回退中…' : '回退本轮修改'}</span>
                   </button>
                 ) : null}
               </div>
@@ -7311,6 +8048,17 @@ function ConversationItemRow({
                 检查 API 设置
               </Button>
             </div>
+          ) : showBudgetContinue ? (
+            <Button
+              variant="primary"
+              size="xs"
+              icon={<CornerDownRight size={12} strokeWidth={1.9} />}
+              disabled={!canRetry}
+              onClick={() => void onContinueBudgetTurn()}
+              data-testid="sudex-budget-continue-btn"
+            >
+              继续执行
+            </Button>
           ) : undefined
         }
       >

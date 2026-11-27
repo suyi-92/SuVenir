@@ -25,3 +25,5 @@ tauri = { version = "=2.12.4", features = [] }
 tauri-build = { version = "=2.7.3", features = [] }
 windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_System_JobObjects", "Win32_System_Threading"] }
 zeroize = "=1.9.1"
+regex = "=1.13.1"
+glob = "=0.3.4"

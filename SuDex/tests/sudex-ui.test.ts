@@ -9,6 +9,7 @@ import { createReplayEventSequencer } from '../packages/ui/src/eventSequencer.ts
 import {
   parseInlineTokens,
   parseMarkdownBlocks,
+  parseWorkspaceFileRef,
   serializeMarkdownTable,
   splitTableRow,
 } from '../packages/ui/src/markdownParser.ts';
@@ -921,4 +922,177 @@ test('InMemorySuDexClient Batch 2: mid-turn Steer injection, Follow-up FIFO queu
     beforeTurn: true,
   });
   assert.equal(forkedBeforeT2.turns.length, 1);
+});
+
+test('parseWorkspaceFileRef extracts file:line and #Lline anchors while rejecting URLs, @scopes, and traversal', () => {
+  assert.deepEqual(parseWorkspaceFileRef('packages/ui/src/SuDexPanel.tsx:128'), {
+    path: 'packages/ui/src/SuDexPanel.tsx',
+    line: 128,
+  });
+  assert.deepEqual(parseWorkspaceFileRef('src\\App.tsx:7:12'), {
+    path: 'src/App.tsx',
+    line: 7,
+  });
+  assert.deepEqual(parseWorkspaceFileRef('crates/runtime/src/lib.rs#L42-L55'), {
+    path: 'crates/runtime/src/lib.rs',
+    line: 42,
+  });
+  assert.deepEqual(parseWorkspaceFileRef('README.md:10'), {
+    path: 'README.md',
+    line: 10,
+  });
+  assert.deepEqual(parseWorkspaceFileRef('src/SessionLatencyHint.tsx'), {
+    path: 'src/SessionLatencyHint.tsx',
+    line: null,
+  });
+
+  // Must reject non-workspace or ambiguous tokens
+  assert.equal(parseWorkspaceFileRef('https://api.openai.com/v1'), null);
+  assert.equal(parseWorkspaceFileRef('@sukit/primitives'), null);
+  assert.equal(parseWorkspaceFileRef('127.0.0.1:11434'), null);
+  assert.equal(parseWorkspaceFileRef('localhost:4178'), null);
+  assert.equal(parseWorkspaceFileRef('/etc/nginx/conf.d/gateway.conf'), null);
+  assert.equal(parseWorkspaceFileRef('check-ui-boundaries.mjs'), null);
+  assert.equal(parseWorkspaceFileRef('../outside/secret.ts:1'), null);
+});
+
+test('InMemorySuDexClient Batch 3: PlanOnly read-only gate & todo_write, Net Diff collapse, revertFile, undoTurnEdits, budget pause, readFilePreview, and workspace-scoped searchHistory', async () => {
+  const client = createInMemorySuDexClient({
+    chunkDelayMs: 10,
+    seedSampleHistory: true,
+    initialWorkspacePath: 'D:\\SuMeshing\\SuVenir\\SuDex',
+  });
+
+  const th = await client.createThread({
+    title: '第三批综合测试',
+    approvalMode: 'planOnly',
+  });
+  assert.equal(th.approvalMode, 'planOnly');
+
+  // 1) PlanOnly turn with [try-write]: blocks file_edit without approval, emits planUpdated
+  let sawPlanUpdated = false;
+  const waitPlanDone = new Promise<void>((resolve) => {
+    const unsub = client.subscribe({
+      threadId: th.id,
+      onEvent: (ev) => {
+        if (ev.payload.type === 'planUpdated' && ev.payload.todos.length === 3) {
+          sawPlanUpdated = true;
+        }
+        if (ev.payload.type === 'turnUpdated' && ev.payload.turn.status === 'completed') {
+          unsub();
+          resolve();
+        }
+      },
+    });
+  });
+
+  await client.startTurn({
+    threadId: th.id,
+    clientCommandId: 'cmd-b3-plan',
+    text: '[try-write] 先输出结构化改造计划',
+    approvalMode: 'planOnly',
+  });
+  await waitPlanDone;
+  assert.equal(sawPlanUpdated, true);
+
+  const afterPlan = await client.openThread(th.id);
+  assert.equal(afterPlan.todos?.length, 3);
+  assert.equal(
+    afterPlan.items.some((it) => it.kind === 'approval'),
+    false,
+    'PlanOnly must never emit approval cards for write attempts',
+  );
+  assert.ok(
+    afterPlan.items.some(
+      (it) => it.kind === 'action' && it.toolName === 'file_edit' && it.state === 'failed',
+    ),
+  );
+
+  // 2) Switch to confirmWrites and run [multi-edit] -> 2 edits on SessionLatencyHint collapse into 1 net diff
+  const waitMultiDone = new Promise<void>((resolve) => {
+    const unsub = client.subscribe({
+      threadId: th.id,
+      onEvent: (ev) => {
+        if (
+          ev.payload.type === 'turnUpdated' &&
+          ev.payload.turn.clientCommandId === 'cmd-b3-multi' &&
+          ev.payload.turn.status === 'completed'
+        ) {
+          unsub();
+          resolve();
+        }
+      },
+    });
+  });
+
+  await client.startTurn({
+    threadId: th.id,
+    clientCommandId: 'cmd-b3-multi',
+    text: '[multi-edit] 执行多步重构',
+    approvalMode: 'confirmWrites',
+  });
+  await waitMultiDone;
+
+  const afterMulti = await client.openThread(th.id);
+  const netDiffs = afterMulti.netFileDiffs ?? [];
+  assert.equal(netDiffs.length, 2);
+  const hintNet = netDiffs.find((d) => d.filePath === 'src/SessionLatencyHint.tsx')!;
+  assert.equal(hintNet.editCount, 2);
+  assert.equal(hintNet.canRevertFile, true);
+
+  // Revert single file `src/SessionLatencyHint.tsx`
+  const revFileRes = await client.revertFile!({
+    threadId: th.id,
+    filePath: 'src/SessionLatencyHint.tsx',
+  });
+  assert.equal(revFileRes.snapshot.netFileDiffs?.length, 1);
+  assert.equal(revFileRes.snapshot.netFileDiffs?.[0]?.filePath, 'src/App.tsx');
+
+  // Revert remaining edits of the turn via `undoTurnEdits`
+  const multiTurnId = afterMulti.turns[afterMulti.turns.length - 1]!.id;
+  const undoTurnRes = await client.undoTurnEdits!({
+    threadId: th.id,
+    turnId: multiTurnId,
+  });
+  assert.deepEqual(undoTurnRes.revertedFiles, ['src/App.tsx']);
+  assert.equal(undoTurnRes.snapshot.netFileDiffs?.length ?? 0, 0);
+
+  // 3) [budget-pause] marks turn `interrupted`
+  const waitBudgetPause = new Promise<void>((resolve) => {
+    const unsub = client.subscribe({
+      threadId: th.id,
+      onEvent: (ev) => {
+        if (
+          ev.payload.type === 'turnUpdated' &&
+          ev.payload.turn.clientCommandId === 'cmd-b3-budget' &&
+          ev.payload.turn.status === 'interrupted'
+        ) {
+          unsub();
+          resolve();
+        }
+      },
+    });
+  });
+  await client.startTurn({
+    threadId: th.id,
+    clientCommandId: 'cmd-b3-budget',
+    text: '[budget-pause] 触发 16 步预算暂停',
+  });
+  await waitBudgetPause;
+
+  // 4) readFilePreview & workspace-scoped searchHistory
+  const preview = await client.readFilePreview!({
+    workspaceRoot: 'D:\\SuMeshing\\SuVenir\\SuDex',
+    path: 'packages/ui/src/SuDexPanel.tsx',
+    line: 6,
+    contextLines: 5,
+  });
+  assert.equal(preview.focusLine, 6);
+  assert.ok(preview.lines.some((l) => l.lineNumber === 6 && l.text.includes('PlanOnly')));
+
+  const globalHits = await client.searchHistory('443', null);
+  assert.ok(globalHits.hits.length >= 1);
+  assert.ok(globalHits.hits.every((h) => h.threadId === 'thread-seed-cert'));
+  const scopedHits = await client.searchHistory('443', 'D:\\SuMeshing\\SuVenir\\SuDex');
+  assert.equal(scopedHits.hits.length, 0);
 });

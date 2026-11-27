@@ -88,7 +88,29 @@ pub fn generate_unified_diff(
         .filter(|op| matches!(op, DiffOp::Delete(_)))
         .count();
 
+    let old_has_eof_nl = old_norm.ends_with('\n');
+    let new_has_eof_nl = new_norm.ends_with('\n');
+
     if added_lines == 0 && removed_lines == 0 {
+        if old_has_eof_nl != new_has_eof_nl && (!old_slice.is_empty() || !new_slice.is_empty()) {
+            let last_idx = old_slice.len().saturating_sub(1);
+            let last_line = old_slice.get(last_idx).copied().unwrap_or("");
+            let line_no = last_idx + 1;
+            let unified_diff = if !old_has_eof_nl && new_has_eof_nl {
+                format!(
+                    "--- a/{rel_path}\n+++ b/{rel_path}\n@@ -{line_no},1 +{line_no},1 @@\n-{last_line}\n\\ No newline at end of file\n+{last_line}\n"
+                )
+            } else {
+                format!(
+                    "--- a/{rel_path}\n+++ b/{rel_path}\n@@ -{line_no},1 +{line_no},1 @@\n-{last_line}\n+{last_line}\n\\ No newline at end of file\n"
+                )
+            };
+            return DiffSummary {
+                unified_diff,
+                added_lines: 1,
+                removed_lines: 1,
+            };
+        }
         return DiffSummary {
             unified_diff: format!("--- a/{rel_path}\n+++ b/{rel_path}\n@@ 无行内容变更 @@\n"),
             added_lines: 0,
@@ -165,20 +187,31 @@ pub fn generate_unified_diff(
         ));
         for op in hunk_ops {
             match *op {
-                DiffOp::Equal(oi, _) => {
+                DiffOp::Equal(oi, ni) => {
                     out.push(' ');
                     out.push_str(old_slice[oi]);
                     out.push('\n');
+                    if (oi + 1 == old_slice.len() && !old_has_eof_nl)
+                        || (ni + 1 == new_slice.len() && !new_has_eof_nl)
+                    {
+                        out.push_str("\\ No newline at end of file\n");
+                    }
                 }
                 DiffOp::Delete(oi) => {
                     out.push('-');
                     out.push_str(old_slice[oi]);
                     out.push('\n');
+                    if oi + 1 == old_slice.len() && !old_has_eof_nl {
+                        out.push_str("\\ No newline at end of file\n");
+                    }
                 }
                 DiffOp::Insert(ni) => {
                     out.push('+');
                     out.push_str(new_slice[ni]);
                     out.push('\n');
+                    if ni + 1 == new_slice.len() && !new_has_eof_nl {
+                        out.push_str("\\ No newline at end of file\n");
+                    }
                 }
             }
         }

@@ -5,13 +5,15 @@ use window_state::WindowStateManager;
 use sudex_local_tools::LocalCodingToolProvider;
 use sudex_protocol::{
     CancelQueuedPromptInput, CompactThreadInput, CompactThreadResult, CreateThreadInput,
-    EnqueuePromptInput, FetchModelsResult, FetchProviderModelsInput, ForkThreadInput,
-    HistoryOverview, HistorySearchResult, ImageAttachmentInput, ImportCodexConfigResult,
-    ImportCodexMcpResult, McpServerProfile, McpServerTestResult, PromptsOverview, ProviderProfile,
-    ProviderTestResult, RespondApprovalInput, RuntimeEvent, SaveMcpServerInput,
+    EnqueuePromptInput, FetchModelsResult, FetchProviderModelsInput, FilePreviewResult,
+    ForkThreadInput, HistoryOverview, HistorySearchResult, ImageAttachmentInput,
+    ImportCodexConfigResult, ImportCodexMcpResult, McpServerProfile, McpServerTestResult,
+    PromptsOverview, ProviderProfile, ProviderTestResult, ReadFilePreviewInput,
+    RespondApprovalInput, RevertFileInput, RevertFileResult, RuntimeEvent, SaveMcpServerInput,
     SavePromptPresetInput, SaveProviderInput, SelectModelInput, SelectModelResult,
     SetWorkspaceInput, SkillsOverview, StartTurnInput, StartTurnOutcome, TestProviderDraftInput,
-    ThreadSnapshot, ThreadSummary, UndoActionInput, UpdateThreadSettingsInput, WorkspaceInfo,
+    ThreadSnapshot, ThreadSummary, UndoActionInput, UndoTurnInput, UndoTurnResult,
+    UpdateThreadSettingsInput, WorkspaceInfo,
 };
 use sudex_runtime::attachments::{
     validate_and_encode_image_bytes, MAX_ATTACHMENTS_PER_TURN, MAX_IMAGE_ATTACHMENT_BYTES,
@@ -45,8 +47,9 @@ fn sudex_history_overview(runtime: State<'_, Arc<SuDexRuntime>>) -> Result<Histo
 fn sudex_search_history(
     runtime: State<'_, Arc<SuDexRuntime>>,
     query: String,
+    workspace_root: Option<String>,
 ) -> Result<HistorySearchResult, String> {
-    runtime.search_history(&query)
+    runtime.search_history_in_workspace(&query, workspace_root.as_deref())
 }
 
 #[tauri::command]
@@ -295,6 +298,30 @@ fn sudex_undo_action_edit(
 }
 
 #[tauri::command]
+fn sudex_revert_file(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: RevertFileInput,
+) -> Result<RevertFileResult, String> {
+    runtime.revert_file_changes(input)
+}
+
+#[tauri::command]
+fn sudex_undo_turn_edits(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: UndoTurnInput,
+) -> Result<UndoTurnResult, String> {
+    runtime.undo_turn_edits(input)
+}
+
+#[tauri::command]
+fn sudex_read_file_preview(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: ReadFilePreviewInput,
+) -> Result<FilePreviewResult, String> {
+    runtime.read_file_preview(input)
+}
+
+#[tauri::command]
 fn sudex_events_after(
     runtime: State<'_, Arc<SuDexRuntime>>,
     thread_id: Option<String>,
@@ -534,6 +561,9 @@ pub fn run() {
             sudex_list_workspace_files,
             sudex_pick_image_files,
             sudex_undo_action_edit,
+            sudex_revert_file,
+            sudex_undo_turn_edits,
+            sudex_read_file_preview,
             sudex_events_after,
             sudex_list_skills,
             sudex_set_skill_enabled,

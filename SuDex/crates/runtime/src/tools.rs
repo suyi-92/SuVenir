@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use sudex_protocol::{OperationState, WorkspaceInfo};
+use sudex_protocol::{FilePreviewResult, OperationState, WorkspaceInfo};
 use tokio::sync::watch;
 
 pub type OutputChunkSink = Arc<dyn Fn(&str) + Send + Sync>;
@@ -12,6 +13,23 @@ pub type OutputChunkSink = Arc<dyn Fn(&str) + Send + Sync>;
 pub struct UndoEditResult {
     pub file_path: String,
     pub detail: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordedFileEdit {
+    pub undo_token: String,
+    pub file_path: String,
+    pub existed_before: bool,
+    pub old_sha256: String,
+    pub new_sha256: String,
+    pub old_bytes: Vec<u8>,
+    pub new_bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceFileDigest {
+    pub status_code: String,
+    pub sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -214,6 +232,60 @@ pub trait ToolProvider: Send + Sync {
         undo_token: &str,
     ) -> Result<UndoEditResult, String> {
         self.undo_file_edit(undo_token)
+    }
+
+    fn take_edit_ledger_entry(
+        &self,
+        _turn_id: &str,
+        _tool_call_id: &str,
+    ) -> Option<RecordedFileEdit> {
+        None
+    }
+
+    fn restore_file_bytes_in(
+        &self,
+        _workspace_root: Option<&str>,
+        _rel_path: &str,
+        _expected_current_sha256: &str,
+        _existed_before: bool,
+        _target_bytes: &[u8],
+        _target_sha256: &str,
+    ) -> Result<UndoEditResult, String> {
+        Err("当前工具提供方不支持按持久化快照恢复文件".into())
+    }
+
+    fn inspect_workspace_file_sha256(
+        &self,
+        _workspace_root: Option<&str>,
+        _rel_path: &str,
+    ) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn capture_workspace_dirty_digest(
+        &self,
+        _workspace_root: Option<&str>,
+    ) -> Option<BTreeMap<String, WorkspaceFileDigest>> {
+        None
+    }
+
+    fn compute_unified_diff(
+        &self,
+        _rel_path: &str,
+        _old_text: &str,
+        _new_text: &str,
+    ) -> Option<(String, u32, u32)> {
+        None
+    }
+
+    fn read_file_preview_in(
+        &self,
+        _workspace_root: Option<&str>,
+        _rel_path: &str,
+        _focus_line: Option<usize>,
+        _context_lines: usize,
+    ) -> Result<FilePreviewResult, String> {
+        Err("当前工具提供方不支持源码只读预览".into())
     }
 
     fn query<'a>(&'a self, operation_id: &'a str) -> BoxToolFuture<'a, OperationState>;
