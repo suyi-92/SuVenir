@@ -48,6 +48,13 @@ export interface SuMemoClient {
   patchSticky(patch: PatchStickyInput): Promise<StickyWindowConfig>;
   closeSticky(id: string, removeRecord?: boolean, originWindowId?: string): Promise<void>;
   showAllStickies(): Promise<void>;
+  setPassthroughHotspot(
+    id: string,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+  ): Promise<void>;
   unlockAllClickThrough(): Promise<void>;
   updateSettings(settings: AppSettings, originWindowId?: string): Promise<AppSettings>;
   showMainWindow(): Promise<void>;
@@ -78,6 +85,8 @@ function createTauriClient(): SuMemoClient {
     closeSticky: (id, removeRecord = false, originWindowId) =>
       invoke<void>('sumemo_close_sticky', { id, removeRecord, originWindowId }),
     showAllStickies: () => invoke<void>('sumemo_show_all_stickies'),
+    setPassthroughHotspot: (id, x, y, width, height) =>
+      invoke<void>('sumemo_set_passthrough_hotspot', { id, x, y, width, height }),
     unlockAllClickThrough: () => invoke<void>('sumemo_unlock_all_click_through'),
     updateSettings: (settings, originWindowId) =>
       invoke<AppSettings>('sumemo_update_settings', { settings, originWindowId }),
@@ -112,7 +121,7 @@ function createSeedBrowserSnapshot(): WorkspaceSnapshot {
         kind: 'note',
         title: '欢迎使用 SuMemo 桌面便签',
         contentMd:
-          '把常用的便签、待办和四象限直接贴在 Windows 桌面上：\n\n- 点击右上角「贴到桌面」即可弹出无边框桌面贴片\n- 贴片支持贴桌面底层（不占任务栏）、置顶、鼠标穿透与透明度调节\n- 按 Ctrl+K 毫秒秒搜中文便签与待办，支持 5×2 SuKit 主题跨窗同步',
+          '把常用的便签、待办和四象限直接贴在 Windows 桌面上：\n\n- 点击右上角 **贴到桌面** 即可弹出无边框多标签桌面大贴条\n- 贴片支持贴桌面底层（不占任务栏）、置顶、鼠标穿透与透明度调节\n- 按 `Ctrl+K` 毫秒秒搜中文便签与待办，按 `Alt+N` 一键唤起贴条\n\n- [ ] 试试在正文中直接点击勾选框，或另起一行输入 `[] ` 加空格\n- [ ] 选中任意文字体验悬浮格式条，或直接 `Ctrl+V` 粘贴截图',
         folderId: 'inbox',
         parentId: null,
         status: 'open',
@@ -184,7 +193,7 @@ function createSeedBrowserSnapshot(): WorkspaceSnapshot {
         id: 'item_q3_demo',
         kind: 'todo',
         title: '整理桌面贴片透明度与纸色卡',
-        contentMd: '可在顶部工具栏或贴片顶栏一键切换 6 种护眼纸色与 5 套 SuKit 主题。',
+        contentMd: '可在便签属性或贴片设置中切换 12 种护眼纸色与 5 套 SuKit 主题。',
         folderId: 'life',
         parentId: null,
         status: 'open',
@@ -232,11 +241,36 @@ function createSeedBrowserSnapshot(): WorkspaceSnapshot {
     tags: ['指南', '桌面贴片', '重点', '今日', '规划', '外观', '清单'],
     stickyWindows: [
       {
+        id: 'sticky_note_welcome',
+        widgetType: 'note',
+        targetItemId: 'item_welcome_note',
+        targetFolderId: null,
+        title: '欢迎使用 SuMemo 桌面便签',
+        colorToken: 'amber',
+        x: 160,
+        y: 120,
+        width: 330,
+        height: 400,
+        monitorId: null,
+        pinLayer: 'normal',
+        clickThrough: false,
+        edgeDock: 'none',
+        opacity: 0.88,
+        collapsed: false,
+        visible: true,
+        tabsJson: JSON.stringify({
+          mode: 'single',
+          activeTabId: 'item:item_welcome_note',
+          tabs: [{ id: 'item:item_welcome_note', kind: 'item', label: '欢迎使用 SuM…', refId: 'item_welcome_note' }],
+        }),
+        updatedAt: now,
+      },
+      {
         id: 'sticky_board_main',
         widgetType: 'board',
         targetItemId: null,
         targetFolderId: null,
-        title: 'SuMemo 贴条',
+        title: 'SuMemo 多标签大贴条',
         colorToken: 'default',
         x: -1,
         y: -1,
@@ -246,11 +280,11 @@ function createSeedBrowserSnapshot(): WorkspaceSnapshot {
         pinLayer: 'normal',
         clickThrough: false,
         edgeDock: 'none',
-        opacity: 0.94,
+        opacity: 0.90,
         collapsed: false,
         visible: true,
         tabsJson: null,
-        updatedAt: now,
+        updatedAt: now - 1000,
       },
     ],
     settings: {
@@ -481,13 +515,13 @@ function createBrowserClient(): SuMemoClient {
         colorToken: input.colorToken ?? existing?.colorToken ?? 'default',
         x: input.x ?? existing?.x ?? 140,
         y: input.y ?? existing?.y ?? 120,
-        width: input.width ?? existing?.width ?? (input.widgetType === 'board' ? 380 : input.widgetType === 'quadrant' ? 420 : 340),
-        height: input.height ?? existing?.height ?? (input.widgetType === 'board' ? 680 : input.widgetType === 'quadrant' ? 420 : 420),
+        width: input.width ?? existing?.width ?? (input.widgetType === 'board' ? 380 : input.widgetType === 'quadrant' ? 460 : input.widgetType === 'note' ? 330 : 336),
+        height: input.height ?? existing?.height ?? (input.widgetType === 'board' ? 680 : input.widgetType === 'quadrant' ? 440 : input.widgetType === 'calendar' ? 470 : input.widgetType === 'note' ? 400 : 430),
         monitorId: existing?.monitorId ?? null,
         pinLayer: input.pinLayer ?? existing?.pinLayer ?? snap.settings.defaultPinLayer,
         clickThrough: existing?.clickThrough ?? false,
         edgeDock: existing?.edgeDock ?? 'none',
-        opacity: Math.max(0.25, Math.min(1, input.opacity ?? existing?.opacity ?? 0.94)),
+        opacity: Math.max(0, Math.min(1, input.opacity ?? existing?.opacity ?? 0.90)),
         collapsed: existing?.collapsed ?? false,
         visible: true,
         tabsJson: input.tabsJson !== undefined ? input.tabsJson : (existing?.tabsJson ?? null),
@@ -515,7 +549,7 @@ function createBrowserClient(): SuMemoClient {
           pinLayer: patch.pinLayer ?? w.pinLayer,
           clickThrough: patch.clickThrough ?? w.clickThrough,
           edgeDock: patch.edgeDock ?? w.edgeDock,
-          opacity: patch.opacity !== undefined ? Math.max(0.25, Math.min(1, patch.opacity)) : w.opacity,
+          opacity: patch.opacity !== undefined ? Math.max(0, Math.min(1, patch.opacity)) : w.opacity,
           collapsed: patch.collapsed ?? w.collapsed,
           visible: patch.visible ?? w.visible,
           tabsJson: patch.tabsJson !== undefined ? patch.tabsJson : w.tabsJson,
@@ -541,6 +575,7 @@ function createBrowserClient(): SuMemoClient {
       snap.stickyWindows = snap.stickyWindows.map((w) => ({ ...w, visible: true }));
       save(snap, 'browser', 'stickies_shown');
     },
+    setPassthroughHotspot: async () => {},
     unlockAllClickThrough: async () => {
       const snap = load();
       snap.stickyWindows = snap.stickyWindows.map((w) => ({ ...w, clickThrough: false }));

@@ -489,7 +489,7 @@ impl RuntimeCoordState {
             self.edit_blobs.as_ref(),
         );
 
-        let context_window = self
+        let default_context_window = self
             .store
             .get_provider(&snapshot.active_provider_id, secrets)
             .ok()
@@ -511,6 +511,15 @@ impl RuntimeCoordState {
                 .context_window
             });
         let row_opt = self.store.get_thread_row(&snapshot.id).ok().flatten();
+        let context_window = row_opt
+            .as_ref()
+            .and_then(|r| r.context_window_override)
+            .or(snapshot.context_window_override)
+            .unwrap_or(default_context_window);
+        snapshot.context_window_override = row_opt
+            .as_ref()
+            .and_then(|r| r.context_window_override)
+            .or(snapshot.context_window_override);
         let cutoff_seq = row_opt.as_ref().and_then(|r| r.compaction_cutoff_seq);
         let summary = row_opt.as_ref().and_then(|r| r.compaction_summary.as_deref());
         let turn_contexts = self.store.list_turn_contexts(&snapshot.id).ok();
@@ -1595,6 +1604,7 @@ impl SuDexRuntime {
             &segment_id,
             reasoning_effort,
             approval_mode,
+            input.context_window_override,
             now_ms,
         )?;
         let summary = guard
@@ -1636,11 +1646,24 @@ impl SuDexRuntime {
                 .ok_or_else(|| format!("未找到会话：{}", input.thread_id))?;
             let next_effort = input.reasoning_effort.unwrap_or(row.reasoning_effort);
             let next_approval = input.approval_mode.unwrap_or(row.approval_mode);
+            let now_ms = now_millis();
+            if input.clear_context_window_override || input.context_window_override.is_some() {
+                let next_override = if input.clear_context_window_override {
+                    None
+                } else {
+                    input.context_window_override
+                };
+                guard.store.update_thread_context_window_override(
+                    &input.thread_id,
+                    next_override,
+                    now_ms,
+                )?;
+            }
             guard.store.update_thread_settings(
                 &input.thread_id,
                 next_effort,
                 next_approval,
-                now_millis(),
+                now_ms,
             )?;
             let running_turn_id = guard
                 .running_turns
@@ -1669,6 +1692,34 @@ impl SuDexRuntime {
         );
         snapshot.latest_seq = ev.seq;
         Ok(snapshot)
+    }
+
+    pub fn set_thread_pinned(
+        &self,
+        input: sudex_protocol::SetThreadPinnedInput,
+    ) -> Result<ThreadSummary, String> {
+        let summary = {
+            let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let exists = guard.store.get_thread_row(&input.thread_id)?;
+            if exists.is_none() {
+                return Err(format!("未找到会话：{}", input.thread_id));
+            }
+            guard.store.set_thread_pinned(&input.thread_id, input.pinned)?;
+            let active_st = guard.running_turns.get(&input.thread_id);
+            let running_turn_id = active_st.map(|s| s.turn_id.clone());
+            let has_pending_approval = active_st.is_some_and(|s| s.pending_approval.is_some());
+            guard
+                .store
+                .get_thread_summary_ext(&input.thread_id, running_turn_id, has_pending_approval)?
+                .ok_or_else(|| "更新会话置顶后读取摘要失败".to_string())?
+        };
+        self.emit_event(
+            &input.thread_id,
+            RuntimeEventPayload::ThreadSummaryUpdated {
+                summary: summary.clone(),
+            },
+        );
+        Ok(summary)
     }
 
     pub fn open_thread(&self, thread_id: &str) -> Result<ThreadSnapshot, String> {
@@ -2590,6 +2641,7 @@ impl SuDexRuntime {
                 input.title.as_deref(),
                 input.up_to_turn_id.as_deref(),
                 input.before_turn,
+                input.mode,
                 now_ms,
                 |prefix| self.next_id(prefix),
             )?;
@@ -4037,7 +4089,13 @@ impl SuDexRuntime {
             &model_id,
             Some(&provider.capabilities),
         );
-        let model_context_window = resolved_model_caps.context_window;
+        let thread_window_override = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|g| g.store.get_thread_row(&thread_id).ok().flatten())
+            .and_then(|r| r.context_window_override);
+        let model_context_window = thread_window_override.unwrap_or(resolved_model_caps.context_window);
         let model_supports_tools = resolved_model_caps.supports_tools;
 
         'turn_loop: for round in 0..MAX_TOOL_ROUNDS {
@@ -5218,13 +5276,20 @@ impl SuDexRuntime {
                                         })
                                         .unwrap_or(false);
 
-                                    // SECURITY REDLINE: `ApprovalMode::WorkspaceAuto` MUST NEVER
+                                    // SECURITY REDLINE: `WorkspaceAuto` / `FullAccess` MUST NEVER
                                     // auto-approve any external MCP tool call!
                                     let auto_approved_by_mode =
                                         matches!(dispatch_route, ToolDispatchRoute::HostProvider)
-                                            && approval_mode == ApprovalMode::WorkspaceAuto
                                             && ws_root.is_some()
-                                            && self.tools.supports_workspace_auto(&req, &prepared);
+                                            && match approval_mode {
+                                                ApprovalMode::WorkspaceAuto => {
+                                                    self.tools.supports_workspace_auto(&req, &prepared)
+                                                }
+                                                ApprovalMode::FullAccess => {
+                                                    self.tools.supports_full_access(&req, &prepared)
+                                                }
+                                                ApprovalMode::ConfirmWrites | ApprovalMode::PlanOnly => false,
+                                            };
 
                                     if prepared.requires_approval
                                         && !already_approved_for_thread
@@ -8727,6 +8792,7 @@ mod tests {
                     "seg-1",
                     ReasoningEffort::Auto,
                     ApprovalMode::ConfirmWrites,
+                    None,
                     1_000,
                 )
                 .unwrap();
@@ -8886,6 +8952,7 @@ mod tests {
                 "seg-a",
                 ReasoningEffort::Auto,
                 ApprovalMode::ConfirmWrites,
+                None,
                 10_000,
             )
             .unwrap();
@@ -13016,6 +13083,7 @@ mod tests {
                 source_thread_id: th.id.clone(),
                 up_to_turn_id: Some(turn2_id.clone()),
                 before_turn: true,
+                mode: None,
                 title: None,
             })
             .unwrap();
@@ -13028,8 +13096,9 @@ mod tests {
         let forked_full = rt
             .fork_thread(ForkThreadInput {
                 source_thread_id: th.id.clone(),
-                up_to_turn_id: Some(turn2_id),
+                up_to_turn_id: Some(turn2_id.clone()),
                 before_turn: false,
+                mode: Some(sudex_protocol::ForkMode::Inclusive),
                 title: Some("零拷贝分叉实验".into()),
             })
             .unwrap();
@@ -13038,6 +13107,82 @@ mod tests {
         assert!(
             search_res.hits.iter().any(|h| h.thread_id == forked_full.id),
             "Forked thread items must be FTS-searchable!"
+        );
+
+        // 3) ForkMode::SummarySeed -> clean 0-turn summary-seeded thread without bulky tool logs!
+        let forked_seed = rt
+            .fork_thread(ForkThreadInput {
+                source_thread_id: th.id.clone(),
+                up_to_turn_id: Some(turn2_id),
+                before_turn: false,
+                mode: Some(sudex_protocol::ForkMode::SummarySeed),
+                title: None,
+            })
+            .unwrap();
+        assert_eq!(forked_seed.turns.len(), 0);
+        assert!(forked_seed.title.ends_with(" · 摘要分叉"));
+        assert_eq!(
+            forked_seed
+                .context_usage
+                .as_ref()
+                .map(|u| u.has_compaction_summary),
+            Some(true)
+        );
+        assert!(forked_seed.items.iter().any(|item| matches!(
+            item,
+            ConversationItem::SystemNotice { text, .. } if text.contains("净空分叉")
+        )));
+
+        // 4) Pinning + pre-chat context_window_override lock
+        let pinned_snap = rt
+            .set_thread_pinned(sudex_protocol::SetThreadPinnedInput {
+                thread_id: forked_seed.id.clone(),
+                pinned: true,
+            })
+            .unwrap();
+        assert!(pinned_snap.pinned);
+        assert!(
+            rt.update_thread_settings(UpdateThreadSettingsInput {
+                thread_id: forked_seed.id.clone(),
+                reasoning_effort: None,
+                approval_mode: None,
+                context_window_override: Some(128_000),
+                clear_context_window_override: false,
+            })
+            .is_err(),
+            "Existing thread with history must reject context_window_override modification"
+        );
+        let empty_th = rt
+            .create_thread(CreateThreadInput {
+                title: Some("未开启的新会话".into()),
+                scope_label: None,
+                workspace_root: None,
+                provider_id: Some("openai".into()),
+                model_id: Some("gpt-5.4".into()),
+                reasoning_effort: None,
+                approval_mode: Some(ApprovalMode::FullAccess),
+                context_window_override: Some(128_000),
+            })
+            .unwrap();
+        assert_eq!(empty_th.approval_mode, ApprovalMode::FullAccess);
+        assert_eq!(empty_th.context_window_override, Some(128_000));
+        assert_eq!(
+            empty_th.context_usage.as_ref().map(|u| u.context_window),
+            Some(128_000)
+        );
+        let updated_empty = rt
+            .update_thread_settings(UpdateThreadSettingsInput {
+                thread_id: empty_th.id.clone(),
+                reasoning_effort: None,
+                approval_mode: None,
+                context_window_override: Some(256_000),
+                clear_context_window_override: false,
+            })
+            .unwrap();
+        assert_eq!(updated_empty.context_window_override, Some(256_000));
+        assert_eq!(
+            updated_empty.context_usage.as_ref().map(|u| u.context_window),
+            Some(256_000)
         );
     }
 

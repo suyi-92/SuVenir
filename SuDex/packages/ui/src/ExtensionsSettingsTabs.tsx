@@ -34,7 +34,6 @@ import {
   TextField,
   Toggle,
   Tooltip,
-  useToast,
 } from '@sukit/primitives';
 import { sanitizeUrlForDisplay } from './endpointPreview.ts';
 import type {
@@ -201,7 +200,6 @@ export function SkillsSettingsTab({
   onOverviewChange: (next: SkillsOverview) => void;
   flatStage?: boolean;
 }) {
-  const { toast } = useToast();
   const [togglingId, setTogglingId] = React.useState<string | null>(null);
   const [searchQuery, setSearchQuery] = React.useState('');
   const [feedback, setFeedback] = React.useState<{ tone: NoticeTone; text: string } | null>(null);
@@ -214,7 +212,6 @@ export function SkillsSettingsTab({
       try {
         const next = await client.setSkillEnabled(skillId, enabled);
         onOverviewChange(next);
-        toast(enabled ? '已启用技能' : '已禁用技能', { tone: 'neutral' });
       } catch (err) {
         setFeedback({
           tone: 'danger',
@@ -224,21 +221,20 @@ export function SkillsSettingsTab({
         setTogglingId(null);
       }
     },
-    [client, onOverviewChange, toast],
+    [client, onOverviewChange],
   );
 
   const handleRefresh = React.useCallback(async () => {
     setFeedback(null);
     try {
       await onReload();
-      toast('已刷新技能与项目规则', { tone: 'neutral' });
     } catch (err) {
       setFeedback({
         tone: 'danger',
         text: err instanceof Error ? err.message : String(err),
       });
     }
-  }, [onReload, toast]);
+  }, [onReload]);
 
   const skills = overview?.skills ?? [];
   const rules = overview?.projectRules ?? [];
@@ -380,11 +376,9 @@ export function SkillsSettingsTab({
                     <div className="sudex-codex-plugin-desc">
                       {skill.description || '按需调用 skill_read 查看完整指引'}
                     </div>
-                    <Tooltip content={skill.skillFilePath}>
-                      <span className="sudex-ext-path-text" title={skill.skillFilePath}>
-                        {skill.skillFilePath}
-                      </span>
-                    </Tooltip>
+                    <span className="sudex-ext-path-text">
+                      {skill.skillFilePath}
+                    </span>
                   </div>
                   <div className="sudex-ext-card-control">
                     <Toggle
@@ -419,7 +413,6 @@ export function PromptsSettingsTab({
   overview: PromptsOverview | null;
   onOverviewChange: (next: PromptsOverview) => void;
 }) {
-  const { toast } = useToast();
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const [name, setName] = React.useState('');
   const [description, setDescription] = React.useState('');
@@ -463,9 +456,6 @@ export function PromptsSettingsTab({
       try {
         const next = await client.setActivePromptPreset(presetId);
         onOverviewChange(next);
-        toast(presetId ? '已切换系统提示词预设' : '已切回不附加系统提示词预设', {
-          tone: 'positive',
-        });
       } catch (err) {
         setFeedback({
           tone: 'danger',
@@ -475,7 +465,7 @@ export function PromptsSettingsTab({
         setBusyId(null);
       }
     },
-    [client, onOverviewChange, toast],
+    [client, onOverviewChange],
   );
 
   const handleSave = React.useCallback(async () => {
@@ -492,7 +482,6 @@ export function PromptsSettingsTab({
       onOverviewChange(next);
       resetForm();
       setFeedback({ tone: 'positive', text: '已保存自定义系统提示词预设' });
-      toast('已保存提示词预设', { tone: 'positive' });
     } catch (err) {
       setFeedback({
         tone: 'danger',
@@ -501,7 +490,7 @@ export function PromptsSettingsTab({
     } finally {
       setSaving(false);
     }
-  }, [client, content, description, editingId, name, onOverviewChange, resetForm, toast]);
+  }, [client, content, description, editingId, name, onOverviewChange, resetForm]);
 
   const handleDelete = React.useCallback(
     async (presetId: string) => {
@@ -514,7 +503,6 @@ export function PromptsSettingsTab({
         if (editingId === presetId) {
           resetForm();
         }
-        toast('已删除自定义预设', { tone: 'neutral' });
       } catch (err) {
         setFeedback({
           tone: 'danger',
@@ -524,7 +512,7 @@ export function PromptsSettingsTab({
         setBusyId(null);
       }
     },
-    [client, editingId, onOverviewChange, resetForm, toast],
+    [client, editingId, onOverviewChange, resetForm],
   );
 
   return (
@@ -714,7 +702,6 @@ export function McpSettingsTab({
   externalSelectedServerId?: string | null;
   onExternalSelectHandled?: () => void;
 }) {
-  const { toast } = useToast();
   const initialServer = servers[0] ?? null;
   const [selectedId, setSelectedId] = React.useState<string | null>(initialServer?.id ?? null);
   const [isCreating, setIsCreating] = React.useState<boolean>(initialServer === null);
@@ -884,7 +871,6 @@ export function McpSettingsTab({
       await onReload();
       populateDraftFromServer(saved, false, true);
       setFeedback({ tone: 'positive', text: `已保存插件「${saved.name}」` });
-      toast(`已保存插件 ${saved.name}`, { tone: 'positive' });
     } catch (err) {
       setFeedback({
         tone: 'danger',
@@ -909,7 +895,6 @@ export function McpSettingsTab({
     onReload,
     populateDraftFromServer,
     selectedId,
-    toast,
     transport,
   ]);
 
@@ -945,14 +930,13 @@ export function McpSettingsTab({
       } else {
         handleStartNew();
       }
-      toast('已移除插件', { tone: 'neutral' });
     } catch (err) {
       setFeedback({
         tone: 'danger',
         text: err instanceof Error ? err.message : String(err),
       });
     }
-  }, [client, flatStage, handleStartNew, isCreating, onReload, populateDraftFromServer, selectedId, toast]);
+  }, [client, flatStage, handleStartNew, isCreating, onReload, populateDraftFromServer, selectedId]);
 
   const handleImportCodexMcp = React.useCallback(async () => {
     if (!client.importCodexMcp) return;
@@ -968,7 +952,6 @@ export function McpSettingsTab({
         populateDraftFromServer(firstImported, false, true);
       }
       setFeedback({ tone: 'positive', text: res.message });
-      toast(`已导入 ${res.importedCount} 个 Codex MCP（默认禁用）`, { tone: 'positive' });
     } catch (err) {
       setFeedback({
         tone: 'danger',
@@ -977,7 +960,7 @@ export function McpSettingsTab({
     } finally {
       setImporting(false);
     }
-  }, [client, onReload, populateDraftFromServer, toast]);
+  }, [client, onReload, populateDraftFromServer]);
 
   const handleToggleToolDisabled = React.useCallback(
     async (toolName: string, enableTool: boolean) => {

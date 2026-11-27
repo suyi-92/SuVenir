@@ -840,6 +840,10 @@ fn clamp_reasoning_effort(
         requested
     } else if requested == ReasoningEffort::Xhigh && allowed.contains(&ReasoningEffort::High) {
         ReasoningEffort::High
+    } else if requested == ReasoningEffort::None && allowed.contains(&ReasoningEffort::Minimal) {
+        ReasoningEffort::Minimal
+    } else if requested == ReasoningEffort::Minimal && allowed.contains(&ReasoningEffort::Low) {
+        ReasoningEffort::Low
     } else {
         ReasoningEffort::Auto
     }
@@ -1273,7 +1277,12 @@ fn compile_openai_responses(
     }
     if resolved_caps.supports_reasoning && reasoning_effort != ReasoningEffort::Auto {
         let clamped_effort = clamp_reasoning_effort(reasoning_effort, &resolved_caps.reasoning_efforts);
-        if clamped_effort != ReasoningEffort::Auto {
+        if clamped_effort == ReasoningEffort::None {
+            let wire_effort = resolve_wire_effort_spelling(compat, clamped_effort);
+            body["reasoning"] = json!({
+                "effort": wire_effort,
+            });
+        } else if clamped_effort != ReasoningEffort::Auto {
             let wire_effort = resolve_wire_effort_spelling(compat, clamped_effort);
             body["reasoning"] = json!({
                 "effort": wire_effort,
@@ -1472,13 +1481,15 @@ fn compile_anthropic_messages(
     );
     let thinking_budget = if resolved_caps.supports_reasoning
         && reasoning_effort != ReasoningEffort::Auto
+        && reasoning_effort != ReasoningEffort::None
         && current_turn_items.len() <= 1
     {
         match reasoning_effort {
-            ReasoningEffort::Low => Some(2_048u32),
-            ReasoningEffort::Medium => Some(6_144u32),
-            ReasoningEffort::High | ReasoningEffort::Xhigh => Some(12_288u32),
-            ReasoningEffort::Auto => None,
+            ReasoningEffort::Minimal | ReasoningEffort::Low => Some(2_048u32),
+            ReasoningEffort::Medium => Some(8_192u32),
+            ReasoningEffort::High => Some(16_384u32),
+            ReasoningEffort::Xhigh => Some(32_000u32),
+            ReasoningEffort::Auto | ReasoningEffort::None => None,
         }
     } else {
         None
@@ -1797,10 +1808,11 @@ fn compile_chat_completions(
 
     match compat.thinking_format {
         ThinkingWireFormat::DeepSeekThinking => {
-            if resolved_caps.supports_reasoning {
+            if resolved_caps.supports_reasoning && reasoning_effort != ReasoningEffort::None {
                 body["thinking"] = json!({ "type": "enabled" });
                 if reasoning_effort != ReasoningEffort::Auto
                     && resolved_caps.reasoning_efforts.len() > 1
+                    && !resolved_caps.reasoning_efforts.contains(&ReasoningEffort::None)
                 {
                     let clamped =
                         clamp_reasoning_effort(reasoning_effort, &resolved_caps.reasoning_efforts);
@@ -1827,7 +1839,28 @@ fn compile_chat_completions(
             }
         }
         ThinkingWireFormat::Auto => {
-            if resolved_caps.supports_reasoning
+            let lower_model = model_id.trim().to_ascii_lowercase();
+            let bare_model = lower_model.rsplit('/').next().unwrap_or(lower_model.as_str());
+            let is_binary_toggle_model = bare_model.starts_with("deepseek-v3.2")
+                || bare_model.starts_with("deepseek-v3-2")
+                || bare_model.starts_with("qwen3")
+                || bare_model.starts_with("glm-4.5")
+                || bare_model.starts_with("glm-5");
+            if is_binary_toggle_model && resolved_caps.supports_reasoning {
+                if reasoning_effort == ReasoningEffort::None {
+                    if bare_model.starts_with("qwen3") {
+                        body["enable_thinking"] = json!(false);
+                    } else {
+                        body["thinking"] = json!({ "type": "disabled" });
+                    }
+                } else if reasoning_effort == ReasoningEffort::High {
+                    if bare_model.starts_with("qwen3") {
+                        body["enable_thinking"] = json!(true);
+                    } else {
+                        body["thinking"] = json!({ "type": "enabled" });
+                    }
+                }
+            } else if resolved_caps.supports_reasoning
                 && reasoning_effort != ReasoningEffort::Auto
                 && resolved_caps.reasoning_efforts.len() > 1
             {

@@ -7,7 +7,6 @@ import {
   CheckSquare,
   ChevronDown,
   Clock,
-  Copy,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -17,7 +16,6 @@ import {
   LayoutGrid,
   ListFilter,
   MessageSquareQuote,
-  Minus,
   MoreHorizontal,
   PanelLeft,
   Pin,
@@ -26,7 +24,6 @@ import {
   Settings,
   SlidersHorizontal,
   Sparkles,
-  Square,
   SquarePen,
   Sun,
   Trash2,
@@ -372,14 +369,13 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         setWsDraftPath(next.rootPath ?? '');
         setWsPopoverOpen(false);
         releaseWorkspacePopoverFocus();
-        toast(`已切换至项目 ${next.displayName ?? trimmed}`, { tone: 'positive' });
       } catch (err) {
         setWsError(err instanceof Error ? err.message : String(err));
       } finally {
         setSavingWs(false);
       }
     },
-    [client, releaseWorkspacePopoverFocus, toast],
+    [client, releaseWorkspacePopoverFocus],
   );
 
   const handleSaveWorkspace = React.useCallback(async () => {
@@ -413,13 +409,12 @@ function DesktopShell({ client }: { client: SuDexClient }) {
       setWsDraftPath('');
       setWsPopoverOpen(false);
       releaseWorkspacePopoverFocus();
-      toast('已切换为不关联项目的通用对话', { tone: 'neutral' });
     } catch (err) {
       setWsError(err instanceof Error ? err.message : String(err));
     } finally {
       setSavingWs(false);
     }
-  }, [client, releaseWorkspacePopoverFocus, toast]);
+  }, [client, releaseWorkspacePopoverFocus]);
 
   const recentWorkspaces = workspace.recentWorkspaces ?? [];
   const activeWorkspaceKey = React.useMemo(
@@ -427,20 +422,55 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     [workspace.rootPath],
   );
   const groupOrderRef = React.useRef<string[]>([]);
+  const migratedLegacyPinsRef = React.useRef(false);
 
-  const togglePinThread = React.useCallback((threadId: string) => {
-    setPinnedIds((prev) => {
-      const next = prev.includes(threadId)
-        ? prev.filter((id) => id !== threadId)
-        : [threadId, ...prev];
-      try {
-        window.localStorage.setItem('sudex-pinned-threads-v1', JSON.stringify(next));
-      } catch {
-        // Ignore storage quota
+  React.useEffect(() => {
+    if (migratedLegacyPinsRef.current || !client.setThreadPinned || threads.length === 0) {
+      return;
+    }
+    migratedLegacyPinsRef.current = true;
+    for (const legacyId of pinnedIds) {
+      const target = threads.find((t) => t.id === legacyId);
+      if (target && !target.pinned) {
+        void client.setThreadPinned({ threadId: legacyId, pinned: true }).catch(() => {});
       }
-      return next;
-    });
-  }, []);
+    }
+  }, [client, pinnedIds, threads]);
+
+  const togglePinThread = React.useCallback(
+    async (th: ThreadSummary) => {
+      const currentlyPinned = Boolean(th.pinned) || pinnedIds.includes(th.id);
+      const nextPinned = !currentlyPinned;
+      setThreads((prev) =>
+        prev.map((item) => (item.id === th.id ? { ...item, pinned: nextPinned } : item)),
+      );
+      setPinnedIds((prev) => {
+        const next = nextPinned
+          ? prev.includes(th.id)
+            ? prev
+            : [th.id, ...prev]
+          : prev.filter((id) => id !== th.id);
+        try {
+          window.localStorage.setItem('sudex-pinned-threads-v1', JSON.stringify(next));
+        } catch {
+          // Ignore storage quota
+        }
+        return next;
+      });
+      if (client.setThreadPinned) {
+        try {
+          await client.setThreadPinned({ threadId: th.id, pinned: nextPinned });
+          await refreshThreads();
+        } catch (err) {
+          toast(`置顶状态保存失败：${err instanceof Error ? err.message : String(err)}`, {
+            tone: 'danger',
+          });
+          await refreshThreads();
+        }
+      }
+    },
+    [client, pinnedIds, refreshThreads, toast],
+  );
 
   const visibleThreads = React.useMemo(() => {
     const base = threads.filter(
@@ -461,11 +491,19 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     });
   }, [activeThreadId, activeWorkspaceKey, railFilterQuery, railProjectOnlyFilter, threads]);
 
-  const pinnedSet = React.useMemo(() => new Set(pinnedIds), [pinnedIds]);
+  const pinnedSet = React.useMemo(() => {
+    const next = new Set(pinnedIds);
+    for (const th of threads) {
+      if (th.pinned) {
+        next.add(th.id);
+      }
+    }
+    return next;
+  }, [pinnedIds, threads]);
   const pinnedThreads = React.useMemo(
     () =>
       visibleThreads
-        .filter((th) => pinnedSet.has(th.id))
+        .filter((th) => Boolean(th.pinned) || pinnedSet.has(th.id))
         .sort((a, b) => b.updatedAt - a.updatedAt),
     [pinnedSet, visibleThreads],
   );
@@ -638,7 +676,6 @@ function DesktopShell({ client }: { client: SuDexClient }) {
           const remaining = (await client.listThreads()).filter((item) => item.id !== th.id);
           setActiveThreadId(remaining[0]?.id ?? null);
         }
-        toast('已删除会话', { tone: 'neutral' });
       } catch (err) {
         toast(`删除会话失败：${err instanceof Error ? err.message : String(err)}`, {
           tone: 'danger',
@@ -800,7 +837,6 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         size="sm"
         icon={<Folder size={14} strokeWidth={1.7} />}
         data-testid="sudex-workspace-trigger"
-        title={workspace.rootPath ?? '选择本地项目文件夹'}
         onFocus={handleTriggerFocus}
       >
         {topbarLabel}
@@ -925,7 +961,6 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                           leading={<Folder size={13} strokeWidth={1.7} />}
                           label={formatWorkspaceShortLabel(recentPath)}
                           disabled={savingWs || pickingWs}
-                          title={recentPath}
                           onClick={() => void bindWorkspacePath(recentPath)}
                           data-testid={`sudex-recent-ws-${idx}`}
                         />
@@ -1034,40 +1069,137 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   ) : null;
 
   const windowControlsNode = showFramelessWindowControls ? (
-    <div className="sudex-win-controls" aria-label="窗口控制" data-no-drag="true">
+    <div
+      className="sudex-win-controls"
+      aria-label="窗口控制"
+      data-no-drag="true"
+      data-testid="sudex-win-controls"
+    >
       <button
         type="button"
         className="sudex-win-btn"
         aria-label="最小化"
-        title="最小化"
         onClick={handleMinimize}
+        data-testid="sudex-win-minimize"
       >
-        <Minus size={14} strokeWidth={1.6} />
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+          <path d="M1 5h8" stroke="currentColor" strokeWidth="1" shapeRendering="crispEdges" />
+        </svg>
       </button>
       <button
         type="button"
         className="sudex-win-btn"
         aria-label={isMaximized ? '还原窗口' : '最大化'}
-        title={isMaximized ? '还原窗口' : '最大化'}
         onClick={handleToggleMaximize}
+        data-testid="sudex-win-maximize"
       >
         {isMaximized ? (
-          <Copy size={12} strokeWidth={1.6} />
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+            <path
+              d="M3.5 3.5V1.5h5v5h-2"
+              stroke="currentColor"
+              strokeWidth="1"
+              shapeRendering="crispEdges"
+            />
+            <rect
+              x="1.5"
+              y="3.5"
+              width="5"
+              height="5"
+              stroke="currentColor"
+              strokeWidth="1"
+              shapeRendering="crispEdges"
+            />
+          </svg>
         ) : (
-          <Square size={12} strokeWidth={1.6} />
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+            <rect
+              x="1.5"
+              y="1.5"
+              width="7"
+              height="7"
+              stroke="currentColor"
+              strokeWidth="1"
+              shapeRendering="crispEdges"
+            />
+          </svg>
         )}
       </button>
       <button
         type="button"
         className="sudex-win-btn sudex-win-btn-close"
         aria-label="关闭窗口"
-        title="关闭"
         onClick={handleCloseWindow}
+        data-testid="sudex-win-close"
       >
-        <X size={14} strokeWidth={1.7} />
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+          <path
+            d="M1.5 1.5l7 7M8.5 1.5l-7 7"
+            stroke="currentColor"
+            strokeWidth="1.15"
+            strokeLinecap="round"
+          />
+        </svg>
       </button>
     </div>
   ) : undefined;
+
+  const renderRailThreadItem = (th: ThreadSummary, inPinnedGroup = false) => {
+    const isActive = activeView === 'chat' && th.id === activeThreadId;
+    const isPinned = Boolean(th.pinned) || pinnedSet.has(th.id);
+    return (
+      <ContextMenu
+        key={inPinnedGroup ? `pin-${th.id}` : th.id}
+        items={[
+          {
+            id: 'pin-thread',
+            label: isPinned ? '取消置顶' : '置顶对话',
+            icon: <Pin size={13} strokeWidth={1.7} />,
+            onSelect: () => void togglePinThread(th),
+          },
+          {
+            id: 'delete-thread',
+            label: '删除对话',
+            icon: <Trash2 size={13} strokeWidth={1.7} />,
+            tone: 'danger',
+            onSelect: () => void handleDeleteRailThread(th),
+          },
+        ]}
+      >
+        <div
+          className="sudex-rail-item"
+          data-active={isActive ? 'true' : undefined}
+          data-pinned={isPinned ? 'true' : undefined}
+        >
+          <NavItem
+            compact
+            active={isActive}
+            label={th.title}
+            trailing={renderRailThreadTrailing(th)}
+            onClick={() => void handleSelectRailThread(th)}
+            data-testid={
+              inPinnedGroup ? `sudex-rail-pinned-thread-${th.id}` : `sudex-rail-thread-${th.id}`
+            }
+          />
+          <Tooltip content={isPinned ? '取消置顶' : '置顶对话'} side="top">
+            <button
+              type="button"
+              className="sudex-rail-pin-btn"
+              data-pinned={isPinned ? 'true' : undefined}
+              aria-label={isPinned ? `取消置顶 ${th.title}` : `置顶对话 ${th.title}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                void togglePinThread(th);
+              }}
+              data-testid={inPinnedGroup ? `sudex-rail-unpin-${th.id}` : `sudex-rail-pin-${th.id}`}
+            >
+              <Pin size={12} strokeWidth={1.85} />
+            </button>
+          </Tooltip>
+        </div>
+      </ContextMenu>
+    );
+  };
 
   if (layoutMode === 'sidebar') {
     return (
@@ -1893,43 +2025,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                       <span className="sudex-rail-section-label">置顶</span>
                     </div>
                     <div className="sudex-rail-recent-items">
-                      {pinnedThreads.map((th) => {
-                        const isActive = activeView === 'chat' && th.id === activeThreadId;
-                        return (
-                          <ContextMenu
-                            key={`pin-${th.id}`}
-                            items={[
-                              {
-                                id: 'unpin-thread',
-                                label: '取消置顶',
-                                icon: <Pin size={13} strokeWidth={1.7} />,
-                                onSelect: () => togglePinThread(th.id),
-                              },
-                              {
-                                id: 'delete-thread',
-                                label: '删除对话',
-                                icon: <Trash2 size={13} strokeWidth={1.7} />,
-                                tone: 'danger',
-                                onSelect: () => void handleDeleteRailThread(th),
-                              },
-                            ]}
-                          >
-                            <div
-                              className="sudex-rail-item"
-                              data-active={isActive ? 'true' : undefined}
-                            >
-                              <NavItem
-                                compact
-                                active={isActive}
-                                label={th.title}
-                                trailing={renderRailThreadTrailing(th)}
-                                title={th.title}
-                                onClick={() => void handleSelectRailThread(th)}
-                              />
-                            </div>
-                          </ContextMenu>
-                        );
-                      })}
+                      {pinnedThreads.map((th) => renderRailThreadItem(th, true))}
                     </div>
                   </section>
                 ) : null}
@@ -1941,15 +2037,12 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                   </div>
 
                   {projectGroups.length === 0 ? (
-                    <button
-                      type="button"
-                      className="sudex-rail-empty-project-btn"
-                      onClick={() => setWsPopoverOpen(true)}
-                      data-testid="sudex-rail-empty-add-project"
+                    <div
+                      className="sudex-rail-installed-empty"
+                      data-testid="sudex-rail-empty-projects"
                     >
-                      <Folder size={16} strokeWidth={1.75} aria-hidden="true" />
-                      <span>添加项目文件夹</span>
-                    </button>
+                      空
+                    </div>
                   ) : (
                     <div className="sudex-rail-project-groups">
                       {projectGroups.map((group) => {
@@ -1995,7 +2088,6 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                                 <button
                                   type="button"
                                   className="sudex-rail-group-toggle"
-                                  title={group.rootPath}
                                   aria-expanded={
                                     group.threads.length > 0 ? !isGroupCollapsed : undefined
                                   }
@@ -2036,46 +2128,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
 
                             {!isGroupCollapsed && group.threads.length > 0 ? (
                               <div className="sudex-rail-group-items">
-                                {displayedThreads.map((th) => {
-                                  const isActive =
-                                    activeView === 'chat' && th.id === activeThreadId;
-                                  const isPinned = pinnedSet.has(th.id);
-                                  return (
-                                    <ContextMenu
-                                      key={th.id}
-                                      items={[
-                                        {
-                                          id: 'pin-thread',
-                                          label: isPinned ? '取消置顶' : '置顶对话',
-                                          icon: <Pin size={13} strokeWidth={1.7} />,
-                                          onSelect: () => togglePinThread(th.id),
-                                        },
-                                        {
-                                          id: 'delete-thread',
-                                          label: '删除对话',
-                                          icon: <Trash2 size={13} strokeWidth={1.7} />,
-                                          tone: 'danger',
-                                          onSelect: () => void handleDeleteRailThread(th),
-                                        },
-                                      ]}
-                                    >
-                                      <div
-                                        className="sudex-rail-item"
-                                        data-active={isActive ? 'true' : undefined}
-                                      >
-                                        <NavItem
-                                          compact
-                                          active={isActive}
-                                          label={th.title}
-                                          trailing={renderRailThreadTrailing(th)}
-                                          title={th.title}
-                                          onClick={() => void handleSelectRailThread(th)}
-                                          data-testid={`sudex-rail-thread-${th.id}`}
-                                        />
-                                      </div>
-                                    </ContextMenu>
-                                  );
-                                })}
+                                {displayedThreads.map((th) => renderRailThreadItem(th))}
                                 {hiddenCount > 0 ? (
                                   <button
                                     type="button"
@@ -2134,45 +2187,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                       </span>
                     </div>
                     <div className="sudex-rail-recent-items">
-                      {recentGeneralThreads.map((th) => {
-                        const isActive = activeView === 'chat' && th.id === activeThreadId;
-                        const isPinned = pinnedSet.has(th.id);
-                        return (
-                          <ContextMenu
-                            key={th.id}
-                            items={[
-                              {
-                                id: 'pin-thread',
-                                label: isPinned ? '取消置顶' : '置顶对话',
-                                icon: <Pin size={13} strokeWidth={1.7} />,
-                                onSelect: () => togglePinThread(th.id),
-                              },
-                              {
-                                id: 'delete-thread',
-                                label: '删除对话',
-                                icon: <Trash2 size={13} strokeWidth={1.7} />,
-                                tone: 'danger',
-                                onSelect: () => void handleDeleteRailThread(th),
-                              },
-                            ]}
-                          >
-                            <div
-                              className="sudex-rail-item"
-                              data-active={isActive ? 'true' : undefined}
-                            >
-                              <NavItem
-                                compact
-                                active={isActive}
-                                label={th.title}
-                                trailing={renderRailThreadTrailing(th)}
-                                title={th.title}
-                                onClick={() => void handleSelectRailThread(th)}
-                                data-testid={`sudex-rail-thread-${th.id}`}
-                              />
-                            </div>
-                          </ContextMenu>
-                        );
-                      })}
+                      {recentGeneralThreads.map((th) => renderRailThreadItem(th))}
                     </div>
                   </section>
                 ) : null}

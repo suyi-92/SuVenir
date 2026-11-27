@@ -342,6 +342,7 @@ export interface PopoverProps {
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   trigger: React.ReactNode;
+  tooltip?: React.ReactNode;
   title?: React.ReactNode;
   description?: React.ReactNode;
   side?: 'top' | 'right' | 'bottom' | 'left';
@@ -356,6 +357,7 @@ export function Popover({
   defaultOpen = false,
   onOpenChange,
   trigger,
+  tooltip,
   title,
   description,
   side = 'bottom',
@@ -403,23 +405,33 @@ export function Popover({
     [bindOwner, bindPortal],
   );
 
+  const triggerNode = (
+    <RadixPopover.Trigger
+      asChild
+      ref={(node) => {
+        triggerRef.current = node;
+        registerPopoverTrigger(contentRef.current, node);
+      }}
+      onPointerDown={() => {
+        openedByPointerRef.current = true;
+      }}
+      onKeyDown={() => {
+        openedByPointerRef.current = false;
+      }}
+    >
+      {trigger}
+    </RadixPopover.Trigger>
+  );
+
   return (
     <RadixPopover.Root modal={false} open={owned.open} onOpenChange={owned.changeOpen}>
-      <RadixPopover.Trigger
-        asChild
-        ref={(node) => {
-          triggerRef.current = node;
-          registerPopoverTrigger(contentRef.current, node);
-        }}
-        onPointerDown={() => {
-          openedByPointerRef.current = true;
-        }}
-        onKeyDown={() => {
-          openedByPointerRef.current = false;
-        }}
-      >
-        {trigger}
-      </RadixPopover.Trigger>
+      {tooltip ? (
+        <Tooltip content={tooltip} disabled={owned.open}>
+          {triggerNode}
+        </Tooltip>
+      ) : (
+        triggerNode
+      )}
       {owned.active ? (
         <RadixPopover.Portal>
           <RadixPopover.Content
@@ -486,20 +498,129 @@ export function Popover({
   );
 }
 
+interface TooltipCoordinatorValue {
+  activeId: string | null;
+  claim: (id: string, customDelayMs?: number) => void;
+  release: (id: string) => void;
+  dismissAll: () => void;
+}
+
+const TooltipCoordinatorContext = React.createContext<TooltipCoordinatorValue | null>(null);
+
 export function TooltipProvider({
   children,
-  delayDuration = 280,
-  skipDelayDuration = 300,
+  delayDuration = 90,
+  skipDelayDuration = 260,
 }: {
   children: React.ReactNode;
   delayDuration?: number;
   skipDelayDuration?: number;
 }) {
   React.useLayoutEffect(() => (typeof document !== 'undefined' ? retainInputModality(document) : undefined), []);
+
+  const [activeId, setActiveId] = React.useState<string | null>(null);
+  const activeIdRef = React.useRef<string | null>(null);
+  const pendingIdRef = React.useRef<string | null>(null);
+  const timerRef = React.useRef<number | null>(null);
+  const warmUntilRef = React.useRef<number>(0);
+
+  const clearPendingTimer = React.useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    pendingIdRef.current = null;
+  }, []);
+
+  const setActiveSync = React.useCallback((next: string | null) => {
+    activeIdRef.current = next;
+    setActiveId(next);
+  }, []);
+
+  const dismissAll = React.useCallback(() => {
+    clearPendingTimer();
+    warmUntilRef.current = 0;
+    if (activeIdRef.current !== null) {
+      setActiveSync(null);
+    }
+  }, [clearPendingTimer, setActiveSync]);
+
+  const claim = React.useCallback(
+    (id: string, customDelayMs?: number) => {
+      clearPendingTimer();
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const isWarm = activeIdRef.current !== null || now < warmUntilRef.current;
+      const waitMs = customDelayMs ?? (isWarm ? 0 : delayDuration);
+      if (waitMs <= 0) {
+        setActiveSync(id);
+        return;
+      }
+      if (activeIdRef.current !== null && activeIdRef.current !== id) {
+        setActiveSync(null);
+      }
+      pendingIdRef.current = id;
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        if (pendingIdRef.current === id) {
+          pendingIdRef.current = null;
+          setActiveSync(id);
+        }
+      }, waitMs);
+    },
+    [clearPendingTimer, delayDuration, setActiveSync],
+  );
+
+  const release = React.useCallback(
+    (id: string) => {
+      if (pendingIdRef.current === id) {
+        clearPendingTimer();
+      }
+      if (activeIdRef.current === id) {
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        warmUntilRef.current = now + skipDelayDuration;
+        setActiveSync(null);
+      }
+    },
+    [clearPendingTimer, setActiveSync, skipDelayDuration],
+  );
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const onDismiss = () => dismissAll();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') dismissAll();
+    };
+    const docEl = document.documentElement;
+    window.addEventListener('blur', onDismiss);
+    window.addEventListener('scroll', onDismiss, true);
+    document.addEventListener('pointerdown', onDismiss, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    docEl.addEventListener('mouseleave', onDismiss);
+    return () => {
+      clearPendingTimer();
+      window.removeEventListener('blur', onDismiss);
+      window.removeEventListener('scroll', onDismiss, true);
+      document.removeEventListener('pointerdown', onDismiss, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+      docEl.removeEventListener('mouseleave', onDismiss);
+    };
+  }, [clearPendingTimer, dismissAll]);
+
+  const coordinatorActions = React.useMemo(
+    () => ({ claim, release, dismissAll }),
+    [claim, release, dismissAll],
+  );
+  const ctxValue = React.useMemo<TooltipCoordinatorValue>(
+    () => ({ activeId, ...coordinatorActions }),
+    [activeId, coordinatorActions],
+  );
+
   return (
-    <RadixTooltip.Provider delayDuration={delayDuration} skipDelayDuration={skipDelayDuration}>
-      {children}
-    </RadixTooltip.Provider>
+    <TooltipCoordinatorContext.Provider value={ctxValue}>
+      <RadixTooltip.Provider delayDuration={0} skipDelayDuration={0} disableHoverableContent>
+        {children}
+      </RadixTooltip.Provider>
+    </TooltipCoordinatorContext.Provider>
   );
 }
 
@@ -526,34 +647,95 @@ export function Tooltip({
   disabled = false,
   children,
 }: TooltipProps) {
-  const [requestedOpen, setRequestedOpen] = React.useState(false);
-  const owned = useOwnedOpen(requestedOpen, setRequestedOpen, true);
+  const tooltipId = React.useId();
+  const coordinator = React.useContext(TooltipCoordinatorContext);
+  const coordinatorRef = React.useRef(coordinator);
+  coordinatorRef.current = coordinator;
+
+  const [fallbackOpen, setFallbackOpen] = React.useState(false);
+  const isRequestedOpen = coordinator ? coordinator.activeId === tooltipId : fallbackOpen;
+  const setRequestedOpen = React.useCallback(
+    (next: boolean) => {
+      const cur = coordinatorRef.current;
+      if (cur) {
+        if (next) cur.claim(tooltipId, delayDuration);
+        else cur.release(tooltipId);
+      } else {
+        setFallbackOpen(next);
+      }
+    },
+    [delayDuration, tooltipId],
+  );
+  const owned = useOwnedOpen(isRequestedOpen, setRequestedOpen, true);
   const bindPortal = useOwnedPortal();
   const triggerProps = (children.props ?? {}) as { disabled?: boolean; loading?: boolean };
   const unavailable = disabled || !content || Boolean(triggerProps.disabled) || Boolean(triggerProps.loading);
 
   React.useEffect(() => {
-    if (unavailable) setRequestedOpen(false);
-  }, [unavailable]);
+    if (unavailable) {
+      if (coordinatorRef.current) coordinatorRef.current.release(tooltipId);
+      else setFallbackOpen(false);
+    }
+  }, [tooltipId, unavailable]);
+
+  React.useEffect(() => {
+    return () => {
+      coordinatorRef.current?.release(tooltipId);
+    };
+  }, [tooltipId]);
 
   if (!content) return children;
-  return (
+
+  const rootNode = (
     <RadixTooltip.Root
       open={owned.open && !unavailable}
-      onOpenChange={(next) => owned.changeOpen(next && !unavailable)}
-      delayDuration={delayDuration}
+      delayDuration={0}
+      disableHoverableContent
+      onOpenChange={
+        coordinator
+          ? undefined
+          : (next) => {
+              owned.changeOpen(next && !unavailable);
+            }
+      }
     >
       <RadixTooltip.Trigger
         asChild
-        onPointerDown={() => setRequestedOpen(false)}
-        onClick={() => setRequestedOpen(false)}
+        onPointerEnter={(event) => {
+          if (unavailable || event.pointerType === 'touch') return;
+          if (coordinator) coordinator.claim(tooltipId, delayDuration);
+          else setFallbackOpen(true);
+        }}
+        onPointerLeave={() => {
+          if (coordinator) coordinator.release(tooltipId);
+          else setFallbackOpen(false);
+        }}
+        onPointerDown={() => {
+          if (coordinator) coordinator.dismissAll();
+          else setFallbackOpen(false);
+        }}
+        onClick={() => {
+          if (coordinator) coordinator.dismissAll();
+          else setFallbackOpen(false);
+        }}
         onFocus={(event) => {
-          if (isPointerInteraction(event.currentTarget.ownerDocument)) event.preventDefault();
+          if (isPointerInteraction(event.currentTarget.ownerDocument)) {
+            event.preventDefault();
+            return;
+          }
+          if (!unavailable) {
+            if (coordinator) coordinator.claim(tooltipId, 0);
+            else setFallbackOpen(true);
+          }
+        }}
+        onBlur={() => {
+          if (coordinator) coordinator.release(tooltipId);
+          else setFallbackOpen(false);
         }}
       >
         {children}
       </RadixTooltip.Trigger>
-      {owned.active ? (
+      {owned.active && owned.open && !unavailable ? (
         <RadixTooltip.Portal>
           <RadixTooltip.Content
             ref={bindPortal}
@@ -568,6 +750,14 @@ export function Tooltip({
         </RadixTooltip.Portal>
       ) : null}
     </RadixTooltip.Root>
+  );
+
+  return coordinator ? (
+    rootNode
+  ) : (
+    <RadixTooltip.Provider delayDuration={0} skipDelayDuration={0} disableHoverableContent>
+      {rootNode}
+    </RadixTooltip.Provider>
   );
 }
 
@@ -584,7 +774,17 @@ interface ToastContextValue {
 
 const ToastContext = React.createContext<ToastContextValue | null>(null);
 
-export function ToastProvider({ children, duration = 3200 }: { children: React.ReactNode; duration?: number }) {
+export interface ToastProviderProps {
+  children: React.ReactNode;
+  duration?: number;
+  placement?: 'bottom-right' | 'bottom-center';
+}
+
+export function ToastProvider({
+  children,
+  duration = 3200,
+  placement = 'bottom-right',
+}: ToastProviderProps) {
   const [items, setItems] = React.useState<ToastItem[]>([]);
   const seqRef = React.useRef(1);
 
@@ -622,7 +822,7 @@ export function ToastProvider({ children, duration = 3200 }: { children: React.R
             </RadixToast.Close>
           </RadixToast.Root>
         ))}
-        <RadixToast.Viewport className="sk-toast-viewport" />
+        <RadixToast.Viewport className="sk-toast-viewport" data-placement={placement} />
       </RadixToast.Provider>
     </ToastContext.Provider>
   );

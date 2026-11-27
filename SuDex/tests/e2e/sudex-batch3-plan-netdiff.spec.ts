@@ -30,11 +30,13 @@ test('Batch 3: PlanOnly read-only enforcement & Shift+Tab, live Todo progress ca
   const composer = page.getByTestId('sudex-composer-input');
   const modeBtn = page.getByTestId('sudex-approval-mode-selector');
 
-  // 1. Shift+Tab cycles confirmWrites -> workspaceAuto -> planOnly
-  await expect(modeBtn).toContainText('写操作确认');
+  // 1. Shift+Tab cycles confirmWrites -> workspaceAuto -> fullAccess -> planOnly
+  await expect(modeBtn).toContainText('请求批准');
   await composer.focus();
   await composer.press('Shift+Tab');
-  await expect(modeBtn).toContainText('工作区自动改文件');
+  await expect(modeBtn).toContainText('自动改码');
+  await composer.press('Shift+Tab');
+  await expect(modeBtn).toContainText('完全访问');
   await composer.press('Shift+Tab');
   await expect(modeBtn).toContainText('规划模式');
 
@@ -86,7 +88,7 @@ test('Batch 3: PlanOnly read-only enforcement & Shift+Tab, live Todo progress ca
   await page.getByTestId('sudex-plan-execute-btn').click();
 
   await expect(page.getByTestId('sudex-stop-btn')).toHaveCount(0, { timeout: 10_000 });
-  await expect(modeBtn).toContainText('写操作确认');
+  await expect(modeBtn).toContainText('请求批准');
   await expect(planCard).toContainText('任务计划 · 3/3');
 
   // Switch drawer tab to Net Changes ("按文件净变更 (2)") -> 2 edits on SessionLatencyHint collapsed into 1 net diff!

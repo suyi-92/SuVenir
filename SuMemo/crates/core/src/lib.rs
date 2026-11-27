@@ -29,8 +29,24 @@ pub fn generate_id(prefix: &str) -> String {
 pub fn strip_markdown_to_plain(md: &str) -> String {
     let mut out = String::with_capacity(md.len());
     for line in md.lines() {
-        let trimmed = line
-            .trim()
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            continue;
+        }
+        // Skip base64/remote image URL payloads while preserving alt text if present
+        if trimmed.starts_with("![") {
+            if let Some(end_alt) = trimmed.find("](") {
+                let alt = trimmed[2..end_alt].trim();
+                if !alt.is_empty() {
+                    if !out.is_empty() {
+                        out.push(' ');
+                    }
+                    out.push_str(alt);
+                }
+                continue;
+            }
+        }
+        let cleaned = trimmed
             .trim_start_matches('#')
             .trim_start_matches("- [ ]")
             .trim_start_matches("- [x]")
@@ -39,12 +55,12 @@ pub fn strip_markdown_to_plain(md: &str) -> String {
             .trim_start_matches('*')
             .trim_start_matches('>')
             .trim();
-        if !trimmed.is_empty() {
+        if !cleaned.is_empty() {
             if !out.is_empty() {
                 out.push(' ');
             }
-            for ch in trimmed.chars() {
-                if ch != '`' && ch != '*' && ch != '_' {
+            for ch in cleaned.chars() {
+                if ch != '`' && ch != '*' && ch != '_' && ch != '=' && ch != '~' {
                     out.push(ch);
                 }
             }
@@ -340,7 +356,7 @@ impl SuMemoStore {
                     "item_welcome_note",
                     "note",
                     "欢迎使用 SuMemo 桌面便签",
-                    "把常用的便签、待办和四象限直接贴在 Windows 桌面上：\n\n- 点击右上角「贴到桌面」即可弹出无边框桌面贴片\n- 贴片支持贴桌面底层（不占任务栏）、置顶、鼠标穿透与透明度调节\n- 按 Ctrl+K 毫秒秒搜中文便签与待办，支持 5×2 SuKit 主题跨窗同步",
+                    "把常用的便签、待办和四象限直接贴在 Windows 桌面上：\n\n- 点击右上角 **贴到桌面** 即可弹出无边框多标签桌面大贴条\n- 贴片支持贴桌面底层（不占任务栏）、置顶、鼠标穿透与透明度调节\n- 按 `Ctrl+K` 毫秒秒搜中文便签与待办，按 `Alt+N` 一键唤起贴条\n\n- [ ] 试试在正文中直接点击勾选框，或另起一行输入 `[] ` 加空格\n- [ ] 选中任意文字体验悬浮格式条，或直接 `Ctrl+V` 粘贴截图",
                     "inbox",
                     true,
                     false,
@@ -379,7 +395,7 @@ impl SuMemoStore {
                     "item_q3_demo",
                     "todo",
                     "整理桌面贴片透明度与纸色卡",
-                    "可在左侧或贴片顶栏一键切换 6 种护眼纸色与 5 套 SuKit 主题。",
+                    "可在便签属性或贴片设置中切换 12 种护眼纸色与 5 套 SuKit 主题。",
                     "life",
                     false,
                     true,
@@ -1161,16 +1177,19 @@ impl SuMemoStore {
                 .or_else(|| existing.as_ref().map(|e| e.width))
                 .unwrap_or(match input.widget_type {
                     StickyWidgetType::Board => 380.0,
-                    StickyWidgetType::Quadrant => 420.0,
-                    _ => 340.0,
+                    StickyWidgetType::Quadrant => 460.0,
+                    StickyWidgetType::Note => 330.0,
+                    _ => 336.0,
                 }),
             height: input
                 .height
                 .or_else(|| existing.as_ref().map(|e| e.height))
                 .unwrap_or(match input.widget_type {
                     StickyWidgetType::Board => 680.0,
-                    StickyWidgetType::Quadrant => 420.0,
-                    _ => 420.0,
+                    StickyWidgetType::Quadrant => 440.0,
+                    StickyWidgetType::Calendar => 470.0,
+                    StickyWidgetType::Note => 400.0,
+                    _ => 430.0,
                 }),
             monitor_id: existing.as_ref().and_then(|e| e.monitor_id.clone()),
             pin_layer: input
@@ -1185,8 +1204,8 @@ impl SuMemoStore {
             opacity: input
                 .opacity
                 .or_else(|| existing.as_ref().map(|e| e.opacity))
-                .unwrap_or(0.94)
-                .clamp(0.25, 1.0),
+                .unwrap_or(0.90)
+                .clamp(0.0, 1.0),
             collapsed: existing.as_ref().map(|e| e.collapsed).unwrap_or(false),
             visible: true,
             tabs_json: input
@@ -1289,7 +1308,7 @@ impl SuMemoStore {
             config.edge_dock = edge_dock;
         }
         if let Some(opacity) = patch.opacity {
-            config.opacity = opacity.clamp(0.25, 1.0);
+            config.opacity = opacity.clamp(0.0, 1.0);
         }
         if let Some(collapsed) = patch.collapsed {
             config.collapsed = collapsed;

@@ -53,6 +53,7 @@ import type {
   SaveProviderInput,
   SelectModelInput,
   SelectModelResult,
+  SetThreadPinnedInput,
   SetWorkspaceInput,
   SkillEntry,
   SkillsOverview,
@@ -77,6 +78,7 @@ export interface MockClientOptions {
   seedSampleHistory?: boolean;
   initialWorkspacePath?: string | null;
   seedMissingWorkspace?: boolean;
+  emptyProjects?: boolean;
 }
 
 const SAMPLE_PNG_BASE64 =
@@ -201,12 +203,14 @@ interface InternalThread {
   title: string;
   scopeLabel: string | null;
   workspaceRoot: string | null;
+  pinned: boolean;
   activeProviderId: string;
   activeModelId: string;
   pendingModelSwitch: ModelSelection | null;
   hasLocalHistory: boolean;
   reasoningEffort: ReasoningEffort;
   approvalMode: ApprovalMode;
+  contextWindowOverride: number | null;
   compactionSummary: string | null;
   compactionCutoffIndex: number;
   queuedPrompts: QueuedPromptItem[];
@@ -583,12 +587,14 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       title: '网关 TLS 证书续期与 443 端口排查',
       scopeLabel: 'SuTerm · prod-gateway',
       workspaceRoot: null,
+      pinned: false,
       activeProviderId: 'anthropic',
       activeModelId: 'claude-sonnet-4-5',
       pendingModelSwitch: null,
       hasLocalHistory: false,
       reasoningEffort: 'auto',
       approvalMode: 'confirmWrites',
+      contextWindowOverride: null,
       compactionSummary: null,
       compactionCutoffIndex: 0,
       queuedPrompts: [],
@@ -664,13 +670,15 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       id: 'thread-seed-lock',
       title: '异步运行时互斥锁顺序审查',
       scopeLabel: 'SuDex · crates/runtime',
-      workspaceRoot: 'D:\\SuMeshing\\SuVenir\\SuDex',
+      workspaceRoot: options.emptyProjects ? null : 'D:\\SuMeshing\\SuVenir\\SuDex',
+      pinned: false,
       activeProviderId: 'openai',
       activeModelId: 'gpt-5.4',
       pendingModelSwitch: null,
       hasLocalHistory: false,
       reasoningEffort: 'auto',
       approvalMode: 'confirmWrites',
+      contextWindowOverride: null,
       compactionSummary: null,
       compactionCutoffIndex: 0,
       queuedPrompts: [],
@@ -729,12 +737,14 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         title: '旧项目归档会话（目录已移除）',
         scopeLabel: '@ArchivedRepo',
         workspaceRoot: 'D:\\__nonexistent__\\ArchivedRepo',
+        pinned: false,
         activeProviderId: 'openai',
         activeModelId: 'gpt-5.4',
         pendingModelSwitch: null,
         hasLocalHistory: false,
         reasoningEffort: 'auto',
         approvalMode: 'confirmWrites',
+        contextWindowOverride: null,
         compactionSummary: null,
         compactionCutoffIndex: 0,
         queuedPrompts: [],
@@ -821,8 +831,11 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       ? resolveModelCapabilities(prov.protocol, t.activeModelId, prov.capabilities)
       : null;
     const contextWindow = Math.max(
-      1024,
-      resolvedCaps?.contextWindow ?? prov?.capabilities.contextWindow ?? 128_000,
+      4096,
+      t.contextWindowOverride ??
+        resolvedCaps?.contextWindow ??
+        prov?.capabilities.contextWindow ??
+        128_000,
     );
     let tokens = 48; // base system prompt
     if (t.compactionSummary) {
@@ -935,6 +948,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       title: t.title,
       scopeLabel: t.scopeLabel,
       workspaceRoot: t.workspaceRoot,
+      pinned: t.pinned,
       activeProviderId: t.activeProviderId,
       activeModelId: t.activeModelId,
       pendingModelSwitch: t.pendingModelSwitch ? { ...t.pendingModelSwitch } : null,
@@ -1014,6 +1028,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       title: t.title,
       scopeLabel: t.scopeLabel,
       workspaceRoot: t.workspaceRoot,
+      pinned: t.pinned,
       activeProviderId: t.activeProviderId,
       activeModelId: t.activeModelId,
       pendingModelSwitch: t.pendingModelSwitch ? { ...t.pendingModelSwitch } : null,
@@ -1027,6 +1042,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       updatedAt: t.updatedAt,
       reasoningEffort: t.reasoningEffort,
       approvalMode: t.approvalMode,
+      contextWindowOverride: t.contextWindowOverride,
       contextUsage: computeMockContextUsage(t),
     };
   }
@@ -1263,12 +1279,17 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         title: input.title?.trim() || '新对话',
         scopeLabel: input.scopeLabel ?? null,
         workspaceRoot: resolvedWorkspaceRoot,
+        pinned: false,
         activeProviderId: chosenProvider.id,
         activeModelId: chosenModel,
         pendingModelSwitch: null,
         hasLocalHistory: false,
         reasoningEffort: input.reasoningEffort ?? 'auto',
         approvalMode: input.approvalMode ?? 'confirmWrites',
+        contextWindowOverride:
+          input.contextWindowOverride && input.contextWindowOverride >= 4096
+            ? Math.min(2_000_000, input.contextWindowOverride)
+            : null,
         compactionSummary: null,
         compactionCutoffIndex: 0,
         queuedPrompts: [],
@@ -1295,6 +1316,15 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       runningTimers.get(threadId)?.cancel();
       runningTimers.delete(threadId);
       threads.delete(threadId);
+    },
+
+    async setThreadPinned(input: SetThreadPinnedInput): Promise<ThreadSummary> {
+      const t = threads.get(input.threadId);
+      if (!t) throw new Error(`未找到对话：${input.threadId}`);
+      t.pinned = Boolean(input.pinned);
+      const summary = toSummary(t);
+      emit(t.id, { type: 'threadSummaryUpdated', summary });
+      return summary;
     },
 
     async selectModel(input: SelectModelInput): Promise<SelectModelResult> {
@@ -1362,6 +1392,14 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
     async updateThreadSettings(input: UpdateThreadSettingsInput): Promise<ThreadSnapshot> {
       const t = threads.get(input.threadId);
       if (!t) throw new Error(`未找到会话：${input.threadId}`);
+      if (input.clearContextWindowOverride || input.contextWindowOverride != null) {
+        if (t.turns.length > 0 || t.items.length > 0) {
+          throw new Error('已有对话记录的会话不支持修改上下文长度，请在新建对话尚未发送前设置');
+        }
+        t.contextWindowOverride = input.clearContextWindowOverride
+          ? null
+          : Math.min(4_000_000, Math.max(4096, input.contextWindowOverride!));
+      }
       if (input.reasoningEffort) {
         t.reasoningEffort = input.reasoningEffort;
       }
@@ -2157,7 +2195,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           },
         });
 
-        timerId = setTimeout(runMultiStep, Math.max(25, chunkDelayMs));
+        timerId = setTimeout(runMultiStep, Math.max(45, chunkDelayMs * 3));
         return {
           status: 'started',
           turn: { ...turn },
@@ -2433,7 +2471,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           const sessionGrantKey = `${t.id}::${workspaceInfo.rootPath ?? ''}::file_edit`;
           const autoApproved =
             threadApprovals.has(sessionGrantKey) ||
-            (t.approvalMode === 'workspaceAuto' && Boolean(workspaceInfo.rootPath));
+            ((t.approvalMode === 'workspaceAuto' || t.approvalMode === 'fullAccess') &&
+              Boolean(workspaceInfo.rootPath));
 
           const editAct: ConversationItem = {
             kind: 'action',
@@ -2934,11 +2973,69 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
     async forkThread(input: ForkThreadInput): Promise<ThreadSnapshot> {
       const src = threads.get(input.sourceThreadId);
       if (!src) throw new Error(`未找到源会话：${input.sourceThreadId}`);
+      const effectiveMode =
+        input.mode ?? (input.beforeTurn ? 'retryEdit' : 'inclusive');
+      const now = Date.now();
+      const baseTitle = src.title.trim().replace(/ · (?:分叉|摘要分叉)$/, '');
+
+      if (effectiveMode === 'summarySeed') {
+        const targetTid =
+          input.upToTurnId ?? src.turns[src.turns.length - 1]?.id ?? null;
+        let userExcerpt = '';
+        let asstExcerpt = '';
+        for (const it of src.items) {
+          if (!targetTid || it.turnId === targetTid) {
+            if (it.kind === 'userMessage' && it.text.trim()) {
+              userExcerpt = it.text.trim().slice(0, 480);
+            } else if (it.kind === 'assistantMessage' && it.text.trim()) {
+              asstExcerpt = it.text.trim().slice(0, 1600);
+            }
+          }
+        }
+        const noticeItem: ConversationItem = {
+          kind: 'systemNotice',
+          id: nextId('item'),
+          turnId: null,
+          tone: 'info',
+          text: '已携带本轮结论摘要创建净空分叉（剥离早期历史与工具输出以节省上下文空间）',
+          createdAt: now,
+        };
+        const forkedSeed: InternalThread = {
+          id: nextId('thread'),
+          title: input.title?.trim() || `${baseTitle} · 摘要分叉`,
+          scopeLabel: src.scopeLabel,
+          workspaceRoot: src.workspaceRoot,
+          pinned: false,
+          activeProviderId: src.activeProviderId,
+          activeModelId: src.activeModelId,
+          pendingModelSwitch: null,
+          hasLocalHistory: src.hasLocalHistory,
+          reasoningEffort: src.reasoningEffort,
+          approvalMode: src.approvalMode,
+          contextWindowOverride: src.contextWindowOverride,
+          compactionSummary: `【源会话结论摘要】\n提问：${userExcerpt}\n结论：${asstExcerpt}`,
+          compactionCutoffIndex: 1,
+          queuedPrompts: [],
+          todos: [],
+          fileChanges: [],
+          turns: [],
+          items: [noticeItem],
+          updatedAt: now,
+        };
+        threads.set(forkedSeed.id, forkedSeed);
+        emit(forkedSeed.id, {
+          type: 'threadSummaryUpdated',
+          summary: toSummary(forkedSeed),
+        });
+        return toSnapshot(forkedSeed);
+      }
+
+      const effectiveBefore = effectiveMode === 'retryEdit' || Boolean(input.beforeTurn);
       let endExclusive = src.turns.length;
       if (input.upToTurnId) {
         const turnIdx = src.turns.findIndex((tr) => tr.id === input.upToTurnId);
         if (turnIdx < 0) throw new Error(`未找到目标轮次：${input.upToTurnId}`);
-        endExclusive = input.beforeTurn ? turnIdx : turnIdx + 1;
+        endExclusive = effectiveBefore ? turnIdx : turnIdx + 1;
       }
       const srcTurns = src.turns.slice(0, endExclusive);
       const turnMap = new Map<string, string>();
@@ -2980,19 +3077,19 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           clonedItems.push(copy);
         }
       }
-      const now = Date.now();
-      const baseTitle = src.title.trim().replace(/ · 分叉$/, '');
       const forked: InternalThread = {
         id: nextId('thread'),
         title: input.title?.trim() || `${baseTitle} · 分叉`,
         scopeLabel: src.scopeLabel,
         workspaceRoot: src.workspaceRoot,
+        pinned: false,
         activeProviderId: src.activeProviderId,
         activeModelId: src.activeModelId,
         pendingModelSwitch: null,
         hasLocalHistory: src.hasLocalHistory && clonedTurns.length > 0,
         reasoningEffort: src.reasoningEffort,
         approvalMode: src.approvalMode,
+        contextWindowOverride: src.contextWindowOverride,
         compactionSummary: clonedItems.length > 0 ? src.compactionSummary : null,
         compactionCutoffIndex:
           clonedItems.length > 0 ? Math.min(src.compactionCutoffIndex, clonedItems.length) : 0,

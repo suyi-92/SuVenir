@@ -3,15 +3,27 @@ import test from 'node:test';
 import {
   buildMonthGrid,
   computeStats,
+  extractChecklistProgress,
+  extractNotePreviewLines,
   filterItems,
+  formatDateInputValue,
   formatDueLabel,
   getQuadrant,
+  handleMarkdownChecklistEnter,
+  parseDateInputValue,
   parseQuickCapture,
   quadrantFlags,
   searchItemsLocal,
+  toggleChecklistLineAt,
 } from '../src/lib/memoLogic.ts';
+import { docToMarkdown, markdownToDoc, stripInlineMarkdown } from '../src/lib/markdownCodec.ts';
 import {
+  buildSingleCategoryStickyInput,
+  buildSingleFolderStickyInput,
+  buildSingleItemStickyInput,
+  buildSingleTagStickyInput,
   createDefaultBoardState,
+  createSingleStickyState,
   makeFolderTab,
   makeItemTab,
   makeTagTab,
@@ -173,3 +185,94 @@ test('extracts inline #tags from quick capture cleanly', () => {
   assert.equal(tagOnly.title, '#仅标签');
   assert.deepEqual(tagOnly.tags, ['仅标签']);
 });
+
+test('sinks completed todos below open todos and supports date/checklist helpers', () => {
+  const items: Item[] = [
+    makeItem({ id: 'done1', kind: 'todo', title: '已完成', status: 'done', pinned: true, sortOrder: 0 }),
+    makeItem({ id: 'open1', kind: 'todo', title: '未完成', status: 'open', pinned: false, sortOrder: 20 }),
+  ];
+  assert.deepEqual(
+    filterItems(items, 'todos').map((i) => i.id),
+    ['open1', 'done1'],
+  );
+
+  const parsedMs = parseDateInputValue('2026-12-05');
+  assert.notEqual(parsedMs, null);
+  assert.equal(formatDateInputValue(parsedMs), '2026-12-05');
+
+  const md = '导言\n- [ ] 第一步\n- [x] 第二步';
+  assert.deepEqual(extractChecklistProgress(md), { done: 1, total: 2 });
+  const toggled = toggleChecklistLineAt(md, 1);
+  assert.deepEqual(extractChecklistProgress(toggled), { done: 2, total: 2 });
+  const preview = extractNotePreviewLines(md, 3);
+  assert.equal(preview.length, 3);
+  assert.equal(preview[1]?.check, 'open');
+  assert.equal(preview[2]?.check, 'done');
+
+  const enterRes = handleMarkdownChecklistEnter('- [ ] 第一项\n后续段落', 9);
+  assert.deepEqual(enterRes, {
+    nextContent: '- [ ] 第一项\n- [ ] \n后续段落',
+    nextCaret: 16,
+  });
+  const exitRes = handleMarkdownChecklistEnter('- [ ] 第一项\n- [ ] \n后续段落', 16);
+  assert.deepEqual(exitRes, {
+    nextContent: '- [ ] 第一项\n\n后续段落',
+    nextCaret: 10,
+  });
+});
+
+test('round-trips Markdown AST blocks, task lists, inline marks, and image stripping', () => {
+  const sample = [
+    '## 核心要点',
+    '',
+    '支持 **加粗**、*斜体*、`Ctrl+K`、==高亮== 与 ~~删除线~~。',
+    '',
+    '- 第一条列表',
+    '- 第二条列表',
+    '',
+    '- [ ] 待办子项一',
+    '- [x] 已完成子项二',
+    '',
+    '> 保持无界纯白与极简留白',
+    '',
+    '```ts',
+    'const ready = true;',
+    '```',
+  ].join('\n');
+
+  const doc = markdownToDoc(sample);
+  const serialized = docToMarkdown(doc);
+  assert.equal(serialized, sample);
+
+  assert.equal(
+    stripInlineMarkdown('点击 **贴到桌面** 或按 `Ctrl+K` ![架构图](data:image/webp;base64,AAAA)'),
+    '点击 贴到桌面 或按 Ctrl+K [图片: 架构图]',
+  );
+});
+
+test('supports single-category and single-note desktop sticky configs alongside multi-tab board', () => {
+  const todoSingle = buildSingleCategoryStickyInput('todos', 'main');
+  assert.equal(todoSingle.id, 'sticky_single_todos');
+  assert.equal(todoSingle.widgetType, 'todo_view');
+  const parsedTodo = parseBoardState(todoSingle.tabsJson);
+  assert.equal(parsedTodo.mode, 'single');
+  assert.equal(parsedTodo.tabs.length, 1);
+  assert.equal(parsedTodo.tabs[0]?.kind, 'todos');
+
+  const noteSingle = buildSingleItemStickyInput({ id: 'n_demo', title: '灵感卡片', colorToken: 'default' });
+  assert.equal(noteSingle.widgetType, 'note');
+  assert.equal(noteSingle.colorToken, 'amber');
+  assert.equal(parseBoardState(noteSingle.tabsJson).mode, 'single');
+
+  const folderSingle = buildSingleFolderStickyInput({ id: 'work', name: '工作项目' });
+  assert.equal(folderSingle.id, 'sticky_folder_work');
+  assert.equal(parseBoardState(folderSingle.tabsJson).tabs[0]?.refId, 'work');
+
+  const tagSingle = buildSingleTagStickyInput('重点');
+  assert.equal(tagSingle.id, 'sticky_tag_重点');
+  assert.equal(parseBoardState(tagSingle.tabsJson).tabs[0]?.label, '#重点');
+
+  const customSingle = createSingleStickyState({ id: 'quadrant', kind: 'quadrant', label: '四象限' });
+  assert.equal(customSingle.mode, 'single');
+});
+

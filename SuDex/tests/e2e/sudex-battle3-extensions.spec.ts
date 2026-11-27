@@ -117,7 +117,7 @@ test('Battle 3 wide mode: dedicated Settings rail vs standalone Customize (Plugi
   await page.getByTestId('sudex-back-to-chat').click();
   await page.getByTestId('sudex-new-thread-btn').click();
   await page.getByTestId('sudex-approval-mode-selector').click();
-  await page.getByRole('menuitem', { name: '工作区改文件自动批准（命令仍确认）' }).click();
+  await page.getByTestId('sudex-approval-opt-workspaceAuto').click();
 
   const composer = page.getByTestId('sudex-composer-input');
   await composer.fill('[mcp] 检索工程规范');

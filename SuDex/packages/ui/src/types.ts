@@ -3,9 +3,18 @@ export type WireProtocol =
   | 'openAiChatCompletions'
   | 'anthropicMessages';
 
-export type ReasoningEffort = 'auto' | 'low' | 'medium' | 'high' | 'xhigh';
+export type ReasoningEffort =
+  | 'auto'
+  | 'none'
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh';
 
-export type ApprovalMode = 'confirmWrites' | 'workspaceAuto' | 'planOnly';
+export type ApprovalMode = 'confirmWrites' | 'workspaceAuto' | 'fullAccess' | 'planOnly';
+
+export type ForkMode = 'inclusive' | 'retryEdit' | 'summarySeed';
 
 export interface ModelOption {
   id: string;
@@ -122,6 +131,13 @@ export interface UpdateThreadSettingsInput {
   threadId: string;
   reasoningEffort?: ReasoningEffort | null;
   approvalMode?: ApprovalMode | null;
+  contextWindowOverride?: number | null;
+  clearContextWindowOverride?: boolean;
+}
+
+export interface SetThreadPinnedInput {
+  threadId: string;
+  pinned: boolean;
 }
 
 export interface ModelSelection {
@@ -328,6 +344,7 @@ export interface ThreadSummary {
   title: string;
   scopeLabel: string | null;
   workspaceRoot?: string | null;
+  pinned?: boolean;
   activeProviderId: string;
   activeModelId: string;
   pendingModelSwitch: ModelSelection | null;
@@ -378,6 +395,7 @@ export interface ForkThreadInput {
   sourceThreadId: string;
   upToTurnId?: string | null;
   beforeTurn?: boolean;
+  mode?: ForkMode;
   title?: string | null;
 }
 
@@ -451,6 +469,7 @@ export interface ThreadSnapshot {
   title: string;
   scopeLabel: string | null;
   workspaceRoot?: string | null;
+  pinned?: boolean;
   activeProviderId: string;
   activeModelId: string;
   pendingModelSwitch: ModelSelection | null;
@@ -464,6 +483,7 @@ export interface ThreadSnapshot {
   updatedAt: number;
   reasoningEffort?: ReasoningEffort;
   approvalMode?: ApprovalMode;
+  contextWindowOverride?: number | null;
   contextUsage?: ContextUsage | null;
 }
 
@@ -475,6 +495,7 @@ export interface CreateThreadInput {
   modelId?: string | null;
   reasoningEffort?: ReasoningEffort | null;
   approvalMode?: ApprovalMode | null;
+  contextWindowOverride?: number | null;
 }
 
 export interface StartTurnInput {
@@ -738,6 +759,7 @@ export interface SuDexClient {
   createThread(input?: CreateThreadInput): Promise<ThreadSnapshot>;
   openThread(threadId: string): Promise<ThreadSnapshot>;
   deleteThread(threadId: string): Promise<void>;
+  setThreadPinned?(input: SetThreadPinnedInput): Promise<ThreadSummary>;
   startTurn(input: StartTurnInput): Promise<StartTurnOutcome>;
   enqueuePrompt?(input: EnqueuePromptInput): Promise<ThreadSnapshot>;
   cancelQueuedPrompt?(input: CancelQueuedPromptInput): Promise<ThreadSnapshot>;

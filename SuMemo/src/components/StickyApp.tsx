@@ -2,20 +2,24 @@ import React from 'react';
 import {
   ArrowLeft,
   Calendar,
+  Check,
   CheckSquare,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Droplet,
   ExternalLink,
   Folder,
   Grid2x2,
   Hash,
   Layers,
   Lock,
+  MousePointerClick,
   Pin,
   Plus,
   SlidersHorizontal,
+  Sparkles,
   StickyNote,
   Sun,
   Trash2,
@@ -47,10 +51,18 @@ import {
   getQuadrant,
   isSameLocalDay,
   parseQuickCapture,
+  quadrantFlags,
+  startOfLocalDay,
   type NavSection,
 } from '../lib/memoLogic.ts';
+import { stripInlineMarkdown } from '../lib/markdownCodec.ts';
 import {
   MAIN_BOARD_ID,
+  buildSingleCategoryStickyInput,
+  buildSingleFolderStickyInput,
+  buildSingleItemStickyInput,
+  buildSingleTagStickyInput,
+  createSingleStickyState,
   makeFolderTab,
   makeItemTab,
   makeTagTab,
@@ -58,6 +70,7 @@ import {
   removeBoardTab,
   serializeBoardState,
   upsertBoardTab,
+  type SingleCategoryKind,
   type StickyBoardState,
   type StickyBoardTab,
 } from '../lib/stickyBoard.ts';
@@ -66,13 +79,32 @@ import {
   type Item,
   type NoteColor,
   type PinLayer,
+  type QuadrantKey,
   type StickyWindowConfig,
   type WorkspaceSnapshot,
 } from '../types.ts';
 import { ColorPickerRow } from './ColorPickerRow.tsx';
+import { MarkdownEditor, type MarkdownEditorHandle } from './MarkdownEditor.tsx';
 
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
-const OPACITY_PRESETS = [0.45, 0.65, 0.85, 1.0] as const;
+const BG_ALPHA_PRESETS: ReadonlyArray<{ value: number; label: string }> = [
+  { value: 0, label: '全透' },
+  { value: 0.45, label: '45%' },
+  { value: 0.75, label: '75%' },
+  { value: 1.0, label: '实底' },
+];
+
+type ClearTextTone = 'light' | 'dark';
+
+function readClearTextTone(windowId: string): ClearTextTone {
+  try {
+    const raw = window.localStorage.getItem(`sumemo.clearTone.${windowId}`);
+    if (raw === 'dark' || raw === 'light') return raw;
+  } catch {
+    // Ignore storage read failure
+  }
+  return 'light';
+}
 
 function tabToSection(tab: StickyBoardTab): NavSection | null {
   switch (tab.kind) {
@@ -95,6 +127,100 @@ function tabToSection(tab: StickyBoardTab): NavSection | null {
   }
 }
 
+function inferSyntheticStickyConfig(
+  windowId: string,
+  snapshot: WorkspaceSnapshot,
+): StickyWindowConfig | null {
+  const singleKindMap: Record<string, SingleCategoryKind> = {
+    sticky_single_today: 'today',
+    sticky_single_todos: 'todos',
+    sticky_single_notes: 'notes',
+    sticky_single_quadrant: 'quadrant',
+    sticky_single_calendar: 'calendar',
+  };
+  const presetKind = singleKindMap[windowId];
+  if (presetKind) {
+    const built = buildSingleCategoryStickyInput(presetKind);
+    return {
+      id: windowId,
+      widgetType: built.widgetType,
+      targetItemId: null,
+      targetFolderId: null,
+      title: built.title ?? '桌面贴片',
+      colorToken: built.colorToken ?? 'default',
+      x: 160,
+      y: 120,
+      width: built.width ?? 336,
+      height: built.height ?? 430,
+      monitorId: null,
+      pinLayer: snapshot.settings.defaultPinLayer,
+      clickThrough: false,
+      edgeDock: 'none',
+      opacity: 0.9,
+      collapsed: false,
+      visible: true,
+      tabsJson: built.tabsJson ?? null,
+      updatedAt: Date.now(),
+    };
+  }
+  if (windowId.startsWith('sticky_folder_')) {
+    const folderId = windowId.slice('sticky_folder_'.length);
+    const folder = snapshot.folders.find((f) => f.id === folderId);
+    if (folder) {
+      const built = buildSingleFolderStickyInput(folder);
+      return {
+        id: windowId,
+        widgetType: 'todo_view',
+        targetItemId: null,
+        targetFolderId: folder.id,
+        title: folder.name,
+        colorToken: 'default',
+        x: 160,
+        y: 120,
+        width: 336,
+        height: 430,
+        monitorId: null,
+        pinLayer: snapshot.settings.defaultPinLayer,
+        clickThrough: false,
+        edgeDock: 'none',
+        opacity: 0.9,
+        collapsed: false,
+        visible: true,
+        tabsJson: built.tabsJson ?? null,
+        updatedAt: Date.now(),
+      };
+    }
+  }
+  if (windowId.startsWith('sticky_tag_')) {
+    const tag = decodeURIComponent(windowId.slice('sticky_tag_'.length));
+    if (tag) {
+      const built = buildSingleTagStickyInput(tag);
+      return {
+        id: windowId,
+        widgetType: 'todo_view',
+        targetItemId: null,
+        targetFolderId: null,
+        title: `#${tag}`,
+        colorToken: 'lavender',
+        x: 160,
+        y: 120,
+        width: 336,
+        height: 420,
+        monitorId: null,
+        pinLayer: snapshot.settings.defaultPinLayer,
+        clickThrough: false,
+        edgeDock: 'none',
+        opacity: 0.9,
+        collapsed: false,
+        visible: true,
+        tabsJson: built.tabsJson ?? null,
+        updatedAt: Date.now(),
+      };
+    }
+  }
+  return null;
+}
+
 function StickyBoardInner() {
   const client = React.useMemo(() => getSuMemoClient(), []);
   const inTauri = React.useMemo(() => isTauriRuntime(), []);
@@ -109,25 +235,49 @@ function StickyBoardInner() {
   const [snapshot, setSnapshot] = React.useState<WorkspaceSnapshot | null>(null);
   const [quickInput, setQuickInput] = React.useState('');
   const [focusedItemId, setFocusedItemId] = React.useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [addTabOpen, setAddTabOpen] = React.useState(false);
+  const [doneGroupOpen, setDoneGroupOpen] = React.useState(true);
+  const [dragOverQuadrant, setDragOverQuadrant] = React.useState<QuadrantKey | null>(null);
+  const [tabFade, setTabFade] = React.useState<'none' | 'left' | 'right' | 'both'>('none');
+  const [clearTone, setClearToneState] = React.useState<ClearTextTone>(() =>
+    readClearTextTone(windowId),
+  );
+  const lastNonZeroOpacityRef = React.useRef<number>(0.9);
+
+  const setClearTone = React.useCallback(
+    (next: ClearTextTone) => {
+      setClearToneState(next);
+      try {
+        window.localStorage.setItem(`sumemo.clearTone.${windowId}`, next);
+      } catch {
+        // Ignore storage write failure
+      }
+    },
+    [windowId],
+  );
+
   const tabsTrackRef = React.useRef<HTMLDivElement | null>(null);
   const tabItemRefs = React.useRef<Record<string, HTMLDivElement | null>>({});
+  const noteTitleRef = React.useRef<HTMLInputElement | null>(null);
+  const noteMdRef = React.useRef<MarkdownEditorHandle | null>(null);
+  const passthroughBtnRef = React.useRef<HTMLButtonElement | null>(null);
 
-  // Calendar tab state
   const [calMonth, setCalMonth] = React.useState(() => {
     const now = new Date();
     return { year: now.getFullYear(), month: now.getMonth() };
   });
-  const [selectedCalDayMs, setSelectedCalDayMs] = React.useState(() => {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return d.getTime();
-  });
+  const [selectedCalDayMs, setSelectedCalDayMs] = React.useState(() => startOfLocalDay(Date.now()));
 
-  // Inline note draft (IME-safe + instant flush on switch)
-  const [draftTitle, setDraftTitle] = React.useState('');
-  const [draftBody, setDraftBody] = React.useState('');
+  // Atomic inline note draft: { id, title, body } so initial mount frame never flashes ""
+  const [draftState, setDraftState] = React.useState<{
+    id: string;
+    title: string;
+    body: string;
+  } | null>(null);
   const editingRef = React.useRef<{ id: string; title: string; body: string; dirty: boolean } | null>(null);
+  const ephemeralIdsRef = React.useRef<Set<string>>(new Set());
+  const prevActiveItemIdRef = React.useRef<string | null>(null);
   const saveTimerRef = React.useRef<number | null>(null);
 
   const loadSnapshot = React.useCallback(async () => {
@@ -163,8 +313,11 @@ function StickyBoardInner() {
 
   const stickyCfg = React.useMemo<StickyWindowConfig | null>(() => {
     if (!snapshot) return null;
+    const exact = snapshot.stickyWindows.find((w) => w.id === windowId);
+    if (exact) return exact;
+    const synthetic = inferSyntheticStickyConfig(windowId, snapshot);
+    if (synthetic) return synthetic;
     return (
-      snapshot.stickyWindows.find((w) => w.id === windowId) ??
       snapshot.stickyWindows.find((w) => w.id === MAIN_BOARD_ID) ??
       snapshot.stickyWindows[0] ??
       null
@@ -172,34 +325,152 @@ function StickyBoardInner() {
   }, [snapshot, windowId]);
 
   const boardState = React.useMemo<StickyBoardState>(() => {
+    if (stickyCfg?.widgetType === 'note' && stickyCfg.targetItemId) {
+      const target = snapshot?.items.find((i) => i.id === stickyCfg.targetItemId);
+      const tab = target
+        ? makeItemTab(target)
+        : {
+            id: `item:${stickyCfg.targetItemId}`,
+            kind: 'item' as const,
+            label: stickyCfg.title || '便签贴',
+            refId: stickyCfg.targetItemId,
+          };
+      return createSingleStickyState(tab);
+    }
     if (stickyCfg?.tabsJson) {
       return parseBoardState(stickyCfg.tabsJson);
     }
-    if (stickyCfg?.widgetType === 'note' && stickyCfg.targetItemId) {
-      const target = snapshot?.items.find((i) => i.id === stickyCfg.targetItemId);
-      const tab = target ? makeItemTab(target) : { id: `item:${stickyCfg.targetItemId}`, kind: 'item' as const, label: stickyCfg.title, refId: stickyCfg.targetItemId };
-      return { activeTabId: tab.id, tabs: [tab] };
+    if (stickyCfg?.widgetType === 'quadrant') {
+      return createSingleStickyState({ id: 'quadrant', kind: 'quadrant', label: '四象限' });
+    }
+    if (stickyCfg?.widgetType === 'calendar') {
+      return createSingleStickyState({ id: 'calendar', kind: 'calendar', label: '日程月历' });
+    }
+    if (stickyCfg?.widgetType === 'todo_view') {
+      if (stickyCfg.targetFolderId) {
+        const folder = snapshot?.folders.find((f) => f.id === stickyCfg.targetFolderId);
+        return createSingleStickyState(
+          folder
+            ? makeFolderTab(folder)
+            : {
+                id: `folder:${stickyCfg.targetFolderId}`,
+                kind: 'folder',
+                label: stickyCfg.title,
+                refId: stickyCfg.targetFolderId,
+              },
+        );
+      }
+      return createSingleStickyState({ id: 'todos', kind: 'todos', label: '待办清单' });
     }
     return parseBoardState(stickyCfg?.tabsJson);
-  }, [stickyCfg, snapshot?.items]);
+  }, [stickyCfg, snapshot?.items, snapshot?.folders]);
 
+  const isSingleMode = Boolean(
+    stickyCfg ? stickyCfg.widgetType !== 'board' || boardState.mode === 'single' : boardState.mode === 'single',
+  );
   const activeTab = React.useMemo(
     () => boardState.tabs.find((t) => t.id === boardState.activeTabId) ?? boardState.tabs[0]!,
     [boardState],
   );
+  const isSingleNoteSticky = isSingleMode && activeTab.kind === 'item';
+
+  const opacity = stickyCfg?.opacity ?? 0.9;
+  const isFullClear = opacity <= 0.03;
 
   React.useEffect(() => {
+    if (opacity > 0.12) {
+      lastNonZeroOpacityRef.current = opacity;
+    }
+  }, [opacity]);
+
+  React.useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (!inTauri && opacity < 0.98) {
+      document.documentElement.dataset.previewWallpaper = 'true';
+      document.documentElement.dataset.previewClearTone = opacity < 0.18 ? clearTone : '';
+    } else {
+      delete document.documentElement.dataset.previewWallpaper;
+      delete document.documentElement.dataset.previewClearTone;
+    }
+    return () => {
+      delete document.documentElement.dataset.previewWallpaper;
+      delete document.documentElement.dataset.previewClearTone;
+    };
+  }, [clearTone, inTauri, opacity]);
+
+  const updateTabScrollMask = React.useCallback(() => {
+    const el = tabsTrackRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setTabFade(left && right ? 'both' : left ? 'left' : right ? 'right' : 'none');
+  }, []);
+
+  React.useLayoutEffect(() => {
+    if (isSingleMode) return;
+    updateTabScrollMask();
+    const el = tabsTrackRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(updateTabScrollMask);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [boardState.tabs.length, isSingleMode, stickyCfg?.collapsed, updateTabScrollMask]);
+
+  React.useEffect(() => {
+    if (isSingleMode) return;
     const el = tabItemRefs.current[activeTab.id];
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
     }
-  }, [activeTab.id, boardState.tabs.length]);
+    const timer = window.setTimeout(updateTabScrollMask, 200);
+    return () => window.clearTimeout(timer);
+  }, [activeTab.id, boardState.tabs.length, isSingleMode, updateTabScrollMask]);
 
   const activeItemId = activeTab.kind === 'item' ? (activeTab.refId ?? null) : focusedItemId;
   const activeItem = React.useMemo<Item | null>(() => {
     if (!snapshot || !activeItemId) return null;
     return snapshot.items.find((it) => it.id === activeItemId && it.trashedAt === null) ?? null;
   }, [snapshot, activeItemId]);
+  const activeDraftTitle = activeItem
+    ? draftState?.id === activeItem.id
+      ? draftState.title
+      : activeItem.title
+    : '';
+  const activeDraftBody = activeItem
+    ? draftState?.id === activeItem.id
+      ? draftState.body
+      : activeItem.contentMd
+    : '';
+
+  const discardIfBlankEphemeral = React.useCallback(
+    async (itemId: string | null): Promise<boolean> => {
+      if (!itemId || !ephemeralIdsRef.current.has(itemId)) return false;
+      const draft = editingRef.current;
+      const source =
+        draft && draft.id === itemId
+          ? { title: draft.title, body: draft.body }
+          : (() => {
+              const found = snapshot?.items.find((it) => it.id === itemId);
+              return found ? { title: found.title, body: found.contentMd } : null;
+            })();
+      if (source && !source.title.trim() && !source.body.trim()) {
+        ephemeralIdsRef.current.delete(itemId);
+        if (draft?.id === itemId) {
+          draft.dirty = false;
+          if (saveTimerRef.current !== null) {
+            window.clearTimeout(saveTimerRef.current);
+            saveTimerRef.current = null;
+          }
+        }
+        await client.purgeItem(itemId, originId).catch(() => {});
+        await loadSnapshot();
+        return true;
+      }
+      ephemeralIdsRef.current.delete(itemId);
+      return false;
+    },
+    [client, loadSnapshot, originId, snapshot?.items],
+  );
 
   const flushPendingDraft = React.useCallback(async () => {
     if (saveTimerRef.current !== null) {
@@ -208,6 +479,10 @@ function StickyBoardInner() {
     }
     const cur = editingRef.current;
     if (cur && cur.dirty) {
+      if (ephemeralIdsRef.current.has(cur.id) && !cur.title.trim() && !cur.body.trim()) {
+        cur.dirty = false;
+        return;
+      }
       cur.dirty = false;
       try {
         await client.updateItem({
@@ -223,13 +498,19 @@ function StickyBoardInner() {
   }, [client, originId]);
 
   React.useEffect(() => {
-    if (editingRef.current && editingRef.current.id !== (activeItem?.id ?? null) && editingRef.current.dirty) {
-      void flushPendingDraft();
+    const prevId = prevActiveItemIdRef.current;
+    if (prevId && prevId !== (activeItem?.id ?? null)) {
+      void discardIfBlankEphemeral(prevId).then((discarded) => {
+        if (!discarded && editingRef.current?.id === prevId && editingRef.current.dirty) {
+          void flushPendingDraft();
+        }
+      });
     }
+    prevActiveItemIdRef.current = activeItem?.id ?? null;
+
     if (!activeItem) {
       editingRef.current = null;
-      setDraftTitle('');
-      setDraftBody('');
+      setDraftState(null);
       return;
     }
     if (editingRef.current?.id !== activeItem.id) {
@@ -239,10 +520,26 @@ function StickyBoardInner() {
         body: activeItem.contentMd,
         dirty: false,
       };
-      setDraftTitle(activeItem.title);
-      setDraftBody(activeItem.contentMd);
+      setDraftState({
+        id: activeItem.id,
+        title: activeItem.title,
+        body: activeItem.contentMd,
+      });
+    } else if (!editingRef.current.dirty) {
+      if (
+        editingRef.current.title !== activeItem.title ||
+        editingRef.current.body !== activeItem.contentMd
+      ) {
+        editingRef.current.title = activeItem.title;
+        editingRef.current.body = activeItem.contentMd;
+        setDraftState({
+          id: activeItem.id,
+          title: activeItem.title,
+          body: activeItem.contentMd,
+        });
+      }
     }
-  }, [activeItem, flushPendingDraft]);
+  }, [activeItem, discardIfBlankEphemeral, flushPendingDraft]);
 
   React.useEffect(() => {
     return () => {
@@ -251,6 +548,9 @@ function StickyBoardInner() {
   }, [flushPendingDraft]);
 
   const scheduleNoteSave = (itemId: string, nextTitle: string, nextBody: string) => {
+    if (nextTitle.trim() || nextBody.trim()) {
+      ephemeralIdsRef.current.delete(itemId);
+    }
     editingRef.current = { id: itemId, title: nextTitle, body: nextBody, dirty: true };
     if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
@@ -261,15 +561,18 @@ function StickyBoardInner() {
   const patchSelf = React.useCallback(
     async (patch: Partial<StickyWindowConfig>) => {
       const targetId = stickyCfg?.id ?? windowId;
-      if (!stickyCfg) {
+      const existsInDb = Boolean(snapshot?.stickyWindows.some((w) => w.id === targetId));
+      if (!stickyCfg || !existsInDb) {
         await client.openSticky({
           id: targetId,
-          widgetType: 'board',
-          title: 'SuMemo 贴条',
-          colorToken: patch.colorToken ?? 'default',
-          pinLayer: patch.pinLayer ?? 'normal',
-          opacity: patch.opacity ?? 0.94,
-          tabsJson: patch.tabsJson ?? serializeBoardState(boardState),
+          widgetType: stickyCfg?.widgetType ?? 'board',
+          targetItemId: stickyCfg?.targetItemId ?? null,
+          targetFolderId: stickyCfg?.targetFolderId ?? null,
+          title: patch.title ?? stickyCfg?.title ?? 'SuMemo 贴片',
+          colorToken: patch.colorToken ?? stickyCfg?.colorToken ?? 'default',
+          pinLayer: patch.pinLayer ?? stickyCfg?.pinLayer ?? 'normal',
+          opacity: patch.opacity ?? stickyCfg?.opacity ?? 0.9,
+          tabsJson: patch.tabsJson ?? stickyCfg?.tabsJson ?? serializeBoardState(boardState),
           originWindowId: originId,
         });
       } else {
@@ -288,31 +591,53 @@ function StickyBoardInner() {
       }
       await loadSnapshot();
     },
-    [boardState, client, loadSnapshot, originId, stickyCfg, windowId],
+    [boardState, client, loadSnapshot, originId, snapshot?.stickyWindows, stickyCfg, windowId],
   );
 
   const commitBoardState = React.useCallback(
     async (next: StickyBoardState) => {
-      await flushPendingDraft();
+      const curFocused = focusedItemId;
+      if (curFocused) {
+        const discarded = await discardIfBlankEphemeral(curFocused);
+        if (!discarded) await flushPendingDraft();
+      } else {
+        await flushPendingDraft();
+      }
       setFocusedItemId(null);
       await patchSelf({ tabsJson: serializeBoardState(next) });
     },
-    [flushPendingDraft, patchSelf],
+    [discardIfBlankEphemeral, flushPendingDraft, focusedItemId, patchSelf],
   );
+
+  const leaveInlineEditor = React.useCallback(async () => {
+    const curId = focusedItemId;
+    setFocusedItemId(null);
+    if (curId) {
+      const discarded = await discardIfBlankEphemeral(curId);
+      if (!discarded) {
+        await flushPendingDraft();
+        await loadSnapshot();
+      }
+    }
+  }, [discardIfBlankEphemeral, flushPendingDraft, focusedItemId, loadSnapshot]);
 
   const handleSelectTab = (tabId: string) => {
     if (tabId === boardState.activeTabId) {
       if (focusedItemId) {
-        void flushPendingDraft().then(() => setFocusedItemId(null));
+        void leaveInlineEditor();
       }
       return;
     }
-    void commitBoardState({ ...boardState, activeTabId: tabId });
+    void commitBoardState({ ...boardState, mode: 'board', activeTabId: tabId });
   };
 
-  const handleAddTab = (tab: StickyBoardTab) => {
-    setAddTabOpen(false);
-    void commitBoardState(upsertBoardTab(boardState, tab));
+  const handleToggleOrPinTab = (tab: StickyBoardTab) => {
+    const alreadyExists = boardState.tabs.some((t) => t.id === tab.id);
+    const nextState = upsertBoardTab(boardState, tab);
+    if (alreadyExists) {
+      setAddTabOpen(false);
+    }
+    void commitBoardState(nextState);
   };
 
   const handleRemoveTab = (e: React.MouseEvent, tabId: string) => {
@@ -320,11 +645,115 @@ function StickyBoardInner() {
     void commitBoardState(removeBoardTab(boardState, tabId));
   };
 
-  const activeColor: NoteColor = stickyCfg?.colorToken ?? 'default';
+  const handleToggleFullClear = () => {
+    if (isFullClear) {
+      const restored = Math.max(0.45, Math.min(1, lastNonZeroOpacityRef.current || 0.9));
+      void patchSelf({ opacity: restored });
+    } else {
+      lastNonZeroOpacityRef.current = opacity;
+      void patchSelf({ opacity: 0 });
+    }
+  };
+
+  const handleSpawnFreshSingleNote = async () => {
+    await flushPendingDraft();
+    const created = await client.createItem({
+      kind: 'note',
+      title: '',
+      contentMd: '',
+      colorToken: activeColor === 'default' ? 'amber' : activeColor,
+      originWindowId: originId,
+    });
+    const opened = await client.openSticky(buildSingleItemStickyInput(created, originId));
+    if (!inTauri) {
+      window.location.assign(`/sticky.html?windowId=${encodeURIComponent(opened.id)}`);
+    }
+  };
+
+  const handleOpenMultiTabBoard = async () => {
+    await flushPendingDraft();
+    setSettingsOpen(false);
+    const existingBoard = snapshot?.stickyWindows.find((w) => w.id === MAIN_BOARD_ID);
+    const opened = await client.openSticky({
+      id: MAIN_BOARD_ID,
+      widgetType: 'board',
+      title: 'SuMemo 多标签大贴条',
+      colorToken: existingBoard?.colorToken ?? 'default',
+      tabsJson: existingBoard?.tabsJson ?? null,
+      originWindowId: originId,
+    });
+    if (!inTauri) {
+      window.location.assign(`/sticky.html?windowId=${encodeURIComponent(opened.id)}`);
+    }
+  };
+
+  const handleDetachCurrentTabAsSingle = async () => {
+    await flushPendingDraft();
+    setSettingsOpen(false);
+    let opened: StickyWindowConfig;
+    if (activeTab.kind === 'item' && activeItem) {
+      opened = await client.openSticky(buildSingleItemStickyInput(activeItem, originId));
+    } else if (activeTab.kind === 'folder' && activeTab.refId) {
+      const f = folders.find((it) => it.id === activeTab.refId) ?? { id: activeTab.refId, name: activeTab.label };
+      opened = await client.openSticky(buildSingleFolderStickyInput(f, originId));
+    } else if (activeTab.kind === 'tag' && activeTab.refId) {
+      opened = await client.openSticky(buildSingleTagStickyInput(activeTab.refId, originId));
+    } else {
+      const kind = (
+        activeTab.kind === 'today' ||
+        activeTab.kind === 'todos' ||
+        activeTab.kind === 'notes' ||
+        activeTab.kind === 'quadrant' ||
+        activeTab.kind === 'calendar'
+          ? activeTab.kind
+          : 'today'
+      ) as SingleCategoryKind;
+      opened = await client.openSticky(buildSingleCategoryStickyInput(kind, originId));
+    }
+    if (!inTauri) {
+      window.location.assign(`/sticky.html?windowId=${encodeURIComponent(opened.id)}`);
+    }
+  };
+
+  const activeColor: NoteColor =
+    isSingleNoteSticky && activeItem && stickyCfg?.colorToken === 'default' && activeItem.colorToken !== 'default'
+      ? activeItem.colorToken
+      : (stickyCfg?.colorToken ?? 'default');
   const pinLayer: PinLayer = stickyCfg?.pinLayer ?? 'normal';
   const collapsed = stickyCfg?.collapsed ?? false;
-  const opacity = stickyCfg?.opacity ?? 0.94;
   const clickThrough = stickyCfg?.clickThrough ?? false;
+  const targetStickyId = stickyCfg?.id ?? windowId;
+
+  const syncPassthroughHotspot = React.useCallback(() => {
+    if (!inTauri) return;
+    const btn = passthroughBtnRef.current;
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      void client
+        .setPassthroughHotspot(targetStickyId, rect.left, rect.top, rect.width, rect.height)
+        .catch(() => {});
+    }
+  }, [client, inTauri, targetStickyId]);
+
+  React.useLayoutEffect(() => {
+    syncPassthroughHotspot();
+    if (!inTauri || typeof window === 'undefined') return;
+    const onResize = () => syncPassthroughHotspot();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [clickThrough, collapsed, inTauri, isSingleMode, syncPassthroughHotspot]);
+
+  const handleChangeStickyColor = async (colorToken: NoteColor) => {
+    if (isSingleNoteSticky && activeItem) {
+      await client.updateItem({
+        id: activeItem.id,
+        colorToken,
+        originWindowId: originId,
+      });
+    }
+    await patchSelf({ colorToken });
+  };
 
   const items = snapshot?.items ?? [];
   const folders = snapshot?.folders ?? [];
@@ -383,6 +812,7 @@ function StickyBoardInner() {
       folderId,
       tags,
       dueAt,
+      colorToken: activeColor === 'default' ? undefined : activeColor,
       originWindowId: originId,
     });
     setQuickInput('');
@@ -399,6 +829,19 @@ function StickyBoardInner() {
     await loadSnapshot();
   };
 
+  const handleDropToQuadrant = async (itemId: string, target: QuadrantKey) => {
+    const flags = quadrantFlags(target);
+    setDragOverQuadrant(null);
+    await client.updateItem({
+      id: itemId,
+      kind: 'todo',
+      importance: flags.importance,
+      urgency: flags.urgency,
+      originWindowId: originId,
+    });
+    await loadSnapshot();
+  };
+
   const builtinAddOptions: StickyBoardTab[] = [
     { id: 'today', kind: 'today', label: '今日' },
     { id: 'notes', kind: 'notes', label: '便签' },
@@ -408,138 +851,364 @@ function StickyBoardInner() {
   ];
 
   const recentNotes = React.useMemo(
-    () => items.filter((it) => it.trashedAt === null).slice(0, 6),
+    () =>
+      items
+        .filter((it) => it.trashedAt === null && (it.title.trim().length > 0 || it.contentMd.trim().length > 0))
+        .slice(0, 6),
     [items],
+  );
+
+  const pinnedTabIds = React.useMemo(() => new Set(boardState.tabs.map((t) => t.id)), [boardState.tabs]);
+
+  const singleHeaderMeta = React.useMemo(() => {
+    if (!isSingleMode) {
+      return {
+        title: collapsed ? `SuMemo · ${activeTab.label}` : 'SuMemo 大贴条',
+        count: null as number | null,
+      };
+    }
+    if (activeTab.kind === 'item') {
+      if (collapsed) {
+        return {
+          title: activeDraftTitle.trim() || activeItem?.title.trim() || '未命名便签',
+          count: null,
+        };
+      }
+      return {
+        title: activeItem?.kind === 'todo' ? '待办便签贴' : '桌面便签贴',
+        count: null,
+      };
+    }
+    if (activeTab.kind === 'today') return { title: '今日待办', count: tabItems.length };
+    if (activeTab.kind === 'todos') {
+      return { title: '待办清单', count: tabItems.filter((i) => i.status !== 'done').length };
+    }
+    if (activeTab.kind === 'notes') return { title: '便签速记', count: tabItems.length };
+    if (activeTab.kind === 'quadrant') return { title: '四象限', count: tabItems.filter((i) => i.status !== 'done').length };
+    if (activeTab.kind === 'calendar') return { title: '日程月历', count: selectedDayItems.length };
+    if (activeTab.kind === 'folder') return { title: activeTab.label, count: tabItems.length };
+    if (activeTab.kind === 'tag') return { title: activeTab.label, count: tabItems.length };
+    return { title: stickyCfg?.title ?? '桌面贴片', count: null };
+  }, [activeDraftTitle, activeItem?.kind, activeItem?.title, activeTab, collapsed, isSingleMode, selectedDayItems.length, stickyCfg?.title, tabItems]);
+
+  const renderSingleHeaderIcon = () => {
+    if (!isSingleMode) {
+      return <img src="/sumemo-32.png" alt="SuMemo" className="sm-board-icon" />;
+    }
+    if (activeTab.kind === 'item') {
+      return <span className="sm-item-dot" data-sumemo-tint={activeColor} />;
+    }
+    if (activeTab.kind === 'today') return <Sun size={13} className="sm-single-head-icon" />;
+    if (activeTab.kind === 'todos') return <CheckSquare size={13} className="sm-single-head-icon" />;
+    if (activeTab.kind === 'notes') return <StickyNote size={13} className="sm-single-head-icon" />;
+    if (activeTab.kind === 'quadrant') return <Grid2x2 size={13} className="sm-single-head-icon" />;
+    if (activeTab.kind === 'calendar') return <Calendar size={13} className="sm-single-head-icon" />;
+    if (activeTab.kind === 'folder') return <Folder size={13} className="sm-single-head-icon" />;
+    if (activeTab.kind === 'tag') return <Hash size={13} className="sm-single-head-icon" />;
+    return <Sparkles size={13} className="sm-single-head-icon" />;
+  };
+
+  const renderBoardItemRow = (item: Item) => {
+    const due = formatDueLabel(item.dueAt);
+    const excerpt =
+      item.contentMd
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0 && !l.startsWith('```') && !/^(?:---+|\*\*\*+|___+)$/.test(l))
+        .map((l) =>
+          stripInlineMarkdown(
+            l.replace(/^-\s*\[[ xX]\]\s*/, '').replace(/^(?:[-*]\s+|#{1,6}\s+|>\s*|\d+\.\s+)+/, ''),
+          ),
+        )
+        .find((l) => l.length > 0) ?? '';
+    return (
+      <div
+        key={item.id}
+        className="sm-board-row"
+        onClick={() => setFocusedItemId(item.id)}
+      >
+        {item.kind === 'todo' ? (
+          <Checkbox
+            checked={item.status === 'done'}
+            aria-label={`勾选 ${item.title}`}
+            onClick={(e) => e.stopPropagation()}
+            onCheckedChange={() => void handleToggleDone(item)}
+          />
+        ) : (
+          <span className="sm-item-dot-slot">
+            <span className="sm-item-dot" data-sumemo-tint={item.colorToken} />
+          </span>
+        )}
+        <div className="sm-board-row-copy">
+          <div
+            className="sm-board-row-title"
+            data-done={item.status === 'done' ? 'true' : undefined}
+          >
+            {item.title || '无标题'}
+          </div>
+          {excerpt ? <div className="sm-board-row-sub">{excerpt}</div> : null}
+        </div>
+        {due ? (
+          <span
+            className="sm-board-due"
+            data-overdue={due.overdue && item.status !== 'done' ? 'true' : undefined}
+          >
+            {due.text}
+          </span>
+        ) : null}
+      </div>
+    );
+  };
+
+  const openTodoRows = React.useMemo(
+    () => (activeTab.kind === 'todos' ? tabItems.filter((it) => it.status !== 'done') : []),
+    [activeTab.kind, tabItems],
+  );
+  const doneTodoRows = React.useMemo(
+    () => (activeTab.kind === 'todos' ? tabItems.filter((it) => it.status === 'done') : []),
+    [activeTab.kind, tabItems],
   );
 
   return (
     <div
       className="sm-board-root"
       data-sumemo-tint={activeColor}
+      data-sticky-mode={isSingleMode ? 'single' : 'board'}
+      data-note-sticky={isSingleNoteSticky ? 'true' : undefined}
+      data-ultra-clear={opacity < 0.18 ? 'true' : undefined}
+      data-clear-tone={opacity < 0.18 ? clearTone : undefined}
+      data-click-through={clickThrough ? 'true' : undefined}
       data-collapsed={collapsed ? 'true' : undefined}
-      style={!inTauri ? { opacity } : undefined}
+      style={{ '--sm-bg-alpha': String(opacity) } as React.CSSProperties}
     >
-      {/* Ultra-clean 34px draggable top bar (double-click to fold/unfold) */}
+      {/* Sleek draggable top bar (becomes a 40px rounded pill capsule when collapsed) */}
       <header className="sm-board-header" onMouseDown={handleHeaderMouseDown}>
-        <div className="sm-board-brand">
-          <img src="/sumemo-32.png" alt="SuMemo" className="sm-board-icon" />
-          <span className="sm-board-name">SuMemo</span>
-          {pinLayer === 'always_on_top' ? (
+        <div className="sm-board-brand" title={collapsed ? '双击或点右侧箭头展开贴片' : undefined}>
+          {renderSingleHeaderIcon()}
+          <span className="sm-board-name">{singleHeaderMeta.title}</span>
+          {singleHeaderMeta.count !== null ? (
+            <span className="sm-single-count-pill">{singleHeaderMeta.count}</span>
+          ) : null}
+          {!collapsed && pinLayer === 'always_on_top' ? (
             <Pin size={11} className="sm-board-pin-indicator" aria-label="已置顶" />
-          ) : pinLayer === 'desktop_embed' ? (
+          ) : !collapsed && pinLayer === 'desktop_embed' ? (
             <Layers size={11} className="sm-board-pin-indicator" aria-label="贴在桌面" />
           ) : null}
-          {clickThrough ? <Lock size={11} className="sm-board-pin-indicator" aria-label="鼠标穿透" /> : null}
         </div>
 
         <div className="sm-board-controls" data-no-drag="true">
-          <Popover
-            title="贴条设置"
-            align="end"
-            trigger={
+          {!collapsed && isSingleMode ? (
+            <Tooltip content="新建独立便签">
               <IconButton
                 size="xs"
                 variant="ghost"
-                label="透明度与贴条设置"
-                icon={<SlidersHorizontal size={13} />}
+                label="新建单张便签贴"
+                icon={<Plus size={13} />}
+                onClick={() => void handleSpawnFreshSingleNote()}
               />
-            }
-          >
-            <div className="sm-board-popover">
-              <Stack gap={2}>
-                <div className="sm-popover-row">
-                  <span>透明度</span>
-                  <span className="sm-nav-count">{Math.round(opacity * 100)}%</span>
-                </div>
-                <input
-                  type="range"
-                  aria-label="贴条透明度"
-                  min={25}
-                  max={100}
-                  value={Math.round(opacity * 100)}
-                  className="sm-opacity-slider-full"
-                  onChange={(e) => void patchSelf({ opacity: Number(e.target.value) / 100 })}
-                />
-                <div className="sm-opacity-presets">
-                  {OPACITY_PRESETS.map((val) => (
-                    <button
-                      key={val}
-                      type="button"
-                      className="sm-opacity-chip"
-                      data-active={Math.abs(opacity - val) < 0.03 ? 'true' : undefined}
-                      onClick={() => void patchSelf({ opacity: val })}
-                    >
-                      {Math.round(val * 100)}%
-                    </button>
-                  ))}
-                </div>
-              </Stack>
+            </Tooltip>
+          ) : null}
 
-              <Divider />
-
-              <Stack gap={2}>
-                <span className="sm-board-pop-label">窗口层级</span>
-                <SegmentedControl<PinLayer>
-                  size="sm"
-                  fullWidth
-                  aria-label="窗口层级"
-                  value={pinLayer}
-                  onValueChange={(nextLayer) => void patchSelf({ pinLayer: nextLayer })}
-                  options={[
-                    { value: 'desktop_embed', label: '贴桌面' },
-                    { value: 'normal', label: '普通' },
-                    { value: 'always_on_top', label: '置顶' },
-                  ]}
-                />
-              </Stack>
-
-              <div className="sm-popover-row">
-                <span>纸张色调</span>
-                <ColorPickerRow
-                  value={activeColor}
-                  onChange={(colorToken) => void patchSelf({ colorToken })}
-                />
-              </div>
-
-              <div className="sm-popover-row">
-                <span>鼠标穿透锁定</span>
-                <Toggle
-                  size="sm"
-                  checked={clickThrough}
-                  aria-label="鼠标穿透锁定"
-                  onCheckedChange={(next) => void patchSelf({ clickThrough: next })}
-                />
-              </div>
-
-              <Divider />
-
-              <Button
+          {!collapsed ? (
+            <Tooltip content={isFullClear ? '恢复纸张底色' : '一键全透背景'}>
+              <IconButton
                 size="xs"
                 variant="ghost"
-                fullWidth
-                icon={<ExternalLink size={12} />}
-                onClick={() => void client.showMainWindow()}
-              >
-                打开 SuMemo 主工作台
-              </Button>
-            </div>
-          </Popover>
+                active={isFullClear}
+                label={isFullClear ? '恢复纸张底色' : '一键全透背景'}
+                icon={<Droplet size={13} />}
+                onClick={handleToggleFullClear}
+              />
+            </Tooltip>
+          ) : null}
 
-          <Tooltip content={collapsed ? '展开贴条' : '收起为细条（双击顶栏）'}>
+          {!collapsed || clickThrough ? (
+            <Tooltip content={clickThrough ? '关闭鼠标穿透' : '开启鼠标穿透'}>
+              <IconButton
+                ref={passthroughBtnRef}
+                size="xs"
+                variant="ghost"
+                active={clickThrough}
+                className="sm-passthrough-btn"
+                data-passthrough-toggle="true"
+                label={clickThrough ? '关闭鼠标穿透' : '开启鼠标穿透'}
+                icon={clickThrough ? <Lock size={12} /> : <MousePointerClick size={13} />}
+                onClick={() => {
+                  if (settingsOpen && !clickThrough) setSettingsOpen(false);
+                  void patchSelf({ clickThrough: !clickThrough });
+                }}
+              />
+            </Tooltip>
+          ) : null}
+
+          {!collapsed ? (
+            <Popover
+              open={settingsOpen}
+              onOpenChange={setSettingsOpen}
+              align="end"
+              tooltip="贴片设置"
+              className="sm-sticky-popover"
+              trigger={
+                <IconButton
+                  size="xs"
+                  variant="ghost"
+                  label="背景透明与贴片设置"
+                  icon={<SlidersHorizontal size={13} />}
+                />
+              }
+            >
+                <div className="sm-board-popover">
+                  <div className="sm-sticky-pop-head">
+                    <span className="sm-sticky-pop-title">
+                      {isSingleMode ? '贴片设置' : '大贴条设置'}
+                    </span>
+                    <IconButton
+                      size="xs"
+                      variant="ghost"
+                      label="关闭设置面板"
+                      icon={<X size={13} />}
+                      onClick={() => setSettingsOpen(false)}
+                    />
+                  </div>
+
+                  <Stack gap={1}>
+                    <div className="sm-popover-row">
+                      <span className="sm-popover-field-label">背景不透明度</span>
+                      <span className="sm-nav-count">
+                        {Math.round(opacity * 100) === 0 ? '全透悬浮' : `${Math.round(opacity * 100)}%`}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="背景不透明度"
+                      min={0}
+                      max={100}
+                      value={Math.round(opacity * 100)}
+                      className="sm-opacity-slider-full"
+                      onChange={(e) => void patchSelf({ opacity: Number(e.target.value) / 100 })}
+                    />
+                    <div className="sm-opacity-presets">
+                      {BG_ALPHA_PRESETS.map((preset) => (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          className="sm-opacity-chip"
+                          data-active={Math.abs(opacity - preset.value) < 0.03 ? 'true' : undefined}
+                          onClick={() => void patchSelf({ opacity: preset.value })}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </Stack>
+
+                  {opacity < 0.18 ? (
+                    <div className="sm-popover-row">
+                      <span className="sm-popover-field-label">全透字色</span>
+                      <SegmentedControl<ClearTextTone>
+                        size="sm"
+                        aria-label="全透字色"
+                        value={clearTone}
+                        onValueChange={setClearTone}
+                        options={[
+                          { value: 'light', label: '浅色白字' },
+                          { value: 'dark', label: '深色墨字' },
+                        ]}
+                      />
+                    </div>
+                  ) : null}
+
+                  <div className="sm-popover-block">
+                    <span className="sm-board-pop-label">纸张底色（12 色）</span>
+                    <ColorPickerRow
+                      value={activeColor}
+                      onChange={(colorToken) => void handleChangeStickyColor(colorToken)}
+                    />
+                  </div>
+
+                  <div className="sm-popover-block">
+                    <span className="sm-board-pop-label">窗口层级</span>
+                    <SegmentedControl<PinLayer>
+                      size="sm"
+                      fullWidth
+                      aria-label="窗口层级"
+                      value={pinLayer}
+                      onValueChange={(nextLayer) => void patchSelf({ pinLayer: nextLayer })}
+                      options={[
+                        { value: 'desktop_embed', label: '贴桌面' },
+                        { value: 'normal', label: '普通' },
+                        { value: 'always_on_top', label: '置顶' },
+                      ]}
+                    />
+                  </div>
+
+                  <div className="sm-popover-row">
+                    <span className="sm-popover-field-label">鼠标穿透锁定</span>
+                    <Toggle
+                      size="sm"
+                      checked={clickThrough}
+                      aria-label="鼠标穿透锁定"
+                      onCheckedChange={(next) => void patchSelf({ clickThrough: next })}
+                    />
+                  </div>
+
+                  <Divider />
+
+                  <div className="sm-pop-actions-grid">
+                    {isSingleMode ? (
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        fullWidth
+                        icon={<Layers size={12} />}
+                        onClick={() => void handleOpenMultiTabBoard()}
+                      >
+                        多标签大贴条
+                      </Button>
+                    ) : (
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        fullWidth
+                        icon={<StickyNote size={12} />}
+                        onClick={() => void handleDetachCurrentTabAsSingle()}
+                      >
+                        拆为独立贴片
+                      </Button>
+                    )}
+
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      fullWidth
+                      icon={<ExternalLink size={12} />}
+                      onClick={() => {
+                        setSettingsOpen(false);
+                        void client.showMainWindow();
+                      }}
+                    >
+                      打开主工作台
+                    </Button>
+                  </div>
+                </div>
+            </Popover>
+          ) : null}
+
+          <Tooltip content={collapsed ? '展开贴片' : '收起贴片'}>
             <IconButton
               size="xs"
               variant="ghost"
-              label={collapsed ? '展开贴条' : '收起贴条'}
+              label={collapsed ? '展开贴片' : '收起贴片'}
               icon={collapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
               onClick={() => void patchSelf({ collapsed: !collapsed })}
             />
           </Tooltip>
 
-          <Tooltip content="关闭贴条">
+          <Tooltip content="关闭贴片">
             <IconButton
               size="xs"
               variant="ghost"
-              label="关闭贴条"
+              label="关闭贴片"
               icon={<X size={13} />}
               onClick={() => {
                 void flushPendingDraft().finally(() => {
@@ -559,182 +1228,318 @@ function StickyBoardInner() {
 
       {!collapsed ? (
         <>
-          {/* Multi-tab strip — pin any view, #tag, folder, or note */}
-          <div className="sm-board-tabs-wrap">
-            <div
-              ref={tabsTrackRef}
-              className="sm-board-tabs"
-              role="tablist"
-              aria-label="贴条标签页"
-              onWheel={(e) => {
-                const track = tabsTrackRef.current;
-                if (!track || track.scrollWidth <= track.clientWidth) return;
-                if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-                  e.preventDefault();
-                  track.scrollLeft += e.deltaY;
-                }
-              }}
-            >
-              {boardState.tabs.map((tab) => {
-                const isActive = tab.id === activeTab.id;
-                return (
-                  <div
-                    key={tab.id}
-                    ref={(node) => {
-                      tabItemRefs.current[tab.id] = node;
-                    }}
-                    role="tab"
-                    tabIndex={isActive ? 0 : -1}
-                    aria-selected={isActive}
-                    data-active={isActive ? 'true' : undefined}
-                    className="sm-board-tab"
-                    onClick={() => handleSelectTab(tab.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        handleSelectTab(tab.id);
-                      }
-                    }}
-                  >
-                    <span className="sm-board-tab-label">{tab.label}</span>
-                    {boardState.tabs.length > 1 ? (
-                      <button
-                        type="button"
-                        className="sm-board-tab-close"
-                        aria-label={`移出标签 ${tab.label}`}
-                        title="从贴条移出"
-                        onClick={(e) => handleRemoveTab(e, tab.id)}
-                      >
-                        <X size={10} />
-                      </button>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-
-            <Popover
-              open={addTabOpen}
-              onOpenChange={setAddTabOpen}
-              title="添加到贴条"
-              align="end"
-              trigger={
-                <IconButton
-                  size="xs"
-                  variant="ghost"
-                  label="添加标签页到贴条"
-                  icon={<Plus size={13} />}
-                />
-              }
-            >
-              <div className="sm-add-tab-pop">
-                <div className="sm-board-pop-label">视图</div>
-                <div className="sm-add-tab-grid">
-                  {builtinAddOptions.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      className="sm-add-tab-chip"
-                      onClick={() => handleAddTab(opt)}
+          {/* Multi-tab strip ONLY rendered in Complex All-in-One Board mode */}
+          {!isSingleMode ? (
+            <div className="sm-board-tabs-wrap">
+              <div
+                ref={tabsTrackRef}
+                className="sm-board-tabs"
+                data-fade={tabFade}
+                role="tablist"
+                aria-label="贴条标签页"
+                onScroll={updateTabScrollMask}
+                onWheel={(e) => {
+                  const track = tabsTrackRef.current;
+                  if (!track || track.scrollWidth <= track.clientWidth) return;
+                  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                    e.preventDefault();
+                    track.scrollLeft += e.deltaY;
+                  }
+                }}
+              >
+                {boardState.tabs.map((tab) => {
+                  const isActive = tab.id === activeTab.id;
+                  return (
+                    <div
+                      key={tab.id}
+                      ref={(node) => {
+                        tabItemRefs.current[tab.id] = node;
+                      }}
+                      role="tab"
+                      tabIndex={isActive ? 0 : -1}
+                      aria-selected={isActive}
+                      data-active={isActive ? 'true' : undefined}
+                      className="sm-board-tab"
+                      onClick={() => handleSelectTab(tab.id)}
+                      onAuxClick={(e) => {
+                        if (e.button === 1 && boardState.tabs.length > 1) {
+                          e.preventDefault();
+                          handleRemoveTab(e, tab.id);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          handleSelectTab(tab.id);
+                        }
+                      }}
                     >
-                      {opt.kind === 'today' ? (
-                        <Sun size={11} />
-                      ) : opt.kind === 'notes' ? (
-                        <StickyNote size={11} />
-                      ) : opt.kind === 'todos' ? (
-                        <CheckSquare size={11} />
-                      ) : opt.kind === 'quadrant' ? (
-                        <Grid2x2 size={11} />
-                      ) : (
-                        <Calendar size={11} />
-                      )}
-                      <span>{opt.label}</span>
-                    </button>
-                  ))}
-                </div>
-
-                {allTags.length > 0 ? (
-                  <>
-                    <div className="sm-board-pop-label">标签</div>
-                    <div className="sm-add-tab-grid">
-                      {allTags.map((tag) => (
+                      <span className="sm-board-tab-label">{tab.label}</span>
+                      {boardState.tabs.length > 1 ? (
                         <button
-                          key={tag}
                           type="button"
-                          className="sm-add-tab-chip"
-                          onClick={() => handleAddTab(makeTagTab(tag))}
+                          className="sm-board-tab-close"
+                          aria-label={`移出标签 ${tab.label}`}
+                          title="从贴条移出（中键快捷关闭）"
+                          onClick={(e) => handleRemoveTab(e, tab.id)}
                         >
-                          <Hash size={10} />
-                          <span>{tag}</span>
+                          <X size={9} strokeWidth={2.2} />
                         </button>
-                      ))}
+                      ) : null}
                     </div>
-                  </>
-                ) : null}
-
-                {folders.length > 0 ? (
-                  <>
-                    <div className="sm-board-pop-label">清单</div>
-                    <div className="sm-add-tab-grid">
-                      {folders.map((folder) => (
-                        <button
-                          key={folder.id}
-                          type="button"
-                          className="sm-add-tab-chip"
-                          onClick={() => handleAddTab(makeFolderTab(folder))}
-                        >
-                          <Folder size={10} />
-                          <span>{folder.name}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                ) : null}
-
-                {recentNotes.length > 0 ? (
-                  <>
-                    <div className="sm-board-pop-label">单条便签 / 待办</div>
-                    <Stack gap={1}>
-                      {recentNotes.map((it) => (
-                        <button
-                          key={it.id}
-                          type="button"
-                          className="sm-add-tab-row"
-                          onClick={() => handleAddTab(makeItemTab(it))}
-                        >
-                          <StickyNote size={11} />
-                          <span>{it.title || '无标题'}</span>
-                        </button>
-                      ))}
-                    </Stack>
-                  </>
-                ) : null}
+                  );
+                })}
               </div>
-            </Popover>
-          </div>
 
-          {/* Main scrollable body of the desktop strip */}
+              <Popover
+                open={addTabOpen}
+                onOpenChange={setAddTabOpen}
+                align="end"
+                className="sm-sticky-popover"
+                trigger={
+                  <IconButton
+                    size="xs"
+                    variant="ghost"
+                    label="添加标签页到贴条"
+                    icon={<Plus size={13} />}
+                  />
+                }
+              >
+                <div className="sm-add-tab-pop">
+                  <div className="sm-sticky-pop-head">
+                    <span className="sm-sticky-pop-title">添加到大贴条</span>
+                    <IconButton
+                      size="xs"
+                      variant="ghost"
+                      label="关闭添加面板"
+                      icon={<X size={13} />}
+                      onClick={() => setAddTabOpen(false)}
+                    />
+                  </div>
+
+                  <div className="sm-board-pop-label">视图</div>
+                  <div className="sm-add-tab-grid">
+                    {builtinAddOptions.map((opt) => {
+                      const pinned = pinnedTabIds.has(opt.id);
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className="sm-add-tab-chip"
+                          data-pinned={pinned ? 'true' : undefined}
+                          onClick={() => handleToggleOrPinTab(opt)}
+                        >
+                          {opt.kind === 'today' ? (
+                            <Sun size={11} />
+                          ) : opt.kind === 'notes' ? (
+                            <StickyNote size={11} />
+                          ) : opt.kind === 'todos' ? (
+                            <CheckSquare size={11} />
+                          ) : opt.kind === 'quadrant' ? (
+                            <Grid2x2 size={11} />
+                          ) : (
+                            <Calendar size={11} />
+                          )}
+                          <span>{opt.label}</span>
+                          {pinned ? <Check size={10} /> : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {allTags.length > 0 ? (
+                    <>
+                      <div className="sm-board-pop-label">标签</div>
+                      <div className="sm-add-tab-grid">
+                        {allTags.map((tag) => {
+                          const tab = makeTagTab(tag);
+                          const pinned = pinnedTabIds.has(tab.id);
+                          return (
+                            <button
+                              key={tag}
+                              type="button"
+                              className="sm-add-tab-chip"
+                              data-pinned={pinned ? 'true' : undefined}
+                              onClick={() => handleToggleOrPinTab(tab)}
+                            >
+                              <Hash size={10} />
+                              <span>{tag}</span>
+                              {pinned ? <Check size={10} /> : null}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </>
+                  ) : null}
+
+                  {folders.length > 0 ? (
+                    <>
+                      <div className="sm-board-pop-label">清单</div>
+                      <div className="sm-add-tab-grid">
+                        {folders.map((folder) => {
+                          const tab = makeFolderTab(folder);
+                          const pinned = pinnedTabIds.has(tab.id);
+                          return (
+                            <button
+                              key={folder.id}
+                              type="button"
+                              className="sm-add-tab-chip"
+                              data-pinned={pinned ? 'true' : undefined}
+                              onClick={() => handleToggleOrPinTab(tab)}
+                            >
+                              <Folder size={10} />
+                              <span>{folder.name}</span>
+                              {pinned ? <Check size={10} /> : null}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </>
+                  ) : null}
+
+                  {recentNotes.length > 0 ? (
+                    <>
+                      <div className="sm-board-pop-label">单条便签 / 待办</div>
+                      <Stack gap={1}>
+                        {recentNotes.map((it) => {
+                          const tab = makeItemTab(it);
+                          const pinned = pinnedTabIds.has(tab.id);
+                          return (
+                            <button
+                              key={it.id}
+                              type="button"
+                              className="sm-add-tab-row"
+                              data-pinned={pinned ? 'true' : undefined}
+                              onClick={() => handleToggleOrPinTab(tab)}
+                            >
+                              {it.kind === 'todo' ? <CheckSquare size={11} /> : <StickyNote size={11} />}
+                              <span>{it.title || '无标题'}</span>
+                              {pinned ? <Check size={11} style={{ marginLeft: 'auto', flexShrink: 0 }} /> : null}
+                            </button>
+                          );
+                        })}
+                      </Stack>
+                    </>
+                  ) : null}
+                </div>
+              </Popover>
+            </div>
+          ) : null}
+
+          {/* Main scrollable body */}
           <div className="sm-board-body">
             {activeItem ? (
               <div className="sm-board-editor">
-                {activeTab.kind !== 'item' ? (
+                {!isSingleNoteSticky ? (
                   <div className="sm-board-editor-bar">
-                    <button
-                      type="button"
-                      className="sm-meta-trigger"
-                      onClick={() => void flushPendingDraft().then(() => setFocusedItemId(null))}
-                    >
-                      <ArrowLeft size={12} />
-                      <span>返回</span>
-                    </button>
-                    <Inline gap={1}>
-                      {activeItem.kind === 'todo' ? (
-                        <Checkbox
-                          checked={activeItem.status === 'done'}
-                          aria-label="完成待办"
-                          onCheckedChange={() => void handleToggleDone(activeItem)}
-                        />
+                    <Inline gap={1} align="center">
+                      {activeTab.kind !== 'item' ? (
+                        <button
+                          type="button"
+                          className="sm-meta-trigger"
+                          onClick={() => void leaveInlineEditor()}
+                        >
+                          <ArrowLeft size={12} />
+                          <span>返回</span>
+                        </button>
                       ) : null}
+
+                      {activeItem.kind === 'todo' ? (
+                        <>
+                          <Checkbox
+                            checked={activeItem.status === 'done'}
+                            label={activeItem.status === 'done' ? '已完成' : '待办'}
+                            onCheckedChange={() => void handleToggleDone(activeItem)}
+                          />
+                          <button
+                            type="button"
+                            className="sm-meta-trigger"
+                            title="转为普通便签"
+                            onClick={() =>
+                              void client
+                                .updateItem({
+                                  id: activeItem.id,
+                                  kind: 'note',
+                                  status: 'open',
+                                  originWindowId: originId,
+                                })
+                                .then(() => loadSnapshot())
+                            }
+                          >
+                            转为便签
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="sm-meta-trigger"
+                          title="转为待办"
+                          onClick={() =>
+                            void client
+                              .updateItem({
+                                id: activeItem.id,
+                                kind: 'todo',
+                                originWindowId: originId,
+                              })
+                              .then(() => loadSnapshot())
+                          }
+                        >
+                          <CheckSquare size={11} />
+                          <span>转为待办</span>
+                        </button>
+                      )}
+                    </Inline>
+
+                    <Inline gap={1} align="center">
+                      <div className="sm-board-q-dots" role="group" aria-label="调整四象限优先级">
+                        {QUADRANT_META.map((q) => {
+                          const currentQ = getQuadrant(activeItem);
+                          const isQ =
+                            currentQ === q.key &&
+                            (activeItem.kind === 'todo' || activeItem.importance || activeItem.urgency);
+                          return (
+                            <button
+                              key={q.key}
+                              type="button"
+                              className="sm-board-q-pick"
+                              data-active={isQ ? 'true' : undefined}
+                              title={`设为「${q.title}」`}
+                              aria-label={`设为${q.title}`}
+                              onClick={() => void handleDropToQuadrant(activeItem.id, q.key)}
+                            >
+                              <span className="sm-q-dot" data-q={q.key} />
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <button
+                        type="button"
+                        className="sm-meta-trigger"
+                        data-active={
+                          activeItem.dueAt !== null && isSameLocalDay(activeItem.dueAt, Date.now())
+                            ? 'true'
+                            : undefined
+                        }
+                        title="切换今日截止"
+                        onClick={() => {
+                          const isDueToday =
+                            activeItem.dueAt !== null && isSameLocalDay(activeItem.dueAt, Date.now());
+                          const d = new Date();
+                          d.setHours(18, 0, 0, 0);
+                          void client
+                            .updateItem({
+                              id: activeItem.id,
+                              dueAt: isDueToday ? null : d.getTime(),
+                              originWindowId: originId,
+                            })
+                            .then(() => loadSnapshot());
+                        }}
+                      >
+                        <Calendar size={11} />
+                        <span>{activeItem.dueAt ? formatDueLabel(activeItem.dueAt)?.text ?? '日期' : '今天'}</span>
+                      </button>
+
                       <IconButton
                         size="xs"
                         variant="ghost"
@@ -742,8 +1547,15 @@ function StickyBoardInner() {
                         icon={<Trash2 size={12} />}
                         onClick={() => {
                           const id = activeItem.id;
+                          ephemeralIdsRef.current.delete(id);
                           setFocusedItemId(null);
-                          void client.trashItem(id, originId).then(() => loadSnapshot());
+                          void client.trashItem(id, originId).then(async () => {
+                            if (activeTab.kind === 'item' && boardState.tabs.length > 1) {
+                              await commitBoardState(removeBoardTab(boardState, activeTab.id));
+                            } else {
+                              await loadSnapshot();
+                            }
+                          });
                         }}
                       />
                     </Inline>
@@ -751,39 +1563,68 @@ function StickyBoardInner() {
                 ) : null}
 
                 <div className="sm-board-title-row">
-                  {activeTab.kind === 'item' && activeItem.kind === 'todo' ? (
+                  {isSingleNoteSticky && activeItem.kind === 'todo' ? (
                     <Checkbox
                       checked={activeItem.status === 'done'}
-                      aria-label={`完成 ${activeItem.title}`}
+                      aria-label={`完成 ${activeItem.title || '待办'}`}
                       onCheckedChange={() => void handleToggleDone(activeItem)}
                     />
                   ) : null}
                   <input
+                    ref={noteTitleRef}
                     className="sm-board-note-title"
+                    data-done={isSingleNoteSticky && activeItem.status === 'done' ? 'true' : undefined}
                     aria-label="便签标题"
                     placeholder="无标题"
-                    autoFocus={!draftTitle}
-                    value={draftTitle}
+                    autoFocus={!activeDraftTitle}
+                    value={activeDraftTitle}
                     onChange={(e) => {
                       const next = e.target.value;
-                      setDraftTitle(next);
-                      scheduleNoteSave(activeItem.id, next, draftBody);
+                      setDraftState({
+                        id: activeItem.id,
+                        title: next,
+                        body: activeDraftBody,
+                      });
+                      scheduleNoteSave(activeItem.id, next, activeDraftBody);
+                    }}
+                    onKeyDown={(e) => {
+                      if (isImeComposingEvent(e)) return;
+                      if (e.key === 'Escape' && activeTab.kind !== 'item') {
+                        e.preventDefault();
+                        void leaveInlineEditor();
+                      } else if (e.key === 'Enter') {
+                        e.preventDefault();
+                        noteMdRef.current?.focusStart();
+                      }
                     }}
                     onBlur={() => void flushPendingDraft()}
                   />
                 </div>
 
-                <textarea
-                  className="sm-board-note-body"
-                  aria-label="便签正文"
-                  placeholder="开始书写…"
-                  value={draftBody}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    setDraftBody(next);
-                    scheduleNoteSave(activeItem.id, draftTitle, next);
+                <MarkdownEditor
+                  key={activeItem.id}
+                  ref={noteMdRef}
+                  itemId={activeItem.id}
+                  value={activeDraftBody}
+                  compact
+                  ariaLabel="便签正文"
+                  placeholder="随手记下想法（支持 - 列表、[] 待办、粘贴截图）…"
+                  onChange={(next) => {
+                    const curTitle =
+                      editingRef.current?.id === activeItem.id
+                        ? editingRef.current.title
+                        : activeItem.title;
+                    setDraftState({
+                      id: activeItem.id,
+                      title: curTitle,
+                      body: next,
+                    });
+                    scheduleNoteSave(activeItem.id, curTitle, next);
                   }}
                   onBlur={() => void flushPendingDraft()}
+                  onEscapeWhenEmpty={
+                    activeTab.kind !== 'item' ? () => void leaveInlineEditor() : undefined
+                  }
                 />
               </div>
             ) : activeTab.kind === 'item' ? (
@@ -797,7 +1638,21 @@ function StickyBoardInner() {
                 {QUADRANT_META.map((q) => {
                   const list = tabItems.filter((it) => getQuadrant(it) === q.key && it.status === 'open');
                   return (
-                    <div key={q.key} className="sm-board-q-group">
+                    <div
+                      key={q.key}
+                      className="sm-board-q-group"
+                      data-drag-over={dragOverQuadrant === q.key ? 'true' : undefined}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setDragOverQuadrant(q.key);
+                      }}
+                      onDragLeave={() => setDragOverQuadrant(null)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        const droppedId = e.dataTransfer.getData('text/plain');
+                        if (droppedId) void handleDropToQuadrant(droppedId, q.key);
+                      }}
+                    >
                       <div className="sm-board-q-head">
                         <span className="sm-quadrant-title">
                           <span className="sm-q-dot" data-q={q.key} />
@@ -817,27 +1672,37 @@ function StickyBoardInner() {
                               urgency: q.urgency,
                               originWindowId: originId,
                             });
+                            ephemeralIdsRef.current.add(created.id);
                             await loadSnapshot();
                             setFocusedItemId(created.id);
+                            requestAnimationFrame(() => noteTitleRef.current?.focus());
                           }}
                         />
                       </div>
                       {list.length === 0 ? (
-                        <div className="sm-board-q-empty">暂无</div>
+                        <div className="sm-board-q-empty">拖入或点 + 添加</div>
                       ) : (
                         <Stack gap={1}>
                           {list.map((it) => (
                             <div
                               key={it.id}
+                              draggable
                               className="sm-board-row"
+                              onDragStart={(e) => e.dataTransfer.setData('text/plain', it.id)}
                               onClick={() => setFocusedItemId(it.id)}
                             >
-                              <Checkbox
-                                checked={false}
-                                aria-label={`完成 ${it.title}`}
-                                onClick={(e) => e.stopPropagation()}
-                                onCheckedChange={() => void handleToggleDone(it)}
-                              />
+                              {it.kind === 'todo' ? (
+                                <Checkbox
+                                  checked={false}
+                                  aria-label={`完成 ${it.title}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onCheckedChange={() => void handleToggleDone(it)}
+                                />
+                              ) : (
+                                <span className="sm-item-dot-slot">
+                                  <span className="sm-item-dot" data-sumemo-tint={it.colorToken} />
+                                </span>
+                              )}
                               <span className="sm-board-row-title">{it.title || '无标题'}</span>
                             </div>
                           ))}
@@ -887,8 +1752,7 @@ function StickyBoardInner() {
                     onClick={() => {
                       const now = new Date();
                       setCalMonth({ year: now.getFullYear(), month: now.getMonth() });
-                      now.setHours(0, 0, 0, 0);
-                      setSelectedCalDayMs(now.getTime());
+                      setSelectedCalDayMs(startOfLocalDay(now.getTime()));
                     }}
                   >
                     今天
@@ -917,7 +1781,7 @@ function StickyBoardInner() {
                         data-selected={isSelected ? 'true' : undefined}
                         onClick={() => setSelectedCalDayMs(cell.dayStartMs)}
                       >
-                        <span>{cell.date.getDate()}</span>
+                        <span className="sm-mini-cal-num">{cell.date.getDate()}</span>
                         {hasItems ? <span className="sm-mini-cal-dot" /> : null}
                       </button>
                     );
@@ -943,22 +1807,7 @@ function StickyBoardInner() {
                   {selectedDayItems.length === 0 ? (
                     <div className="sm-board-q-empty">当日暂无排期</div>
                   ) : (
-                    selectedDayItems.map((it) => (
-                      <div key={it.id} className="sm-board-row" onClick={() => setFocusedItemId(it.id)}>
-                        <Checkbox
-                          checked={it.status === 'done'}
-                          aria-label={`完成 ${it.title}`}
-                          onClick={(e) => e.stopPropagation()}
-                          onCheckedChange={() => void handleToggleDone(it)}
-                        />
-                        <span
-                          className="sm-board-row-title"
-                          data-done={it.status === 'done' ? 'true' : undefined}
-                        >
-                          {it.title || '无标题'}
-                        </span>
-                      </div>
-                    ))
+                    selectedDayItems.map((it) => renderBoardItemRow(it))
                   )}
                 </Stack>
               </div>
@@ -991,50 +1840,33 @@ function StickyBoardInner() {
                       暂无内容，在上方输入回车即可记录
                     </Text>
                   </div>
+                ) : activeTab.kind === 'todos' ? (
+                  <div className="sm-todos-sections">
+                    {openTodoRows.length > 0 ? (
+                      <div className="sm-board-list">{openTodoRows.map((item) => renderBoardItemRow(item))}</div>
+                    ) : (
+                      <div className="sm-todos-all-done">待办已全部完成</div>
+                    )}
+                    {doneTodoRows.length > 0 ? (
+                      <div className="sm-done-group">
+                        <button
+                          type="button"
+                          className="sm-done-toggle"
+                          onClick={() => setDoneGroupOpen((v) => !v)}
+                        >
+                          {doneGroupOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                          <span>已完成</span>
+                          <span className="sm-nav-count">{doneTodoRows.length}</span>
+                        </button>
+                        {doneGroupOpen ? (
+                          <div className="sm-board-list">{doneTodoRows.map((item) => renderBoardItemRow(item))}</div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
                 ) : (
                   <div className="sm-board-list">
-                    {tabItems.map((item) => {
-                      const due = formatDueLabel(item.dueAt);
-                      const excerpt = item.contentMd.trim().split('\n')[0] ?? '';
-                      return (
-                        <div
-                          key={item.id}
-                          className="sm-board-row"
-                          onClick={() => setFocusedItemId(item.id)}
-                        >
-                          {item.kind === 'todo' ? (
-                            <Checkbox
-                              checked={item.status === 'done'}
-                              aria-label={`勾选 ${item.title}`}
-                              onClick={(e) => e.stopPropagation()}
-                              onCheckedChange={() => void handleToggleDone(item)}
-                            />
-                          ) : (
-                            <span className="sm-item-dot-slot">
-                              <span className="sm-item-dot" data-sumemo-tint={item.colorToken} />
-                            </span>
-                          )}
-                          <div className="sm-board-row-copy">
-                            <div
-                              className="sm-board-row-title"
-                              data-done={item.status === 'done' ? 'true' : undefined}
-                            >
-                              {item.title || '无标题'}
-                            </div>
-                            {excerpt ? <div className="sm-board-row-sub">{excerpt}</div> : null}
-                          </div>
-                          {due ? (
-                            <span
-                              className={
-                                due.overdue ? 'sm-board-due sm-item-sub-overdue' : 'sm-board-due'
-                              }
-                            >
-                              {due.text}
-                            </span>
-                          ) : null}
-                        </div>
-                      );
-                    })}
+                    {tabItems.map((item) => renderBoardItemRow(item))}
                   </div>
                 )}
               </>

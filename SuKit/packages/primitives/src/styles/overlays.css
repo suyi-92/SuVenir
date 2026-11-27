@@ -185,6 +185,9 @@
     z-index: var(--sk-z-popover);
     width: 340px;
     max-width: calc(100vw - 24px);
+    max-height: min(calc(100vh - 46px), var(--radix-popover-content-available-height, 560px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
     border-radius: var(--sk-radius-xl);
     border: 1px solid var(--sk-border-strong);
     background: var(--sk-overlay-bg);
@@ -323,12 +326,9 @@
     font-size: var(--sk-text-xs);
     line-height: 1.35;
     box-shadow: var(--sk-shadow-md);
-    animation: sk-fade-in 90ms var(--sk-ease);
-  }
-
-  .sk-tooltip[data-state="closed"] {
-    animation: none;
-    display: none;
+    pointer-events: none;
+    user-select: none;
+    animation: sk-fade-in 70ms var(--sk-ease);
   }
 
   /* Toast — anchored bottom-right so it never occludes titlebars, tabs, or inline warning banners */
@@ -347,6 +347,13 @@
     list-style: none;
     outline: none;
     pointer-events: none;
+  }
+
+  .sk-toast-viewport[data-placement="bottom-center"] {
+    right: auto;
+    left: 50%;
+    transform: translateX(-50%);
+    align-items: center;
   }
 
   .sk-toast {

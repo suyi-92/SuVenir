@@ -17,6 +17,23 @@
     flex: none;
   }
 
+  .sk-titlebar[data-has-center="true"] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  }
+
+  .sk-titlebar[data-has-center="true"] .sk-titlebar-left {
+    justify-self: start;
+  }
+
+  .sk-titlebar[data-has-center="true"] .sk-titlebar-center {
+    justify-self: center;
+  }
+
+  .sk-titlebar[data-has-center="true"] .sk-titlebar-right {
+    justify-self: end;
+  }
+
   .sk-titlebar:has(.sk-win-controls) {
     padding-right: 0;
   }

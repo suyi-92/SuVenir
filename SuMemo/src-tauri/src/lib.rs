@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,18 +12,45 @@ use sumemo_protocol::{
 };
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Position, Size, State, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder, Window, WindowEvent,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Position, RunEvent, Size, State,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window, WindowEvent,
 };
 
 const EVENT_STATE_CHANGED: &str = "sumemo://state-changed";
 const EVENT_THEME_CHANGED: &str = "sumemo://theme-changed";
+const COLLAPSED_STICKY_HEIGHT: f64 = 40.0;
+
+#[derive(Clone, Copy, Debug)]
+struct PassthroughHotspot {
+    enabled: bool,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    interactive_now: bool,
+}
+
+impl Default for PassthroughHotspot {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            // Default fallback zone near top-right header controls until exact button rect arrives
+            x: 212.0,
+            y: 4.0,
+            width: 34.0,
+            height: 30.0,
+            interactive_now: false,
+        }
+    }
+}
 
 struct AppState {
     store: Arc<SuMemoStore>,
     quitting: AtomicBool,
+    tray: Mutex<Option<TrayIcon>>,
+    passthrough_hotspots: Arc<Mutex<HashMap<String, PassthroughHotspot>>>,
 }
 
 #[derive(Default)]
@@ -68,19 +96,62 @@ fn emit_state_changed(
     );
 }
 
+fn cursor_inside_hotspot(window: &WebviewWindow, spot: &PassthroughHotspot, cx: i32, cy: i32) -> bool {
+    let Ok(pos) = window.inner_position() else {
+        return false;
+    };
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let pad = 4.0;
+    let left = pos.x + ((spot.x - pad) * scale).floor() as i32;
+    let top = pos.y + ((spot.y - pad) * scale).floor() as i32;
+    let right = pos.x + ((spot.x + spot.width + pad) * scale).ceil() as i32;
+    let bottom = pos.y + ((spot.y + spot.height + pad) * scale).ceil() as i32;
+    cx >= left && cx <= right && cy >= top && cy <= bottom
+}
+
+fn sync_sticky_cursor_passthrough(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    sticky_id: &str,
+    click_through: bool,
+) {
+    let Some(state) = app.try_state::<AppState>() else {
+        let _ = window.set_ignore_cursor_events(click_through);
+        return;
+    };
+    let Ok(mut map) = state.passthrough_hotspots.lock() else {
+        let _ = window.set_ignore_cursor_events(click_through);
+        return;
+    };
+    let entry = map.entry(sticky_id.to_string()).or_default();
+    entry.enabled = click_through;
+    if !click_through {
+        entry.interactive_now = false;
+        let _ = window.set_ignore_cursor_events(false);
+        return;
+    }
+    let inside_now = sumemo_win32::cursor_screen_pos_and_lbutton()
+        .map(|(cx, cy, _)| cursor_inside_hotspot(window, entry, cx, cy))
+        .unwrap_or(false);
+    entry.interactive_now = inside_now;
+    let _ = window.set_ignore_cursor_events(!inside_now);
+}
+
 #[cfg(windows)]
-fn apply_native_sticky_props(window: &WebviewWindow, cfg: &StickyWindowConfig) {
+fn apply_native_sticky_props(app: &AppHandle, window: &WebviewWindow, cfg: &StickyWindowConfig) {
     if let Ok(hwnd) = window.hwnd() {
         let raw = hwnd.0 as isize;
         let _ = sumemo_win32::apply_pin_layer(raw, cfg.pin_layer);
-        let _ = sumemo_win32::apply_window_opacity(raw, cfg.opacity);
-        let _ = sumemo_win32::apply_click_through(raw, cfg.click_through);
     }
+    // Background transparency is rendered per-pixel via WebView2 `.transparent(true)` + CSS `--sm-bg-alpha`
+    // so text, icons, and checkboxes remain 100% crisp and opaque at every background opacity level.
+    sync_sticky_cursor_passthrough(app, window, &cfg.id, cfg.click_through);
 }
 
 #[cfg(not(windows))]
-fn apply_native_sticky_props(window: &WebviewWindow, cfg: &StickyWindowConfig) {
+fn apply_native_sticky_props(app: &AppHandle, window: &WebviewWindow, cfg: &StickyWindowConfig) {
     let _ = window.set_always_on_top(cfg.pin_layer == PinLayer::AlwaysOnTop);
+    sync_sticky_cursor_passthrough(app, window, &cfg.id, cfg.click_through);
 }
 
 fn reveal_window_safely(window: &WebviewWindow, focus: bool) {
@@ -103,9 +174,13 @@ fn open_or_sync_sticky_window(
 ) -> Result<(), String> {
     let label = sticky_label(&cfg.id);
     if let Some(existing) = app.get_webview_window(&label) {
-        let target_h = if cfg.collapsed { 36.0 } else { cfg.height };
+        let target_h = if cfg.collapsed {
+            COLLAPSED_STICKY_HEIGHT
+        } else {
+            cfg.height
+        };
         let _ = existing.set_size(Size::Logical(LogicalSize::new(cfg.width, target_h)));
-        apply_native_sticky_props(&existing, cfg);
+        apply_native_sticky_props(app, &existing, cfg);
         if cfg.visible {
             reveal_window_safely(
                 &existing,
@@ -121,7 +196,11 @@ fn open_or_sync_sticky_window(
         return Ok(());
     }
 
-    let target_h = if cfg.collapsed { 36.0 } else { cfg.height };
+    let target_h = if cfg.collapsed {
+        COLLAPSED_STICKY_HEIGHT
+    } else {
+        cfg.height
+    };
     let url = format!("sticky.html?windowId={}", cfg.id);
 
     // Resolve initial position: negative coords mean "dock cleanly on right side of primary work area"
@@ -150,12 +229,16 @@ fn open_or_sync_sticky_window(
     };
 
     // Start hidden and reveal once StickyApp mounts (with a 450ms fallback reveal) to prevent white flash.
+    // `.transparent(true)` + `.shadow(false)` enables true per-pixel alpha so background can go 0%–100%
+    // transparent while keeping text 100% opaque without rectangular Win32 shadow artifacts.
     let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
         .title(&cfg.title)
         .inner_size(init_w, init_h)
-        .min_inner_size(260.0, 36.0)
+        .min_inner_size(240.0, COLLAPSED_STICKY_HEIGHT)
         .position(init_x, init_y)
         .decorations(false)
+        .transparent(true)
+        .shadow(false)
         .resizable(true)
         .skip_taskbar(true)
         .always_on_top(cfg.pin_layer == PinLayer::AlwaysOnTop)
@@ -164,7 +247,7 @@ fn open_or_sync_sticky_window(
         .map_err(|e| format!("Failed to create sticky window {label}: {e}"))?;
 
     let _ = win.set_position(Position::Logical(LogicalPosition::new(init_x, init_y)));
-    apply_native_sticky_props(&win, cfg);
+    apply_native_sticky_props(app, &win, cfg);
 
     // Fallback reveal in case frontend ready call is delayed.
     let reveal_handle = app.clone();
@@ -280,6 +363,11 @@ fn open_or_sync_sticky_window(
             }
         }
         WindowEvent::Destroyed => {
+            if let Some(state) = app_handle.try_state::<AppState>() {
+                if let Ok(mut map) = state.passthrough_hotspots.lock() {
+                    map.remove(&sticky_id);
+                }
+            }
             let store_ref = Arc::clone(&store);
             let id_ref = sticky_id.clone();
             let app_ref = app_handle.clone();
@@ -335,32 +423,61 @@ fn toggle_main_window(app: &AppHandle) {
 
 fn spawn_quick_sticky_note_async(app: AppHandle, store: Arc<SuMemoStore>) {
     tauri::async_runtime::spawn(async move {
+        let created_item = store.create_item(CreateItemInput {
+            kind: Some(sumemo_protocol::ItemKind::Note),
+            title: String::new(),
+            content_md: Some(String::new()),
+            folder_id: Some("inbox".to_string()),
+            color_token: Some(NoteColor::Amber),
+            origin_window_id: Some("system".to_string()),
+            ..Default::default()
+        });
+        if let Ok((item, _)) = created_item {
+            if let Ok((cfg, rev)) = store.upsert_sticky_window(OpenStickyInput {
+                id: None,
+                widget_type: StickyWidgetType::Note,
+                target_item_id: Some(item.id),
+                target_folder_id: None,
+                title: Some("便签贴".to_string()),
+                color_token: Some(NoteColor::Amber),
+                x: None,
+                y: None,
+                width: Some(330.0),
+                height: Some(400.0),
+                pin_layer: None,
+                opacity: Some(0.90),
+                tabs_json: None,
+                origin_window_id: Some("system".to_string()),
+            }) {
+                let _ = open_or_sync_sticky_window(&app, store, &cfg, true);
+                emit_state_changed(&app, rev, Some("system".to_string()), "quick_sticky_opened");
+            }
+        }
+    });
+}
+
+fn spawn_board_sticky_async(app: AppHandle, store: Arc<SuMemoStore>) {
+    tauri::async_runtime::spawn(async move {
         if let Ok((cfg, rev)) = store.upsert_sticky_window(OpenStickyInput {
             id: Some("sticky_board_main".to_string()),
             widget_type: StickyWidgetType::Board,
             target_item_id: None,
             target_folder_id: None,
-            title: Some("SuMemo 贴条".to_string()),
+            title: Some("SuMemo 多标签大贴条".to_string()),
             color_token: Some(NoteColor::Default),
             x: None,
             y: None,
-            width: None,
-            height: None,
-            pin_layer: Some(PinLayer::Normal),
-            opacity: None,
+            width: Some(380.0),
+            height: Some(680.0),
+            pin_layer: None,
+            opacity: Some(0.90),
             tabs_json: None,
             origin_window_id: Some("system".to_string()),
         }) {
             let _ = open_or_sync_sticky_window(&app, store, &cfg, true);
-            emit_state_changed(&app, rev, Some("system".to_string()), "quick_sticky_opened");
+            emit_state_changed(&app, rev, Some("system".to_string()), "board_sticky_opened");
         }
     });
-}
-
-fn has_live_visible_sticky_window(app: &AppHandle) -> bool {
-    app.webview_windows()
-        .iter()
-        .any(|(label, win)| label.starts_with("sticky-") && win.is_visible().unwrap_or(false))
 }
 
 #[tauri::command]
@@ -408,7 +525,7 @@ async fn sumemo_close_window(app: AppHandle, state: State<'_, AppState>, window:
             .get_settings()
             .map(|s| s.close_to_tray)
             .unwrap_or(true);
-        if close_to_tray && has_live_visible_sticky_window(&app) {
+        if close_to_tray {
             let _ = window.hide();
         } else {
             state.quitting.store(true, Ordering::SeqCst);
@@ -631,6 +748,40 @@ async fn sumemo_show_all_stickies(app: AppHandle, state: State<'_, AppState>) ->
 }
 
 #[tauri::command]
+fn sumemo_set_passthrough_hotspot(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    if width <= 0.0 || height <= 0.0 {
+        return Ok(());
+    }
+    if let Ok(mut map) = state.passthrough_hotspots.lock() {
+        let entry = map.entry(id.clone()).or_default();
+        entry.x = x;
+        entry.y = y;
+        entry.width = width;
+        entry.height = height;
+        if entry.enabled {
+            if let Some(win) = app.get_webview_window(&sticky_label(&id)) {
+                let inside = sumemo_win32::cursor_screen_pos_and_lbutton()
+                    .map(|(cx, cy, _)| cursor_inside_hotspot(&win, entry, cx, cy))
+                    .unwrap_or(false);
+                if inside != entry.interactive_now {
+                    entry.interactive_now = inside;
+                    let _ = win.set_ignore_cursor_events(!inside);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn sumemo_unlock_all_click_through(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -638,7 +789,7 @@ async fn sumemo_unlock_all_click_through(
     let (windows, rev) = state.store.unlock_all_click_through()?;
     for cfg in windows {
         if let Some(win) = app.get_webview_window(&sticky_label(&cfg.id)) {
-            apply_native_sticky_props(&win, &cfg);
+            apply_native_sticky_props(&app, &win, &cfg);
         }
     }
     emit_state_changed(
@@ -675,13 +826,21 @@ async fn sumemo_show_main_window(app: AppHandle) {
     show_main_window(&app);
 }
 
-fn setup_tray(app: &AppHandle, store: Arc<SuMemoStore>) -> Result<(), String> {
+fn setup_tray(app: &AppHandle, store: Arc<SuMemoStore>) -> Result<TrayIcon, String> {
     let open_main = MenuItem::with_id(app, "open_main", "打开 SuMemo 工作台", true, None::<&str>)
         .map_err(|e| format!("Tray menu item error: {e}"))?;
     let new_sticky = MenuItem::with_id(
         app,
         "new_sticky",
-        "新建桌面便签 (Alt+N)",
+        "新建单张桌面便签 (Alt+N)",
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| format!("Tray menu item error: {e}"))?;
+    let open_board = MenuItem::with_id(
+        app,
+        "open_board",
+        "打开多标签大贴条",
         true,
         None::<&str>,
     )
@@ -698,7 +857,7 @@ fn setup_tray(app: &AppHandle, store: Arc<SuMemoStore>) -> Result<(), String> {
 
     let menu = Menu::with_items(
         app,
-        &[&open_main, &new_sticky, &show_stickies, &unlock_click, &sep, &quit],
+        &[&open_main, &new_sticky, &open_board, &show_stickies, &unlock_click, &sep, &quit],
     )
     .map_err(|e| format!("Tray menu build error: {e}"))?;
 
@@ -724,6 +883,7 @@ fn setup_tray(app: &AppHandle, store: Arc<SuMemoStore>) -> Result<(), String> {
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "open_main" => show_main_window(app),
             "new_sticky" => spawn_quick_sticky_note_async(app.clone(), Arc::clone(&store_menu)),
+            "open_board" => spawn_board_sticky_async(app.clone(), Arc::clone(&store_menu)),
             "show_stickies" => {
                 let app_clone = app.clone();
                 let store_clone = Arc::clone(&store_menu);
@@ -768,7 +928,7 @@ fn setup_tray(app: &AppHandle, store: Arc<SuMemoStore>) -> Result<(), String> {
                     if let Ok((windows, rev)) = store_clone.unlock_all_click_through() {
                         for cfg in windows {
                             if let Some(win) = app_clone.get_webview_window(&sticky_label(&cfg.id)) {
-                                apply_native_sticky_props(&win, &cfg);
+                                apply_native_sticky_props(&app_clone, &win, &cfg);
                             }
                         }
                         emit_state_changed(
@@ -789,9 +949,7 @@ fn setup_tray(app: &AppHandle, store: Arc<SuMemoStore>) -> Result<(), String> {
             _ => {}
         })
         .build(app)
-        .map_err(|e| format!("Failed to build tray icon: {e}"))?;
-
-    Ok(())
+        .map_err(|e| format!("Failed to build tray icon: {e}"))
 }
 
 fn fit_main_window_to_monitor(main: &WebviewWindow) {
@@ -815,10 +973,16 @@ pub fn run() {
         SuMemoStore::open(&db_path).expect("Failed to initialize SuMemo SQLite database"),
     );
 
-    tauri::Builder::default()
+    let store_for_exit = Arc::clone(&store);
+    let hotspots = Arc::new(Mutex::new(HashMap::<String, PassthroughHotspot>::new()));
+    let hotspots_for_watcher = Arc::clone(&hotspots);
+
+    let app = tauri::Builder::default()
         .manage(AppState {
             store: Arc::clone(&store),
             quitting: AtomicBool::new(false),
+            tray: Mutex::new(None),
+            passthrough_hotspots: hotspots,
         })
         .invoke_handler(tauri::generate_handler![
             sumemo_window_ready,
@@ -840,13 +1004,20 @@ pub fn run() {
             sumemo_patch_sticky,
             sumemo_close_sticky,
             sumemo_show_all_stickies,
+            sumemo_set_passthrough_hotspot,
             sumemo_unlock_all_click_through,
             sumemo_update_settings,
             sumemo_show_main_window,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
-            let _ = setup_tray(&handle, Arc::clone(&store));
+            if let Ok(tray_icon) = setup_tray(&handle, Arc::clone(&store)) {
+                if let Some(state) = handle.try_state::<AppState>() {
+                    if let Ok(mut guard) = state.tray.lock() {
+                        *guard = Some(tray_icon);
+                    }
+                }
+            }
 
             // Fallback reveal for main window in case JS mount takes slightly longer.
             let reveal_main = handle.clone();
@@ -873,7 +1044,7 @@ pub fn run() {
                             .get_settings()
                             .map(|s| s.close_to_tray)
                             .unwrap_or(true);
-                        if !quitting && close_to_tray && has_live_visible_sticky_window(&main_handle) {
+                        if !quitting && close_to_tray {
                             api.prevent_close();
                             if let Some(w) = main_handle.get_webview_window("main") {
                                 let _ = w.hide();
@@ -907,6 +1078,46 @@ pub fn run() {
                 }
             });
 
+            // Keep the passthrough toggle button clickable at all times even when a sticky's body
+            // is in Win32 click-through (WS_EX_TRANSPARENT) mode; zero syscalls when none active.
+            let watcher_app = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(35)).await;
+                    let has_any_enabled = hotspots_for_watcher
+                        .lock()
+                        .map(|m| m.values().any(|v| v.enabled))
+                        .unwrap_or(false);
+                    if !has_any_enabled {
+                        continue;
+                    }
+                    let Some((cx, cy, lbutton_down)) = sumemo_win32::cursor_screen_pos_and_lbutton() else {
+                        continue;
+                    };
+                    if let Ok(mut map) = hotspots_for_watcher.lock() {
+                        for (id, spot) in map.iter_mut() {
+                            if !spot.enabled {
+                                continue;
+                            }
+                            let Some(win) = watcher_app.get_webview_window(&sticky_label(id)) else {
+                                continue;
+                            };
+                            if !win.is_visible().unwrap_or(false) {
+                                continue;
+                            }
+                            let inside = cursor_inside_hotspot(&win, spot, cx, cy);
+                            if !spot.interactive_now && inside && !lbutton_down {
+                                spot.interactive_now = true;
+                                let _ = win.set_ignore_cursor_events(false);
+                            } else if spot.interactive_now && !inside && !lbutton_down {
+                                spot.interactive_now = false;
+                                let _ = win.set_ignore_cursor_events(true);
+                            }
+                        }
+                    }
+                }
+            });
+
             // Start native Windows global hotkeys (Alt+N quick sticky, Ctrl+Shift+M toggle main)
             let hk_app_new = handle.clone();
             let hk_store_new = Arc::clone(&store);
@@ -922,6 +1133,22 @@ pub fn run() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running SuMemo desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while building SuMemo desktop application");
+
+    app.run(move |app_handle, event| {
+        if let RunEvent::ExitRequested { api, code, .. } = event {
+            let quitting = app_handle
+                .try_state::<AppState>()
+                .map(|s| s.quitting.load(Ordering::SeqCst))
+                .unwrap_or(false);
+            let close_to_tray = store_for_exit
+                .get_settings()
+                .map(|s| s.close_to_tray)
+                .unwrap_or(true);
+            if !quitting && code.is_none() && close_to_tray {
+                api.prevent_exit();
+            }
+        }
+    });
 }

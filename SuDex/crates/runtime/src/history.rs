@@ -4,11 +4,11 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashSet;
 use std::path::Path;
 use sudex_protocol::{
-    ActionState, ApprovalMode, ConversationItem, FileChangeSource, HistoryBucket, HistoryGroup,
-    HistoryOverview, HistorySearchHit, HistorySearchResult, InboxDeliveryMode, ModelCapabilities,
-    ModelOption, ModelSelection, NoticeTone, OperationState, ProviderProfile, QueuedPromptItem,
-    ReasoningEffort, SearchStrategy, ThreadSnapshot, ThreadSummary, TodoItem, TurnRecord,
-    TurnStatus, WireProtocol,
+    ActionState, ApprovalMode, ConversationItem, FileChangeSource, ForkMode, HistoryBucket,
+    HistoryGroup, HistoryOverview, HistorySearchHit, HistorySearchResult, InboxDeliveryMode,
+    ModelCapabilities, ModelOption, ModelSelection, NoticeTone, OperationState, ProviderProfile,
+    QueuedPromptItem, ReasoningEffort, SearchStrategy, ThreadSnapshot, ThreadSummary, TodoItem,
+    TurnRecord, TurnStatus, WireProtocol,
 };
 
 const MAX_RECENT_WORKSPACES: usize = 8;
@@ -35,6 +35,7 @@ pub struct ThreadRow {
     pub title: String,
     pub scope_label: Option<String>,
     pub workspace_root: Option<String>,
+    pub pinned: bool,
     pub active_provider_id: String,
     pub active_model_id: String,
     pub pending_model_switch: Option<ModelSelection>,
@@ -43,6 +44,7 @@ pub struct ThreadRow {
     pub updated_at: i64,
     pub reasoning_effort: ReasoningEffort,
     pub approval_mode: ApprovalMode,
+    pub context_window_override: Option<u32>,
     pub compaction_summary: Option<String>,
     pub compaction_cutoff_seq: Option<i64>,
     pub todos: Vec<TodoItem>,
@@ -266,6 +268,18 @@ impl HistoryStore {
             let _ = self
                 .conn
                 .execute("ALTER TABLE threads ADD COLUMN todos_json TEXT", []);
+        }
+        if !cols.contains("pinned") {
+            let _ = self.conn.execute(
+                "ALTER TABLE threads ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+                [],
+            );
+        }
+        if !cols.contains("context_window_override") {
+            let _ = self.conn.execute(
+                "ALTER TABLE threads ADD COLUMN context_window_override INTEGER",
+                [],
+            );
         }
         Ok(())
     }
@@ -942,15 +956,17 @@ impl HistoryStore {
         segment_id: &str,
         reasoning_effort: ReasoningEffort,
         approval_mode: ApprovalMode,
+        context_window_override: Option<u32>,
         now_ms: i64,
     ) -> Result<ThreadRow, String> {
+        let clean_override = context_window_override.map(|w| w.clamp(4_096, 2_000_000));
         let tx = self
             .conn
             .transaction()
             .map_err(|e| format!("开启创建会话事务失败：{e}"))?;
         tx.execute(
-            "INSERT INTO threads (id, title, scope_label, workspace_root, active_provider_id, active_model_id, pending_switch_json, has_local_history, active_segment_id, updated_at, created_at, reasoning_effort, approval_mode, compaction_summary, compaction_cutoff_seq)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, 0, ?7, ?8, ?8, ?9, ?10, NULL, NULL)",
+            "INSERT INTO threads (id, title, scope_label, workspace_root, pinned, active_provider_id, active_model_id, pending_switch_json, has_local_history, active_segment_id, updated_at, created_at, reasoning_effort, approval_mode, context_window_override, compaction_summary, compaction_cutoff_seq)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, NULL, 0, ?7, ?8, ?8, ?9, ?10, ?11, NULL, NULL)",
             params![
                 id,
                 title,
@@ -962,6 +978,7 @@ impl HistoryStore {
                 now_ms,
                 reasoning_effort.as_str(),
                 approval_mode.as_str(),
+                clean_override.map(i64::from),
             ],
         )
         .map_err(|e| format!("写入新会话失败：{e}"))?;
@@ -978,6 +995,7 @@ impl HistoryStore {
             title: title.to_string(),
             scope_label: scope_label.map(str::to_string),
             workspace_root: workspace_root.map(str::to_string),
+            pinned: false,
             active_provider_id: provider_id.to_string(),
             active_model_id: model_id.to_string(),
             pending_model_switch: None,
@@ -986,6 +1004,7 @@ impl HistoryStore {
             updated_at: now_ms,
             reasoning_effort,
             approval_mode,
+            context_window_override: clean_override,
             compaction_summary: None,
             compaction_cutoff_seq: None,
             todos: Vec::new(),
@@ -995,7 +1014,7 @@ impl HistoryStore {
     pub fn get_thread_row(&self, thread_id: &str) -> Result<Option<ThreadRow>, String> {
         self.conn
             .query_row(
-                "SELECT id, title, scope_label, workspace_root, active_provider_id, active_model_id, pending_switch_json, has_local_history, active_segment_id, updated_at, reasoning_effort, approval_mode, compaction_summary, compaction_cutoff_seq, todos_json
+                "SELECT id, title, scope_label, workspace_root, active_provider_id, active_model_id, pending_switch_json, has_local_history, active_segment_id, updated_at, reasoning_effort, approval_mode, compaction_summary, compaction_cutoff_seq, todos_json, pinned, context_window_override
                  FROM threads WHERE id = ?1",
                 params![thread_id],
                 |row| {
@@ -1010,11 +1029,17 @@ impl HistoryStore {
                         .as_deref()
                         .and_then(|s| serde_json::from_str::<Vec<TodoItem>>(s).ok())
                         .unwrap_or_default();
+                    let pinned_int: i32 = row.get(15)?;
+                    let override_raw: Option<i64> = row.get(16)?;
+                    let context_window_override = override_raw
+                        .and_then(|n| u32::try_from(n).ok())
+                        .filter(|&w| w >= 4_096);
                     Ok(ThreadRow {
                         id: row.get(0)?,
                         title: row.get(1)?,
                         scope_label: row.get(2)?,
                         workspace_root: row.get(3)?,
+                        pinned: pinned_int != 0,
                         active_provider_id: row.get(4)?,
                         active_model_id: row.get(5)?,
                         pending_model_switch,
@@ -1023,6 +1048,7 @@ impl HistoryStore {
                         updated_at: row.get(9)?,
                         reasoning_effort: ReasoningEffort::from_db(&effort_raw),
                         approval_mode: ApprovalMode::from_db(&approval_raw),
+                        context_window_override,
                         compaction_summary: row.get(12)?,
                         compaction_cutoff_seq: row.get(13)?,
                         todos,
@@ -1052,7 +1078,8 @@ impl HistoryStore {
                         (SELECT id FROM turns WHERE thread_id = t.id AND status = 'running' LIMIT 1),
                         t.reasoning_effort, t.approval_mode,
                         (SELECT status FROM turns WHERE thread_id = t.id ORDER BY started_at DESC, rowid DESC LIMIT 1),
-                        (SELECT COUNT(*) FROM thread_inbox WHERE thread_id = t.id)
+                        (SELECT COUNT(*) FROM thread_inbox WHERE thread_id = t.id),
+                        t.pinned
                  FROM threads t
                  ORDER BY t.updated_at DESC, t.rowid DESC",
             )
@@ -1074,12 +1101,14 @@ impl HistoryStore {
                 let approval_raw: String = row.get(11)?;
                 let last_status_raw: Option<String> = row.get(12)?;
                 let queued_cnt: i64 = row.get(13)?;
+                let pinned_int: i32 = row.get(14)?;
                 let has_pending_approval = pending_approval_threads.contains(&id);
                 Ok(ThreadSummary {
                     id,
                     title: row.get(1)?,
                     scope_label: row.get(2)?,
                     workspace_root: row.get(3)?,
+                    pinned: pinned_int != 0,
                     active_provider_id: row.get(4)?,
                     active_model_id: row.get(5)?,
                     pending_model_switch,
@@ -1138,6 +1167,7 @@ impl HistoryStore {
             title: row.title,
             scope_label: row.scope_label,
             workspace_root: row.workspace_root,
+            pinned: row.pinned,
             active_provider_id: row.active_provider_id,
             active_model_id: row.active_model_id,
             pending_model_switch: row.pending_model_switch,
@@ -1206,6 +1236,53 @@ impl HistoryStore {
                 ],
             )
             .map_err(|e| format!("更新会话推理与审批策略失败：{e}"))?;
+        Ok(())
+    }
+
+    pub fn update_thread_context_window_override(
+        &self,
+        thread_id: &str,
+        context_window_override: Option<u32>,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let turn_cnt: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM turns WHERE thread_id = ?1",
+                params![thread_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let item_cnt: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM items WHERE thread_id = ?1",
+                params![thread_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if turn_cnt > 0 || item_cnt > 0 {
+            return Err(
+                "已有对话记录的会话不支持修改上下文长度，请在新建对话尚未发送前设置".into(),
+            );
+        }
+        let clean = context_window_override.map(|w| i64::from(w.clamp(4_096, 4_000_000)));
+        self.conn
+            .execute(
+                "UPDATE threads SET context_window_override = ?1, updated_at = ?2 WHERE id = ?3",
+                params![clean, now_ms, thread_id],
+            )
+            .map_err(|e| format!("更新会话上下文窗口上限失败：{e}"))?;
+        Ok(())
+    }
+
+    pub fn set_thread_pinned(&self, thread_id: &str, pinned: bool) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE threads SET pinned = ?1 WHERE id = ?2",
+                params![i32::from(pinned), thread_id],
+            )
+            .map_err(|e| format!("更新会话置顶状态失败：{e}"))?;
         Ok(())
     }
 
@@ -2154,6 +2231,7 @@ impl HistoryStore {
             title: row.title,
             scope_label: row.scope_label,
             workspace_root: row.workspace_root,
+            pinned: row.pinned,
             active_provider_id: row.active_provider_id,
             active_model_id: row.active_model_id,
             pending_model_switch: row.pending_model_switch,
@@ -2167,6 +2245,7 @@ impl HistoryStore {
             updated_at: row.updated_at,
             reasoning_effort: row.reasoning_effort,
             approval_mode: row.approval_mode,
+            context_window_override: row.context_window_override,
             context_usage: None,
         }))
     }
@@ -2330,9 +2409,19 @@ impl HistoryStore {
         custom_title: Option<&str>,
         up_to_turn_id: Option<&str>,
         before_turn: bool,
+        mode_override: Option<ForkMode>,
         now_ms: i64,
         mut next_id_fn: impl FnMut(&str) -> String,
     ) -> Result<(), String> {
+        let effective_mode = mode_override.unwrap_or_else(|| {
+            if before_turn {
+                ForkMode::RetryEdit
+            } else {
+                ForkMode::Inclusive
+            }
+        });
+        let effective_before_turn = matches!(effective_mode, ForkMode::RetryEdit) || before_turn;
+
         let src_row = self
             .get_thread_row(source_thread_id)?
             .ok_or_else(|| format!("未找到源对话：{source_thread_id}"))?;
@@ -2341,6 +2430,119 @@ impl HistoryStore {
             .ok_or_else(|| format!("加载源对话快照失败：{source_thread_id}"))?;
         let items_with_seq = self.list_items_with_seq(source_thread_id)?;
         let turn_contexts = self.list_turn_contexts(source_thread_id)?;
+
+        if effective_mode == ForkMode::SummarySeed {
+            let target_turn_id = up_to_turn_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    src_snap
+                        .turns
+                        .iter()
+                        .rev()
+                        .find(|t| t.status != TurnStatus::Running)
+                        .map(|t| t.id.clone())
+                });
+            let mut user_excerpt = String::new();
+            let mut assistant_excerpt = String::new();
+            for (_, item) in &items_with_seq {
+                if target_turn_id
+                    .as_deref()
+                    .map_or(true, |tid| item.turn_id() == Some(tid))
+                {
+                    match item {
+                        ConversationItem::UserMessage { text, .. } if !text.trim().is_empty() => {
+                            user_excerpt = text.trim().chars().take(480).collect();
+                        }
+                        ConversationItem::AssistantMessage { text, .. }
+                            if !text.trim().is_empty() =>
+                        {
+                            assistant_excerpt = text.trim().chars().take(1_600).collect();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let summary_seed = format!(
+                "【源会话结论摘要（净空分叉背景）】\n- 源主题：{}\n- 前序提问：{}\n- 核心结论：\n{}",
+                src_row.title,
+                if user_excerpt.is_empty() {
+                    "（无文本提问）"
+                } else {
+                    user_excerpt.as_str()
+                },
+                if assistant_excerpt.is_empty() {
+                    "（无已完成回复）"
+                } else {
+                    assistant_excerpt.as_str()
+                }
+            );
+            let fork_title = custom_title
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    let base = src_row.title.trim();
+                    let stripped = base
+                        .strip_suffix(" · 分叉")
+                        .or_else(|| base.strip_suffix(" · 摘要分叉"))
+                        .unwrap_or(base);
+                    format!("{stripped} · 摘要分叉")
+                });
+            let notice_item = ConversationItem::SystemNotice {
+                id: next_id_fn("item"),
+                turn_id: None,
+                tone: NoticeTone::Info,
+                text: "已携带本轮结论摘要创建净空分叉（剥离早期历史与工具输出以节省上下文空间）"
+                    .into(),
+                created_at: now_ms,
+            };
+            let notice_json = serde_json::to_string(&notice_item)
+                .map_err(|e| format!("序列化净空分叉提示失败：{e}"))?;
+
+            let tx = self
+                .conn
+                .transaction()
+                .map_err(|e| format!("开启净空分叉事务失败：{e}"))?;
+            tx.execute(
+                "INSERT INTO threads (
+                    id, title, scope_label, workspace_root, pinned, active_provider_id, active_model_id,
+                    pending_switch_json, has_local_history, active_segment_id, updated_at, created_at,
+                    reasoning_effort, approval_mode, context_window_override, compaction_summary, compaction_cutoff_seq, todos_json
+                ) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, NULL, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?13, 1, NULL)",
+                params![
+                    new_thread_id,
+                    fork_title,
+                    src_row.scope_label,
+                    src_row.workspace_root,
+                    src_row.active_provider_id,
+                    src_row.active_model_id,
+                    i32::from(src_row.has_local_history),
+                    new_segment_id,
+                    now_ms,
+                    src_row.reasoning_effort.as_str(),
+                    src_row.approval_mode.as_str(),
+                    src_row.context_window_override.map(i64::from),
+                    summary_seed,
+                ],
+            )
+            .map_err(|e| format!("创建净空分叉会话失败：{e}"))?;
+            tx.execute(
+                "INSERT INTO history_fts (thread_id, item_id, title, body) VALUES (?1, '', ?2, '')",
+                params![new_thread_id, fork_title],
+            )
+            .map_err(|e| format!("写入净空分叉标题索引失败：{e}"))?;
+            tx.execute(
+                "INSERT INTO items (id, thread_id, turn_id, seq_order, kind, payload_json, search_body, streaming, interrupted, created_at)
+                 VALUES (?1, ?2, NULL, 1, 'systemNotice', ?3, '', 0, 0, ?4)",
+                params![notice_item.id(), new_thread_id, notice_json, now_ms],
+            )
+            .map_err(|e| format!("写入净空分叉提示消息失败：{e}"))?;
+            tx.commit()
+                .map_err(|e| format!("提交净空分叉事务失败：{e}"))?;
+            return Ok(());
+        }
 
         // Only settled turns (`status != Running`) can be included in a fork
         let settled_turns: Vec<&TurnRecord> = src_snap
@@ -2356,7 +2558,7 @@ impl HistoryStore {
                     .iter()
                     .position(|t| t.id == target_tid)
                     .ok_or_else(|| format!("未在源对话中找到指定轮次：{target_tid}"))?;
-                let slice_end = if before_turn { pos } else { pos + 1 };
+                let slice_end = if effective_before_turn { pos } else { pos + 1 };
                 src_snap.turns[..slice_end]
                     .iter()
                     .filter(|t| t.status != TurnStatus::Running)
@@ -2444,10 +2646,10 @@ impl HistoryStore {
 
         tx.execute(
             "INSERT INTO threads (
-                id, title, scope_label, workspace_root, active_provider_id, active_model_id,
+                id, title, scope_label, workspace_root, pinned, active_provider_id, active_model_id,
                 pending_switch_json, has_local_history, active_segment_id, updated_at, created_at,
-                reasoning_effort, approval_mode, compaction_summary, compaction_cutoff_seq, todos_json
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?13, ?14)",
+                reasoning_effort, approval_mode, context_window_override, compaction_summary, compaction_cutoff_seq, todos_json
+            ) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, NULL, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 new_thread_id,
                 fork_title,
@@ -2460,6 +2662,7 @@ impl HistoryStore {
                 now_ms,
                 src_row.reasoning_effort.as_str(),
                 src_row.approval_mode.as_str(),
+                src_row.context_window_override.map(i64::from),
                 forked_summary,
                 forked_cutoff_seq,
                 forked_todos_json,

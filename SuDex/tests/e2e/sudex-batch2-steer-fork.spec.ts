@@ -166,6 +166,7 @@ test('Batch 2: in-flight Steer & Follow-up queue/recall, rail status indicators,
     .first();
   await firstFinalAsst.hover();
   await firstFinalAsst.getByTestId('sudex-fork-turn-btn').click();
+  await page.getByTestId('sudex-fork-mode-inclusive').click();
 
   await expect(page.locator('.sudex-header-title')).toContainText('· 分叉');
   await expect(page.locator('.sudex-item-assistant', { hasText: '多步排查结论' })).toHaveCount(1);

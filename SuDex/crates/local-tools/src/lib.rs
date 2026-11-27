@@ -1356,6 +1356,25 @@ impl ToolProvider for LocalCodingToolProvider {
                 .is_ok()
     }
 
+    fn supports_full_access(
+        &self,
+        call: &ToolCallRequest,
+        prepared: &PreparedAction,
+    ) -> bool {
+        if self.supports_workspace_auto(call, prepared) {
+            return true;
+        }
+        // In FullAccess mode, workspace-confined `command_run` that has already passed
+        // `validate_command_safety` (which hard-blocks `.git`, `.ssh`, `.env`, `target/stable`,
+        // `git push --force`, `git reset --hard`, destructive `rm -rf`, UNC paths, etc.)
+        // may execute automatically.
+        call.name == "command_run"
+            && prepared.requires_approval
+            && self
+                .resolve_call_workspace_root(call.workspace_root.as_deref())
+                .is_ok()
+    }
+
     fn is_read_only_tool_name(&self, tool_name: &str) -> bool {
         matches!(
             tool_name,

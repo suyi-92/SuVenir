@@ -41,6 +41,8 @@ impl WireProtocol {
 pub enum ReasoningEffort {
     #[default]
     Auto,
+    None,
+    Minimal,
     Low,
     Medium,
     High,
@@ -51,6 +53,8 @@ impl ReasoningEffort {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
+            Self::None => "none",
+            Self::Minimal => "minimal",
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
@@ -60,7 +64,9 @@ impl ReasoningEffort {
 
     pub fn from_db(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
-            "minimal" | "low" => Self::Low,
+            "none" | "off" | "disabled" => Self::None,
+            "minimal" => Self::Minimal,
+            "low" => Self::Low,
             "medium" => Self::Medium,
             "high" => Self::High,
             "xhigh" | "x-high" | "very_high" | "ultra" | "max" => Self::Xhigh,
@@ -100,6 +106,7 @@ pub enum ApprovalMode {
     #[default]
     ConfirmWrites,
     WorkspaceAuto,
+    FullAccess,
     PlanOnly,
 }
 
@@ -108,6 +115,7 @@ impl ApprovalMode {
         match self {
             Self::ConfirmWrites => "confirmWrites",
             Self::WorkspaceAuto => "workspaceAuto",
+            Self::FullAccess => "fullAccess",
             Self::PlanOnly => "planOnly",
         }
     }
@@ -115,6 +123,7 @@ impl ApprovalMode {
     pub fn from_db(value: &str) -> Self {
         match value.trim() {
             "workspaceAuto" => Self::WorkspaceAuto,
+            "fullAccess" | "full_access" => Self::FullAccess,
             "planOnly" | "plan_only" => Self::PlanOnly,
             _ => Self::ConfirmWrites,
         }
@@ -220,14 +229,21 @@ pub fn resolve_model_capabilities(
         || bare.starts_with("gemini-2")
         || bare.starts_with("gemini-3")
         || bare.starts_with("gpt-4.1")
+        || bare.starts_with("qwen-long")
     {
-        Some(1_048_576)
+        Some(1_000_000)
+    } else if bare.contains("codex-mini") {
+        Some(200_000)
     } else if bare.starts_with("gpt-5")
         || bare.starts_with("gpt-6")
         || bare.contains("codex")
     {
         Some(400_000)
-    } else if bare.starts_with("grok-4") || bare.starts_with("kimi-k2") {
+    } else if bare.starts_with("grok-4")
+        || bare.starts_with("kimi-k2")
+        || bare.starts_with("qwen3-coder")
+        || bare.starts_with("qwen3-max")
+    {
         Some(256_000)
     } else if bare.starts_with("o1")
         || bare.starts_with("o3")
@@ -239,12 +255,20 @@ pub fn resolve_model_capabilities(
         || bare.contains(":8b")
         || bare.contains(":14b")
         || bare.contains(":32b")
+        || bare.ends_with("-32k")
     {
-        None
+        Some(32_768)
+    } else if bare.ends_with("-64k") {
+        Some(65_536)
+    } else if bare.ends_with("-8k") {
+        Some(8_192)
     } else if bare.starts_with("deepseek")
         || bare.starts_with("gpt-4o")
         || bare.starts_with("qwen")
+        || bare.starts_with("qwq")
         || bare.starts_with("glm-")
+        || bare.starts_with("grok-3")
+        || bare.contains("128k")
     {
         Some(128_000)
     } else {
@@ -258,52 +282,63 @@ pub fn resolve_model_capabilities(
         .unwrap_or(128_000)
         .max(4_096);
 
+    let is_hybrid_deepseek_v32 = bare.starts_with("deepseek-v3.2")
+        || bare.starts_with("deepseek-v3-2");
+
     let is_explicit_non_reasoning = bare.starts_with("gpt-4o")
         || bare.starts_with("gpt-4-turbo")
         || bare.starts_with("gpt-4.1")
         || bare.starts_with("gpt-3.5")
         || bare.ends_with("-chat-latest")
         || bare.starts_with("deepseek-chat")
-        || bare.starts_with("deepseek-v3")
+        || (bare.starts_with("deepseek-v3") && !is_hybrid_deepseek_v32)
+        || bare.starts_with("deepseek-coder")
         || bare.starts_with("claude-3-5")
         || bare.starts_with("claude-3.5")
         || bare.starts_with("claude-3-haiku")
         || bare.starts_with("claude-3-sonnet")
         || bare.starts_with("claude-3-opus")
         || bare.starts_with("qwen2.5")
+        || bare.starts_with("qwen2-")
         || bare.starts_with("qwen-plus")
         || bare.starts_with("qwen-max")
         || bare.starts_with("qwen-turbo")
-        || bare.starts_with("llama-3");
+        || (bare.starts_with("kimi-k2") && !bare.contains("thinking"))
+        || bare.starts_with("moonshot-v1")
+        || bare.starts_with("llama-3")
+        || bare.starts_with("mistral")
+        || bare.starts_with("codestral");
 
-    let is_xhigh_family = bare.starts_with("gpt-5")
-        || bare.starts_with("gpt-6")
-        || bare.contains("codex");
-
-    let is_standard_effort_family = bare.starts_with("o1")
-        || bare.starts_with("o3")
-        || bare.starts_with("o4")
-        || bare.starts_with("claude-3-7")
+    let is_codex_model = bare.starts_with("codex") || bare.contains("-codex");
+    let is_gpt5_base = bare == "gpt-5"
+        || bare.starts_with("gpt-5-mini")
+        || bare.starts_with("gpt-5-nano")
+        || bare.starts_with("gpt-5-2025");
+    let is_gpt5_plus_or_6 = (bare.starts_with("gpt-5.") || bare.starts_with("gpt-6")) && !is_codex_model;
+    let is_o_series = bare.starts_with("o1") || bare.starts_with("o3") || bare.starts_with("o4");
+    let is_claude_opus_4 = bare.starts_with("claude-opus-4");
+    let is_claude_thinking = bare.starts_with("claude-3-7")
         || bare.starts_with("claude-3.7")
         || bare.starts_with("claude-sonnet-4")
-        || bare.starts_with("claude-opus-4")
         || bare.starts_with("claude-haiku-4")
-        || bare.starts_with("claude-4")
-        || bare.starts_with("gemini-2.5")
-        || bare.starts_with("gemini-3")
-        || bare.starts_with("grok-3-mini")
-        || bare.starts_with("grok-4")
-        || bare.starts_with("qwq")
+        || bare.starts_with("claude-4");
+    let is_gemini_pro_25 = bare.starts_with("gemini-2.5-pro");
+    let is_gemini_flash_or_3 = (bare.starts_with("gemini-2.5") && !is_gemini_pro_25)
+        || bare.starts_with("gemini-3");
+    let is_grok3_mini = bare.starts_with("grok-3-mini");
+    let is_binary_thinking_toggle = is_hybrid_deepseek_v32
         || bare.starts_with("qwen3")
-        || bare.contains("thinking")
-        || bare.starts_with("glm-z1")
         || bare.starts_with("glm-4.5")
         || bare.starts_with("glm-5");
-
     let is_fixed_reasoner = bare.starts_with("deepseek-reasoner")
         || bare.starts_with("deepseek-r1")
         || bare.ends_with("-r1")
-        || bare.contains("-r1:");
+        || bare.contains("-r1:")
+        || bare == "r1"
+        || bare.starts_with("qwq")
+        || bare.starts_with("glm-z1")
+        || bare.starts_with("grok-4")
+        || bare.contains("kimi-k2-thinking");
 
     let (supports_reasoning, reasoning_efforts) = if let Some(explicit_efforts) = per_model
         .and_then(|m| m.reasoning_efforts.as_ref())
@@ -320,7 +355,7 @@ pub fn resolve_model_capabilities(
         (false, Vec::new())
     } else if is_explicit_non_reasoning {
         (false, Vec::new())
-    } else if is_xhigh_family {
+    } else if is_codex_model {
         (
             true,
             vec![
@@ -331,13 +366,77 @@ pub fn resolve_model_capabilities(
                 ReasoningEffort::Xhigh,
             ],
         )
-    } else if is_standard_effort_family {
+    } else if is_gpt5_base {
+        (
+            true,
+            vec![
+                ReasoningEffort::Auto,
+                ReasoningEffort::Minimal,
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+            ],
+        )
+    } else if is_gpt5_plus_or_6 || bare.starts_with("gpt-5") {
+        (
+            true,
+            vec![
+                ReasoningEffort::Auto,
+                ReasoningEffort::None,
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+                ReasoningEffort::Xhigh,
+            ],
+        )
+    } else if is_o_series || is_gemini_pro_25 {
         (
             true,
             vec![
                 ReasoningEffort::Auto,
                 ReasoningEffort::Low,
                 ReasoningEffort::Medium,
+                ReasoningEffort::High,
+            ],
+        )
+    } else if is_claude_opus_4 {
+        (
+            true,
+            vec![
+                ReasoningEffort::Auto,
+                ReasoningEffort::None,
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+                ReasoningEffort::Xhigh,
+            ],
+        )
+    } else if is_claude_thinking || is_gemini_flash_or_3 {
+        (
+            true,
+            vec![
+                ReasoningEffort::Auto,
+                ReasoningEffort::None,
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+            ],
+        )
+    } else if is_grok3_mini {
+        (
+            true,
+            vec![
+                ReasoningEffort::Auto,
+                ReasoningEffort::Low,
+                ReasoningEffort::High,
+            ],
+        )
+    } else if is_binary_thinking_toggle {
+        (
+            true,
+            vec![
+                ReasoningEffort::Auto,
+                ReasoningEffort::None,
                 ReasoningEffort::High,
             ],
         )
@@ -555,6 +654,17 @@ pub struct UpdateThreadSettingsInput {
     pub reasoning_effort: Option<ReasoningEffort>,
     #[serde(default)]
     pub approval_mode: Option<ApprovalMode>,
+    #[serde(default)]
+    pub context_window_override: Option<u32>,
+    #[serde(default)]
+    pub clear_context_window_override: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetThreadPinnedInput {
+    pub thread_id: String,
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1174,6 +1284,15 @@ pub struct FilePreviewResult {
     pub lines: Vec<FilePreviewLine>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ForkMode {
+    #[default]
+    Inclusive,
+    RetryEdit,
+    SummarySeed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ForkThreadInput {
@@ -1182,6 +1301,8 @@ pub struct ForkThreadInput {
     pub up_to_turn_id: Option<String>,
     #[serde(default)]
     pub before_turn: bool,
+    #[serde(default)]
+    pub mode: Option<ForkMode>,
     #[serde(default)]
     pub title: Option<String>,
 }
@@ -1194,6 +1315,8 @@ pub struct ThreadSummary {
     pub scope_label: Option<String>,
     #[serde(default)]
     pub workspace_root: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
     pub active_provider_id: String,
     pub active_model_id: String,
     pub pending_model_switch: Option<ModelSelection>,
@@ -1220,6 +1343,8 @@ pub struct ThreadSnapshot {
     pub scope_label: Option<String>,
     #[serde(default)]
     pub workspace_root: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
     pub active_provider_id: String,
     pub active_model_id: String,
     pub pending_model_switch: Option<ModelSelection>,
@@ -1238,6 +1363,8 @@ pub struct ThreadSnapshot {
     pub reasoning_effort: ReasoningEffort,
     #[serde(default)]
     pub approval_mode: ApprovalMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window_override: Option<u32>,
     #[serde(default)]
     pub context_usage: Option<ContextUsage>,
 }
@@ -1259,6 +1386,8 @@ pub struct CreateThreadInput {
     pub reasoning_effort: Option<ReasoningEffort>,
     #[serde(default)]
     pub approval_mode: Option<ApprovalMode>,
+    #[serde(default)]
+    pub context_window_override: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1782,14 +1911,46 @@ mod tests {
         let gpt6 = resolve_model_capabilities(WireProtocol::OpenAiResponses, "gpt-6.2-sol", None);
         assert!(gpt6.supports_reasoning);
         assert_eq!(gpt6.context_window, 400_000);
+        assert!(gpt6.reasoning_efforts.contains(&ReasoningEffort::None));
         assert!(gpt6.reasoning_efforts.contains(&ReasoningEffort::Xhigh));
         assert!(gpt6.supports_vision);
+
+        let gpt5 = resolve_model_capabilities(WireProtocol::OpenAiResponses, "gpt-5-mini", None);
+        assert!(gpt5.supports_reasoning);
+        assert!(gpt5.reasoning_efforts.contains(&ReasoningEffort::Minimal));
+        assert!(!gpt5.reasoning_efforts.contains(&ReasoningEffort::Xhigh));
+
+        let codex = resolve_model_capabilities(WireProtocol::OpenAiResponses, "gpt-5.4-codex", None);
+        assert!(codex.supports_reasoning);
+        assert!(!codex.reasoning_efforts.contains(&ReasoningEffort::None));
+        assert!(codex.reasoning_efforts.contains(&ReasoningEffort::Xhigh));
 
         let o4 = resolve_model_capabilities(WireProtocol::OpenAiResponses, "o4-mini", None);
         assert!(o4.supports_reasoning);
         assert_eq!(o4.context_window, 200_000);
         assert!(o4.reasoning_efforts.contains(&ReasoningEffort::High));
+        assert!(!o4.reasoning_efforts.contains(&ReasoningEffort::None));
         assert!(!o4.reasoning_efforts.contains(&ReasoningEffort::Xhigh));
+
+        let claude_opus = resolve_model_capabilities(
+            WireProtocol::AnthropicMessages,
+            "claude-opus-4-5",
+            None,
+        );
+        assert_eq!(claude_opus.context_window, 200_000);
+        assert!(claude_opus.reasoning_efforts.contains(&ReasoningEffort::None));
+        assert!(claude_opus.reasoning_efforts.contains(&ReasoningEffort::Xhigh));
+
+        let qwen_coder = resolve_model_capabilities(
+            WireProtocol::OpenAiChatCompletions,
+            "qwen3-coder-plus",
+            None,
+        );
+        assert_eq!(qwen_coder.context_window, 256_000);
+        assert_eq!(
+            qwen_coder.reasoning_efforts,
+            vec![ReasoningEffort::Auto, ReasoningEffort::None, ReasoningEffort::High]
+        );
 
         let gpt4o = resolve_model_capabilities(WireProtocol::OpenAiResponses, "gpt-4o", None);
         assert!(!gpt4o.supports_reasoning);

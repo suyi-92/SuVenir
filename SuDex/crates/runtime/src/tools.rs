@@ -175,6 +175,20 @@ pub trait ToolProvider: Send + Sync {
         false
     }
 
+    /// Returns true ONLY when this tool provider explicitly certifies that the
+    /// already-prepared action is eligible for `ApprovalMode::FullAccess`
+    /// automatic execution (for example, workspace `file_edit` or safety-checked
+    /// workspace `command_run` after `validate_command_safety` blocked protected
+    /// paths and destructive flags). Defaults to `false` so external hosts
+    /// (such as `SuTermToolProvider`) and MCP tools never bypass user confirmation.
+    fn supports_full_access(
+        &self,
+        call: &ToolCallRequest,
+        prepared: &PreparedAction,
+    ) -> bool {
+        self.supports_workspace_auto(call, prepared)
+    }
+
     /// Returns true when `tool_name` may be a side-effect-free read-only tool
     /// eligible for parallel lookahead preparation without mutating staged state.
     fn is_read_only_tool_name(&self, _tool_name: &str) -> bool {

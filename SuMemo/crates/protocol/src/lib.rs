@@ -56,10 +56,16 @@ impl ItemStatus {
 #[serde(rename_all = "snake_case")]
 pub enum NoteColor {
     Default,
+    Cream,
     Amber,
+    Peach,
     Rose,
+    Berry,
+    Mint,
     Sage,
+    Teal,
     Sky,
+    Indigo,
     Lavender,
 }
 
@@ -67,20 +73,32 @@ impl NoteColor {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Default => "default",
+            Self::Cream => "cream",
             Self::Amber => "amber",
+            Self::Peach => "peach",
             Self::Rose => "rose",
+            Self::Berry => "berry",
+            Self::Mint => "mint",
             Self::Sage => "sage",
+            Self::Teal => "teal",
             Self::Sky => "sky",
+            Self::Indigo => "indigo",
             Self::Lavender => "lavender",
         }
     }
 
     pub fn from_db(value: &str) -> Self {
         match value {
+            "cream" => Self::Cream,
             "amber" => Self::Amber,
+            "peach" => Self::Peach,
             "rose" => Self::Rose,
+            "berry" => Self::Berry,
+            "mint" => Self::Mint,
             "sage" => Self::Sage,
+            "teal" => Self::Teal,
             "sky" => Self::Sky,
+            "indigo" => Self::Indigo,
             "lavender" => Self::Lavender,
             _ => Self::Default,
         }

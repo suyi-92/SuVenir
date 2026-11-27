@@ -1,6 +1,18 @@
 export type ItemKind = 'note' | 'todo' | 'event';
 export type ItemStatus = 'open' | 'done' | 'cancelled';
-export type NoteColor = 'default' | 'amber' | 'rose' | 'sage' | 'sky' | 'lavender';
+export type NoteColor =
+  | 'default'
+  | 'cream'
+  | 'amber'
+  | 'peach'
+  | 'rose'
+  | 'berry'
+  | 'mint'
+  | 'sage'
+  | 'teal'
+  | 'sky'
+  | 'indigo'
+  | 'lavender';
 export type StickyWidgetType = 'note' | 'todo_view' | 'quadrant' | 'calendar' | 'countdown' | 'board';
 export type PinLayer = 'desktop_embed' | 'normal' | 'always_on_top';
 export type EdgeDock = 'none' | 'top' | 'left' | 'right';
@@ -189,12 +201,18 @@ export const NOTE_COLORS: ReadonlyArray<{
   label: string;
   swatch: string;
 }> = [
-  { key: 'default', label: '纸墨默认', swatch: '#d6cfc2' },
-  { key: 'amber', label: '暖杏便签', swatch: '#e5b96c' },
-  { key: 'rose', label: '樱粉便签', swatch: '#df8b9b' },
-  { key: 'sage', label: '青瓷便签', swatch: '#7db094' },
-  { key: 'sky', label: '雾蓝便签', swatch: '#7ba9d9' },
-  { key: 'lavender', label: '柔紫便签', swatch: '#a392d6' },
+  { key: 'default', label: '纯白默认', swatch: '#d4d4d8' },
+  { key: 'cream', label: '羊皮暖米', swatch: '#e6d3b3' },
+  { key: 'amber', label: '暖杏亮黄', swatch: '#eab955' },
+  { key: 'peach', label: '蜜桃珊瑚', swatch: '#ee9b72' },
+  { key: 'rose', label: '樱花柔粉', swatch: '#e38ca0' },
+  { key: 'berry', label: '浆果梅红', swatch: '#cf6f82' },
+  { key: 'mint', label: '薄荷清绿', swatch: '#6bc7a6' },
+  { key: 'sage', label: '青瓷豆绿', swatch: '#80b392' },
+  { key: 'teal', label: '湖水青蓝', swatch: '#5cb5c2' },
+  { key: 'sky', label: '晴空雾蓝', swatch: '#74a7de' },
+  { key: 'indigo', label: '鸢尾靛蓝', swatch: '#8492e6' },
+  { key: 'lavender', label: '丁香柔紫', swatch: '#a890e0' },
 ];
 
 export const QUADRANT_META: ReadonlyArray<{

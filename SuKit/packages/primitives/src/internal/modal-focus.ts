@@ -77,6 +77,13 @@ export function useModalFocus(open: boolean, content: RefObject<HTMLDivElement |
   const focusContent = useCallback(() => {
     const panel = content.current;
     if (!current.current.open || !panel) return;
+    const autoTarget = panel.querySelector<HTMLElement>('[autofocus], [data-autofocus="true"]');
+    if (autoTarget && isUsableFocusTarget(autoTarget)) {
+      if (panel.ownerDocument.activeElement !== autoTarget) {
+        autoTarget.focus({ preventScroll: true });
+      }
+      return;
+    }
     if (isUsableFocusTarget(panel) && panel.ownerDocument.activeElement !== panel) {
       panel.focus({ preventScroll: true });
     }

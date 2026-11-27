@@ -19,6 +19,7 @@ export interface WorkbenchShellProps extends React.HTMLAttributes<HTMLDivElement
   inspectorMaxWidth?: number;
   defaultInspectorWidth?: number;
   onInspectorWidthChange?: (width: number) => void;
+  minMainWidth?: number;
   statusbar?: React.ReactNode;
   children: React.ReactNode;
 }
@@ -137,11 +138,14 @@ export function WorkbenchShell({
   inspectorMaxWidth = 760,
   defaultInspectorWidth,
   onInspectorWidthChange,
+  minMainWidth = 280,
   statusbar,
   className,
   children,
   ...rest
 }: WorkbenchShellProps) {
+  const bodyRef = React.useRef<HTMLDivElement | null>(null);
+  const [bodyWidth, setBodyWidth] = React.useState(0);
   const [innerSidebarW, setInnerSidebarW] = React.useState(sidebarWidth);
   const [innerInspectorW, setInnerInspectorW] = React.useState(inspectorWidth);
 
@@ -153,8 +157,47 @@ export function WorkbenchShell({
     setInnerInspectorW(inspectorWidth);
   }, [inspectorWidth]);
 
+  React.useLayoutEffect(() => {
+    const el = bodyRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const sync = () => setBodyWidth(el.clientWidth);
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const resolvedSidebarW = onSidebarWidthChange ? sidebarWidth : innerSidebarW;
   const resolvedInspectorW = onInspectorWidthChange ? inspectorWidth : innerInspectorW;
+
+  const hasSidebar = Boolean(sidebar && sidebarOpen);
+  const hasInspector = Boolean(inspector && inspectorOpen);
+
+  const dynamicSidebarMax =
+    bodyWidth > 0
+      ? Math.max(
+          sidebarMinWidth,
+          Math.min(
+            sidebarMaxWidth,
+            bodyWidth - minMainWidth - (hasInspector ? inspectorMinWidth : 0),
+          ),
+        )
+      : sidebarMaxWidth;
+  const effectiveSidebarW = hasSidebar ? clampWidth(resolvedSidebarW, sidebarMinWidth, dynamicSidebarMax) : 0;
+
+  const dynamicInspectorMax =
+    bodyWidth > 0
+      ? Math.max(
+          inspectorMinWidth,
+          Math.min(
+            inspectorMaxWidth,
+            bodyWidth - minMainWidth - (hasSidebar ? effectiveSidebarW : 0),
+          ),
+        )
+      : inspectorMaxWidth;
+  const effectiveInspectorW = hasInspector
+    ? clampWidth(resolvedInspectorW, inspectorMinWidth, dynamicInspectorMax)
+    : 0;
 
   const updateSidebarW = React.useCallback(
     (next: number) => {
@@ -175,16 +218,16 @@ export function WorkbenchShell({
   return (
     <div className={cx('sk-wb-shell', className)} {...rest}>
       {titlebar ? <div className="sk-wb-titlebar-slot">{titlebar}</div> : null}
-      <div className="sk-wb-body">
-        {sidebar && sidebarOpen ? (
-          <aside className="sk-wb-sidebar" style={{ width: resolvedSidebarW }}>
+      <div ref={bodyRef} className="sk-wb-body">
+        {hasSidebar ? (
+          <aside className="sk-wb-sidebar" style={{ width: effectiveSidebarW }}>
             {sidebar}
             {sidebarResizable ? (
               <ResizeHandle
                 side="sidebar"
-                value={resolvedSidebarW}
+                value={effectiveSidebarW}
                 min={sidebarMinWidth}
-                max={sidebarMaxWidth}
+                max={dynamicSidebarMax}
                 defaultValue={defaultSidebarWidth ?? 224}
                 ariaLabel="调整左侧栏宽度"
                 onChange={updateSidebarW}
@@ -193,14 +236,14 @@ export function WorkbenchShell({
           </aside>
         ) : null}
         <main className="sk-wb-main">{children}</main>
-        {inspector && inspectorOpen ? (
-          <aside className="sk-wb-inspector" style={{ width: resolvedInspectorW }}>
+        {hasInspector ? (
+          <aside className="sk-wb-inspector" style={{ width: effectiveInspectorW }}>
             {inspectorResizable ? (
               <ResizeHandle
                 side="inspector"
-                value={resolvedInspectorW}
+                value={effectiveInspectorW}
                 min={inspectorMinWidth}
-                max={inspectorMaxWidth}
+                max={dynamicInspectorMax}
                 defaultValue={defaultInspectorWidth ?? 480}
                 ariaLabel="调整右侧编辑栏宽度"
                 onChange={updateInspectorW}

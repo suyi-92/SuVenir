@@ -22,15 +22,17 @@ mod imp {
     use std::ffi::c_void;
     use std::thread;
     use windows::core::w;
-    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, WPARAM};
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, WPARAM};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+        GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+        MOD_SHIFT, VK_LBUTTON,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetMessageW, GetWindowLongPtrW, SendMessageTimeoutW, SetLayeredWindowAttributes,
-        SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST,
-        LWA_ALPHA, MSG, SMTO_NORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        WM_HOTKEY, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        FindWindowW, GetCursorPos, GetMessageW, GetWindowLongPtrW, SendMessageTimeoutW,
+        SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_BOTTOM,
+        HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MSG, SMTO_NORMAL, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_HOTKEY, WS_EX_APPWINDOW, WS_EX_LAYERED,
+        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
 
     const HOTKEY_NEW_STICKY: i32 = 1001;
@@ -149,6 +151,18 @@ mod imp {
         Ok(())
     }
 
+    pub fn cursor_screen_pos_and_lbutton() -> Option<(i32, i32, bool)> {
+        unsafe {
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt).is_ok() {
+                let lbutton_down = (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0;
+                Some((pt.x, pt.y, lbutton_down))
+            } else {
+                None
+            }
+        }
+    }
+
     pub fn start_global_hotkeys<F1, F2>(on_new_sticky: F1, on_toggle_main: F2)
     where
         F1: Fn() + Send + 'static,
@@ -210,6 +224,10 @@ mod imp {
         Ok(())
     }
 
+    pub fn cursor_screen_pos_and_lbutton() -> Option<(i32, i32, bool)> {
+        None
+    }
+
     pub fn start_global_hotkeys<F1, F2>(_on_new_sticky: F1, _on_toggle_main: F2)
     where
         F1: Fn() + Send + 'static,
@@ -218,7 +236,10 @@ mod imp {
     }
 }
 
-pub use imp::{apply_click_through, apply_pin_layer, apply_window_opacity, start_global_hotkeys};
+pub use imp::{
+    apply_click_through, apply_pin_layer, apply_window_opacity, cursor_screen_pos_and_lbutton,
+    start_global_hotkeys,
+};
 
 #[cfg(test)]
 mod tests {

@@ -11,9 +11,9 @@ use sudex_protocol::{
     PromptsOverview, ProviderProfile, ProviderTestResult, ReadFilePreviewInput,
     RespondApprovalInput, RevertFileInput, RevertFileResult, RuntimeEvent, SaveMcpServerInput,
     SavePromptPresetInput, SaveProviderInput, SelectModelInput, SelectModelResult,
-    SetWorkspaceInput, SkillsOverview, StartTurnInput, StartTurnOutcome, TestProviderDraftInput,
-    ThreadSnapshot, ThreadSummary, UndoActionInput, UndoTurnInput, UndoTurnResult,
-    UpdateThreadSettingsInput, WorkspaceInfo,
+    SetThreadPinnedInput, SetWorkspaceInput, SkillsOverview, StartTurnInput, StartTurnOutcome,
+    TestProviderDraftInput, ThreadSnapshot, ThreadSummary, UndoActionInput, UndoTurnInput,
+    UndoTurnResult, UpdateThreadSettingsInput, WorkspaceInfo,
 };
 use sudex_runtime::attachments::{
     validate_and_encode_image_bytes, MAX_ATTACHMENTS_PER_TURN, MAX_IMAGE_ATTACHMENT_BYTES,
@@ -74,6 +74,14 @@ fn sudex_delete_thread(
     thread_id: String,
 ) -> Result<(), String> {
     runtime.delete_thread(&thread_id)
+}
+
+#[tauri::command]
+fn sudex_set_thread_pinned(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: SetThreadPinnedInput,
+) -> Result<ThreadSummary, String> {
+    runtime.set_thread_pinned(input)
 }
 
 #[tauri::command]
@@ -538,6 +546,7 @@ pub fn run() {
             sudex_create_thread,
             sudex_open_thread,
             sudex_delete_thread,
+            sudex_set_thread_pinned,
             sudex_start_turn,
             sudex_enqueue_prompt,
             sudex_cancel_queued_prompt,

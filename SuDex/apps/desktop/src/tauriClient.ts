@@ -32,6 +32,7 @@ import {
   type SaveProviderInput,
   type SelectModelInput,
   type SelectModelResult,
+  type SetThreadPinnedInput,
   type SetWorkspaceInput,
   type SkillsOverview,
   type StartTurnInput,
@@ -77,6 +78,9 @@ export function createTauriSuDexClient(): SuDexClient {
     },
     deleteThread(threadId: string) {
       return invoke<void>('sudex_delete_thread', { threadId });
+    },
+    setThreadPinned(input: SetThreadPinnedInput) {
+      return invoke<ThreadSummary>('sudex_set_thread_pinned', { input });
     },
     startTurn(input: StartTurnInput) {
       return invoke<StartTurnOutcome>('sudex_start_turn', { input });
@@ -244,10 +248,12 @@ export function createDefaultDesktopClient(): SuDexClient {
   const chunkDelayMs = Number.isFinite(rawDelay) && rawDelay >= 5 ? rawDelay : 35;
   const initialWorkspacePath = params.get('workspace');
   const seedMissingWorkspace = params.get('seedMissingWorkspace') === '1';
+  const emptyProjects = params.get('emptyProjects') === '1';
   return createInMemorySuDexClient({
     chunkDelayMs,
     seedSampleHistory: true,
     initialWorkspacePath,
     seedMissingWorkspace,
+    emptyProjects,
   });
 }

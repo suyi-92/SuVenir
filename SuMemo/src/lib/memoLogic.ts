@@ -1,4 +1,5 @@
 import type { Item, QuadrantKey, SearchHit } from '../types.ts';
+import { stripInlineMarkdown } from './markdownCodec.ts';
 
 export type NavSection =
   | 'today'
@@ -59,39 +60,54 @@ export function isDueTodayOrOverdue(item: Item, nowMs = Date.now()): boolean {
   return item.dueAt <= endOfLocalDay(nowMs);
 }
 
+function sortSectionItems(list: Item[]): Item[] {
+  return [...list].sort((a, b) => {
+    const aDone = a.status === 'done' || a.status === 'cancelled' ? 1 : 0;
+    const bDone = b.status === 'done' || b.status === 'cancelled' ? 1 : 0;
+    if (aDone !== bDone) return aDone - bDone;
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+    return b.updatedAt - a.updatedAt;
+  });
+}
+
 export function filterItems(items: readonly Item[], section: NavSection, nowMs = Date.now()): Item[] {
   if (section === 'trash') {
-    return items.filter((item) => item.trashedAt !== null);
+    return [...items]
+      .filter((item) => item.trashedAt !== null)
+      .sort((a, b) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0));
   }
   const active = items.filter((item) => item.trashedAt === null && !item.archived);
   switch (section) {
     case 'today':
-      return active.filter(
-        (item) =>
-          item.pinned ||
-          isDueTodayOrOverdue(item, nowMs) ||
-          (item.kind === 'todo' && item.status === 'open' && item.importance && item.urgency),
+      return sortSectionItems(
+        active.filter(
+          (item) =>
+            item.pinned ||
+            isDueTodayOrOverdue(item, nowMs) ||
+            (item.kind === 'todo' && item.status === 'open' && item.importance && item.urgency),
+        ),
       );
     case 'inbox':
-      return active.filter((item) => item.folderId === 'inbox');
+      return sortSectionItems(active.filter((item) => item.folderId === 'inbox'));
     case 'notes':
-      return active.filter((item) => item.kind === 'note');
+      return sortSectionItems(active.filter((item) => item.kind === 'note'));
     case 'todos':
-      return active.filter((item) => item.kind === 'todo');
+      return sortSectionItems(active.filter((item) => item.kind === 'todo'));
     case 'quadrant':
-      return active.filter((item) => item.kind === 'todo' || item.importance || item.urgency);
+      return sortSectionItems(active.filter((item) => item.kind === 'todo' || item.importance || item.urgency));
     case 'calendar':
-      return active.filter((item) => item.dueAt !== null || item.startAt !== null);
+      return sortSectionItems(active.filter((item) => item.dueAt !== null || item.startAt !== null));
     default:
       if (section.startsWith('folder:')) {
         const folderId = section.slice('folder:'.length);
-        return active.filter((item) => item.folderId === folderId);
+        return sortSectionItems(active.filter((item) => item.folderId === folderId));
       }
       if (section.startsWith('tag:')) {
         const tag = section.slice('tag:'.length).toLowerCase();
-        return active.filter((item) => item.tags.some((t) => t.toLowerCase() === tag));
+        return sortSectionItems(active.filter((item) => item.tags.some((t) => t.toLowerCase() === tag)));
       }
-      return active;
+      return sortSectionItems(active);
   }
 }
 
@@ -226,4 +242,119 @@ export function parseQuickCapture(
     title: stripped || raw.trim(),
     tags,
   };
+}
+
+export function formatDateInputValue(epochMs: number | null): string {
+  if (epochMs === null) return '';
+  const d = new Date(epochMs);
+  if (Number.isNaN(d.getTime())) return '';
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+export function parseDateInputValue(ymd: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd.trim());
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  const d = new Date(year, month, day, 18, 0, 0, 0);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.getTime();
+}
+
+export interface ChecklistProgress {
+  done: number;
+  total: number;
+}
+
+const CHECKLIST_LINE_RE = /^(\s*-\s*\[)([ xX])(\]\s*)(.*)$/;
+
+export function extractChecklistProgress(contentMd: string): ChecklistProgress | null {
+  if (!contentMd) return null;
+  let done = 0;
+  let total = 0;
+  for (const line of contentMd.split('\n')) {
+    const m = CHECKLIST_LINE_RE.exec(line);
+    if (m) {
+      total += 1;
+      if (m[2]!.toLowerCase() === 'x') done += 1;
+    }
+  }
+  return total > 0 ? { done, total } : null;
+}
+
+export function toggleChecklistLineAt(contentMd: string, lineIndex: number): string {
+  const lines = contentMd.split('\n');
+  const target = lines[lineIndex];
+  if (target === undefined) return contentMd;
+  const m = CHECKLIST_LINE_RE.exec(target);
+  if (!m) return contentMd;
+  const nextMark = m[2]!.toLowerCase() === 'x' ? ' ' : 'x';
+  lines[lineIndex] = `${m[1]}${nextMark}${m[3]}${m[4]}`;
+  return lines.join('\n');
+}
+
+export interface NotePreviewLine {
+  text: string;
+  check?: 'open' | 'done';
+  lineIndex: number;
+}
+
+export function extractNotePreviewLines(contentMd: string, maxLines = 4): NotePreviewLine[] {
+  if (!contentMd.trim()) return [];
+  const rawLines = contentMd.split('\n');
+  const out: NotePreviewLine[] = [];
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const raw = rawLines[i]!;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const m = CHECKLIST_LINE_RE.exec(raw);
+    if (m) {
+      const label = stripInlineMarkdown(m[4]!.trim());
+      if (label) {
+        out.push({
+          text: label,
+          check: m[2]!.toLowerCase() === 'x' ? 'done' : 'open',
+          lineIndex: i,
+        });
+      }
+    } else {
+      if (trimmed.startsWith('```') || /^(?:---+|\*\*\*+|___+)$/.test(trimmed)) continue;
+      const clean = stripInlineMarkdown(
+        trimmed.replace(/^(?:[-*]\s+|#{1,6}\s+|>\s*|\d+\.\s+)+/, '').trim(),
+      );
+      if (clean) {
+        out.push({ text: clean, lineIndex: i });
+      }
+    }
+    if (out.length >= maxLines) break;
+  }
+  return out;
+}
+
+export function handleMarkdownChecklistEnter(
+  contentMd: string,
+  caretPos: number,
+): { nextContent: string; nextCaret: number } | null {
+  const safePos = Math.max(0, Math.min(contentMd.length, caretPos));
+  const lineStart = contentMd.lastIndexOf('\n', safePos - 1) + 1;
+  const currentLine = contentMd.slice(lineStart, safePos);
+
+  const emptyMatch = /^([ \t]*)-\s*\[[ xX]\][ \t]*$/.exec(currentLine);
+  if (emptyMatch) {
+    const nextContent = `${contentMd.slice(0, lineStart)}${contentMd.slice(safePos)}`;
+    return { nextContent, nextCaret: lineStart };
+  }
+
+  const itemMatch = /^([ \t]*-[ \t]*\[)[ xX](\][ \t]+).+/.exec(currentLine);
+  if (itemMatch) {
+    const insert = `\n${itemMatch[1]} ${itemMatch[2]}`;
+    const nextContent = `${contentMd.slice(0, safePos)}${insert}${contentMd.slice(safePos)}`;
+    return { nextContent, nextCaret: safePos + insert.length };
+  }
+
+  return null;
 }

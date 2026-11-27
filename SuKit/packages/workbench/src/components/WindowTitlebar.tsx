@@ -62,6 +62,7 @@ export function WindowTitlebar({
   return (
     <header
       className={cx('sk-titlebar', className)}
+      data-has-center={center ? 'true' : undefined}
       data-tauri-drag-region={useManagedDrag ? undefined : ''}
       onDoubleClick={handleDoubleClick}
       onMouseDown={handleMouseDown}

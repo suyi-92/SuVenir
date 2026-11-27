@@ -97,9 +97,9 @@
     --sk-fg-on-accent: #ffffff;
     --sk-fg-on-ink: #faf9f5;
 
-    --sk-border: rgba(28, 25, 23, 0.10);
-    --sk-border-strong: rgba(28, 25, 23, 0.18);
-    --sk-border-subtle: rgba(28, 25, 23, 0.06);
+    --sk-border: rgba(28, 25, 23, 0.13);
+    --sk-border-strong: rgba(28, 25, 23, 0.21);
+    --sk-border-subtle: rgba(28, 25, 23, 0.075);
     --sk-border-focus: #c96442;
 
     --sk-accent: #c96442;
@@ -479,9 +479,9 @@
     --sk-tooltip-border: rgba(226, 229, 255, 0.17);
 
     --sk-fg: #f2f3fa;
-    --sk-fg-secondary: #c5c8de;
-    --sk-fg-muted: #8c91b0;
-    --sk-fg-subtle: #787ea0;
+    --sk-fg-secondary: #c8cbe0;
+    --sk-fg-muted: #989ec0;
+    --sk-fg-subtle: #8086a8;
     --sk-fg-on-accent: #ffffff;
     --sk-fg-on-ink: #11121d;
 
@@ -722,9 +722,9 @@
     --sk-fg-on-accent: #ffffff;
     --sk-fg-on-ink: #ffffff;
 
-    --sk-border: rgba(15, 23, 42, 0.10);
-    --sk-border-strong: rgba(15, 23, 42, 0.18);
-    --sk-border-subtle: rgba(15, 23, 42, 0.055);
+    --sk-border: rgba(15, 23, 42, 0.13);
+    --sk-border-strong: rgba(15, 23, 42, 0.21);
+    --sk-border-subtle: rgba(15, 23, 42, 0.075);
     --sk-border-focus: #0071e3;
 
     --sk-accent: #0071e3;
@@ -795,9 +795,9 @@
     --sk-rim-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.12);
 
     --sk-fg: #f1f5ff;
-    --sk-fg-secondary: #c3cfe4;
-    --sk-fg-muted: #8a99b5;
-    --sk-fg-subtle: #606f8c;
+    --sk-fg-secondary: #c6d2e7;
+    --sk-fg-muted: #98a7c4;
+    --sk-fg-subtle: #7888a6;
     --sk-fg-on-accent: #061322;
     --sk-fg-on-ink: #0d111a;
 

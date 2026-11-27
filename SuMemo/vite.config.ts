@@ -27,6 +27,17 @@ export default defineConfig({
         main: resolve(__dirname, 'index.html'),
         sticky: resolve(__dirname, 'sticky.html'),
       },
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/@tiptap') || id.includes('node_modules/prosemirror') || id.includes('node_modules/tippy')) {
+            return 'md-editor';
+          }
+          if (id.includes('node_modules/react') || id.includes('node_modules/lucide-react')) {
+            return 'ui-vendor';
+          }
+          return undefined;
+        },
+      },
     },
   },
 });

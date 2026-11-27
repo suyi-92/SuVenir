@@ -113,6 +113,7 @@ export {
   type DialogHandle,
   type DialogProps,
   type PopoverProps,
+  type ToastProviderProps,
   type TooltipProps,
 } from './components/Overlay.tsx';
 export {

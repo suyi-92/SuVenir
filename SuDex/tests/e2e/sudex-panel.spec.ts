@@ -271,24 +271,28 @@ test('Codex composer controls (reasoning effort, approval mode), collapsible rea
   await page.goto('/?streamDelay=15');
   await page.getByTestId('sudex-new-thread-btn').click();
 
-  // 1. Verify per-model auto-detected reasoning effort capabilities (GPT-5.4 -> 极高, Claude Sonnet 4.5 -> 高 without 极高, DeepSeek R1 -> fixed 思考, DeepSeek V3 -> hidden)
+  // 1. Verify per-model auto-detected reasoning effort capabilities & grouped provider headers
   await page.getByTestId('sudex-model-selector').click();
-  await page.getByRole('menuitem', { name: 'DeepSeek / OpenAI 兼容 · DeepSeek R1' }).click();
+  await expect(page.getByTestId('sudex-model-popover')).toContainText('OpenAI');
+  await expect(page.getByTestId('sudex-model-popover')).toContainText('Anthropic');
+  await expect(page.getByTestId('sudex-model-popover')).toContainText('DeepSeek');
+  await page.getByTestId('sudex-model-opt-deepseek-deepseek-reasoner').click();
   await expect(page.getByTestId('sudex-reasoning-selector')).toHaveCount(0);
   await expect(page.getByTestId('sudex-reasoning-fixed')).toBeVisible();
 
   await page.getByTestId('sudex-model-selector').click();
-  await page.getByRole('menuitem', { name: /^Anthropic Claude · Claude Sonnet 4\.5$/ }).click();
+  await page.getByTestId('sudex-model-opt-anthropic-claude-sonnet-4-5').click();
   await page.getByTestId('sudex-reasoning-selector').click();
-  await expect(page.getByRole('menuitem', { name: '思考强度：高' })).toBeVisible();
-  await expect(page.getByRole('menuitem', { name: '思考强度：极高' })).toHaveCount(0);
+  await expect(page.getByTestId('sudex-reasoning-opt-none')).toBeVisible();
+  await expect(page.getByTestId('sudex-reasoning-opt-high')).toBeVisible();
+  await expect(page.getByTestId('sudex-reasoning-opt-xhigh')).toHaveCount(0);
   await page.keyboard.press('Escape');
 
   await page.getByTestId('sudex-model-selector').click();
-  await page.getByRole('menuitem', { name: /^OpenAI · GPT-5\.4$/ }).click();
+  await page.getByTestId('sudex-model-opt-openai-gpt-5.4').click();
   await page.getByTestId('sudex-reasoning-selector').click();
-  await expect(page.getByRole('menuitem', { name: '思考强度：极高' })).toBeVisible();
-  await page.getByRole('menuitem', { name: '思考强度：高' }).click();
+  await expect(page.getByTestId('sudex-reasoning-opt-xhigh')).toBeVisible();
+  await page.getByTestId('sudex-reasoning-opt-high').click();
   await expect(page.getByTestId('sudex-reasoning-selector')).toContainText('高');
 
   const composer = page.getByTestId('sudex-composer-input');
@@ -326,10 +330,14 @@ test('Codex composer controls (reasoning effort, approval mode), collapsible rea
   await expect(composer).toHaveValue('保留我新写的草稿');
   await expect(page.getByTestId('sudex-retry-turn-btn')).toHaveCount(0);
 
-  // 3. Switch approval mode to WorkspaceAuto in workspace mode; verify sidebar mode hides approval mode toggle!
+  // 3. Switch approval mode to WorkspaceAuto & FullAccess in workspace mode; verify sidebar mode hides approval mode toggle!
   await page.getByTestId('sudex-approval-mode-selector').click();
-  await page.getByRole('menuitem', { name: '工作区改文件自动批准（命令仍确认）' }).click();
-  await expect(page.getByTestId('sudex-approval-mode-selector')).toContainText('工作区自动改文件');
+  await expect(page.getByTestId('sudex-approval-popover')).toContainText('应如何批准 SuDex 操作？');
+  await page.getByTestId('sudex-approval-opt-workspaceAuto').click();
+  await expect(page.getByTestId('sudex-approval-mode-selector')).toContainText('自动改码');
+  await page.getByTestId('sudex-approval-mode-selector').click();
+  await page.getByTestId('sudex-approval-opt-fullAccess').click();
+  await expect(page.getByTestId('sudex-approval-mode-selector')).toContainText('完全访问');
   await assertNoHorizontalOverflow(page);
 
   await page.setViewportSize({ width: 360, height: 760 });
@@ -531,5 +539,72 @@ test('P0 gateway compat presets, per-model capability overrides, pure-delta rAF 
   await page.getByTestId('sudex-provider-apikey-input').fill('sk-deepseek-p0-test');
   await page.getByTestId('sudex-save-provider-btn').click();
   await expect(page.getByTestId('sudex-settings-feedback')).toContainText('已保存服务商');
+  await assertNoHorizontalOverflow(page);
+});
+
+test('11-point UX refinements: flush 44px caption buttons, empty project indicator, pin conversation, pre-chat context window lock, 3 fork modes, and zero redundant tooltips/toasts', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await page.goto('/?tauriPreview=1&emptyProjects=1&streamDelay=15');
+
+  // 1. Frameless top-right 3 window caption buttons stretch flush to the 44px header
+  const winControls = page.getByTestId('sudex-win-controls');
+  await expect(winControls).toBeVisible();
+  const closeBox = await page.getByTestId('sudex-win-close').boundingBox();
+  expect(Math.round(closeBox!.height)).toBeGreaterThanOrEqual(43);
+  expect(Math.round(closeBox!.y)).toBe(0);
+
+  // 2. Empty projects section renders minimal "空" without duplicate add-project button, and rail items have no redundant `title`
+  await expect(page.getByTestId('sudex-rail-empty-projects')).toHaveText('空');
+  await expect(page.locator('[data-testid="sudex-rail-empty-add-project"]')).toHaveCount(0);
+  const firstRailBtn = page.locator('.sudex-rail-item button.sk-nav-btn').first();
+  await expect(firstRailBtn).not.toHaveAttribute('title', /.+/);
+
+  // 3. Pin conversation via inline pin button -> moves to "置顶" group, then unpin
+  const targetPinBtn = page.locator('[data-testid^="sudex-rail-pin-"]').first();
+  await firstRailBtn.hover();
+  await targetPinBtn.click();
+  await expect(page.getByTestId('sudex-rail-group-pinned')).toBeVisible();
+  const unpinBtn = page.locator('[data-testid^="sudex-rail-unpin-"]').first();
+  await page.locator('[data-testid^="sudex-rail-pinned-thread-"]').first().hover();
+  await unpinBtn.click();
+  await expect(page.getByTestId('sudex-rail-group-pinned')).toHaveCount(0);
+
+  // 4. Pre-chat configurable context window (supports quick presets AND arbitrary custom value input, locked once conversation starts)
+  await page.getByTestId('sudex-new-thread-btn').click();
+  await expect(page.getByTestId('sudex-context-usage')).toContainText('200K');
+  await page.getByTestId('sudex-context-usage').click();
+  const usagePop = page.getByTestId('sudex-usage-popover');
+  await expect(usagePop).toContainText('未开聊可设');
+  await page.getByTestId('sudex-context-preset-128K').click();
+  await expect(usagePop).toContainText('128,000 tok');
+
+  const customInput = page.getByTestId('sudex-thread-context-window-input');
+  await customInput.fill('272K');
+  await customInput.press('Enter');
+  await expect(usagePop).toContainText('272,000 tok');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('sudex-context-usage')).toContainText('272K');
+
+  const composer = page.getByTestId('sudex-composer-input');
+  await composer.fill('开启对话后验证上下文上限锁定与三种分叉方式');
+  await composer.press('Enter');
+  await expect(page.getByTestId('sudex-stop-btn')).toHaveCount(0);
+
+  await page.getByTestId('sudex-context-usage').click();
+  await expect(page.getByTestId('sudex-usage-popover')).toContainText('对话开启后已锁定');
+  await expect(page.getByTestId('sudex-thread-context-window-input')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  // 5. Open assistant 3-mode Fork popover and execute SummarySeed fork without redundant toast popup
+  await page.getByTestId('sudex-fork-turn-btn').last().click();
+  const forkPop = page.getByTestId('sudex-fork-popover');
+  await expect(forkPop).toBeVisible();
+  await expect(page.getByTestId('sudex-fork-mode-inclusive')).toBeVisible();
+  await expect(page.getByTestId('sudex-fork-mode-retry')).toBeVisible();
+  await page.getByTestId('sudex-fork-mode-summary').click();
+  await expect(page.locator('.sudex-header-title')).toContainText('摘要分叉');
+  await expect(page.getByText('已从该轮次创建新分叉会话')).toHaveCount(0);
   await assertNoHorizontalOverflow(page);
 });
