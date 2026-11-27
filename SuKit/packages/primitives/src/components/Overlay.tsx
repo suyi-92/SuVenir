@@ -248,16 +248,18 @@ export function Dialog({
                       <RadixDialog.Title className="sk-dialog-title">{shown.title}</RadixDialog.Title>
                       {shown.description ? <RadixDialog.Description className="sk-dialog-desc">{shown.description}</RadixDialog.Description> : null}
                     </div>
-                    <IconButton
-                      icon="close"
-                      size="sm"
-                      variant="ghost"
-                      label="关闭弹窗"
-                      className="sk-dialog-close"
-                      onClick={() => {
-                        if (owned.open) owned.changeOpen(false);
-                      }}
-                    />
+                    <Tooltip content="关闭弹窗">
+                      <IconButton
+                        icon="close"
+                        size="sm"
+                        variant="ghost"
+                        label="关闭弹窗"
+                        className="sk-dialog-close"
+                        onClick={() => {
+                          if (owned.open) owned.changeOpen(false);
+                        }}
+                      />
+                    </Tooltip>
                   </div>
                 ) : null}
                 <div ref={bodyScroll} className={cx('sk-dialog-body sk-scroll', shown.frameless && 'sk-dialog-body-frameless')}>
@@ -509,8 +511,8 @@ const TooltipCoordinatorContext = React.createContext<TooltipCoordinatorValue | 
 
 export function TooltipProvider({
   children,
-  delayDuration = 90,
-  skipDelayDuration = 260,
+  delayDuration = 65,
+  skipDelayDuration = 300,
 }: {
   children: React.ReactNode;
   delayDuration?: number;

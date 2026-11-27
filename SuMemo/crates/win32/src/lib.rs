@@ -23,6 +23,9 @@ mod imp {
     use std::thread;
     use windows::core::w;
     use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, WPARAM};
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+    };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
         MOD_SHIFT, VK_LBUTTON,
@@ -70,6 +73,15 @@ mod imp {
         }
         let hwnd = hwnd_from_raw(hwnd_raw);
         unsafe {
+            // Suppress Windows 11 DWM 1px system outer frame so transparent stickies leave zero frame residue
+            let border_none: u32 = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&border_none as *const u32).cast::<c_void>(),
+                std::mem::size_of::<u32>() as u32,
+            );
+
             let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             let mut next_ex = ex_style;
             match layer {
@@ -111,6 +123,15 @@ mod imp {
         }
         let hwnd = hwnd_from_raw(hwnd_raw);
         unsafe {
+            // Suppress Windows 11 DWM 1px system outer frame so transparent stickies leave zero frame residue
+            let border_none: u32 = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&border_none as *const u32).cast::<c_void>(),
+                std::mem::size_of::<u32>() as u32,
+            );
+
             let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             let next_ex = if enabled {
                 ex_style | (WS_EX_LAYERED.0 as isize) | (WS_EX_TRANSPARENT.0 as isize)
@@ -141,6 +162,15 @@ mod imp {
         let alpha = (clamped * 255.0).round() as u8;
         let hwnd = hwnd_from_raw(hwnd_raw);
         unsafe {
+            // Suppress Windows 11 DWM 1px system outer frame so transparent stickies leave zero frame residue
+            let border_none: u32 = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&border_none as *const u32).cast::<c_void>(),
+                std::mem::size_of::<u32>() as u32,
+            );
+
             let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             if (ex_style & (WS_EX_LAYERED.0 as isize)) == 0 {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style | (WS_EX_LAYERED.0 as isize));

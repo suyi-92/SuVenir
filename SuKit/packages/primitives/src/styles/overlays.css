@@ -318,17 +318,18 @@
   .sk-tooltip {
     z-index: var(--sk-z-tooltip);
     max-width: 280px;
-    padding: 5px 9px;
+    padding: 4.5px 8.5px;
     border-radius: var(--sk-radius-sm);
-    border: 1px solid var(--sk-tooltip-border, transparent);
-    background: var(--sk-tooltip-bg, var(--sk-fg));
-    color: var(--sk-tooltip-fg, var(--sk-fg-on-ink));
+    border: 1px solid var(--sk-tooltip-border, var(--sk-border-strong));
+    background: var(--sk-tooltip-bg, var(--sk-overlay-bg));
+    backdrop-filter: var(--sk-overlay-blur, blur(10px));
+    color: var(--sk-tooltip-fg, var(--sk-fg));
     font-size: var(--sk-text-xs);
     line-height: 1.35;
-    box-shadow: var(--sk-shadow-md);
+    box-shadow: var(--sk-shadow-sm);
     pointer-events: none;
     user-select: none;
-    animation: sk-fade-in 70ms var(--sk-ease);
+    animation: sk-fade-in 55ms var(--sk-ease);
   }
 
   /* Toast — anchored bottom-right so it never occludes titlebars, tabs, or inline warning banners */

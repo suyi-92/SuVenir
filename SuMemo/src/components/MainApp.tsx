@@ -1122,13 +1122,15 @@ function WorkbenchInner() {
             onStartDrag={inTauri ? handleStartDrag : undefined}
             leading={
               <Inline gap={1} align="center">
-                <IconButton
-                  size="xs"
-                  variant="ghost"
-                  label={sidebarOpen ? '收起侧栏' : '展开侧栏'}
-                  icon={<PanelLeft size={15} />}
-                  onClick={() => setSidebarOpen((v) => !v)}
-                />
+                <Tooltip content={sidebarOpen ? '收起侧栏' : '展开侧栏'} side="bottom">
+                  <IconButton
+                    size="xs"
+                    variant="ghost"
+                    label={sidebarOpen ? '收起侧栏' : '展开侧栏'}
+                    icon={<PanelLeft size={15} />}
+                    onClick={() => setSidebarOpen((v) => !v)}
+                  />
+                </Tooltip>
                 <span className="sm-brand">
                   <img src="/sumemo-32.png" alt="SuMemo" className="sm-brand-icon" />
                   <span>SuMemo</span>
@@ -1217,13 +1219,15 @@ function WorkbenchInner() {
             <div>
               <div className="sm-group-header">
                 <span>清单</span>
-                <IconButton
-                  size="xs"
-                  variant="ghost"
-                  label="新建清单"
-                  icon={<FolderPlus size={12} />}
-                  onClick={() => setFolderDialogOpen(true)}
-                />
+                <Tooltip content="新建清单">
+                  <IconButton
+                    size="xs"
+                    variant="ghost"
+                    label="新建清单"
+                    icon={<FolderPlus size={12} />}
+                    onClick={() => setFolderDialogOpen(true)}
+                  />
+                </Tooltip>
               </div>
               <Stack gap={1}>
                 {folders.map((folder) => {
@@ -1241,27 +1245,31 @@ function WorkbenchInner() {
                       onClick={() => setSection(`folder:${folder.id}`)}
                       hoverActions={
                         <>
-                          <IconButton
-                            size="xs"
-                            variant="ghost"
-                            label={`把清单 ${folder.name} 贴为独立桌面贴片`}
-                            icon={<Pin size={11} />}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleOpenSingleFolderSticky(folder);
-                            }}
-                          />
-                          {folder.id !== 'inbox' ? (
+                          <Tooltip content="贴为独立桌面贴片">
                             <IconButton
                               size="xs"
                               variant="ghost"
-                              label={`删除清单 ${folder.name}`}
-                              icon={<Trash2 size={12} />}
+                              label={`把清单 ${folder.name} 贴为独立桌面贴片`}
+                              icon={<Pin size={11} />}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setPendingDeleteFolder({ id: folder.id, name: folder.name });
+                                void handleOpenSingleFolderSticky(folder);
                               }}
                             />
+                          </Tooltip>
+                          {folder.id !== 'inbox' ? (
+                            <Tooltip content="删除清单">
+                              <IconButton
+                                size="xs"
+                                variant="ghost"
+                                label={`删除清单 ${folder.name}`}
+                                icon={<Trash2 size={12} />}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setPendingDeleteFolder({ id: folder.id, name: folder.name });
+                                }}
+                              />
+                            </Tooltip>
                           ) : null}
                         </>
                       }
@@ -1301,16 +1309,18 @@ function WorkbenchInner() {
                           active={section === `tag:${tag}`}
                           onClick={() => setSection(section === `tag:${tag}` ? 'today' : `tag:${tag}`)}
                           hoverActions={
-                            <IconButton
-                              size="xs"
-                              variant="ghost"
-                              label={`把 #${tag} 贴为独立桌面贴片`}
-                              icon={<Pin size={11} />}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleOpenSingleTagSticky(tag);
-                              }}
-                            />
+                            <Tooltip content="贴为独立桌面贴片">
+                              <IconButton
+                                size="xs"
+                                variant="ghost"
+                                label={`把 #${tag} 贴为独立桌面贴片`}
+                                icon={<Pin size={11} />}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleOpenSingleTagSticky(tag);
+                                }}
+                              />
+                            </Tooltip>
                           }
                         />
                       );
@@ -1412,16 +1422,18 @@ function WorkbenchInner() {
                               />
                             </Tooltip>
                           ) : null}
-                          <IconButton
-                            size="xs"
-                            variant="ghost"
-                            label={`从桌面收起 ${displayLabel}`}
-                            icon={<X size={11} />}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void client.closeSticky(win.id, false, ORIGIN_MAIN);
-                            }}
-                          />
+                          <Tooltip content="从桌面收起">
+                            <IconButton
+                              size="xs"
+                              variant="ghost"
+                              label={`从桌面收起 ${displayLabel}`}
+                              icon={<X size={11} />}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void client.closeSticky(win.id, false, ORIGIN_MAIN);
+                              }}
+                            />
+                          </Tooltip>
                         </Inline>
                       }
                     />
@@ -1469,21 +1481,22 @@ function WorkbenchInner() {
                           </span>
                           <span>{selectedItem.status === 'done' ? '已完成' : '待办事项'}</span>
                         </button>
-                        <button
-                          type="button"
-                          className="sm-sheet-switch-btn"
-                          title="切换为自由便签卡片"
-                          onClick={() =>
-                            void client.updateItem({
-                              id: selectedItem.id,
-                              kind: 'note',
-                              status: 'open',
-                              originWindowId: ORIGIN_MAIN,
-                            })
-                          }
-                        >
-                          转便签
-                        </button>
+                        <Tooltip content="切换为自由便签卡片">
+                          <button
+                            type="button"
+                            className="sm-sheet-switch-btn"
+                            onClick={() =>
+                              void client.updateItem({
+                                id: selectedItem.id,
+                                kind: 'note',
+                                status: 'open',
+                                originWindowId: ORIGIN_MAIN,
+                              })
+                            }
+                          >
+                            转便签
+                          </button>
+                        </Tooltip>
                       </>
                     ) : (
                       <>
@@ -1491,20 +1504,21 @@ function WorkbenchInner() {
                           <span className="sm-item-dot" data-sumemo-tint={selectedItem.colorToken} />
                           <span>便签卡片</span>
                         </span>
-                        <button
-                          type="button"
-                          className="sm-sheet-switch-btn"
-                          title="切换为可勾选待办事项"
-                          onClick={() =>
-                            void client.updateItem({
-                              id: selectedItem.id,
-                              kind: 'todo',
-                              originWindowId: ORIGIN_MAIN,
-                            })
-                          }
-                        >
-                          转待办
-                        </button>
+                        <Tooltip content="切换为可勾选待办事项">
+                          <button
+                            type="button"
+                            className="sm-sheet-switch-btn"
+                            onClick={() =>
+                              void client.updateItem({
+                                id: selectedItem.id,
+                                kind: 'todo',
+                                originWindowId: ORIGIN_MAIN,
+                              })
+                            }
+                          >
+                            转待办
+                          </button>
+                        </Tooltip>
                       </>
                     )}
                   </Inline>
@@ -1542,15 +1556,16 @@ function WorkbenchInner() {
                       </>
                     ) : (
                       <>
-                        <button
-                          type="button"
-                          className="sm-pin-desktop-btn"
-                          title="弹出为简洁独立的单张桌面便签"
-                          onClick={() => void handleOpenSingleItemSticky(selectedItem)}
-                        >
-                          <ExternalLink size={12} />
-                          <span>贴桌面</span>
-                        </button>
+                        <Tooltip content="弹出为独立桌面便签">
+                          <button
+                            type="button"
+                            className="sm-pin-desktop-btn"
+                            onClick={() => void handleOpenSingleItemSticky(selectedItem)}
+                          >
+                            <ExternalLink size={12} />
+                            <span>贴桌面</span>
+                          </button>
+                        </Tooltip>
 
                         <Tooltip content={selectedItem.pinned ? '取消置顶' : '置顶便签'}>
                           <IconButton
@@ -1683,13 +1698,15 @@ function WorkbenchInner() {
                       </>
                     )}
 
-                    <IconButton
-                      size="xs"
-                      variant="ghost"
-                      label="收起编辑区"
-                      icon={<X size={14} />}
-                      onClick={() => setSelectedId(null)}
-                    />
+                    <Tooltip content="收起编辑区">
+                      <IconButton
+                        size="xs"
+                        variant="ghost"
+                        label="收起编辑区"
+                        icon={<X size={14} />}
+                        onClick={() => setSelectedId(null)}
+                      />
+                    </Tooltip>
                   </Inline>
                 </div>
 
@@ -1759,8 +1776,9 @@ function WorkbenchInner() {
                             if (!open) setInlineFolderName('');
                           }}
                           align="start"
+                          tooltip="切换或新建所属清单"
                           trigger={
-                            <button type="button" className="sm-sheet-pill" title="切换或新建所属清单">
+                            <button type="button" className="sm-sheet-pill">
                               <Folder size={11} />
                               <span>{selectedFolderName}</span>
                             </button>
@@ -1832,12 +1850,12 @@ function WorkbenchInner() {
                           open={quadrantChipOpen}
                           onOpenChange={setQuadrantChipOpen}
                           align="start"
+                          tooltip="设置四象限重要紧急度"
                           trigger={
                             <button
                               type="button"
                               className="sm-sheet-pill"
                               data-active={selectedQuadrant ? 'true' : undefined}
-                              title="设置四象限重要紧急度"
                             >
                               <span
                                 className="sm-q-dot"
@@ -1898,6 +1916,7 @@ function WorkbenchInner() {
                           open={dateChipOpen}
                           onOpenChange={setDateChipOpen}
                           align="start"
+                          tooltip="设置提醒或截止日期"
                           trigger={
                             <button
                               type="button"
@@ -1906,7 +1925,6 @@ function WorkbenchInner() {
                               data-overdue={
                                 selectedDue?.overdue && selectedItem.status !== 'done' ? 'true' : undefined
                               }
-                              title="设置提醒或截止日期"
                             >
                               <Calendar size={11} />
                               <span>{selectedDue ? selectedDue.text : '设日期'}</span>
@@ -1998,16 +2016,16 @@ function WorkbenchInner() {
                             #{t}
                           </span>
                         ) : (
-                          <button
-                            key={t}
-                            type="button"
-                            className="sm-sheet-tag-pill"
-                            title={`移除标签 #${t}`}
-                            onClick={() => void handleRemoveTag(selectedItem, t)}
-                          >
-                            <span>#{t}</span>
-                            <X size={9} className="sm-sheet-tag-x" />
-                          </button>
+                          <Tooltip key={t} content={`移除标签 #${t}`}>
+                            <button
+                              type="button"
+                              className="sm-sheet-tag-pill"
+                              onClick={() => void handleRemoveTag(selectedItem, t)}
+                            >
+                              <span>#{t}</span>
+                              <X size={9} className="sm-sheet-tag-x" />
+                            </button>
+                          </Tooltip>
                         ),
                       )}
 
@@ -2184,14 +2202,15 @@ function WorkbenchInner() {
                 value={captureTitle}
                 onChange={(e) => setCaptureTitle(e.target.value)}
               />
-              <button
-                type="button"
-                className="sm-kind-pill"
-                title="点击切换新建类型"
-                onClick={() => setCaptureKind((k) => (k === 'note' ? 'todo' : 'note'))}
-              >
-                {captureKind === 'note' ? '便签' : '待办'}
-              </button>
+              <Tooltip content="点击切换便签 / 待办">
+                <button
+                  type="button"
+                  className="sm-kind-pill"
+                  onClick={() => setCaptureKind((k) => (k === 'note' ? 'todo' : 'note'))}
+                >
+                  {captureKind === 'note' ? '便签' : '待办'}
+                </button>
+              </Tooltip>
             </form>
           ) : null}
 
@@ -2224,20 +2243,22 @@ function WorkbenchInner() {
                             {qItems.filter((i) => i.status === 'open').length}
                           </span>
                         </span>
-                        <IconButton
-                          size="xs"
-                          variant="ghost"
-                          label={`在${q.title}新增`}
-                          icon={<Plus size={13} />}
-                          onClick={(e) => {
-                            e.currentTarget.blur();
-                            void handleCreateBlank({
-                              kind: 'todo',
-                              importance: q.importance,
-                              urgency: q.urgency,
-                            });
-                          }}
-                        />
+                        <Tooltip content={`在「${q.title}」新增`}>
+                          <IconButton
+                            size="xs"
+                            variant="ghost"
+                            label={`在${q.title}新增`}
+                            icon={<Plus size={13} />}
+                            onClick={(e) => {
+                              e.currentTarget.blur();
+                              void handleCreateBlank({
+                                kind: 'todo',
+                                importance: q.importance,
+                                urgency: q.urgency,
+                              });
+                            }}
+                          />
+                        </Tooltip>
                       </div>
                       <Stack gap={1}>
                         {qItems.length === 0 ? (
@@ -2284,35 +2305,39 @@ function WorkbenchInner() {
               <div className="sm-cal-view">
                 <div className="sm-cal-head">
                   <Inline gap={1} align="center">
-                    <IconButton
-                      size="xs"
-                      variant="ghost"
-                      label="上个月"
-                      icon={<ChevronLeft size={14} />}
-                      onClick={() =>
-                        setCalMonth((prev) =>
-                          prev.month === 0
-                            ? { year: prev.year - 1, month: 11 }
-                            : { year: prev.year, month: prev.month - 1 },
-                        )
-                      }
-                    />
+                    <Tooltip content="上个月">
+                      <IconButton
+                        size="xs"
+                        variant="ghost"
+                        label="上个月"
+                        icon={<ChevronLeft size={14} />}
+                        onClick={() =>
+                          setCalMonth((prev) =>
+                            prev.month === 0
+                              ? { year: prev.year - 1, month: 11 }
+                              : { year: prev.year, month: prev.month - 1 },
+                          )
+                        }
+                      />
+                    </Tooltip>
                     <Text size="sm" weight="semibold">
                       {calMonth.year} 年 {calMonth.month + 1} 月
                     </Text>
-                    <IconButton
-                      size="xs"
-                      variant="ghost"
-                      label="下个月"
-                      icon={<ChevronRight size={14} />}
-                      onClick={() =>
-                        setCalMonth((prev) =>
-                          prev.month === 11
-                            ? { year: prev.year + 1, month: 0 }
-                            : { year: prev.year, month: prev.month + 1 },
-                        )
-                      }
-                    />
+                    <Tooltip content="下个月">
+                      <IconButton
+                        size="xs"
+                        variant="ghost"
+                        label="下个月"
+                        icon={<ChevronRight size={14} />}
+                        onClick={() =>
+                          setCalMonth((prev) =>
+                            prev.month === 11
+                              ? { year: prev.year + 1, month: 0 }
+                              : { year: prev.year, month: prev.month + 1 },
+                          )
+                        }
+                      />
+                    </Tooltip>
                   </Inline>
                   <Button
                     size="xs"
@@ -2361,19 +2386,20 @@ function WorkbenchInner() {
                       >
                         <div className="sm-cal-cell-head">
                           <span className="sm-cal-day">{cell.date.getDate()}</span>
-                          <button
-                            type="button"
-                            className="sm-cal-add-btn"
-                            aria-label={`在 ${cell.date.getMonth() + 1}月${cell.date.getDate()}日 新增待办`}
-                            title="新增当日待办"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedCalDayMs(cell.dayStartMs);
-                              createOnDay();
-                            }}
-                          >
-                            <Plus size={11} />
-                          </button>
+                          <Tooltip content="新增当日待办">
+                            <button
+                              type="button"
+                              className="sm-cal-add-btn"
+                              aria-label={`在 ${cell.date.getMonth() + 1}月${cell.date.getDate()}日 新增待办`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedCalDayMs(cell.dayStartMs);
+                                createOnDay();
+                              }}
+                            >
+                              <Plus size={11} />
+                            </button>
+                          </Tooltip>
                         </div>
                         {dayItems.slice(0, 2).map((it) => (
                           <div

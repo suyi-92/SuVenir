@@ -724,6 +724,21 @@ function StickyBoardInner() {
   const clickThrough = stickyCfg?.clickThrough ?? false;
   const targetStickyId = stickyCfg?.id ?? windowId;
 
+  React.useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (opacity < 0.18) {
+      document.documentElement.dataset.stickyClearTone = clearTone;
+      delete document.documentElement.dataset.stickyTint;
+    } else {
+      delete document.documentElement.dataset.stickyClearTone;
+      document.documentElement.dataset.stickyTint = activeColor;
+    }
+    return () => {
+      delete document.documentElement.dataset.stickyClearTone;
+      delete document.documentElement.dataset.stickyTint;
+    };
+  }, [activeColor, clearTone, opacity]);
+
   const syncPassthroughHotspot = React.useCallback(() => {
     if (!inTauri) return;
     const btn = passthroughBtnRef.current;
@@ -983,7 +998,7 @@ function StickyBoardInner() {
     >
       {/* Sleek draggable top bar (becomes a 40px rounded pill capsule when collapsed) */}
       <header className="sm-board-header" onMouseDown={handleHeaderMouseDown}>
-        <div className="sm-board-brand" title={collapsed ? '双击或点右侧箭头展开贴片' : undefined}>
+        <div className="sm-board-brand">
           {renderSingleHeaderIcon()}
           <span className="sm-board-name">{singleHeaderMeta.title}</span>
           {singleHeaderMeta.count !== null ? (
@@ -1062,13 +1077,15 @@ function StickyBoardInner() {
                     <span className="sm-sticky-pop-title">
                       {isSingleMode ? '贴片设置' : '大贴条设置'}
                     </span>
-                    <IconButton
-                      size="xs"
-                      variant="ghost"
-                      label="关闭设置面板"
-                      icon={<X size={13} />}
-                      onClick={() => setSettingsOpen(false)}
-                    />
+                    <Tooltip content="关闭">
+                      <IconButton
+                        size="xs"
+                        variant="ghost"
+                        label="关闭设置面板"
+                        icon={<X size={13} />}
+                        onClick={() => setSettingsOpen(false)}
+                      />
+                    </Tooltip>
                   </div>
 
                   <Stack gap={1}>
@@ -1276,15 +1293,16 @@ function StickyBoardInner() {
                     >
                       <span className="sm-board-tab-label">{tab.label}</span>
                       {boardState.tabs.length > 1 ? (
-                        <button
-                          type="button"
-                          className="sm-board-tab-close"
-                          aria-label={`移出标签 ${tab.label}`}
-                          title="从贴条移出（中键快捷关闭）"
-                          onClick={(e) => handleRemoveTab(e, tab.id)}
-                        >
-                          <X size={9} strokeWidth={2.2} />
-                        </button>
+                        <Tooltip content="移出标签（中键关闭）">
+                          <button
+                            type="button"
+                            className="sm-board-tab-close"
+                            aria-label={`移出标签 ${tab.label}`}
+                            onClick={(e) => handleRemoveTab(e, tab.id)}
+                          >
+                            <X size={9} strokeWidth={2.2} />
+                          </button>
+                        </Tooltip>
                       ) : null}
                     </div>
                   );
@@ -1295,6 +1313,7 @@ function StickyBoardInner() {
                 open={addTabOpen}
                 onOpenChange={setAddTabOpen}
                 align="end"
+                tooltip="添加标签页"
                 className="sm-sticky-popover"
                 trigger={
                   <IconButton
@@ -1308,13 +1327,15 @@ function StickyBoardInner() {
                 <div className="sm-add-tab-pop">
                   <div className="sm-sticky-pop-head">
                     <span className="sm-sticky-pop-title">添加到大贴条</span>
-                    <IconButton
-                      size="xs"
-                      variant="ghost"
-                      label="关闭添加面板"
-                      icon={<X size={13} />}
-                      onClick={() => setAddTabOpen(false)}
-                    />
+                    <Tooltip content="关闭">
+                      <IconButton
+                        size="xs"
+                        variant="ghost"
+                        label="关闭添加面板"
+                        icon={<X size={13} />}
+                        onClick={() => setAddTabOpen(false)}
+                      />
+                    </Tooltip>
                   </div>
 
                   <div className="sm-board-pop-label">视图</div>
@@ -1451,42 +1472,44 @@ function StickyBoardInner() {
                             label={activeItem.status === 'done' ? '已完成' : '待办'}
                             onCheckedChange={() => void handleToggleDone(activeItem)}
                           />
+                          <Tooltip content="转为普通便签">
+                            <button
+                              type="button"
+                              className="sm-meta-trigger"
+                              onClick={() =>
+                                void client
+                                  .updateItem({
+                                    id: activeItem.id,
+                                    kind: 'note',
+                                    status: 'open',
+                                    originWindowId: originId,
+                                  })
+                                  .then(() => loadSnapshot())
+                              }
+                            >
+                              转为便签
+                            </button>
+                          </Tooltip>
+                        </>
+                      ) : (
+                        <Tooltip content="转为待办事项">
                           <button
                             type="button"
                             className="sm-meta-trigger"
-                            title="转为普通便签"
                             onClick={() =>
                               void client
                                 .updateItem({
                                   id: activeItem.id,
-                                  kind: 'note',
-                                  status: 'open',
+                                  kind: 'todo',
                                   originWindowId: originId,
                                 })
                                 .then(() => loadSnapshot())
                             }
                           >
-                            转为便签
+                            <CheckSquare size={11} />
+                            <span>转为待办</span>
                           </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          className="sm-meta-trigger"
-                          title="转为待办"
-                          onClick={() =>
-                            void client
-                              .updateItem({
-                                id: activeItem.id,
-                                kind: 'todo',
-                                originWindowId: originId,
-                              })
-                              .then(() => loadSnapshot())
-                          }
-                        >
-                          <CheckSquare size={11} />
-                          <span>转为待办</span>
-                        </button>
+                        </Tooltip>
                       )}
                     </Inline>
 
@@ -1498,66 +1521,69 @@ function StickyBoardInner() {
                             currentQ === q.key &&
                             (activeItem.kind === 'todo' || activeItem.importance || activeItem.urgency);
                           return (
-                            <button
-                              key={q.key}
-                              type="button"
-                              className="sm-board-q-pick"
-                              data-active={isQ ? 'true' : undefined}
-                              title={`设为「${q.title}」`}
-                              aria-label={`设为${q.title}`}
-                              onClick={() => void handleDropToQuadrant(activeItem.id, q.key)}
-                            >
-                              <span className="sm-q-dot" data-q={q.key} />
-                            </button>
+                            <Tooltip key={q.key} content={`设为「${q.title}」`}>
+                              <button
+                                type="button"
+                                className="sm-board-q-pick"
+                                data-active={isQ ? 'true' : undefined}
+                                aria-label={`设为${q.title}`}
+                                onClick={() => void handleDropToQuadrant(activeItem.id, q.key)}
+                              >
+                                <span className="sm-q-dot" data-q={q.key} />
+                              </button>
+                            </Tooltip>
                           );
                         })}
                       </div>
 
-                      <button
-                        type="button"
-                        className="sm-meta-trigger"
-                        data-active={
-                          activeItem.dueAt !== null && isSameLocalDay(activeItem.dueAt, Date.now())
-                            ? 'true'
-                            : undefined
-                        }
-                        title="切换今日截止"
-                        onClick={() => {
-                          const isDueToday =
-                            activeItem.dueAt !== null && isSameLocalDay(activeItem.dueAt, Date.now());
-                          const d = new Date();
-                          d.setHours(18, 0, 0, 0);
-                          void client
-                            .updateItem({
-                              id: activeItem.id,
-                              dueAt: isDueToday ? null : d.getTime(),
-                              originWindowId: originId,
-                            })
-                            .then(() => loadSnapshot());
-                        }}
-                      >
-                        <Calendar size={11} />
-                        <span>{activeItem.dueAt ? formatDueLabel(activeItem.dueAt)?.text ?? '日期' : '今天'}</span>
-                      </button>
+                      <Tooltip content="切换今日截止">
+                        <button
+                          type="button"
+                          className="sm-meta-trigger"
+                          data-active={
+                            activeItem.dueAt !== null && isSameLocalDay(activeItem.dueAt, Date.now())
+                              ? 'true'
+                              : undefined
+                          }
+                          onClick={() => {
+                            const isDueToday =
+                              activeItem.dueAt !== null && isSameLocalDay(activeItem.dueAt, Date.now());
+                            const d = new Date();
+                            d.setHours(18, 0, 0, 0);
+                            void client
+                              .updateItem({
+                                id: activeItem.id,
+                                dueAt: isDueToday ? null : d.getTime(),
+                                originWindowId: originId,
+                              })
+                              .then(() => loadSnapshot());
+                          }}
+                        >
+                          <Calendar size={11} />
+                          <span>{activeItem.dueAt ? formatDueLabel(activeItem.dueAt)?.text ?? '日期' : '今天'}</span>
+                        </button>
+                      </Tooltip>
 
-                      <IconButton
-                        size="xs"
-                        variant="ghost"
-                        label="移入回收站"
-                        icon={<Trash2 size={12} />}
-                        onClick={() => {
-                          const id = activeItem.id;
-                          ephemeralIdsRef.current.delete(id);
-                          setFocusedItemId(null);
-                          void client.trashItem(id, originId).then(async () => {
-                            if (activeTab.kind === 'item' && boardState.tabs.length > 1) {
-                              await commitBoardState(removeBoardTab(boardState, activeTab.id));
-                            } else {
-                              await loadSnapshot();
-                            }
-                          });
-                        }}
-                      />
+                      <Tooltip content="移入回收站">
+                        <IconButton
+                          size="xs"
+                          variant="ghost"
+                          label="移入回收站"
+                          icon={<Trash2 size={12} />}
+                          onClick={() => {
+                            const id = activeItem.id;
+                            ephemeralIdsRef.current.delete(id);
+                            setFocusedItemId(null);
+                            void client.trashItem(id, originId).then(async () => {
+                              if (activeTab.kind === 'item' && boardState.tabs.length > 1) {
+                                await commitBoardState(removeBoardTab(boardState, activeTab.id));
+                              } else {
+                                await loadSnapshot();
+                              }
+                            });
+                          }}
+                        />
+                      </Tooltip>
                     </Inline>
                   </div>
                 ) : null}
@@ -1659,25 +1685,27 @@ function StickyBoardInner() {
                           <span>{q.title}</span>
                           <span className="sm-nav-count">{list.length}</span>
                         </span>
-                        <IconButton
-                          size="xs"
-                          variant="ghost"
-                          label={`在${q.title}新建`}
-                          icon={<Plus size={12} />}
-                          onClick={async () => {
-                            const created = await client.createItem({
-                              kind: 'todo',
-                              title: '',
-                              importance: q.importance,
-                              urgency: q.urgency,
-                              originWindowId: originId,
-                            });
-                            ephemeralIdsRef.current.add(created.id);
-                            await loadSnapshot();
-                            setFocusedItemId(created.id);
-                            requestAnimationFrame(() => noteTitleRef.current?.focus());
-                          }}
-                        />
+                        <Tooltip content={`在「${q.title}」新建`}>
+                          <IconButton
+                            size="xs"
+                            variant="ghost"
+                            label={`在${q.title}新建`}
+                            icon={<Plus size={12} />}
+                            onClick={async () => {
+                              const created = await client.createItem({
+                                kind: 'todo',
+                                title: '',
+                                importance: q.importance,
+                                urgency: q.urgency,
+                                originWindowId: originId,
+                              });
+                              ephemeralIdsRef.current.add(created.id);
+                              await loadSnapshot();
+                              setFocusedItemId(created.id);
+                              requestAnimationFrame(() => noteTitleRef.current?.focus());
+                            }}
+                          />
+                        </Tooltip>
                       </div>
                       {list.length === 0 ? (
                         <div className="sm-board-q-empty">拖入或点 + 添加</div>
@@ -1716,35 +1744,39 @@ function StickyBoardInner() {
               <div className="sm-board-cal">
                 <div className="sm-cal-head" style={{ marginBottom: 8 }}>
                   <Inline gap={1} align="center">
-                    <IconButton
-                      size="xs"
-                      variant="ghost"
-                      label="上个月"
-                      icon={<ChevronLeft size={13} />}
-                      onClick={() =>
-                        setCalMonth((prev) =>
-                          prev.month === 0
-                            ? { year: prev.year - 1, month: 11 }
-                            : { year: prev.year, month: prev.month - 1 },
-                        )
-                      }
-                    />
+                    <Tooltip content="上个月">
+                      <IconButton
+                        size="xs"
+                        variant="ghost"
+                        label="上个月"
+                        icon={<ChevronLeft size={13} />}
+                        onClick={() =>
+                          setCalMonth((prev) =>
+                            prev.month === 0
+                              ? { year: prev.year - 1, month: 11 }
+                              : { year: prev.year, month: prev.month - 1 },
+                          )
+                        }
+                      />
+                    </Tooltip>
                     <Text size="xs" weight="semibold">
                       {calMonth.year}年{calMonth.month + 1}月
                     </Text>
-                    <IconButton
-                      size="xs"
-                      variant="ghost"
-                      label="下个月"
-                      icon={<ChevronRight size={13} />}
-                      onClick={() =>
-                        setCalMonth((prev) =>
-                          prev.month === 11
-                            ? { year: prev.year + 1, month: 0 }
-                            : { year: prev.year, month: prev.month + 1 },
-                        )
-                      }
-                    />
+                    <Tooltip content="下个月">
+                      <IconButton
+                        size="xs"
+                        variant="ghost"
+                        label="下个月"
+                        icon={<ChevronRight size={13} />}
+                        onClick={() =>
+                          setCalMonth((prev) =>
+                            prev.month === 11
+                              ? { year: prev.year + 1, month: 0 }
+                              : { year: prev.year, month: prev.month + 1 },
+                          )
+                        }
+                      />
+                    </Tooltip>
                   </Inline>
                   <button
                     type="button"

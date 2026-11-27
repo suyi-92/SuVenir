@@ -10,7 +10,7 @@ import { TextSelection } from '@tiptap/pm/state';
 import { BubbleMenu, EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { Bold, CheckSquare, Code, Highlighter, Italic, Strikethrough } from 'lucide-react';
-import { isImeComposingEvent } from '@sukit/primitives';
+import { isImeComposingEvent, Tooltip } from '@sukit/primitives';
 import { docToMarkdown, markdownToDoc } from '../lib/markdownCodec.ts';
 
 export interface MarkdownEditorHandle {
@@ -417,73 +417,79 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
             }}
           >
             <div className="sm-md-bubble" role="toolbar" aria-label="文本格式">
-              <button
-                type="button"
-                className="sm-md-bubble-btn"
-                data-active={editor.isActive('bold') ? 'true' : undefined}
-                title="加粗 (Ctrl+B)"
-                aria-label="加粗"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => editor.chain().focus().toggleBold().run()}
-              >
-                <Bold size={13} strokeWidth={2.1} />
-              </button>
-              <button
-                type="button"
-                className="sm-md-bubble-btn"
-                data-active={editor.isActive('italic') ? 'true' : undefined}
-                title="斜体 (Ctrl+I)"
-                aria-label="斜体"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => editor.chain().focus().toggleItalic().run()}
-              >
-                <Italic size={13} strokeWidth={2} />
-              </button>
-              <button
-                type="button"
-                className="sm-md-bubble-btn"
-                data-active={editor.isActive('highlight') ? 'true' : undefined}
-                title="荧光高亮"
-                aria-label="荧光高亮"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => editor.chain().focus().toggleHighlight().run()}
-              >
-                <Highlighter size={13} strokeWidth={1.9} />
-              </button>
-              <button
-                type="button"
-                className="sm-md-bubble-btn"
-                data-active={editor.isActive('code') ? 'true' : undefined}
-                title="行内代码 (Ctrl+E)"
-                aria-label="行内代码"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => editor.chain().focus().toggleCode().run()}
-              >
-                <Code size={13} strokeWidth={2} />
-              </button>
-              <button
-                type="button"
-                className="sm-md-bubble-btn"
-                data-active={editor.isActive('strike') ? 'true' : undefined}
-                title="删除线"
-                aria-label="删除线"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => editor.chain().focus().toggleStrike().run()}
-              >
-                <Strikethrough size={13} strokeWidth={2} />
-              </button>
+              <Tooltip content="加粗 (Ctrl+B)" side="top" sideOffset={8}>
+                <button
+                  type="button"
+                  className="sm-md-bubble-btn"
+                  data-active={editor.isActive('bold') ? 'true' : undefined}
+                  aria-label="加粗"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => editor.chain().focus().toggleBold().run()}
+                >
+                  <Bold size={13} strokeWidth={2.1} />
+                </button>
+              </Tooltip>
+              <Tooltip content="斜体 (Ctrl+I)" side="top" sideOffset={8}>
+                <button
+                  type="button"
+                  className="sm-md-bubble-btn"
+                  data-active={editor.isActive('italic') ? 'true' : undefined}
+                  aria-label="斜体"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => editor.chain().focus().toggleItalic().run()}
+                >
+                  <Italic size={13} strokeWidth={2} />
+                </button>
+              </Tooltip>
+              <Tooltip content="荧光高亮" side="top" sideOffset={8}>
+                <button
+                  type="button"
+                  className="sm-md-bubble-btn"
+                  data-active={editor.isActive('highlight') ? 'true' : undefined}
+                  aria-label="荧光高亮"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => editor.chain().focus().toggleHighlight().run()}
+                >
+                  <Highlighter size={13} strokeWidth={1.9} />
+                </button>
+              </Tooltip>
+              <Tooltip content="行内代码 (Ctrl+E)" side="top" sideOffset={8}>
+                <button
+                  type="button"
+                  className="sm-md-bubble-btn"
+                  data-active={editor.isActive('code') ? 'true' : undefined}
+                  aria-label="行内代码"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => editor.chain().focus().toggleCode().run()}
+                >
+                  <Code size={13} strokeWidth={2} />
+                </button>
+              </Tooltip>
+              <Tooltip content="删除线" side="top" sideOffset={8}>
+                <button
+                  type="button"
+                  className="sm-md-bubble-btn"
+                  data-active={editor.isActive('strike') ? 'true' : undefined}
+                  aria-label="删除线"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => editor.chain().focus().toggleStrike().run()}
+                >
+                  <Strikethrough size={13} strokeWidth={2} />
+                </button>
+              </Tooltip>
               <span className="sm-md-bubble-sep" />
-              <button
-                type="button"
-                className="sm-md-bubble-btn"
-                data-active={editor.isActive('taskList') ? 'true' : undefined}
-                title="转为待办勾选框"
-                aria-label="转为待办勾选框"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => editor.chain().focus().toggleTaskList().run()}
-              >
-                <CheckSquare size={13} strokeWidth={1.9} />
-              </button>
+              <Tooltip content="转为待办勾选框" side="top" sideOffset={8}>
+                <button
+                  type="button"
+                  className="sm-md-bubble-btn"
+                  data-active={editor.isActive('taskList') ? 'true' : undefined}
+                  aria-label="转为待办勾选框"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => editor.chain().focus().toggleTaskList().run()}
+                >
+                  <CheckSquare size={13} strokeWidth={1.9} />
+                </button>
+              </Tooltip>
             </div>
           </BubbleMenu>
         ) : null}

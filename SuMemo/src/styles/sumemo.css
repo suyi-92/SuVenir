@@ -2026,6 +2026,25 @@ html[data-sumemo-surface="sticky"] #root {
   background: transparent;
 }
 
+/* Context-adaptive tooltip colors on desktop stickies (matches paper tint or full-clear wallpaper tone) */
+html[data-sumemo-surface="sticky"][data-sukit-mode="light"][data-sticky-tint]:not([data-sticky-tint="default"]) {
+  --sk-tooltip-bg: color-mix(in srgb, var(--sumemo-tint-bg) 82%, #ffffff);
+  --sk-tooltip-fg: var(--sk-fg);
+  --sk-tooltip-border: var(--sumemo-tint-border);
+}
+
+html[data-sumemo-surface="sticky"][data-sticky-clear-tone="light"] {
+  --sk-tooltip-bg: rgba(15, 23, 42, 0.88);
+  --sk-tooltip-fg: #f8fafc;
+  --sk-tooltip-border: rgba(248, 250, 252, 0.22);
+}
+
+html[data-sumemo-surface="sticky"][data-sticky-clear-tone="dark"] {
+  --sk-tooltip-bg: rgba(255, 255, 255, 0.94);
+  --sk-tooltip-fg: #0f172a;
+  --sk-tooltip-border: rgba(15, 23, 42, 0.18);
+}
+
 /* Browser-only subtle desktop wallpaper backdrop when testing background transparency */
 html[data-sumemo-surface="sticky"][data-preview-wallpaper="true"] body {
   background-color: #dce4ee;
@@ -2052,7 +2071,7 @@ html[data-sumemo-surface="sticky"][data-preview-wallpaper="true"][data-preview-c
   --sm-bg-pct: calc(var(--sm-bg-alpha) * 100%);
   --sm-board-border: color-mix(
     in srgb,
-    var(--sumemo-tint-border) calc(max(var(--sm-bg-alpha), 0.22) * 100%),
+    var(--sumemo-tint-border) calc(var(--sm-bg-alpha) * var(--sm-bg-alpha) * 100%),
     transparent
   );
   --sm-board-input-bg: color-mix(
@@ -2100,9 +2119,13 @@ html[data-sumemo-surface="sticky"][data-preview-wallpaper="true"][data-preview-c
   );
 }
 
-/* At near-0% background ("全透悬浮"): ZERO blurry text-shadow; pure razor-sharp floating ink */
-.sm-board-root[data-ultra-clear="true"] {
+/* At near-0% background ("全透悬浮"): ZERO blurry text-shadow and ZERO frame border residue (even on hover/focus) */
+.sm-board-root:not([data-collapsed="true"])[data-ultra-clear="true"],
+.sm-board-root:not([data-collapsed="true"])[data-ultra-clear="true"]:hover,
+.sm-board-root:not([data-collapsed="true"])[data-ultra-clear="true"]:focus-within {
   border-color: transparent;
+  box-shadow: none;
+  outline: none;
   text-shadow: none;
 }
 
@@ -2146,10 +2169,6 @@ html[data-sumemo-surface="sticky"][data-preview-wallpaper="true"][data-preview-c
 
 .sm-board-root[data-ultra-clear="true"] .sm-board-header {
   background: transparent;
-}
-
-.sm-board-root[data-ultra-clear="true"]:hover {
-  border-color: var(--sk-border);
 }
 
 /* Mouse passthrough mode: pass clicks through body while keeping the passthrough toggle button ALWAYS clickable */
