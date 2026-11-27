@@ -4725,7 +4725,7 @@ export function SuDexPanel({
                 ) : null}
 
                 {settingsTab === 'models' ? (
-                  <div className="sudex-codex-flat-page">
+                  <div className="sudex-codex-flat-page" data-testid="sudex-models-tab-panel">
                     {hideSubViewChrome ? (
                       <div className="sudex-codex-page-head">
                         <div className="sudex-codex-page-head-main">
@@ -4734,98 +4734,112 @@ export function SuDexPanel({
                             配置模型服务商、接口地址与凭据箱密钥，支持一键拉取模型与导入本机 Codex 配置
                           </p>
                         </div>
+                        <div className="sudex-codex-page-actions">
+                          {PROVIDER_PRESETS.map((preset) => (
+                            <Button
+                              key={preset.id}
+                              variant="secondary"
+                              size="sm"
+                              icon={<Plus size={13} strokeWidth={1.8} />}
+                              onClick={() => handleStartCreateProvider(preset)}
+                              data-testid={`sudex-preset-${preset.id}`}
+                            >
+                              {preset.buttonLabel}
+                            </Button>
+                          ))}
+                          {client.importCodexConfig ? (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              icon={<Download size={13} strokeWidth={1.7} />}
+                              loading={importingCodex}
+                              onClick={() => void handleImportCodexConfig()}
+                              data-testid="sudex-import-codex-btn"
+                            >
+                              导入本机 Codex 配置
+                            </Button>
+                          ) : null}
+                        </div>
                       </div>
                     ) : null}
-                    <div className="sudex-provider-split">
-                    <aside className="sudex-provider-nav" aria-label="模型服务商列表">
-                      <div className="sudex-provider-nav-heading">
-                        <Text size="small" tone="muted">
-                          服务商
-                        </Text>
-                      </div>
-                      <div className="sudex-provider-list">
+
+                    <div className="sudex-provider-selector-bar" aria-label="模型服务商切换">
+                      <div className="sudex-provider-pills">
                         {providers.map((p) => {
                           const isSelected = !isCreatingProvider && selectedSettingsId === p.id;
                           const isReady = p.hasApiKey || p.isLocalLoopback;
                           return (
-                            <div
+                            <button
                               key={p.id}
-                              className="sudex-provider-nav-item"
+                              type="button"
+                              className="sudex-provider-pill"
                               data-active={isSelected ? 'true' : undefined}
+                              onClick={() => syncSettingsDraftFromProvider(p)}
+                              title={
+                                p.hasApiKey
+                                  ? `${p.name}（已配置 API 密钥）`
+                                  : p.isLocalLoopback
+                                    ? `${p.name}（本地回环免密钥）`
+                                    : `${p.name}（尚未配置密钥）`
+                              }
                             >
-                              <div className="sudex-provider-nav-btn">
-                                <NavItem
-                                  compact
-                                  active={isSelected}
-                                  label={p.name}
-                                  onClick={() => syncSettingsDraftFromProvider(p)}
-                                />
-                              </div>
                               <span
                                 className="sudex-provider-status-dot"
                                 data-configured={isReady ? 'true' : 'false'}
-                                title={
-                                  p.hasApiKey
-                                    ? '已配置 API 密钥'
-                                    : p.isLocalLoopback
-                                      ? '本地回环免密钥'
-                                      : '尚未配置密钥'
-                                }
                                 aria-hidden="true"
                               />
-                            </div>
+                              <span className="sudex-provider-pill-label">{p.name}</span>
+                            </button>
                           );
                         })}
                         {isCreatingProvider ? (
-                          <div className="sudex-provider-nav-item" data-active="true">
-                            <div className="sudex-provider-nav-btn">
-                              <NavItem
-                                compact
-                                active
-                                label={formName.trim() || '新增服务商'}
-                                onClick={() => {}}
-                              />
-                            </div>
+                          <button
+                            type="button"
+                            className="sudex-provider-pill"
+                            data-active="true"
+                            onClick={() => {}}
+                          >
                             <span
                               className="sudex-provider-status-dot"
                               data-configured="false"
                               aria-hidden="true"
                             />
-                          </div>
+                            <span className="sudex-provider-pill-label">
+                              {formName.trim() || '新增服务商'}
+                            </span>
+                          </button>
                         ) : null}
                       </div>
 
-                      <Divider />
-
-                      <div className="sudex-provider-nav-actions">
-                        {PROVIDER_PRESETS.map((preset) => (
-                          <Button
-                            key={preset.id}
-                            variant="secondary"
-                            size="sm"
-                            icon={<Plus size={13} strokeWidth={1.8} />}
-                            fullWidth
-                            onClick={() => handleStartCreateProvider(preset)}
-                            data-testid={`sudex-preset-${preset.id}`}
-                          >
-                            {preset.buttonLabel}
-                          </Button>
-                        ))}
-                        {client.importCodexConfig ? (
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            icon={<Download size={13} strokeWidth={1.7} />}
-                            fullWidth
-                            loading={importingCodex}
-                            onClick={() => void handleImportCodexConfig()}
-                            data-testid="sudex-import-codex-btn"
-                          >
-                            导入本机 Codex 配置
-                          </Button>
-                        ) : null}
-                      </div>
-                    </aside>
+                      {!hideSubViewChrome ? (
+                        <div className="sudex-provider-preset-row">
+                          {PROVIDER_PRESETS.map((preset) => (
+                            <Button
+                              key={preset.id}
+                              variant="secondary"
+                              size="sm"
+                              icon={<Plus size={13} strokeWidth={1.8} />}
+                              onClick={() => handleStartCreateProvider(preset)}
+                              data-testid={`sudex-preset-${preset.id}`}
+                            >
+                              {preset.buttonLabel}
+                            </Button>
+                          ))}
+                          {client.importCodexConfig ? (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              icon={<Download size={13} strokeWidth={1.7} />}
+                              loading={importingCodex}
+                              onClick={() => void handleImportCodexConfig()}
+                              data-testid="sudex-import-codex-btn"
+                            >
+                              导入本机 Codex 配置
+                            </Button>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
 
                     <div className="sudex-provider-detail">
                       <Stack gap={4}>
@@ -5030,36 +5044,36 @@ export function SuDexPanel({
                                 </div>
                               ) : null}
 
-                                <div className="sudex-model-list">
-                                  {formModels.map((m) => (
-                                    <div key={m.id} className="sudex-model-item-row">
-                                      <div className="sudex-model-item-meta">
-                                        <div className="sudex-model-item-title-row">
-                                          <Text size="small">{m.label}</Text>
-                                          <span className="sudex-model-cap-hint">
-                                            {formatModelCapabilityBadgeText(
-                                              formProtocol,
-                                              m.id,
-                                              formCapabilities,
-                                            )}
-                                          </span>
-                                        </div>
-                                        <Text size="xs" mono tone="muted">
-                                          {m.id}
-                                        </Text>
+                              <div className="sudex-model-list">
+                                {formModels.map((m) => (
+                                  <div key={m.id} className="sudex-model-item-row">
+                                    <div className="sudex-model-item-meta">
+                                      <div className="sudex-model-item-title-row">
+                                        <Text size="small">{m.label}</Text>
+                                        <span className="sudex-model-cap-hint">
+                                          {formatModelCapabilityBadgeText(
+                                            formProtocol,
+                                            m.id,
+                                            formCapabilities,
+                                          )}
+                                        </span>
                                       </div>
-                                      <Tooltip content="移除此模型">
-                                        <IconButton
-                                          icon={<Trash2 size={14} strokeWidth={1.7} />}
-                                          label={`移除模型 ${m.id}`}
-                                          variant="ghost"
-                                          size="sm"
-                                          onClick={() => handleRemoveModelOption(m.id)}
-                                        />
-                                      </Tooltip>
+                                      <Text size="xs" mono tone="muted">
+                                        {m.id}
+                                      </Text>
                                     </div>
-                                  ))}
-                                </div>
+                                    <Tooltip content="移除此模型">
+                                      <IconButton
+                                        icon={<Trash2 size={14} strokeWidth={1.7} />}
+                                        label={`移除模型 ${m.id}`}
+                                        variant="ghost"
+                                        size="sm"
+                                        onClick={() => handleRemoveModelOption(m.id)}
+                                      />
+                                    </Tooltip>
+                                  </div>
+                                ))}
+                              </div>
 
                               <div className="sudex-add-model-grid">
                                 <TextField
@@ -5098,7 +5112,7 @@ export function SuDexPanel({
                               />
                             </Stack>
 
-                            <div className="sudex-settings-sticky-bar">
+                            <div className="sudex-settings-action-footer">
                               <Inline justify="between" wrap>
                                 <Inline gap={2} wrap>
                                   <Button
@@ -5145,7 +5159,6 @@ export function SuDexPanel({
                           </Stack>
                         </PanelSectionCard>
                       </Stack>
-                    </div>
                     </div>
                   </div>
                 ) : null}

@@ -137,7 +137,7 @@
 
 .sudex-left-chrome {
   --sk-bg-hover: color-mix(in srgb, var(--sk-fg) 5%, transparent);
-  --sk-bg-selected: color-mix(in srgb, var(--sk-fg) 8.2%, transparent);
+  --sk-bg-selected: color-mix(in srgb, var(--sk-fg) 7.5%, transparent);
   --sk-accent-fg: var(--sk-fg);
   display: flex;
   flex: none;
@@ -146,6 +146,7 @@
   background: var(--sk-bg-rail);
   backdrop-filter: var(--sk-chrome-blur);
   border-right: 1px solid var(--sk-border);
+  will-change: transform;
 }
 
 /* Far-left vertical Activity Icon Rail (48px, Codex 1:1 desktop scale) */
@@ -442,12 +443,12 @@
 }
 
 .sudex-rail-actions button {
-  min-height: 32px;
+  min-height: 33px;
   padding: 4px 10px;
-  border-radius: 8px;
+  border-radius: 10px;
   gap: 9px;
-  font-size: 13.5px;
-  font-weight: 450;
+  font-size: 14px;
+  font-weight: 400;
 }
 
 .sudex-rail-nav-pill {
@@ -455,14 +456,14 @@
   align-items: center;
   gap: 9px;
   width: 100%;
-  min-height: 32px;
+  min-height: 33px;
   padding: 4px 10px;
   border: none;
-  border-radius: 8px;
+  border-radius: 10px;
   background: transparent;
-  color: var(--sk-fg-secondary);
-  font-size: 13.5px;
-  font-weight: 450;
+  color: color-mix(in srgb, var(--sk-fg) 82%, var(--sk-bg-canvas));
+  font-size: 14px;
+  font-weight: 400;
   cursor: pointer;
   text-align: left;
   transition: background-color 110ms ease, color 110ms ease;
@@ -476,7 +477,7 @@
 .sudex-rail-nav-pill[data-active="true"] {
   background: var(--sk-bg-selected);
   color: var(--sk-fg);
-  font-weight: 560;
+  font-weight: 500;
 }
 
 .sudex-rail-nav-pill-icon {
@@ -546,8 +547,8 @@
 }
 
 .sudex-rail-section-label {
-  font-size: 12px;
-  font-weight: 520;
+  font-size: 12.5px;
+  font-weight: 500;
   letter-spacing: 0.005em;
   color: var(--sk-fg-muted);
   user-select: none;
@@ -562,13 +563,14 @@
   align-items: center;
   gap: 9px;
   width: 100%;
-  min-height: 32px;
+  min-height: 33px;
   padding: 4px 10px;
   border: none;
-  border-radius: 8px;
+  border-radius: 10px;
   background: transparent;
-  color: var(--sk-fg-secondary);
-  font-size: 13.5px;
+  color: color-mix(in srgb, var(--sk-fg) 82%, var(--sk-bg-canvas));
+  font-size: 14px;
+  font-weight: 400;
   cursor: pointer;
   text-align: left;
   transition: background-color 110ms ease, color 110ms ease;
@@ -605,8 +607,8 @@
   gap: 4px;
   min-width: 0;
   padding: 2px 4px 2px 10px;
-  min-height: 31px;
-  border-radius: 8px;
+  min-height: 33px;
+  border-radius: 10px;
   transition: background-color 110ms ease;
 }
 
@@ -649,14 +651,14 @@
 }
 
 .sudex-rail-group[data-active-workspace="true"] .sudex-rail-folder-icon {
-  color: var(--sk-fg);
+  color: var(--sk-fg-secondary);
 }
 
 .sudex-rail-group-title {
   flex: 1;
   min-width: 0;
-  font-size: 13.5px;
-  font-weight: 500;
+  font-size: 14px;
+  font-weight: 400;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -664,7 +666,7 @@
 
 .sudex-rail-group[data-active-workspace="true"] .sudex-rail-group-title {
   color: var(--sk-fg);
-  font-weight: 570;
+  font-weight: 450;
 }
 
 .sudex-rail-group-add {
@@ -686,16 +688,22 @@
   padding-left: 0;
 }
 
+.sudex-rail-item > div {
+  border-radius: 10px;
+}
+
 .sudex-rail-item button {
-  min-height: 31px;
+  min-height: 33px;
   padding: 4px 10px;
-  border-radius: 8px;
-  font-size: 13.5px;
-  font-weight: 440;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 400;
+  color: color-mix(in srgb, var(--sk-fg) 82%, var(--sk-bg-canvas));
 }
 
 .sudex-rail-item[data-active="true"] button {
-  font-weight: 540;
+  color: var(--sk-fg);
+  font-weight: 450;
 }
 
 .sudex-rail-group-items .sudex-rail-item button {

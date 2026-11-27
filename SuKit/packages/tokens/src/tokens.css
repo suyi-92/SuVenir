@@ -5,7 +5,7 @@
    * 1. Geometry, Typography, Spacing & Motion (Invariant across all 5 themes)
    * ========================================================================= */
   :root {
-    --sk-font-sans: "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    --sk-font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Source Han Sans SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     --sk-font-serif: "Newsreader", "Georgia", "Cambria", "STZhongsong", "SimSun", "Songti SC", "Noto Serif SC", "STSong", serif;
     --sk-font-display: var(--sk-font-sans);
     --sk-font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, "Sarasa Mono SC", ui-monospace, monospace;
