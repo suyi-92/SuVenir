@@ -1043,6 +1043,20 @@ impl HistoryStore {
         Ok(())
     }
 
+    pub fn update_turn_segment(
+        &self,
+        turn_id: &str,
+        new_segment_id: &str,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE turns SET segment_id = ?1 WHERE id = ?2",
+                params![new_segment_id, turn_id],
+            )
+            .map_err(|e| format!("更新运行中轮次分段标识失败：{e}"))?;
+        Ok(())
+    }
+
     pub fn update_thread_settings(
         &self,
         thread_id: &str,

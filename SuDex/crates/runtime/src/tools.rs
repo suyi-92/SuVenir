@@ -134,6 +134,23 @@ pub trait ToolProvider: Send + Sync {
         false
     }
 
+    /// Returns true when `tool_name` may be a side-effect-free read-only tool
+    /// eligible for parallel lookahead preparation without mutating staged state.
+    fn is_read_only_tool_name(&self, _tool_name: &str) -> bool {
+        false
+    }
+
+    /// Returns true ONLY when the already-prepared `call` (`!prepared.requires_approval`)
+    /// is side-effect-free and safe to execute concurrently alongside sibling read-only
+    /// calls in the same model step. Defaults to `false`.
+    fn is_parallel_read_only(
+        &self,
+        call: &ToolCallRequest,
+        prepared: &PreparedAction,
+    ) -> bool {
+        !prepared.requires_approval && self.is_read_only_tool_name(&call.name)
+    }
+
     fn prepare<'a>(&'a self, call: &'a ToolCallRequest) -> BoxToolFuture<'a, PreparedAction>;
 
     fn execute<'a>(

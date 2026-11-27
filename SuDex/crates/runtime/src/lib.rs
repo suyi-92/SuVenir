@@ -73,6 +73,158 @@ const MAX_REFERENCED_FILES_PER_TURN: usize = 6;
 const ACTION_DELTA_THROTTLE_MS: u64 = 50;
 const ACTION_DELTA_THROTTLE_BYTES: usize = 1024;
 const COMPACTION_MODEL_TIMEOUT_SECS: u64 = 20;
+const AUTO_COMPACT_PRESSURE_PERCENT: u8 = 90;
+const MAX_PARALLEL_READONLY_TOOLS: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AutoCompactTrigger {
+    Pressure,
+    OverflowError,
+}
+
+#[derive(Clone)]
+enum ToolDispatchRoute {
+    BuiltinSkillRead,
+    ExternalMcp {
+        server: McpServerRecord,
+        tool: McpToolInfo,
+    },
+    HostProvider,
+}
+
+pub(crate) fn is_context_overflow_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("context_length_exceeded")
+        || lower.contains("context_window_exceeded")
+        || lower.contains("maximum context length")
+        || lower.contains("prompt is too long")
+        || lower.contains("reduce the length of the messages")
+        || lower.contains("exceeds the model's maximum context")
+        || lower.contains("exceeds maximum input")
+        || lower.contains("max_prompt_tokens")
+        || msg.contains("上下文长度超限")
+        || msg.contains("超出最大上下文")
+        || msg.contains("输入长度超过")
+        || msg.contains("tokens 超过上限")
+    {
+        return true;
+    }
+    let mentions_context_or_tokens = lower.contains("context window")
+        || lower.contains("context limit")
+        || lower.contains("token limit")
+        || lower.contains("tokens");
+    let mentions_overflow = lower.contains("exceed")
+        || lower.contains("overflow")
+        || lower.contains("too long")
+        || lower.contains("too large")
+        || lower.contains("string_above_max_length");
+    mentions_context_or_tokens && mentions_overflow
+}
+
+fn select_balanced_auto_compact_slice(
+    eligible: &[(i64, ConversationItem)],
+    active_turn_id: &str,
+    aggressive_for_overflow: bool,
+) -> Vec<(i64, ConversationItem)> {
+    if eligible.is_empty() {
+        return Vec::new();
+    }
+
+    // Partition `eligible` into tool-pairing-balanced units:
+    // - `[UserMessage]`
+    // - `[AssistantMessage, Action*, ...]` (an assistant message and all its paired tool actions)
+    // - `[Action]` (standalone legacy action if any)
+    let mut units: Vec<Vec<(i64, ConversationItem)>> = Vec::new();
+    let mut idx = 0usize;
+    while idx < eligible.len() {
+        match &eligible[idx].1 {
+            ConversationItem::UserMessage { .. } => {
+                units.push(vec![eligible[idx].clone()]);
+                idx += 1;
+            }
+            ConversationItem::AssistantMessage { id: asst_id, .. } => {
+                let mut group = vec![eligible[idx].clone()];
+                let parent_id = asst_id.clone();
+                idx += 1;
+                while idx < eligible.len() {
+                    match &eligible[idx].1 {
+                        ConversationItem::Action {
+                            assistant_item_id, ..
+                        } if assistant_item_id.as_deref() == Some(parent_id.as_str())
+                            || assistant_item_id.is_none() =>
+                        {
+                            group.push(eligible[idx].clone());
+                            idx += 1;
+                        }
+                        _ => break,
+                    }
+                }
+                units.push(group);
+            }
+            _ => {
+                units.push(vec![eligible[idx].clone()]);
+                idx += 1;
+            }
+        }
+    }
+
+    if units.is_empty() {
+        return Vec::new();
+    }
+
+    let unit_chars = |u: &[(i64, ConversationItem)]| -> usize {
+        u.iter()
+            .map(|(_, it)| match it {
+                ConversationItem::UserMessage { text, .. } => text.chars().count(),
+                ConversationItem::AssistantMessage { text, .. } => text.chars().count(),
+                ConversationItem::Action {
+                    detail,
+                    output_text,
+                    ..
+                } => {
+                    detail.as_deref().map_or(0, |s| s.chars().count())
+                        + output_text.as_deref().map_or(0, |s| s.chars().count())
+                }
+                _ => 0,
+            })
+            .sum()
+    };
+
+    let first_active_unit = units.iter().position(|u| {
+        u.first()
+            .and_then(|(_, it)| it.turn_id())
+            .is_some_and(|tid| tid == active_turn_id)
+    });
+
+    // Prefer compacting completed prior turns first whenever prior turns hold meaningful weight,
+    // keeping the active turn's UserMessage and in-progress steps verbatim.
+    if let Some(active_u_idx) = first_active_unit {
+        if active_u_idx > 0 {
+            let prior_chars: usize = units[..active_u_idx].iter().map(|u| unit_chars(u)).sum();
+            let active_units_len = units.len() - active_u_idx;
+            if active_units_len <= 2 || prior_chars >= 240 {
+                return units[..active_u_idx].iter().flatten().cloned().collect();
+            }
+        }
+    }
+
+    // Otherwise (single giant multi-step turn or tiny prior turns), compact earlier balanced units
+    // while retaining the latest unit (either the active UserMessage at round 0 or latest tool step).
+    if units.len() >= 3 {
+        return units[..units.len() - 1].iter().flatten().cloned().collect();
+    }
+
+    // Extreme fallback ONLY on confirmed provider overflow when `[UserMessage, HugeStep1]` alone
+    // exceeded the model's context window: compact both into the summary so the turn can recover.
+    if aggressive_for_overflow && units.len() == 2 {
+        let total_chars: usize = units.iter().map(|u| unit_chars(u)).sum();
+        if total_chars >= 160 {
+            return units.into_iter().flatten().collect();
+        }
+    }
+
+    Vec::new()
+}
 
 struct PendingApprovalGate {
     approval_item_id: String,
@@ -2619,6 +2771,243 @@ impl SuDexRuntime {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn try_auto_compact_in_turn(
+        &self,
+        thread_id: &str,
+        active_turn_id: &str,
+        step_assistant_id: &str,
+        provider: &ProviderProfile,
+        model_id: &str,
+        trigger: AutoCompactTrigger,
+        cancel_rx: &mut watch::Receiver<bool>,
+    ) -> Option<String> {
+        if *cancel_rx.borrow() {
+            return None;
+        }
+        let sys_instructions = self.compose_system_instructions();
+
+        let (row, api_key, to_compact_items, cutoff_seq, compacted_count, turn_contexts) = {
+            let guard = self.state.lock().ok()?;
+            let row = guard.store.get_thread_row(thread_id).ok().flatten()?;
+            let snap = guard
+                .store
+                .load_snapshot(thread_id, self.current_seq())
+                .ok()
+                .flatten()?;
+            let items_with_seq = guard.store.list_items_with_seq(thread_id).ok()?;
+            let turn_contexts = guard.store.list_turn_contexts(thread_id).ok()?;
+            let api_key = self.secrets.get_api_key(&provider.id).ok().flatten();
+
+            let prev_cutoff = row.compaction_cutoff_seq.unwrap_or(0);
+            let active_seq_items: Vec<(i64, ConversationItem)> = items_with_seq
+                .into_iter()
+                .filter(|(seq, item)| {
+                    *seq > prev_cutoff
+                        && item.id() != step_assistant_id
+                        && matches!(
+                            item,
+                            ConversationItem::UserMessage { .. }
+                                | ConversationItem::AssistantMessage { .. }
+                                | ConversationItem::Action { .. }
+                        )
+                })
+                .collect();
+
+            let filtered_ids: HashSet<String> = filter_pure_failed_turn_items(
+                &active_seq_items
+                    .iter()
+                    .map(|(_, it)| it.clone())
+                    .collect::<Vec<_>>(),
+                &snap.turns,
+            )
+            .into_iter()
+            .map(|it| it.id().to_string())
+            .collect();
+
+            let eligible: Vec<(i64, ConversationItem)> = active_seq_items
+                .into_iter()
+                .filter(|(_, it)| filtered_ids.contains(it.id()))
+                .collect();
+
+            let compact_slice = select_balanced_auto_compact_slice(
+                &eligible,
+                active_turn_id,
+                trigger == AutoCompactTrigger::OverflowError,
+            );
+            if compact_slice.is_empty() {
+                return None;
+            }
+            let cutoff_seq = compact_slice.last().map(|(seq, _)| *seq)?;
+            if cutoff_seq <= prev_cutoff {
+                return None;
+            }
+            let compacted_count = compact_slice.len() as u32;
+            let to_compact_items: Vec<ConversationItem> =
+                compact_slice.into_iter().map(|(_, it)| it).collect();
+            (
+                row,
+                api_key,
+                to_compact_items,
+                cutoff_seq,
+                compacted_count,
+                turn_contexts,
+            )
+        };
+
+        let fallback_summary = build_deterministic_compaction_summary(
+            row.compaction_summary.as_deref(),
+            &to_compact_items,
+            None,
+        );
+
+        let consent_ok = provider.is_local_loopback
+            || !row.has_local_history
+            || provider.external_consent_granted;
+
+        let mut used_model_summary = false;
+        let final_summary = if consent_ok && (provider.is_local_loopback || api_key.is_some()) {
+            let prompt_text = String::from(
+                "请将以上历史对话压缩为简洁、客观的中文工作交接摘要，严格基于事实且绝不捏造，包含以下 4 个部分：\n\
+                 1. 目标\n\
+                 2. 已完成事项与关键文件路径\n\
+                 3. 重要决策与结论\n\
+                 4. 剩余待办事项\n\
+                 请直接输出结构化摘要正文，控制在 800 字以内。",
+            );
+            let summary_prompt_item = ConversationItem::UserMessage {
+                id: self.next_id("compact-prompt"),
+                turn_id: self.next_id("compact-turn"),
+                text: prompt_text,
+                context_label: None,
+                referenced_files: Vec::new(),
+                attachments: Vec::new(),
+                created_at: now_millis(),
+            };
+            let compact_sys = "你是负责上下文无损压缩的工程记录员。仅基于给定历史事实提炼工作摘要，不得编造文件或结论，不调用任何工具。";
+            let compiled = compile_provider_request_full(
+                provider,
+                model_id,
+                &self.next_id("compact-seg"),
+                &to_compact_items,
+                &[summary_prompt_item],
+                &[],
+                &[],
+                None,
+                Some(compact_sys),
+                Some(&turn_contexts),
+                ReasoningEffort::Auto,
+                row.compaction_summary.as_deref(),
+                None,
+            );
+            let mut sub_cancel = cancel_rx.clone();
+            match tokio::time::timeout(
+                Duration::from_secs(COMPACTION_MODEL_TIMEOUT_SECS),
+                stream_provider_response_with_reasoning_and_fallback(
+                    self.http_for(provider),
+                    self.http_fallback_for(provider),
+                    provider,
+                    api_key.as_deref().map(String::as_str),
+                    &compiled.body,
+                    &mut sub_cancel,
+                    |_| {},
+                    |_| {},
+                ),
+            )
+            .await
+            {
+                Ok(Ok(res))
+                    if res.termination == StreamTermination::Completed
+                        && !res.full_text.trim().is_empty() =>
+                {
+                    used_model_summary = true;
+                    res.full_text.trim().chars().take(2400).collect()
+                }
+                _ => fallback_summary,
+            }
+        } else {
+            fallback_summary
+        };
+
+        if *cancel_rx.borrow() {
+            return None;
+        }
+
+        let new_segment_id = self.next_id("seg");
+        let (notice_item, summary_opt) = {
+            let mut guard = self.state.lock().ok()?;
+            let latest_row = guard.store.get_thread_row(thread_id).ok().flatten()?;
+            if latest_row.compaction_cutoff_seq != row.compaction_cutoff_seq {
+                return None;
+            }
+            let now_ms = now_millis();
+            guard
+                .store
+                .update_thread_compaction(
+                    thread_id,
+                    &final_summary,
+                    cutoff_seq,
+                    &new_segment_id,
+                    now_ms,
+                )
+                .ok()?;
+            let _ = guard
+                .store
+                .update_turn_segment(active_turn_id, &new_segment_id);
+
+            let mut preview_snap = guard
+                .store
+                .load_snapshot(thread_id, self.current_seq())
+                .ok()
+                .flatten()?;
+            guard.populate_snapshot_metadata(
+                &mut preview_snap,
+                self.tools.as_ref(),
+                self.secrets.as_ref(),
+                sys_instructions.as_deref(),
+            );
+            let new_pct = preview_snap
+                .context_usage
+                .as_ref()
+                .map(|u| u.usage_percent)
+                .unwrap_or(0);
+            let mode_label = if used_model_summary {
+                "模型摘要"
+            } else {
+                "本地结构化摘要"
+            };
+            let trigger_prefix = match trigger {
+                AutoCompactTrigger::Pressure => "上下文接近窗口上限，已自动压缩",
+                AutoCompactTrigger::OverflowError => "检测到上下文长度超限，已自动压缩",
+            };
+            let note_text = format!(
+                "{trigger_prefix}此前 {compacted_count} 条消息（{mode_label}），占比降至 {new_pct}%，继续执行当前任务"
+            );
+            let notice_item = ConversationItem::SystemNotice {
+                id: self.next_id("item"),
+                turn_id: Some(active_turn_id.to_string()),
+                tone: NoticeTone::Info,
+                text: note_text,
+                created_at: now_ms + 1,
+            };
+            guard.store.upsert_item(thread_id, &notice_item).ok()?;
+            let summary_opt = guard.store.get_thread_summary(thread_id, None).ok().flatten();
+            (notice_item, summary_opt)
+        };
+
+        self.emit_event(
+            thread_id,
+            RuntimeEventPayload::ItemUpserted { item: notice_item },
+        );
+        if let Some(summary) = summary_opt {
+            self.emit_event(
+                thread_id,
+                RuntimeEventPayload::ThreadSummaryUpdated { summary },
+            );
+        }
+        Some(new_segment_id)
+    }
+
     pub fn undo_action_edit(&self, input: UndoActionInput) -> Result<ThreadSnapshot, String> {
         let _busy_guard = self.acquire_thread_busy_guard(
             &input.thread_id,
@@ -2761,7 +3150,7 @@ impl SuDexRuntime {
         initial_assistant_item_id: String,
         provider: ProviderProfile,
         model_id: String,
-        segment_id: String,
+        mut segment_id: String,
         reasoning_effort: ReasoningEffort,
         approval_mode: ApprovalMode,
         mut cancel_rx: watch::Receiver<bool>,
@@ -2770,6 +3159,12 @@ impl SuDexRuntime {
         live_action_output: Arc<Mutex<Option<(String, String)>>>,
     ) {
         let mut had_any_local_tool_calls = false;
+        let model_context_window = sudex_protocol::resolve_model_capabilities(
+            provider.protocol,
+            &model_id,
+            Some(&provider.capabilities),
+        )
+        .context_window;
 
         'turn_loop: for round in 0..MAX_TOOL_ROUNDS {
             let step_assistant_id = if round == 0 {
@@ -2810,144 +3205,247 @@ impl SuDexRuntime {
                 next_aid
             };
 
-            let prep = {
-                let guard = match self.state.lock() {
-                    Ok(g) => g,
-                    Err(_) => break 'turn_loop,
+            let (sys_instructions, tool_specs, round_skills, round_mcp_map, round_mcp_servers) =
+                self.compose_system_instructions_and_tools();
+
+            // 1. Pre-step watermark check (~90% context occupancy): proactively compact prior history
+            //    without mutating history below the threshold (preserving 100% KV cache prefix otherwise).
+            {
+                let needs_pressure_compact = self
+                    .state
+                    .lock()
+                    .ok()
+                    .and_then(|guard| {
+                        let row = guard.store.get_thread_row(&thread_id).ok().flatten()?;
+                        let snap = guard
+                            .store
+                            .load_snapshot(&thread_id, self.current_seq())
+                            .ok()
+                            .flatten()?;
+                        let items_with_seq = guard.store.list_items_with_seq(&thread_id).ok()?;
+                        let turn_contexts = guard.store.list_turn_contexts(&thread_id).ok()?;
+                        let cutoff = row.compaction_cutoff_seq.unwrap_or(0);
+                        let raw_active: Vec<ConversationItem> = items_with_seq
+                            .into_iter()
+                            .filter(|(seq, it)| *seq > cutoff && it.id() != step_assistant_id)
+                            .map(|(_, it)| it)
+                            .collect();
+                        let active = filter_pure_failed_turn_items(&raw_active, &snap.turns);
+                        let usage = estimate_context_usage_for_route(
+                            sys_instructions.as_deref(),
+                            row.compaction_summary.as_deref(),
+                            &active,
+                            &active,
+                            Some(&turn_contexts),
+                            model_context_window,
+                            Some((provider.id.as_str(), model_id.as_str())),
+                        );
+                        Some(usage.usage_percent >= AUTO_COMPACT_PRESSURE_PERCENT)
+                    })
+                    .unwrap_or(false);
+
+                if needs_pressure_compact {
+                    if let Some(new_seg) = self
+                        .try_auto_compact_in_turn(
+                            &thread_id,
+                            &turn_id,
+                            &step_assistant_id,
+                            &provider,
+                            &model_id,
+                            AutoCompactTrigger::Pressure,
+                            &mut cancel_rx,
+                        )
+                        .await
+                    {
+                        segment_id = new_seg;
+                    }
+                }
+            }
+
+            let mut assistant_created_at = now_millis();
+            let mut stream_outcome_opt = None;
+
+            for overflow_attempt in 0..=1u8 {
+                let prep = {
+                    let guard = match self.state.lock() {
+                        Ok(g) => g,
+                        Err(_) => break 'turn_loop,
+                    };
+                    let row = match guard.store.get_thread_row(&thread_id) {
+                        Ok(Some(r)) => r,
+                        _ => break 'turn_loop,
+                    };
+                    let snap = match guard.store.load_snapshot(&thread_id, self.current_seq()) {
+                        Ok(Some(s)) => s,
+                        _ => break 'turn_loop,
+                    };
+                    let items_with_seq = guard
+                        .store
+                        .list_items_with_seq(&thread_id)
+                        .unwrap_or_default();
+                    let continuations = guard.store.list_continuations(&thread_id).unwrap_or_default();
+                    let seg_turns = guard
+                        .store
+                        .turn_ids_for_segment(&thread_id, &segment_id)
+                        .unwrap_or_default();
+                    let turn_contexts = guard.store.list_turn_contexts(&thread_id).unwrap_or_default();
+                    let api_key = self.secrets.get_api_key(&provider.id).ok().flatten();
+                    (
+                        row.compaction_summary,
+                        row.compaction_cutoff_seq,
+                        items_with_seq,
+                        snap.turns,
+                        continuations,
+                        seg_turns,
+                        turn_contexts,
+                        api_key,
+                    )
                 };
-                let row = match guard.store.get_thread_row(&thread_id) {
-                    Ok(Some(r)) => r,
-                    _ => break 'turn_loop,
-                };
-                let snap = match guard.store.load_snapshot(&thread_id, self.current_seq()) {
-                    Ok(Some(s)) => s,
-                    _ => break 'turn_loop,
-                };
-                let items_with_seq = guard
-                    .store
-                    .list_items_with_seq(&thread_id)
-                    .unwrap_or_default();
-                let continuations = guard.store.list_continuations(&thread_id).unwrap_or_default();
-                let seg_turns = guard
-                    .store
-                    .turn_ids_for_segment(&thread_id, &segment_id)
-                    .unwrap_or_default();
-                let turn_contexts = guard.store.list_turn_contexts(&thread_id).unwrap_or_default();
-                let api_key = self.secrets.get_api_key(&provider.id).ok().flatten();
-                (
-                    row.compaction_summary,
-                    row.compaction_cutoff_seq,
+
+                let (
+                    compaction_summary,
+                    compaction_cutoff_seq,
                     items_with_seq,
-                    snap.turns,
+                    all_turns,
                     continuations,
                     seg_turns,
                     turn_contexts,
                     api_key,
+                ) = prep;
+                let active_items: Vec<ConversationItem> = items_with_seq
+                    .into_iter()
+                    .filter(|(seq, _)| compaction_cutoff_seq.map(|c| *seq > c).unwrap_or(true))
+                    .map(|(_, item)| item)
+                    .collect();
+                let filtered_items = filter_pure_failed_turn_items(&active_items, &all_turns);
+                let mut prior_items = Vec::new();
+                let mut current_turn_items = Vec::new();
+
+                for item in filtered_items {
+                    if item.id() == step_assistant_id {
+                        assistant_created_at = item.created_at();
+                        continue;
+                    }
+                    if item.turn_id() == Some(turn_id.as_str()) {
+                        current_turn_items.push(item);
+                    } else {
+                        prior_items.push(item);
+                    }
+                }
+
+                let attachments_ref = Arc::clone(&self.attachments);
+                let attachment_loader = move |att_id: &str| -> Option<(String, String)> {
+                    let ext = att_id.rsplit('.').next()?;
+                    let mime = match ext {
+                        "png" => "image/png",
+                        "jpg" | "jpeg" => "image/jpeg",
+                        "webp" => "image/webp",
+                        "gif" => "image/gif",
+                        _ => return None,
+                    };
+                    let b64 = attachments_ref.load_base64(att_id)?;
+                    Some((mime.to_string(), b64))
+                };
+                let compiled = compile_provider_request_full(
+                    &provider,
+                    &model_id,
+                    &segment_id,
+                    &prior_items,
+                    &current_turn_items,
+                    &continuations,
+                    &tool_specs,
+                    Some(&seg_turns),
+                    sys_instructions.as_deref(),
+                    Some(&turn_contexts),
+                    reasoning_effort,
+                    compaction_summary.as_deref(),
+                    Some(&attachment_loader),
+                );
+
+                let delta_item_id = step_assistant_id.clone();
+                let reasoning_item_id = step_assistant_id.clone();
+                let candidate_outcome = stream_provider_response_with_reasoning_and_fallback(
+                    self.http_for(&provider),
+                    self.http_fallback_for(&provider),
+                    &provider,
+                    api_key.as_deref().map(String::as_str),
+                    &compiled.body,
+                    &mut cancel_rx,
+                    |delta| {
+                        if let Ok(mut buf) = live_text.lock() {
+                            buf.push_str(delta);
+                        }
+                        self.emit_event(
+                            &thread_id,
+                            RuntimeEventPayload::AssistantDelta {
+                                turn_id: turn_id.clone(),
+                                item_id: delta_item_id.clone(),
+                                delta: delta.to_string(),
+                                text: None,
+                            },
+                        );
+                    },
+                    |rdelta| {
+                        if let Ok(mut buf) = live_reasoning.lock() {
+                            buf.push_str(rdelta);
+                        }
+                        self.emit_event(
+                            &thread_id,
+                            RuntimeEventPayload::AssistantReasoningDelta {
+                                turn_id: turn_id.clone(),
+                                item_id: reasoning_item_id.clone(),
+                                delta: rdelta.to_string(),
+                                text: None,
+                            },
+                        );
+                    },
                 )
-            };
+                .await;
 
-            let (
-                compaction_summary,
-                compaction_cutoff_seq,
-                items_with_seq,
-                all_turns,
-                continuations,
-                seg_turns,
-                turn_contexts,
-                api_key,
-            ) = prep;
-            let active_items: Vec<ConversationItem> = items_with_seq
-                .into_iter()
-                .filter(|(seq, _)| compaction_cutoff_seq.map(|c| *seq > c).unwrap_or(true))
-                .map(|(_, item)| item)
-                .collect();
-            let filtered_items = filter_pure_failed_turn_items(&active_items, &all_turns);
-            let mut prior_items = Vec::new();
-            let mut current_turn_items = Vec::new();
-            let mut assistant_created_at = now_millis();
+                // 2. Reactive overflow self-healing: if upstream rejected the request due to context length
+                //    before any delta was streamed, compact once and retry this step seamlessly.
+                let nothing_streamed = live_text.lock().map_or(true, |g| g.is_empty())
+                    && live_reasoning.lock().map_or(true, |g| g.is_empty());
+                let overflow_msg = match &candidate_outcome {
+                    Err(e) if is_context_overflow_error(e) => Some(e.as_str()),
+                    Ok(r) => match &r.termination {
+                        StreamTermination::Interrupted(reason)
+                            if r.full_text.is_empty()
+                                && r.reasoning_text.is_empty()
+                                && is_context_overflow_error(reason) =>
+                        {
+                            Some(reason.as_str())
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
 
-            for item in filtered_items {
-                if item.id() == step_assistant_id {
-                    assistant_created_at = item.created_at();
-                    continue;
+                if overflow_attempt == 0 && nothing_streamed && overflow_msg.is_some() {
+                    if let Some(new_seg) = self
+                        .try_auto_compact_in_turn(
+                            &thread_id,
+                            &turn_id,
+                            &step_assistant_id,
+                            &provider,
+                            &model_id,
+                            AutoCompactTrigger::OverflowError,
+                            &mut cancel_rx,
+                        )
+                        .await
+                    {
+                        segment_id = new_seg;
+                        continue;
+                    }
                 }
-                if item.turn_id() == Some(turn_id.as_str()) {
-                    current_turn_items.push(item);
-                } else {
-                    prior_items.push(item);
-                }
+
+                stream_outcome_opt = Some(candidate_outcome);
+                break;
             }
 
-            let (sys_instructions, tool_specs, round_skills, round_mcp_map, round_mcp_servers) =
-                self.compose_system_instructions_and_tools();
-            let attachments_ref = Arc::clone(&self.attachments);
-            let attachment_loader = move |att_id: &str| -> Option<(String, String)> {
-                let ext = att_id.rsplit('.').next()?;
-                let mime = match ext {
-                    "png" => "image/png",
-                    "jpg" | "jpeg" => "image/jpeg",
-                    "webp" => "image/webp",
-                    "gif" => "image/gif",
-                    _ => return None,
-                };
-                let b64 = attachments_ref.load_base64(att_id)?;
-                Some((mime.to_string(), b64))
+            let Some(stream_outcome) = stream_outcome_opt else {
+                break 'turn_loop;
             };
-            let compiled = compile_provider_request_full(
-                &provider,
-                &model_id,
-                &segment_id,
-                &prior_items,
-                &current_turn_items,
-                &continuations,
-                &tool_specs,
-                Some(&seg_turns),
-                sys_instructions.as_deref(),
-                Some(&turn_contexts),
-                reasoning_effort,
-                compaction_summary.as_deref(),
-                Some(&attachment_loader),
-            );
-
-            let delta_item_id = step_assistant_id.clone();
-            let reasoning_item_id = step_assistant_id.clone();
-            let stream_outcome = stream_provider_response_with_reasoning_and_fallback(
-                self.http_for(&provider),
-                self.http_fallback_for(&provider),
-                &provider,
-                api_key.as_deref().map(String::as_str),
-                &compiled.body,
-                &mut cancel_rx,
-                |delta| {
-                    if let Ok(mut buf) = live_text.lock() {
-                        buf.push_str(delta);
-                    }
-                    self.emit_event(
-                        &thread_id,
-                        RuntimeEventPayload::AssistantDelta {
-                            turn_id: turn_id.clone(),
-                            item_id: delta_item_id.clone(),
-                            delta: delta.to_string(),
-                            text: None,
-                        },
-                    );
-                },
-                |rdelta| {
-                    if let Ok(mut buf) = live_reasoning.lock() {
-                        buf.push_str(rdelta);
-                    }
-                    self.emit_event(
-                        &thread_id,
-                        RuntimeEventPayload::AssistantReasoningDelta {
-                            turn_id: turn_id.clone(),
-                            item_id: reasoning_item_id.clone(),
-                            delta: rdelta.to_string(),
-                            text: None,
-                        },
-                    );
-                },
-            )
-            .await;
 
             match stream_outcome {
                 Ok(res) => match res.termination {
@@ -3041,11 +3539,73 @@ impl SuDexRuntime {
                             break 'turn_loop;
                         }
 
-                        // Execute completed, well-formed tool calls sequentially through unified dispatch:
-                        // built-in `skill_read` -> external `mcp__*` (strict approval redline) -> host ToolProvider
+                        // Execute completed, well-formed tool calls with bounded parallel read-only batching:
+                        // contiguous approval-free read-only tools (`skill_read`, `file_read`, `workspace_list`,
+                        // `workspace_search`, `sukit_context`, or opt-in `readOnlyHint` MCP tools) run concurrently
+                        // (capped at MAX_PARALLEL_READONLY_TOOLS = 4) while preserving deterministic SQLite row order;
+                        // mutating or approval-gated calls act as strict sequential barriers.
                         let total_tool_calls = res.tool_calls;
-                        for (tc_idx, tc) in total_tool_calls.iter().cloned().enumerate() {
-                            let remaining_after_this = &total_tool_calls[tc_idx + 1..];
+                        let can_peek_parallel_name = |name: &str| -> bool {
+                            if name == "skill_read" {
+                                return true;
+                            }
+                            if name.starts_with("mcp__") {
+                                return round_mcp_map.get(name).is_some_and(|(srv, tl)| {
+                                    !mcp_tool_requires_approval(srv, tl)
+                                        && tl.read_only_hint
+                                        && !tl.destructive_hint
+                                });
+                            }
+                            self.tools.is_read_only_tool_name(name)
+                        };
+                        let is_prepared_parallel_readonly =
+                            |route: &ToolDispatchRoute,
+                             req: &ToolCallRequest,
+                             prepared: &PreparedAction|
+                             -> bool {
+                                if prepared.requires_approval {
+                                    return false;
+                                }
+                                match route {
+                                    ToolDispatchRoute::BuiltinSkillRead => true,
+                                    ToolDispatchRoute::ExternalMcp { tool, .. } => {
+                                        tool.read_only_hint && !tool.destructive_hint
+                                    }
+                                    ToolDispatchRoute::HostProvider => {
+                                        self.tools.is_parallel_read_only(req, prepared)
+                                    }
+                                }
+                            };
+
+                        let mut tc_idx = 0usize;
+                        while tc_idx < total_tool_calls.len() {
+                            if *cancel_rx.borrow() {
+                                self.cancel_remaining_tool_calls(
+                                    &thread_id,
+                                    &turn_id,
+                                    &step_assistant_id,
+                                    &total_tool_calls[tc_idx..],
+                                );
+                                let updated_turn_opt = self.state.lock().ok().and_then(|g| {
+                                    g.store
+                                        .update_turn(
+                                            &turn_id,
+                                            TurnStatus::Cancelled,
+                                            Some("用户已停止生成"),
+                                            Some(now_millis()),
+                                        )
+                                        .ok()
+                                });
+                                if let Some(updated_turn) = updated_turn_opt {
+                                    self.emit_event(
+                                        &thread_id,
+                                        RuntimeEventPayload::TurnUpdated { turn: updated_turn },
+                                    );
+                                }
+                                break 'turn_loop;
+                            }
+
+                            let tc = total_tool_calls[tc_idx].clone();
                             let args_json_str = serde_json::to_string(&tc.arguments)
                                 .unwrap_or_else(|_| "{}".to_string());
                             let req = ToolCallRequest {
@@ -3055,15 +3615,6 @@ impl SuDexRuntime {
                                 name: tc.name.clone(),
                                 arguments: tc.arguments.clone(),
                             };
-
-                            enum ToolDispatchRoute {
-                                BuiltinSkillRead,
-                                ExternalMcp {
-                                    server: McpServerRecord,
-                                    tool: McpToolInfo,
-                                },
-                                HostProvider,
-                            }
 
                             let (dispatch_route, prep_result) = if tc.name == "skill_read" {
                                 let prep = prepare_builtin_skill_read(&round_skills, &req);
@@ -3087,6 +3638,593 @@ impl SuDexRuntime {
                             } else {
                                 (ToolDispatchRoute::HostProvider, self.tools.prepare(&req).await)
                             };
+
+                            // Fast path: if this call is an approval-free read-only tool and followed by
+                            // more read-only calls, collect the contiguous read-only batch and execute concurrently!
+                            let mut deferred_prep_err: Option<(CompletedToolCall, String, String)> =
+                                None;
+                            if let Ok(ref first_prepared) = prep_result {
+                                if is_prepared_parallel_readonly(
+                                    &dispatch_route,
+                                    &req,
+                                    first_prepared,
+                                ) && tc_idx + 1 < total_tool_calls.len()
+                                    && can_peek_parallel_name(&total_tool_calls[tc_idx + 1].name)
+                                {
+                                    struct ParallelBatchEntry {
+                                        tc: CompletedToolCall,
+                                        args_json_str: String,
+                                        req: ToolCallRequest,
+                                        route: ToolDispatchRoute,
+                                        prepared: PreparedAction,
+                                        action_item_id: String,
+                                        op_id: String,
+                                        created_at: i64,
+                                    }
+
+                                    let base_ts = now_millis();
+                                    let mut batch = vec![ParallelBatchEntry {
+                                        tc: tc.clone(),
+                                        args_json_str: args_json_str.clone(),
+                                        req: req.clone(),
+                                        route: dispatch_route.clone(),
+                                        prepared: first_prepared.clone(),
+                                        action_item_id: self.next_id("item"),
+                                        op_id: self.next_id("op"),
+                                        created_at: base_ts,
+                                    }];
+
+                                    let mut look_idx = tc_idx + 1;
+                                    while look_idx < total_tool_calls.len() {
+                                        let next_tc = &total_tool_calls[look_idx];
+                                        if !can_peek_parallel_name(&next_tc.name) {
+                                            break;
+                                        }
+                                        let next_args_str =
+                                            serde_json::to_string(&next_tc.arguments)
+                                                .unwrap_or_else(|_| "{}".to_string());
+                                        let next_req = ToolCallRequest {
+                                            thread_id: thread_id.clone(),
+                                            turn_id: turn_id.clone(),
+                                            tool_call_id: next_tc.call_id.clone(),
+                                            name: next_tc.name.clone(),
+                                            arguments: next_tc.arguments.clone(),
+                                        };
+                                        let (next_route, next_prep) =
+                                            if next_tc.name == "skill_read" {
+                                                (
+                                                    ToolDispatchRoute::BuiltinSkillRead,
+                                                    prepare_builtin_skill_read(
+                                                        &round_skills,
+                                                        &next_req,
+                                                    ),
+                                                )
+                                            } else if next_tc.name.starts_with("mcp__") {
+                                                match resolve_round_mcp_tool(
+                                                    &round_mcp_map,
+                                                    &round_mcp_servers,
+                                                    &next_tc.name,
+                                                ) {
+                                                    Ok((srv, tl)) => {
+                                                        let p = prepare_external_mcp_call(
+                                                            &srv,
+                                                            &tl,
+                                                            &next_args_str,
+                                                        );
+                                                        (
+                                                            ToolDispatchRoute::ExternalMcp {
+                                                                server: srv,
+                                                                tool: tl,
+                                                            },
+                                                            Ok(p),
+                                                        )
+                                                    }
+                                                    Err(e) => (ToolDispatchRoute::HostProvider, Err(e)),
+                                                }
+                                            } else {
+                                                (
+                                                    ToolDispatchRoute::HostProvider,
+                                                    self.tools.prepare(&next_req).await,
+                                                )
+                                            };
+
+                                        match next_prep {
+                                            Ok(p)
+                                                if is_prepared_parallel_readonly(
+                                                    &next_route,
+                                                    &next_req,
+                                                    &p,
+                                                ) =>
+                                            {
+                                                let offset = batch.len() as i64;
+                                                batch.push(ParallelBatchEntry {
+                                                    tc: next_tc.clone(),
+                                                    args_json_str: next_args_str,
+                                                    req: next_req,
+                                                    route: next_route,
+                                                    prepared: p,
+                                                    action_item_id: self.next_id("item"),
+                                                    op_id: self.next_id("op"),
+                                                    created_at: base_ts + offset,
+                                                });
+                                                look_idx += 1;
+                                            }
+                                            Ok(_) => {
+                                                // Requires approval or not parallel-certified; leave at `look_idx` for sequential handling.
+                                                break;
+                                            }
+                                            Err(e) => {
+                                                deferred_prep_err = Some((
+                                                    next_tc.clone(),
+                                                    next_args_str,
+                                                    e,
+                                                ));
+                                                look_idx += 1;
+                                                break;
+                                            }
+                                        }
+                                    }
+
+                                    if batch.len() >= 2 {
+                                        // 1) Pre-insert all Running Action items in deterministic call order
+                                        let mut running_items = Vec::with_capacity(batch.len());
+                                        for entry in &batch {
+                                            running_items.push((
+                                                entry.op_id.clone(),
+                                                ConversationItem::Action {
+                                                    id: entry.action_item_id.clone(),
+                                                    turn_id: turn_id.clone(),
+                                                    assistant_item_id: Some(
+                                                        step_assistant_id.clone(),
+                                                    ),
+                                                    tool_call_id: entry.tc.call_id.clone(),
+                                                    tool_name: Some(entry.tc.name.clone()),
+                                                    arguments_json: Some(
+                                                        entry.args_json_str.clone(),
+                                                    ),
+                                                    verb: entry.prepared.verb.clone(),
+                                                    target_label: entry
+                                                        .prepared
+                                                        .target_label
+                                                        .clone(),
+                                                    detail: entry.prepared.detail.clone(),
+                                                    output_text: None,
+                                                    diff_preview: entry
+                                                        .prepared
+                                                        .diff_preview
+                                                        .clone(),
+                                                    exit_code: None,
+                                                    state: ActionState::Running,
+                                                    operation_id: Some(entry.op_id.clone()),
+                                                    artifact_ref: None,
+                                                    undo_token: None,
+                                                    undone: false,
+                                                    created_at: entry.created_at,
+                                                },
+                                            ));
+                                        }
+                                        if let Ok(mut guard) = self.state.lock() {
+                                            let op_ts = now_millis();
+                                            for (op_id, item) in &running_items {
+                                                let _ = guard.store.upsert_item(&thread_id, item);
+                                                let _ = guard.store.upsert_operation(
+                                                    op_id,
+                                                    &thread_id,
+                                                    &turn_id,
+                                                    item.id(),
+                                                    OperationState::Running,
+                                                    None,
+                                                    op_ts,
+                                                );
+                                            }
+                                        }
+                                        for (_, item) in running_items {
+                                            self.emit_event(
+                                                &thread_id,
+                                                RuntimeEventPayload::ItemUpserted { item },
+                                            );
+                                        }
+
+                                        // 2) Execute batch concurrently bounded by MAX_PARALLEL_READONLY_TOOLS
+                                        let sem = Arc::new(tokio::sync::Semaphore::new(
+                                            MAX_PARALLEL_READONLY_TOOLS,
+                                        ));
+                                        let skills_arc = Arc::new(round_skills.clone());
+                                        let mut join_set = tokio::task::JoinSet::new();
+
+                                        for entry in batch {
+                                            let rt_task = Arc::clone(&self);
+                                            let sem_task = Arc::clone(&sem);
+                                            let skills_task = Arc::clone(&skills_arc);
+                                            let mut task_cancel = cancel_rx.clone();
+                                            let th_task = thread_id.clone();
+                                            let turn_task = turn_id.clone();
+                                            let step_asst_task = step_assistant_id.clone();
+
+                                            join_set.spawn(async move {
+                                                let sem_permit = tokio::select! {
+                                                    _ = wait_turn_cancelled(&mut task_cancel) => None,
+                                                    p = sem_task.acquire_owned() => p.ok(),
+                                                };
+
+                                                let exec_res = if sem_permit.is_none()
+                                                    || *task_cancel.borrow()
+                                                {
+                                                    Err("用户已停止，执行已中断".to_string())
+                                                } else {
+                                                    let permit = ExecutionPermit::mint(
+                                                        &turn_task,
+                                                        &entry.tc.call_id,
+                                                    );
+                                                    match entry.route {
+                                                        ToolDispatchRoute::BuiltinSkillRead => {
+                                                            let latest_disabled: HashSet<String> =
+                                                                rt_task
+                                                                    .extensions
+                                                                    .lock()
+                                                                    .ok()
+                                                                    .map(|mut ext| {
+                                                                        ext.sync_from_disk_graceful();
+                                                                        ext.data
+                                                                            .disabled_skill_ids
+                                                                            .iter()
+                                                                            .cloned()
+                                                                            .collect()
+                                                                    })
+                                                                    .unwrap_or_default();
+                                                            let live_skills: Vec<SkillEntry> =
+                                                                skills_task
+                                                                    .iter()
+                                                                    .map(|s| {
+                                                                        let mut c = s.clone();
+                                                                        c.enabled = !latest_disabled
+                                                                            .contains(&s.id);
+                                                                        c
+                                                                    })
+                                                                    .collect();
+                                                            execute_builtin_skill_read(
+                                                                &live_skills,
+                                                                &entry.req,
+                                                            )
+                                                        }
+                                                        ToolDispatchRoute::ExternalMcp {
+                                                            ref server,
+                                                            ref tool,
+                                                        } => {
+                                                            let expected_fp =
+                                                                server_config_fingerprint(server);
+                                                            let live_check: Result<
+                                                                McpServerRecord,
+                                                                String,
+                                                            > = match rt_task.extensions.lock() {
+                                                                Err(_) => {
+                                                                    Err("扩展配置存储锁异常".into())
+                                                                }
+                                                                Ok(mut ext) => {
+                                                                    ext.sync_from_disk_graceful();
+                                                                    match ext
+                                                                        .data
+                                                                        .mcp_servers
+                                                                        .iter()
+                                                                        .find(|s| s.id == server.id)
+                                                                    {
+                                                                        None => Err(format!(
+                                                                            "外部 MCP Server「{}」已被删除",
+                                                                            server.name
+                                                                        )),
+                                                                        Some(latest)
+                                                                            if !latest.enabled =>
+                                                                        {
+                                                                            Err(format!(
+                                                                                "外部 MCP Server「{}」已被禁用",
+                                                                                latest.name
+                                                                            ))
+                                                                        }
+                                                                        Some(latest)
+                                                                            if latest
+                                                                                .disabled_tools
+                                                                                .iter()
+                                                                                .any(|t| {
+                                                                                    t == &tool.name
+                                                                                }) =>
+                                                                        {
+                                                                            Err(format!(
+                                                                                "外部 MCP 工具 `{}` 已被禁用",
+                                                                                tool.name
+                                                                            ))
+                                                                        }
+                                                                        Some(latest)
+                                                                            if server_config_fingerprint(latest)
+                                                                                != expected_fp =>
+                                                                        {
+                                                                            Err(format!(
+                                                                                "外部 MCP Server「{}」配置已变更",
+                                                                                latest.name
+                                                                            ))
+                                                                        }
+                                                                        Some(latest) => {
+                                                                            Ok(latest.clone())
+                                                                        }
+                                                                    }
+                                                                }
+                                                            };
+                                                            match live_check {
+                                                                Ok(live_server) => rt_task
+                                                                    .mcp
+                                                                    .call_tool(
+                                                                        &live_server,
+                                                                        &tool.name,
+                                                                        &entry.tc.arguments,
+                                                                        rt_task.secrets.as_ref(),
+                                                                        &rt_task.http,
+                                                                        &rt_task.http_loopback,
+                                                                        &mut task_cancel,
+                                                                    )
+                                                                    .await
+                                                                    .map(|out| ToolExecutionOutput {
+                                                                        operation_id: None,
+                                                                        state: out.state,
+                                                                        output_text: out.output_text,
+                                                                        detail: out.detail,
+                                                                        diff_preview: None,
+                                                                        exit_code: None,
+                                                                        artifact_ref: Some(
+                                                                            qualify_mcp_tool_name(
+                                                                                &live_server.id,
+                                                                                &tool.name,
+                                                                            ),
+                                                                        ),
+                                                                    }),
+                                                                Err(e) => Err(e),
+                                                            }
+                                                        }
+                                                        ToolDispatchRoute::HostProvider => {
+                                                            rt_task
+                                                                .tools
+                                                                .execute_streaming(
+                                                                    &entry.req,
+                                                                    permit,
+                                                                    &mut task_cancel,
+                                                                    None,
+                                                                )
+                                                                .await
+                                                        }
+                                                    }
+                                                };
+
+                                                drop(sem_permit);
+                                                let cancelled_now = *task_cancel.borrow();
+                                                let (
+                                                    effective_op_id,
+                                                    final_state,
+                                                    op_state,
+                                                    bounded_output,
+                                                    detail_out,
+                                                    diff_out,
+                                                    exit_out,
+                                                    artifact_out,
+                                                ) = match exec_res {
+                                                    Ok(out) => {
+                                                        let chosen_op_id = out
+                                                            .operation_id
+                                                            .as_deref()
+                                                            .map(str::trim)
+                                                            .filter(|s| !s.is_empty())
+                                                            .map(str::to_string)
+                                                            .unwrap_or_else(|| entry.op_id.clone());
+                                                        let a_state = if cancelled_now
+                                                            || out.state == OperationState::Cancelled
+                                                        {
+                                                            ActionState::Cancelled
+                                                        } else {
+                                                            match out.state {
+                                                                OperationState::Queued => {
+                                                                    ActionState::Queued
+                                                                }
+                                                                OperationState::Running => {
+                                                                    ActionState::Running
+                                                                }
+                                                                OperationState::Succeeded => {
+                                                                    ActionState::Succeeded
+                                                                }
+                                                                OperationState::Failed => {
+                                                                    ActionState::Failed
+                                                                }
+                                                                OperationState::Cancelled => {
+                                                                    ActionState::Cancelled
+                                                                }
+                                                                OperationState::Unknown => {
+                                                                    ActionState::Unknown
+                                                                }
+                                                            }
+                                                        };
+                                                        let eff_op_state = if cancelled_now {
+                                                            OperationState::Cancelled
+                                                        } else {
+                                                            out.state
+                                                        };
+                                                        let clipped = truncate_tool_output_utf8(
+                                                            &out.output_text,
+                                                            MAX_ACTION_OUTPUT_TEXT_BYTES,
+                                                        );
+                                                        let d_out = out.detail.or_else(|| {
+                                                            let preview: String =
+                                                                clipped.chars().take(160).collect();
+                                                            (!preview.trim().is_empty())
+                                                                .then_some(preview)
+                                                        });
+                                                        (
+                                                            chosen_op_id,
+                                                            a_state,
+                                                            eff_op_state,
+                                                            Some(clipped),
+                                                            d_out,
+                                                            out.diff_preview
+                                                                .or(entry.prepared.diff_preview),
+                                                            out.exit_code,
+                                                            out.artifact_ref,
+                                                        )
+                                                    }
+                                                    Err(err) => {
+                                                        if cancelled_now {
+                                                            (
+                                                                entry.op_id.clone(),
+                                                                ActionState::Cancelled,
+                                                                OperationState::Cancelled,
+                                                                Some("用户已停止，执行已中断".into()),
+                                                                Some("用户已停止，执行已中断".into()),
+                                                                entry.prepared.diff_preview,
+                                                                None,
+                                                                None,
+                                                            )
+                                                        } else {
+                                                            let formatted_err =
+                                                                format!("工具执行失败：{err}");
+                                                            (
+                                                                entry.op_id.clone(),
+                                                                ActionState::Failed,
+                                                                OperationState::Failed,
+                                                                Some(truncate_tool_output_utf8(
+                                                                    &formatted_err,
+                                                                    MAX_ACTION_OUTPUT_TEXT_BYTES,
+                                                                )),
+                                                                Some(err),
+                                                                entry.prepared.diff_preview,
+                                                                None,
+                                                                None,
+                                                            )
+                                                        }
+                                                    }
+                                                };
+
+                                                let done_action = ConversationItem::Action {
+                                                    id: entry.action_item_id.clone(),
+                                                    turn_id: turn_task.clone(),
+                                                    assistant_item_id: Some(step_asst_task),
+                                                    tool_call_id: entry.tc.call_id,
+                                                    tool_name: Some(entry.tc.name),
+                                                    arguments_json: Some(entry.args_json_str),
+                                                    verb: entry.prepared.verb,
+                                                    target_label: entry.prepared.target_label,
+                                                    detail: detail_out.clone(),
+                                                    output_text: bounded_output,
+                                                    diff_preview: diff_out,
+                                                    exit_code: exit_out,
+                                                    state: final_state,
+                                                    operation_id: Some(effective_op_id.clone()),
+                                                    artifact_ref: artifact_out,
+                                                    undo_token: None,
+                                                    undone: false,
+                                                    created_at: entry.created_at,
+                                                };
+                                                if let Ok(mut guard) = rt_task.state.lock() {
+                                                    if effective_op_id != entry.op_id {
+                                                        let _ = guard
+                                                            .store
+                                                            .delete_operation(&entry.op_id);
+                                                    }
+                                                    let _ = guard
+                                                        .store
+                                                        .upsert_item(&th_task, &done_action);
+                                                    let _ = guard.store.upsert_operation(
+                                                        &effective_op_id,
+                                                        &th_task,
+                                                        &turn_task,
+                                                        &entry.action_item_id,
+                                                        op_state,
+                                                        detail_out.as_deref(),
+                                                        now_millis(),
+                                                    );
+                                                }
+                                                rt_task.emit_event(
+                                                    &th_task,
+                                                    RuntimeEventPayload::ItemUpserted {
+                                                        item: done_action,
+                                                    },
+                                                );
+                                            });
+                                        }
+
+                                        while join_set.join_next().await.is_some() {}
+
+                                        if let Some((err_tc, err_args, prep_err)) =
+                                            deferred_prep_err
+                                        {
+                                            let formatted_prep_err =
+                                                format!("工具准备失败：{prep_err}");
+                                            let failed_action = ConversationItem::Action {
+                                                id: self.next_id("item"),
+                                                turn_id: turn_id.clone(),
+                                                assistant_item_id: Some(step_assistant_id.clone()),
+                                                tool_call_id: err_tc.call_id,
+                                                tool_name: Some(err_tc.name.clone()),
+                                                arguments_json: Some(err_args),
+                                                verb: "调用工具".into(),
+                                                target_label: err_tc.name,
+                                                detail: Some(prep_err),
+                                                output_text: Some(truncate_tool_output_utf8(
+                                                    &formatted_prep_err,
+                                                    MAX_ACTION_OUTPUT_TEXT_BYTES,
+                                                )),
+                                                diff_preview: None,
+                                                exit_code: None,
+                                                state: ActionState::Failed,
+                                                operation_id: None,
+                                                artifact_ref: None,
+                                                undo_token: None,
+                                                undone: false,
+                                                created_at: now_millis(),
+                                            };
+                                            if let Ok(mut guard) = self.state.lock() {
+                                                let _ = guard
+                                                    .store
+                                                    .upsert_item(&thread_id, &failed_action);
+                                            }
+                                            self.emit_event(
+                                                &thread_id,
+                                                RuntimeEventPayload::ItemUpserted {
+                                                    item: failed_action,
+                                                },
+                                            );
+                                        }
+
+                                        if *cancel_rx.borrow() {
+                                            self.cancel_remaining_tool_calls(
+                                                &thread_id,
+                                                &turn_id,
+                                                &step_assistant_id,
+                                                &total_tool_calls[look_idx..],
+                                            );
+                                            let updated_turn_opt =
+                                                self.state.lock().ok().and_then(|g| {
+                                                    g.store
+                                                        .update_turn(
+                                                            &turn_id,
+                                                            TurnStatus::Cancelled,
+                                                            Some("用户已停止生成"),
+                                                            Some(now_millis()),
+                                                        )
+                                                        .ok()
+                                                });
+                                            if let Some(updated_turn) = updated_turn_opt {
+                                                self.emit_event(
+                                                    &thread_id,
+                                                    RuntimeEventPayload::TurnUpdated {
+                                                        turn: updated_turn,
+                                                    },
+                                                );
+                                            }
+                                            break 'turn_loop;
+                                        }
+
+                                        tc_idx = look_idx;
+                                        continue;
+                                    }
+                                }
+                            }
+
+                            let remaining_after_this = &total_tool_calls[tc_idx + 1..];
+                            tc_idx += 1;
 
                             match prep_result {
                                 Ok(prepared) => {
@@ -9106,5 +10244,534 @@ mod tests {
 
         slow_srv.abort();
         rt.shutdown_mcp_servers();
+    }
+
+    #[tokio::test]
+    async fn p1_parallel_readonly_tools_run_concurrently_while_mutating_tool_acts_as_barrier() {
+        struct BarrierTestToolProvider {
+            in_flight_reads: Arc<AtomicUsize>,
+            max_concurrent_reads: Arc<AtomicUsize>,
+            barrier_saw_inflight_reads: Arc<AtomicUsize>,
+        }
+
+        impl ToolProvider for BarrierTestToolProvider {
+            fn tools(&self) -> Vec<ToolSpec> {
+                vec![
+                    ToolSpec {
+                        name: "read_slow".into(),
+                        description: "parallel read".into(),
+                        input_schema: serde_json::json!({ "type": "object" }),
+                    },
+                    ToolSpec {
+                        name: "write_barrier".into(),
+                        description: "sequential barrier".into(),
+                        input_schema: serde_json::json!({ "type": "object" }),
+                    },
+                ]
+            }
+
+            fn is_read_only_tool_name(&self, tool_name: &str) -> bool {
+                tool_name == "read_slow"
+            }
+
+            fn prepare<'a>(&'a self, call: &'a ToolCallRequest) -> BoxToolFuture<'a, PreparedAction> {
+                let name = call.name.clone();
+                let target = call
+                    .arguments
+                    .get("file")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("x")
+                    .to_string();
+                if name == "write_barrier" {
+                    let cur = self.in_flight_reads.load(Ordering::SeqCst);
+                    self.barrier_saw_inflight_reads
+                        .fetch_max(cur, Ordering::SeqCst);
+                }
+                Box::pin(async move {
+                    Ok(PreparedAction {
+                        verb: if name == "read_slow" {
+                            "读取".into()
+                        } else {
+                            "写入".into()
+                        },
+                        target_label: target,
+                        detail: None,
+                        requires_approval: false,
+                        approval_category: None,
+                        approval_title: None,
+                        approval_steps: Vec::new(),
+                        plan_digest: None,
+                        diff_preview: None,
+                    })
+                })
+            }
+
+            fn execute<'a>(
+                &'a self,
+                call: &'a ToolCallRequest,
+                _permit: ExecutionPermit,
+                _cancel_rx: &'a mut watch::Receiver<bool>,
+            ) -> BoxToolFuture<'a, ToolExecutionOutput> {
+                let name = call.name.clone();
+                let target = call
+                    .arguments
+                    .get("file")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("x")
+                    .to_string();
+                let in_flight = Arc::clone(&self.in_flight_reads);
+                let max_conc = Arc::clone(&self.max_concurrent_reads);
+                let barrier_saw = Arc::clone(&self.barrier_saw_inflight_reads);
+
+                Box::pin(async move {
+                    if name == "read_slow" {
+                        let prev = in_flight.fetch_add(1, Ordering::SeqCst);
+                        max_conc.fetch_max(prev + 1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                        in_flight.fetch_sub(1, Ordering::SeqCst);
+                        Ok(ToolExecutionOutput {
+                            operation_id: None,
+                            state: OperationState::Succeeded,
+                            output_text: format!("content:{target}"),
+                            detail: Some(format!("read {target}")),
+                            diff_preview: None,
+                            exit_code: Some(0),
+                            artifact_ref: None,
+                        })
+                    } else {
+                        let cur = in_flight.load(Ordering::SeqCst);
+                        barrier_saw.fetch_max(cur, Ordering::SeqCst);
+                        Ok(ToolExecutionOutput {
+                            operation_id: None,
+                            state: OperationState::Succeeded,
+                            output_text: format!("wrote:{target}"),
+                            detail: Some(format!("wrote {target}")),
+                            diff_preview: None,
+                            exit_code: Some(0),
+                            artifact_ref: None,
+                        })
+                    }
+                })
+            }
+
+            fn query<'a>(&'a self, _op_id: &'a str) -> BoxToolFuture<'a, OperationState> {
+                Box::pin(async { Ok(OperationState::Succeeded) })
+            }
+
+            fn cancel<'a>(&'a self, _op_id: &'a str) -> BoxToolFuture<'a, ()> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            // Round 0: 3 parallel reads + 1 sequential barrier + 2 parallel reads
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let _ = read_http_request(&mut sock).await;
+                let sse = concat!(
+                    "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_1\",\"call_id\":\"c1\",\"type\":\"function_call\",\"name\":\"read_slow\",\"arguments\":\"{\\\"file\\\":\\\"a.rs\\\"}\"}}\n\n",
+                    "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_2\",\"call_id\":\"c2\",\"type\":\"function_call\",\"name\":\"read_slow\",\"arguments\":\"{\\\"file\\\":\\\"b.rs\\\"}\"}}\n\n",
+                    "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_3\",\"call_id\":\"c3\",\"type\":\"function_call\",\"name\":\"read_slow\",\"arguments\":\"{\\\"file\\\":\\\"c.rs\\\"}\"}}\n\n",
+                    "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_4\",\"call_id\":\"c4\",\"type\":\"function_call\",\"name\":\"write_barrier\",\"arguments\":\"{\\\"file\\\":\\\"out.rs\\\"}\"}}\n\n",
+                    "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_5\",\"call_id\":\"c5\",\"type\":\"function_call\",\"name\":\"read_slow\",\"arguments\":\"{\\\"file\\\":\\\"d.rs\\\"}\"}}\n\n",
+                    "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_6\",\"call_id\":\"c6\",\"type\":\"function_call\",\"name\":\"read_slow\",\"arguments\":\"{\\\"file\\\":\\\"e.rs\\\"}\"}}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_par_1\",\"status\":\"completed\"}}\n\n"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+            // Round 1: final reply
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let _ = read_http_request(&mut sock).await;
+                let sse = concat!(
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"并行读取与顺序屏障验证完成\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_par_2\",\"status\":\"completed\"}}\n\n"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_conc = Arc::new(AtomicUsize::new(0));
+        let barrier_saw = Arc::new(AtomicUsize::new(0));
+        let tools = Arc::new(BarrierTestToolProvider {
+            in_flight_reads: Arc::clone(&in_flight),
+            max_concurrent_reads: Arc::clone(&max_conc),
+            barrier_saw_inflight_reads: Arc::clone(&barrier_saw),
+        });
+        let secrets = Arc::new(MemorySecretStore::new());
+        let rt = SuDexRuntime::open_in_memory(secrets, Some(tools as Arc<dyn ToolProvider>)).unwrap();
+        rt.save_provider(SaveProviderInput {
+            id: Some("local-par".into()),
+            name: "Local Par".into(),
+            protocol: WireProtocol::OpenAiResponses,
+            endpoint: format!("http://{addr}/v1"),
+            api_key: None,
+            clear_api_key: false,
+            models: vec![ModelOption {
+                id: "gpt-5.4".into(),
+                label: "GPT-5.4".into(),
+            }],
+            default_model: "gpt-5.4".into(),
+            capabilities: None,
+        })
+        .unwrap();
+
+        let created = rt
+            .create_thread(CreateThreadInput {
+                title: None,
+                provider_id: Some("local-par".into()),
+                model_id: Some("gpt-5.4".into()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let started = Instant::now();
+        let StartTurnOutcome::Started { turn, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: created.id.clone(),
+                client_command_id: "cmd-par-1".into(),
+                text: "并行读取测试".into(),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!("expected turn to start");
+        };
+
+        let done = rt.wait_for_turn(&turn.id).await.unwrap();
+        assert_eq!(done.status, TurnStatus::Completed);
+        let elapsed = started.elapsed();
+
+        // 5 slow reads (batch of 3 * 120ms + batch of 2 * 120ms) sequentially would take >= 600ms;
+        // with parallel read-only batching they take ~240ms!
+        assert!(
+            max_conc.load(Ordering::SeqCst) >= 3,
+            "expected >= 3 concurrent read_slow calls, got {}",
+            max_conc.load(Ordering::SeqCst)
+        );
+        assert_eq!(
+            barrier_saw.load(Ordering::SeqCst),
+            0,
+            "write_barrier must never overlap with in-flight read_slow calls"
+        );
+        assert!(
+            elapsed < Duration::from_millis(520),
+            "parallel read batches took too long: {elapsed:?}"
+        );
+
+        let snap = rt.open_thread(&created.id).unwrap();
+        let action_targets: Vec<String> = snap
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                ConversationItem::Action { target_label, .. } => Some(target_label.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            action_targets,
+            vec!["a.rs", "b.rs", "c.rs", "out.rs", "d.rs", "e.rs"],
+            "SQLite item order must strictly preserve model call order"
+        );
+
+        srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn p1_auto_compact_heals_context_overflow_400_and_triggers_on_90_percent_pressure() {
+        // --- Part A: Reactive HTTP 400 context_length_exceeded auto-compaction & retry ---
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let srv = tokio::spawn(async move {
+            // 1) Turn 1 normal completion
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let _ = read_http_request(&mut sock).await;
+                let sse = concat!(
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"第一轮长历史回复内容完毕\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_t1\",\"status\":\"completed\"}}\n\n"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+            // 2) Turn 2 first attempt -> simulated HTTP 400 context_length_exceeded!
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let req = read_http_request(&mut sock).await;
+                let req_text = serde_json::to_string(&req.body).unwrap();
+                assert!(
+                    req_text.contains("ANCIENT_TURN1_MARKER"),
+                    "initial attempt should contain uncompacted turn 1 history"
+                );
+                let err_json = "{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"This model's maximum context length is 8192 tokens. However, your messages resulted in 9400 tokens.\"}}";
+                let resp = format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    err_json.len(),
+                    err_json
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+            // 3) Auto-compaction model summary call
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let _ = read_http_request(&mut sock).await;
+                let sse = concat!(
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"1. 目标：验证溢出自愈摘要\\n2. 已完成：第一轮梳理\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_sum\",\"status\":\"completed\"}}\n\n"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+            // 4) Turn 2 automatic retry after auto-compaction -> succeeds!
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let req = read_http_request(&mut sock).await;
+                let req_text = serde_json::to_string(&req.body).unwrap();
+                assert!(
+                    !req_text.contains("ANCIENT_TURN1_MARKER"),
+                    "retried request must exclude compacted raw turn 1 text"
+                );
+                assert!(
+                    req_text.contains("验证溢出自愈摘要"),
+                    "retried request must carry compaction summary"
+                );
+                let sse = concat!(
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"溢出自愈续跑成功！\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_t2_ok\",\"status\":\"completed\"}}\n\n"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let secrets = Arc::new(MemorySecretStore::new());
+        let rt = SuDexRuntime::open_in_memory(secrets, None).unwrap();
+        rt.save_provider(SaveProviderInput {
+            id: Some("local-ac".into()),
+            name: "Local AutoCompact".into(),
+            protocol: WireProtocol::OpenAiResponses,
+            endpoint: format!("http://{addr}/v1"),
+            api_key: None,
+            clear_api_key: false,
+            models: vec![ModelOption {
+                id: "gpt-5.4".into(),
+                label: "GPT-5.4".into(),
+            }],
+            default_model: "gpt-5.4".into(),
+            capabilities: None,
+        })
+        .unwrap();
+
+        let created = rt
+            .create_thread(CreateThreadInput {
+                title: None,
+                provider_id: Some("local-ac".into()),
+                model_id: Some("gpt-5.4".into()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let StartTurnOutcome::Started { turn: t1, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: created.id.clone(),
+                client_command_id: "cmd-ac-1".into(),
+                text: format!("ANCIENT_TURN1_MARKER {}", "历史背景描述 ".repeat(40)),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(rt.wait_for_turn(&t1.id).await.unwrap().status, TurnStatus::Completed);
+
+        let StartTurnOutcome::Started { turn: t2, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: created.id.clone(),
+                client_command_id: "cmd-ac-2".into(),
+                text: "请继续执行第二轮任务".into(),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(rt.wait_for_turn(&t2.id).await.unwrap().status, TurnStatus::Completed);
+
+        let snap = rt.open_thread(&created.id).unwrap();
+        assert_eq!(snap.turns.last().unwrap().status, TurnStatus::Completed);
+        assert!(
+            snap.context_usage
+                .as_ref()
+                .is_some_and(|u| u.has_compaction_summary),
+            "thread must record compaction summary after auto-healing"
+        );
+        // Lossless local history preserved in UI snapshot!
+        assert!(snap.items.iter().any(|it| matches!(
+            it,
+            ConversationItem::UserMessage { text, .. } if text.contains("ANCIENT_TURN1_MARKER")
+        )));
+        assert!(snap.items.iter().any(|it| matches!(
+            it,
+            ConversationItem::SystemNotice { text, .. } if text.contains("检测到上下文长度超限，已自动压缩")
+        )));
+        assert!(snap.items.iter().any(|it| matches!(
+            it,
+            ConversationItem::AssistantMessage { text, .. } if text == "溢出自愈续跑成功！"
+        )));
+
+        srv.await.unwrap();
+
+        // --- Part B: Proactive >= 90% pressure watermark auto-compaction before Round 0 ---
+        let listener_b = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_b = listener_b.local_addr().unwrap();
+
+        let srv_b = tokio::spawn(async move {
+            // 1) Turn 1 reports 3,850 / 4,096 tokens (~94% usage >= 90% watermark)
+            {
+                let (mut sock, _) = listener_b.accept().await.unwrap();
+                let _ = read_http_request(&mut sock).await;
+                let sse = concat!(
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"第一轮已接近窗口上限\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_b1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":3700,\"output_tokens\":150}}}\n\n"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+            // 2) Turn 2 proactively triggers summary call BEFORE sending Turn 2's main step!
+            {
+                let (mut sock, _) = listener_b.accept().await.unwrap();
+                let req = read_http_request(&mut sock).await;
+                let req_text = serde_json::to_string(&req.body).unwrap();
+                assert!(
+                    req_text.contains("负责上下文无损压缩的工程记录员"),
+                    "expected proactive pressure summary call first, got: {req_text}"
+                );
+                let sse = concat!(
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"1. 目标：90%水位预警压缩摘要\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_bsum\",\"status\":\"completed\"}}\n\n"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+            // 3) Turn 2 main step immediately receives compacted context without needing HTTP 400!
+            {
+                let (mut sock, _) = listener_b.accept().await.unwrap();
+                let req = read_http_request(&mut sock).await;
+                let req_text = serde_json::to_string(&req.body).unwrap();
+                assert!(!req_text.contains("PRESSURE_RAW_TURN1_MARKER"));
+                assert!(req_text.contains("90%水位预警压缩摘要"));
+                let sse = concat!(
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"主动压缩后顺利完成第二轮！\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_b2\",\"status\":\"completed\"}}\n\n"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let rt_b = SuDexRuntime::open_in_memory(Arc::new(MemorySecretStore::new()), None).unwrap();
+        rt_b.save_provider(SaveProviderInput {
+            id: Some("local-pressure".into()),
+            name: "Local Pressure".into(),
+            protocol: WireProtocol::OpenAiResponses,
+            endpoint: format!("http://{addr_b}/v1"),
+            api_key: None,
+            clear_api_key: false,
+            models: vec![ModelOption {
+                id: "mini-4k".into(),
+                label: "Mini 4K".into(),
+            }],
+            default_model: "mini-4k".into(),
+            capabilities: Some(sudex_protocol::ModelCapabilities {
+                context_window: Some(4_096),
+                ..Default::default()
+            }),
+        })
+        .unwrap();
+
+        let th_b = rt_b
+            .create_thread(CreateThreadInput {
+                title: None,
+                provider_id: Some("local-pressure".into()),
+                model_id: Some("mini-4k".into()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let StartTurnOutcome::Started { turn: tb1, .. } = rt_b
+            .start_turn(StartTurnInput {
+                thread_id: th_b.id.clone(),
+                client_command_id: "cmd-pr-1".into(),
+                text: "PRESSURE_RAW_TURN1_MARKER 第一轮输入".into(),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(rt_b.wait_for_turn(&tb1.id).await.unwrap().status, TurnStatus::Completed);
+
+        let StartTurnOutcome::Started { turn: tb2, .. } = rt_b
+            .start_turn(StartTurnInput {
+                thread_id: th_b.id.clone(),
+                client_command_id: "cmd-pr-2".into(),
+                text: "第二轮输入".into(),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(rt_b.wait_for_turn(&tb2.id).await.unwrap().status, TurnStatus::Completed);
+
+        let snap_b = rt_b.open_thread(&th_b.id).unwrap();
+        assert!(snap_b.items.iter().any(|it| matches!(
+            it,
+            ConversationItem::SystemNotice { text, .. } if text.contains("上下文接近窗口上限，已自动压缩")
+        )));
+        assert!(snap_b.items.iter().any(|it| matches!(
+            it,
+            ConversationItem::AssistantMessage { text, .. } if text == "主动压缩后顺利完成第二轮！"
+        )));
+
+        srv_b.await.unwrap();
     }
 }

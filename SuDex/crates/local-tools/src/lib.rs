@@ -597,8 +597,13 @@ impl LocalCodingToolProvider {
                         .clamp(1, 3) as usize;
                     let resolved =
                         resolve_workspace_path(&root, raw_path, true, AccessMode::Read)?;
-                    let (listing, count) =
-                        execute_workspace_list(&root, &resolved.full_path, max_depth)?;
+                    let root_bg = root.clone();
+                    let full_bg = resolved.full_path.clone();
+                    let (listing, count) = tokio::task::spawn_blocking(move || {
+                        execute_workspace_list(&root_bg, &full_bg, max_depth)
+                    })
+                    .await
+                    .map_err(|e| format!("目录列举任务异常：{e}"))??;
                     Ok(ToolExecutionOutput {
                         operation_id: None,
                         state: OperationState::Succeeded,
@@ -616,7 +621,8 @@ impl LocalCodingToolProvider {
                         .and_then(Value::as_str)
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
-                        .ok_or_else(|| "搜索关键词不能为空".to_string())?;
+                        .ok_or_else(|| "搜索关键词不能为空".to_string())?
+                        .to_string();
                     let raw_path = call.arguments.get("path").and_then(Value::as_str);
                     let case_sensitive = call
                         .arguments
@@ -644,14 +650,20 @@ impl LocalCodingToolProvider {
 
                     let resolved =
                         resolve_workspace_path(&root, raw_path, true, AccessMode::Read)?;
-                    let (output, scanned, hits) = execute_workspace_search(
-                        &root,
-                        &resolved.full_path,
-                        query,
-                        &extensions,
-                        case_sensitive,
-                        max_results,
-                    )?;
+                    let root_bg = root.clone();
+                    let full_bg = resolved.full_path.clone();
+                    let (output, scanned, hits) = tokio::task::spawn_blocking(move || {
+                        execute_workspace_search(
+                            &root_bg,
+                            &full_bg,
+                            &query,
+                            &extensions,
+                            case_sensitive,
+                            max_results,
+                        )
+                    })
+                    .await
+                    .map_err(|e| format!("代码搜索任务异常：{e}"))??;
                     Ok(ToolExecutionOutput {
                         operation_id: None,
                         state: OperationState::Succeeded,
@@ -678,12 +690,13 @@ impl LocalCodingToolProvider {
 
                     let resolved =
                         resolve_workspace_path(&root, raw_path, false, AccessMode::Read)?;
-                    let (output, total_lines, sha_prefix) = execute_file_read(
-                        &resolved.full_path,
-                        &resolved.rel_posix,
-                        start_line,
-                        end_line,
-                    )?;
+                    let full_bg = resolved.full_path.clone();
+                    let rel_bg = resolved.rel_posix.clone();
+                    let (output, total_lines, sha_prefix) = tokio::task::spawn_blocking(move || {
+                        execute_file_read(&full_bg, &rel_bg, start_line, end_line)
+                    })
+                    .await
+                    .map_err(|e| format!("文件读取任务异常：{e}"))??;
                     Ok(ToolExecutionOutput {
                         operation_id: None,
                         state: OperationState::Succeeded,
@@ -695,12 +708,26 @@ impl LocalCodingToolProvider {
                     })
                 }
                 "sukit_context" => {
-                    let topic = call.arguments.get("topic").and_then(Value::as_str);
+                    let topic = call
+                        .arguments
+                        .get("topic")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
                     let filter = call
                         .arguments
                         .get("component_filter")
-                        .and_then(Value::as_str);
-                    let content = build_sukit_context_output(&root, topic, filter)?;
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    let root_bg = root.clone();
+                    let content = tokio::task::spawn_blocking(move || {
+                        build_sukit_context_output(
+                            &root_bg,
+                            topic.as_deref(),
+                            filter.as_deref(),
+                        )
+                    })
+                    .await
+                    .map_err(|e| format!("SuKit 规范读取任务异常：{e}"))??;
                     Ok(ToolExecutionOutput {
                         operation_id: None,
                         state: OperationState::Succeeded,
@@ -1157,6 +1184,13 @@ impl ToolProvider for LocalCodingToolProvider {
             && prepared.requires_approval
             && prepared.approval_category.as_deref() == Some("file_edit")
             && self.workspace_info().root_path.is_some()
+    }
+
+    fn is_read_only_tool_name(&self, tool_name: &str) -> bool {
+        matches!(
+            tool_name,
+            "workspace_list" | "workspace_search" | "file_read" | "sukit_context"
+        )
     }
 
     fn prepare<'a>(&'a self, call: &'a ToolCallRequest) -> BoxToolFuture<'a, PreparedAction> {
