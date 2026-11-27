@@ -1,17 +1,26 @@
 import React from 'react';
 import {
+  AtSign,
   Check,
+  CheckSquare,
   ChevronDown,
-  Columns2,
+  Clock,
   Copy,
   Folder,
   FolderOpen,
   FolderPlus,
   GitBranch,
+  House,
+  LayoutGrid,
+  ListFilter,
   Minus,
+  MoreHorizontal,
+  PanelLeft,
+  Pin,
   Plus,
   Search,
   Settings,
+  Sparkles,
   Square,
   SquarePen,
   Trash2,
@@ -47,6 +56,7 @@ import {
   normalizeWorkspaceDisplayPath,
   normalizeWorkspaceKey,
   SuDexPanel,
+  type SettingsTabKey,
   type SuDexClient,
   type SuDexView,
   type ThreadSummary,
@@ -120,11 +130,26 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   const activeThreadIdRef = React.useRef<string | null>(activeThreadId);
   activeThreadIdRef.current = activeThreadId;
   const [activeView, setActiveView] = React.useState<SuDexView>('chat');
+  const [activeSettingsTab, setActiveSettingsTab] = React.useState<SettingsTabKey>('models');
   const [railCollapsed, setRailCollapsed] = React.useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 800 : false,
   );
   const [collapsedGroups, setCollapsedGroups] = React.useState<Record<string, boolean>>({});
   const [expandedLongGroups, setExpandedLongGroups] = React.useState<Record<string, boolean>>({});
+  const [pinnedIds, setPinnedIds] = React.useState<string[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem('sudex-pinned-threads-v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  const [railProjectOnlyFilter, setRailProjectOnlyFilter] = React.useState(false);
+  const [railFilterOpen, setRailFilterOpen] = React.useState(false);
+  const [railFilterQuery, setRailFilterQuery] = React.useState('');
   const [extensionsCount, setExtensionsCount] = React.useState<number>(0);
   const [workspace, setWorkspace] = React.useState<WorkspaceInfo>(EMPTY_WORKSPACE);
   const [wsPopoverOpen, setWsPopoverOpen] = React.useState(false);
@@ -397,15 +422,53 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   );
   const groupOrderRef = React.useRef<string[]>([]);
 
+  const togglePinThread = React.useCallback((threadId: string) => {
+    setPinnedIds((prev) => {
+      const next = prev.includes(threadId)
+        ? prev.filter((id) => id !== threadId)
+        : [threadId, ...prev];
+      try {
+        window.localStorage.setItem('sudex-pinned-threads-v1', JSON.stringify(next));
+      } catch {
+        // Ignore storage quota
+      }
+      return next;
+    });
+  }, []);
+
   const visibleThreads = React.useMemo(() => {
-    if (threads.length <= 1) return threads;
-    return threads.filter(
-      (th) =>
-        th.id === activeThreadId ||
-        Boolean(th.runningTurnId) ||
-        th.title.trim() !== '新对话',
-    );
-  }, [activeThreadId, threads]);
+    const base =
+      threads.length <= 1
+        ? threads
+        : threads.filter(
+            (th) =>
+              th.id === activeThreadId ||
+              Boolean(th.runningTurnId) ||
+              th.title.trim() !== '新对话',
+          );
+    const q = railFilterQuery.trim().toLowerCase();
+    return base.filter((th) => {
+      if (th.id === activeThreadId) return true;
+      if (railProjectOnlyFilter && activeWorkspaceKey) {
+        if (normalizeWorkspaceKey(th.workspaceRoot) !== activeWorkspaceKey) {
+          return false;
+        }
+      }
+      if (q && !th.title.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [activeThreadId, activeWorkspaceKey, railFilterQuery, railProjectOnlyFilter, threads]);
+
+  const pinnedSet = React.useMemo(() => new Set(pinnedIds), [pinnedIds]);
+  const pinnedThreads = React.useMemo(
+    () =>
+      visibleThreads
+        .filter((th) => pinnedSet.has(th.id))
+        .sort((a, b) => b.updatedAt - a.updatedAt),
+    [pinnedSet, visibleThreads],
+  );
 
   const { projectGroups, recentGeneralThreads } = React.useMemo(() => {
     const map = new Map<string, WorkspaceThreadGroup>();
@@ -1092,311 +1155,641 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     >
       <main className="sudex-workspace-layout">
         {!railCollapsed ? (
-          <aside className="sudex-thread-rail" aria-label="侧栏导航">
-            <div
-              className="sudex-rail-header"
-              onMouseDown={inTauri ? handleChromeMouseDown : undefined}
+          <div className="sudex-left-chrome">
+            <nav
+              className="sudex-activity-rail"
+              aria-label="工作台活动栏"
+              data-testid="sudex-activity-rail"
             >
-              <div className="sudex-rail-brand">
-                <img
-                  src="/sudex.png"
-                  alt=""
-                  width={19}
-                  height={19}
-                  className="sudex-app-logo"
-                />
-                <span className="sudex-rail-brand-name">SuDex</span>
+              <div
+                className="sudex-activity-top"
+                onMouseDown={inTauri ? handleChromeMouseDown : undefined}
+              >
+                <Tooltip content="收起侧栏" side="right">
+                  <IconButton
+                    icon={<PanelLeft size={15} strokeWidth={1.7} />}
+                    size="xs"
+                    variant="ghost"
+                    label="收起侧栏"
+                    onClick={() => handleToggleRail(true)}
+                    data-testid="sudex-sidebar-toggle"
+                  />
+                </Tooltip>
               </div>
-              <Tooltip content="收起侧栏" side="bottom">
-                <IconButton
-                  icon={<Columns2 size={15} strokeWidth={1.7} />}
-                  size="sm"
-                  variant="ghost"
-                  label="收起侧栏"
-                  onClick={() => handleToggleRail(true)}
-                  data-testid="sudex-sidebar-toggle"
+
+              <div className="sudex-activity-stack">
+                <Tooltip content="对话工作台" side="right">
+                  <IconButton
+                    icon={<House size={15} strokeWidth={1.8} />}
+                    size="sm"
+                    variant="ghost"
+                    active={activeView === 'chat'}
+                    className="sudex-activity-btn"
+                    label="对话工作台"
+                    onClick={() => navigateView('chat')}
+                    data-testid="sudex-activity-chat"
+                  />
+                </Tooltip>
+                <Tooltip content="历史对话与搜索 (Ctrl+H)" side="right">
+                  <IconButton
+                    icon={<Clock size={15} strokeWidth={1.7} />}
+                    size="sm"
+                    variant="ghost"
+                    active={activeView === 'history'}
+                    className="sudex-activity-btn"
+                    label="历史对话与搜索"
+                    onClick={() =>
+                      navigateView((cur) => (cur === 'history' ? 'chat' : 'history'))
+                    }
+                    data-testid="sudex-history-btn"
+                  />
+                </Tooltip>
+                <Tooltip content="Skills 技能规则" side="right">
+                  <IconButton
+                    icon={<CheckSquare size={15} strokeWidth={1.7} />}
+                    size="sm"
+                    variant="ghost"
+                    active={activeView === 'settings' && activeSettingsTab === 'skills'}
+                    className="sudex-activity-btn"
+                    label="Skills 技能规则"
+                    onClick={() => {
+                      setActiveSettingsTab('skills');
+                      navigateView('settings');
+                    }}
+                    data-testid="sudex-activity-skills"
+                  />
+                </Tooltip>
+                <Tooltip content="提示词预设" side="right">
+                  <IconButton
+                    icon={<AtSign size={15} strokeWidth={1.7} />}
+                    size="sm"
+                    variant="ghost"
+                    active={activeView === 'settings' && activeSettingsTab === 'prompts'}
+                    className="sudex-activity-btn"
+                    label="提示词预设"
+                    onClick={() => {
+                      setActiveSettingsTab('prompts');
+                      navigateView('settings');
+                    }}
+                    data-testid="sudex-activity-prompts"
+                  />
+                </Tooltip>
+                <DropdownMenu
+                  side="right"
+                  align="start"
+                  tooltip="更多快捷操作"
+                  trigger={
+                    <IconButton
+                      icon={<MoreHorizontal size={15} strokeWidth={1.75} />}
+                      size="sm"
+                      variant="ghost"
+                      className="sudex-activity-btn"
+                      label="更多快捷操作"
+                      data-testid="sudex-activity-more"
+                    />
+                  }
+                  items={[
+                    {
+                      id: 'act-new-chat',
+                      label: '新建对话',
+                      icon: <SquarePen size={13} strokeWidth={1.7} />,
+                      onSelect: () => void handleRailNewThread(),
+                    },
+                    {
+                      id: 'act-add-ws',
+                      label: '添加或切换项目…',
+                      icon: <Folder size={13} strokeWidth={1.7} />,
+                      onSelect: () => setWsPopoverOpen(true),
+                    },
+                    {
+                      id: 'act-appearance',
+                      label: '外观与主题…',
+                      icon: <Sparkles size={13} strokeWidth={1.7} />,
+                      onSelect: () => {
+                        setActiveSettingsTab('appearance');
+                        navigateView('settings');
+                      },
+                    },
+                  ]}
                 />
-              </Tooltip>
-            </div>
+                <Tooltip content="切换项目目录" side="right">
+                  <IconButton
+                    icon={<GitBranch size={15} strokeWidth={1.7} />}
+                    size="sm"
+                    variant="ghost"
+                    active={wsPopoverOpen}
+                    className="sudex-activity-btn"
+                    label="切换项目目录"
+                    onClick={() => setWsPopoverOpen((v) => !v)}
+                    data-testid="sudex-activity-projects"
+                  />
+                </Tooltip>
+                <Tooltip content="MCP 工具与扩展" side="right">
+                  <IconButton
+                    icon={<LayoutGrid size={15} strokeWidth={1.7} />}
+                    size="sm"
+                    variant="ghost"
+                    active={activeView === 'settings' && activeSettingsTab === 'mcp'}
+                    className="sudex-activity-btn"
+                    label="MCP 工具与扩展"
+                    onClick={() => {
+                      setActiveSettingsTab('mcp');
+                      navigateView('settings');
+                    }}
+                    data-testid="sudex-activity-mcp"
+                  />
+                </Tooltip>
+              </div>
 
-            <nav className="sudex-rail-actions" aria-label="主导航">
-              <NavItem
-                leading={<SquarePen size={14} strokeWidth={1.75} />}
-                label="新建对话"
-                onClick={() => void handleRailNewThread()}
-                data-testid="sudex-new-thread-btn"
-              />
-              <NavItem
-                active={activeView === 'history'}
-                leading={<Search size={14} strokeWidth={1.7} />}
-                label="历史与搜索"
-                onClick={() =>
-                  navigateView((cur) => (cur === 'history' ? 'chat' : 'history'))
-                }
-                data-testid="sudex-history-btn"
-              />
-            </nav>
-
-            <div className="sudex-rail-list sk-scroll" data-testid="sudex-rail-list">
-              <div className="sudex-rail-section">
-                <div className="sudex-rail-section-row">
-                  <span className="sudex-rail-section-label">项目</span>
-                  {renderWorkspacePopover('rail')}
+              <div className="sudex-activity-bottom">
+                <div className="sudex-rail-theme-wrap" data-testid="sudex-theme-toggle">
+                  <ThemeModeToggle size="xs" />
                 </div>
-
-                {projectGroups.length === 0 ? (
-                  <button
-                    type="button"
-                    className="sudex-rail-empty-project-btn"
-                    onClick={() => setWsPopoverOpen(true)}
-                    data-testid="sudex-rail-empty-add-project"
-                  >
-                    <Folder size={14} strokeWidth={1.7} aria-hidden="true" />
-                    <span>添加项目文件夹</span>
-                  </button>
-                ) : (
-                  <div className="sudex-rail-project-groups">
-                    {projectGroups.map((group) => {
-                      const isGroupCollapsed = Boolean(collapsedGroups[group.key]);
-                      const isExpandedAll = Boolean(expandedLongGroups[group.key]);
-                      const displayedThreads = isExpandedAll
-                        ? group.threads
-                        : group.threads.slice(0, PROJECT_THREAD_PREVIEW_LIMIT);
-                      const hiddenCount = group.threads.length - displayedThreads.length;
-                      const showOpenFolderIcon =
-                        !isGroupCollapsed &&
-                        (group.threads.length > 0 || group.isActiveWorkspace);
-
-                      return (
-                        <section
-                          key={group.key}
-                          className="sudex-rail-group"
-                          data-active-workspace={group.isActiveWorkspace ? 'true' : undefined}
-                          data-workspace-label={group.label}
-                          data-testid="sudex-rail-group-project"
-                        >
-                          <ContextMenu
-                            items={[
-                              {
-                                id: 'new-in-project',
-                                label: `在 ${group.label} 中新建对话`,
-                                icon: <Plus size={13} strokeWidth={1.8} />,
-                                onSelect: () => void handleGroupNewThread(group.rootPath),
-                              },
-                              ...(group.isActiveWorkspace
-                                ? [
-                                    {
-                                      id: 'unlink-project',
-                                      label: '不关联当前项目',
-                                      icon: <X size={13} strokeWidth={1.7} />,
-                                      onSelect: () => void handleClearWorkspace(),
-                                    },
-                                  ]
-                                : []),
-                            ]}
-                          >
-                            <div className="sudex-rail-group-header">
-                              <button
-                                type="button"
-                                className="sudex-rail-group-toggle"
-                                title={group.rootPath}
-                                aria-expanded={group.threads.length > 0 ? !isGroupCollapsed : undefined}
-                                onClick={() => {
-                                  if (group.threads.length === 0) {
-                                    void handleGroupNewThread(group.rootPath);
-                                    return;
-                                  }
-                                  setCollapsedGroups((prev) => ({
-                                    ...prev,
-                                    [group.key]: !prev[group.key],
-                                  }));
-                                }}
-                              >
-                                <span className="sudex-rail-folder-icon" aria-hidden="true">
-                                  {showOpenFolderIcon ? (
-                                    <FolderOpen size={14} strokeWidth={1.7} />
-                                  ) : (
-                                    <Folder size={14} strokeWidth={1.7} />
-                                  )}
-                                </span>
-                                <span className="sudex-rail-group-title">{group.label}</span>
-                              </button>
-                              <span className="sudex-rail-group-add">
-                                <Tooltip content={`在 ${group.label} 中新建对话`} side="right">
-                                  <IconButton
-                                    icon={<Plus size={13} strokeWidth={1.8} />}
-                                    size="xs"
-                                    variant="ghost"
-                                    label={`在 ${group.label} 中新建对话`}
-                                    onClick={() => void handleGroupNewThread(group.rootPath)}
-                                    data-testid={`sudex-rail-group-new-${group.label}`}
-                                  />
-                                </Tooltip>
-                              </span>
-                            </div>
-                          </ContextMenu>
-
-                          {!isGroupCollapsed && group.threads.length > 0 ? (
-                            <div className="sudex-rail-group-items">
-                              {displayedThreads.map((th) => {
-                                const isActive =
-                                  activeView === 'chat' && th.id === activeThreadId;
-                                return (
-                                  <ContextMenu
-                                    key={th.id}
-                                    items={[
-                                      {
-                                        id: 'delete-thread',
-                                        label: '删除对话',
-                                        icon: <Trash2 size={13} strokeWidth={1.7} />,
-                                        tone: 'danger',
-                                        onSelect: () => void handleDeleteRailThread(th),
-                                      },
-                                    ]}
-                                  >
-                                    <div
-                                      className="sudex-rail-item"
-                                      data-active={isActive ? 'true' : undefined}
-                                    >
-                                      <NavItem
-                                        compact
-                                        active={isActive}
-                                        label={th.title}
-                                        trailing={
-                                          <span className="sudex-rail-time">
-                                            {formatCompactTime(th.updatedAt)}
-                                          </span>
-                                        }
-                                        title={th.title}
-                                        onClick={() => void handleSelectRailThread(th)}
-                                        data-testid={`sudex-rail-thread-${th.id}`}
-                                      />
-                                    </div>
-                                  </ContextMenu>
-                                );
-                              })}
-                              {hiddenCount > 0 ? (
-                                <button
-                                  type="button"
-                                  className="sudex-rail-expand-more"
-                                  onClick={() =>
-                                    setExpandedLongGroups((prev) => ({
-                                      ...prev,
-                                      [group.key]: true,
-                                    }))
-                                  }
-                                >
-                                  {`展开显示 (${hiddenCount})`}
-                                </button>
-                              ) : isExpandedAll &&
-                                group.threads.length > PROJECT_THREAD_PREVIEW_LIMIT ? (
-                                <button
-                                  type="button"
-                                  className="sudex-rail-expand-more"
-                                  onClick={() =>
-                                    setExpandedLongGroups((prev) => ({
-                                      ...prev,
-                                      [group.key]: false,
-                                    }))
-                                  }
-                                >
-                                  收起显示
-                                </button>
-                              ) : null}
-                            </div>
-                          ) : null}
-                        </section>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {recentGeneralThreads.length > 0 ? (
-                <section
-                  className="sudex-rail-section"
-                  data-testid="sudex-rail-group-general"
-                >
-                  <div className="sudex-rail-section-row">
-                    <span className="sudex-rail-section-label">最近</span>
-                    <span className="sudex-rail-group-add">
-                      <Tooltip content="新建通用对话" side="right">
-                        <IconButton
-                          icon={<Plus size={13} strokeWidth={1.8} />}
-                          size="xs"
-                          variant="ghost"
-                          label="新建通用对话"
-                          onClick={() => void handleGroupNewThread(null)}
-                          data-testid="sudex-rail-group-new-general"
-                        />
-                      </Tooltip>
-                    </span>
-                  </div>
-                  <div className="sudex-rail-recent-items">
-                    {recentGeneralThreads.map((th) => {
-                      const isActive = activeView === 'chat' && th.id === activeThreadId;
-                      return (
-                        <ContextMenu
-                          key={th.id}
-                          items={[
-                            {
-                              id: 'delete-thread',
-                              label: '删除对话',
-                              icon: <Trash2 size={13} strokeWidth={1.7} />,
-                              tone: 'danger',
-                              onSelect: () => void handleDeleteRailThread(th),
-                            },
-                          ]}
-                        >
-                          <div
-                            className="sudex-rail-item"
-                            data-active={isActive ? 'true' : undefined}
-                          >
-                            <NavItem
-                              compact
-                              active={isActive}
-                              label={th.title}
-                              trailing={
-                                <span className="sudex-rail-time">
-                                  {formatCompactTime(th.updatedAt)}
-                                </span>
-                              }
-                              title={th.title}
-                              onClick={() => void handleSelectRailThread(th)}
-                              data-testid={`sudex-rail-thread-${th.id}`}
-                            />
-                          </div>
-                        </ContextMenu>
-                      );
-                    })}
-                  </div>
-                </section>
-              ) : null}
-            </div>
-
-            <footer className="sudex-rail-footer">
-              <div className="sudex-rail-footer-tools">
-                <Button
-                  variant={activeView === 'settings' ? 'secondary' : 'ghost'}
-                  size="sm"
-                  className="sudex-rail-settings-btn"
-                  icon={<Settings size={14} strokeWidth={1.7} />}
-                  title={
+                <Tooltip
+                  content={
                     extensionsCount > 0 ? `设置（已启用 ${extensionsCount} 项扩展）` : '设置'
                   }
-                  onClick={() =>
-                    navigateView((cur) => (cur === 'settings' ? 'chat' : 'settings'))
-                  }
-                  data-testid="sudex-settings-btn"
+                  side="right"
                 >
-                  设置
-                </Button>
-                <div className="sudex-rail-theme-wrap" data-testid="sudex-theme-toggle">
-                  <ThemeModeToggle size="sm" />
+                  <IconButton
+                    icon={<Settings size={15} strokeWidth={1.7} />}
+                    size="sm"
+                    variant="ghost"
+                    active={activeView === 'settings' && activeSettingsTab === 'models'}
+                    className="sudex-activity-btn"
+                    label="设置"
+                    onClick={() => {
+                      if (activeView === 'settings' && activeSettingsTab === 'models') {
+                        navigateView('chat');
+                      } else {
+                        setActiveSettingsTab('models');
+                        navigateView('settings');
+                      }
+                    }}
+                    data-testid="sudex-settings-btn"
+                  />
+                </Tooltip>
+                <Tooltip content="外观与主题" side="right">
+                  <button
+                    type="button"
+                    className="sudex-activity-avatar"
+                    aria-label="外观与主题"
+                    onClick={() => {
+                      setActiveSettingsTab('appearance');
+                      navigateView('settings');
+                    }}
+                    data-testid="sudex-activity-appearance"
+                  >
+                    <img src="/sudex.png" alt="" width={18} height={18} />
+                  </button>
+                </Tooltip>
+              </div>
+            </nav>
+
+            <aside className="sudex-thread-rail" aria-label="侧栏导航">
+              <div
+                className="sudex-rail-header"
+                onMouseDown={inTauri ? handleChromeMouseDown : undefined}
+              >
+                <div className="sudex-rail-brand">
+                  <span className="sudex-rail-brand-name">SuDex</span>
+                  <DropdownMenu
+                    side="bottom"
+                    align="start"
+                    tooltip="工作台菜单"
+                    trigger={
+                      <IconButton
+                        icon={<ChevronDown size={12} strokeWidth={1.8} />}
+                        size="xs"
+                        variant="ghost"
+                        label="工作台菜单"
+                        className="sudex-rail-brand-chevron"
+                      />
+                    }
+                    items={[
+                      {
+                        id: 'brand-new-thread',
+                        label: '新建对话',
+                        icon: <SquarePen size={13} strokeWidth={1.7} />,
+                        onSelect: () => void handleRailNewThread(),
+                      },
+                      {
+                        id: 'brand-open-ws',
+                        label: '添加或切换项目…',
+                        icon: <Folder size={13} strokeWidth={1.7} />,
+                        onSelect: () => setWsPopoverOpen(true),
+                      },
+                      {
+                        id: 'brand-appearance',
+                        label: '外观与主题…',
+                        icon: <Sparkles size={13} strokeWidth={1.7} />,
+                        onSelect: () => {
+                          setActiveSettingsTab('appearance');
+                          navigateView('settings');
+                        },
+                      },
+                      {
+                        id: 'brand-settings',
+                        label: '模型与 API 设置…',
+                        icon: <Settings size={13} strokeWidth={1.7} />,
+                        onSelect: () => {
+                          setActiveSettingsTab('models');
+                          navigateView('settings');
+                        },
+                      },
+                    ]}
+                  />
+                </div>
+                <div className="sudex-rail-header-tools">
+                  <Tooltip
+                    content={railProjectOnlyFilter ? '显示全部会话' : '仅看当前关联项目会话'}
+                    side="bottom"
+                  >
+                    <IconButton
+                      icon={<ListFilter size={13} strokeWidth={1.75} />}
+                      size="xs"
+                      variant="ghost"
+                      active={railProjectOnlyFilter}
+                      label={railProjectOnlyFilter ? '显示全部会话' : '仅看当前项目会话'}
+                      onClick={() => setRailProjectOnlyFilter((v) => !v)}
+                      data-testid="sudex-rail-filter-btn"
+                    />
+                  </Tooltip>
+                  <Tooltip content="筛选侧栏会话" side="bottom">
+                    <IconButton
+                      icon={<Search size={13} strokeWidth={1.75} />}
+                      size="xs"
+                      variant="ghost"
+                      active={railFilterOpen}
+                      label="筛选侧栏会话"
+                      onClick={() => {
+                        setRailFilterOpen((v) => {
+                          if (v) setRailFilterQuery('');
+                          return !v;
+                        });
+                      }}
+                      data-testid="sudex-rail-inline-search-btn"
+                    />
+                  </Tooltip>
                 </div>
               </div>
-            </footer>
-          </aside>
+
+              <nav className="sudex-rail-actions" aria-label="主导航">
+                <NavItem
+                  compact
+                  leading={<SquarePen size={13} strokeWidth={1.75} />}
+                  label="新建对话"
+                  onClick={() => void handleRailNewThread()}
+                  data-testid="sudex-new-thread-btn"
+                />
+                <NavItem
+                  compact
+                  active={activeView === 'settings' && activeSettingsTab === 'skills'}
+                  leading={<Sparkles size={13} strokeWidth={1.75} />}
+                  label="Skills 与自动化"
+                  trailing={extensionsCount > 0 ? `${extensionsCount}` : undefined}
+                  onClick={() => {
+                    setActiveSettingsTab('skills');
+                    navigateView('settings');
+                  }}
+                  data-testid="sudex-rail-skills-shortcut"
+                />
+              </nav>
+
+              {railFilterOpen ? (
+                <div className="sudex-rail-filter-box">
+                  <TextField
+                    aria-label="筛选会话标题"
+                    placeholder="筛选会话标题…"
+                    value={railFilterQuery}
+                    autoFocus
+                    onChange={(e) => setRailFilterQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        setRailFilterQuery('');
+                        setRailFilterOpen(false);
+                      }
+                    }}
+                    trailing={
+                      railFilterQuery ? (
+                        <IconButton
+                          icon={<X size={11} strokeWidth={1.8} />}
+                          size="xs"
+                          variant="ghost"
+                          label="清空筛选"
+                          onClick={() => setRailFilterQuery('')}
+                        />
+                      ) : undefined
+                    }
+                  />
+                </div>
+              ) : null}
+
+              <div className="sudex-rail-list sk-scroll" data-testid="sudex-rail-list">
+                {pinnedThreads.length > 0 ? (
+                  <section className="sudex-rail-section" data-testid="sudex-rail-group-pinned">
+                    <div className="sudex-rail-section-row">
+                      <span className="sudex-rail-section-label">置顶</span>
+                    </div>
+                    <div className="sudex-rail-recent-items">
+                      {pinnedThreads.map((th) => {
+                        const isActive = activeView === 'chat' && th.id === activeThreadId;
+                        return (
+                          <ContextMenu
+                            key={`pin-${th.id}`}
+                            items={[
+                              {
+                                id: 'unpin-thread',
+                                label: '取消置顶',
+                                icon: <Pin size={13} strokeWidth={1.7} />,
+                                onSelect: () => togglePinThread(th.id),
+                              },
+                              {
+                                id: 'delete-thread',
+                                label: '删除对话',
+                                icon: <Trash2 size={13} strokeWidth={1.7} />,
+                                tone: 'danger',
+                                onSelect: () => void handleDeleteRailThread(th),
+                              },
+                            ]}
+                          >
+                            <div
+                              className="sudex-rail-item"
+                              data-active={isActive ? 'true' : undefined}
+                            >
+                              <NavItem
+                                compact
+                                active={isActive}
+                                label={th.title}
+                                trailing={
+                                  <span className="sudex-rail-time">
+                                    {formatCompactTime(th.updatedAt)}
+                                  </span>
+                                }
+                                title={th.title}
+                                onClick={() => void handleSelectRailThread(th)}
+                              />
+                            </div>
+                          </ContextMenu>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ) : null}
+
+                <div className="sudex-rail-section">
+                  <div className="sudex-rail-section-row">
+                    <span className="sudex-rail-section-label">项目</span>
+                    {renderWorkspacePopover('rail')}
+                  </div>
+
+                  {projectGroups.length === 0 ? (
+                    <button
+                      type="button"
+                      className="sudex-rail-empty-project-btn"
+                      onClick={() => setWsPopoverOpen(true)}
+                      data-testid="sudex-rail-empty-add-project"
+                    >
+                      <Folder size={13} strokeWidth={1.7} aria-hidden="true" />
+                      <span>添加项目文件夹</span>
+                    </button>
+                  ) : (
+                    <div className="sudex-rail-project-groups">
+                      {projectGroups.map((group) => {
+                        const isGroupCollapsed = Boolean(collapsedGroups[group.key]);
+                        const isExpandedAll = Boolean(expandedLongGroups[group.key]);
+                        const displayedThreads = isExpandedAll
+                          ? group.threads
+                          : group.threads.slice(0, PROJECT_THREAD_PREVIEW_LIMIT);
+                        const hiddenCount = group.threads.length - displayedThreads.length;
+                        const showOpenFolderIcon =
+                          !isGroupCollapsed &&
+                          (group.threads.length > 0 || group.isActiveWorkspace);
+
+                        return (
+                          <section
+                            key={group.key}
+                            className="sudex-rail-group"
+                            data-active-workspace={group.isActiveWorkspace ? 'true' : undefined}
+                            data-workspace-label={group.label}
+                            data-testid="sudex-rail-group-project"
+                          >
+                            <ContextMenu
+                              items={[
+                                {
+                                  id: 'new-in-project',
+                                  label: `在 ${group.label} 中新建对话`,
+                                  icon: <Plus size={13} strokeWidth={1.8} />,
+                                  onSelect: () => void handleGroupNewThread(group.rootPath),
+                                },
+                                ...(group.isActiveWorkspace
+                                  ? [
+                                      {
+                                        id: 'unlink-project',
+                                        label: '不关联当前项目',
+                                        icon: <X size={13} strokeWidth={1.7} />,
+                                        onSelect: () => void handleClearWorkspace(),
+                                      },
+                                    ]
+                                  : []),
+                              ]}
+                            >
+                              <div className="sudex-rail-group-header">
+                                <button
+                                  type="button"
+                                  className="sudex-rail-group-toggle"
+                                  title={group.rootPath}
+                                  aria-expanded={
+                                    group.threads.length > 0 ? !isGroupCollapsed : undefined
+                                  }
+                                  onClick={() => {
+                                    if (group.threads.length === 0) {
+                                      void handleGroupNewThread(group.rootPath);
+                                      return;
+                                    }
+                                    setCollapsedGroups((prev) => ({
+                                      ...prev,
+                                      [group.key]: !prev[group.key],
+                                    }));
+                                  }}
+                                >
+                                  <span className="sudex-rail-folder-icon" aria-hidden="true">
+                                    {showOpenFolderIcon ? (
+                                      <FolderOpen size={13} strokeWidth={1.7} />
+                                    ) : (
+                                      <Folder size={13} strokeWidth={1.7} />
+                                    )}
+                                  </span>
+                                  <span className="sudex-rail-group-title">{group.label}</span>
+                                </button>
+                                <span className="sudex-rail-group-add">
+                                  <Tooltip content={`在 ${group.label} 中新建对话`} side="right">
+                                    <IconButton
+                                      icon={<Plus size={13} strokeWidth={1.8} />}
+                                      size="xs"
+                                      variant="ghost"
+                                      label={`在 ${group.label} 中新建对话`}
+                                      onClick={() => void handleGroupNewThread(group.rootPath)}
+                                      data-testid={`sudex-rail-group-new-${group.label}`}
+                                    />
+                                  </Tooltip>
+                                </span>
+                              </div>
+                            </ContextMenu>
+
+                            {!isGroupCollapsed && group.threads.length > 0 ? (
+                              <div className="sudex-rail-group-items">
+                                {displayedThreads.map((th) => {
+                                  const isActive =
+                                    activeView === 'chat' && th.id === activeThreadId;
+                                  const isPinned = pinnedSet.has(th.id);
+                                  return (
+                                    <ContextMenu
+                                      key={th.id}
+                                      items={[
+                                        {
+                                          id: 'pin-thread',
+                                          label: isPinned ? '取消置顶' : '置顶对话',
+                                          icon: <Pin size={13} strokeWidth={1.7} />,
+                                          onSelect: () => togglePinThread(th.id),
+                                        },
+                                        {
+                                          id: 'delete-thread',
+                                          label: '删除对话',
+                                          icon: <Trash2 size={13} strokeWidth={1.7} />,
+                                          tone: 'danger',
+                                          onSelect: () => void handleDeleteRailThread(th),
+                                        },
+                                      ]}
+                                    >
+                                      <div
+                                        className="sudex-rail-item"
+                                        data-active={isActive ? 'true' : undefined}
+                                      >
+                                        <NavItem
+                                          compact
+                                          active={isActive}
+                                          label={th.title}
+                                          trailing={
+                                            <span className="sudex-rail-time">
+                                              {formatCompactTime(th.updatedAt)}
+                                            </span>
+                                          }
+                                          title={th.title}
+                                          onClick={() => void handleSelectRailThread(th)}
+                                          data-testid={`sudex-rail-thread-${th.id}`}
+                                        />
+                                      </div>
+                                    </ContextMenu>
+                                  );
+                                })}
+                                {hiddenCount > 0 ? (
+                                  <button
+                                    type="button"
+                                    className="sudex-rail-expand-more"
+                                    onClick={() =>
+                                      setExpandedLongGroups((prev) => ({
+                                        ...prev,
+                                        [group.key]: true,
+                                      }))
+                                    }
+                                  >
+                                    {`展开显示 (${hiddenCount})`}
+                                  </button>
+                                ) : isExpandedAll &&
+                                  group.threads.length > PROJECT_THREAD_PREVIEW_LIMIT ? (
+                                  <button
+                                    type="button"
+                                    className="sudex-rail-expand-more"
+                                    onClick={() =>
+                                      setExpandedLongGroups((prev) => ({
+                                        ...prev,
+                                        [group.key]: false,
+                                      }))
+                                    }
+                                  >
+                                    收起显示
+                                  </button>
+                                ) : null}
+                              </div>
+                            ) : null}
+                          </section>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {recentGeneralThreads.length > 0 ? (
+                  <section
+                    className="sudex-rail-section"
+                    data-testid="sudex-rail-group-general"
+                  >
+                    <div className="sudex-rail-section-row">
+                      <span className="sudex-rail-section-label">最近</span>
+                      <span className="sudex-rail-group-add">
+                        <Tooltip content="新建通用对话" side="right">
+                          <IconButton
+                            icon={<Plus size={13} strokeWidth={1.8} />}
+                            size="xs"
+                            variant="ghost"
+                            label="新建通用对话"
+                            onClick={() => void handleGroupNewThread(null)}
+                            data-testid="sudex-rail-group-new-general"
+                          />
+                        </Tooltip>
+                      </span>
+                    </div>
+                    <div className="sudex-rail-recent-items">
+                      {recentGeneralThreads.map((th) => {
+                        const isActive = activeView === 'chat' && th.id === activeThreadId;
+                        const isPinned = pinnedSet.has(th.id);
+                        return (
+                          <ContextMenu
+                            key={th.id}
+                            items={[
+                              {
+                                id: 'pin-thread',
+                                label: isPinned ? '取消置顶' : '置顶对话',
+                                icon: <Pin size={13} strokeWidth={1.7} />,
+                                onSelect: () => togglePinThread(th.id),
+                              },
+                              {
+                                id: 'delete-thread',
+                                label: '删除对话',
+                                icon: <Trash2 size={13} strokeWidth={1.7} />,
+                                tone: 'danger',
+                                onSelect: () => void handleDeleteRailThread(th),
+                              },
+                            ]}
+                          >
+                            <div
+                              className="sudex-rail-item"
+                              data-active={isActive ? 'true' : undefined}
+                            >
+                              <NavItem
+                                compact
+                                active={isActive}
+                                label={th.title}
+                                trailing={
+                                  <span className="sudex-rail-time">
+                                    {formatCompactTime(th.updatedAt)}
+                                  </span>
+                                }
+                                title={th.title}
+                                onClick={() => void handleSelectRailThread(th)}
+                                data-testid={`sudex-rail-thread-${th.id}`}
+                              />
+                            </div>
+                          </ContextMenu>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ) : null}
+              </div>
+            </aside>
+          </div>
         ) : null}
 
         <div className="sudex-workspace-stage" data-testid="sudex-workspace-frame">
@@ -1405,6 +1798,14 @@ function DesktopShell({ client }: { client: SuDexClient }) {
             presentation="workspace"
             view={activeView}
             onViewChange={navigateView}
+            settingsTab={activeSettingsTab}
+            onSettingsTabChange={setActiveSettingsTab}
+            onRequestWorkspacePicker={() => {
+              if (railCollapsed) {
+                handleToggleRail(false);
+              }
+              setWsPopoverOpen(true);
+            }}
             hideHeaderNavigation={!railCollapsed}
             onHeaderMouseDown={inTauri ? handleChromeMouseDown : undefined}
             windowControls={windowControlsNode}
@@ -1413,8 +1814,8 @@ function DesktopShell({ client }: { client: SuDexClient }) {
               railCollapsed ? (
                 <Tooltip content="展开侧栏" side="bottom">
                   <IconButton
-                    icon={<Columns2 size={15} strokeWidth={1.7} />}
-                    size="sm"
+                    icon={<PanelLeft size={15} strokeWidth={1.7} />}
+                    size="xs"
                     variant="ghost"
                     label="展开侧栏"
                     onClick={() => handleToggleRail(false)}

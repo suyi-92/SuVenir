@@ -10,15 +10,20 @@ import {
   FileCode2,
   FileDiff,
   Folder,
+  FolderOpen,
   Layers,
+  ListTodo,
   MoreHorizontal,
+  PanelRight,
   Plus,
   RefreshCw,
   Save,
   Search,
   Settings,
+  Share,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Trash2,
   X,
@@ -54,7 +59,7 @@ import {
   SkillsSettingsTab,
 } from './ExtensionsSettingsTabs.tsx';
 import { isImeComposing, shouldSubmitComposerKey } from './ime.ts';
-import { MarkdownContent } from './markdown.tsx';
+import { MarkdownContent, parseMarkdownBlocks } from './markdown.tsx';
 import {
   formatContextWindowShort,
   resolveModelCapabilities,
@@ -85,7 +90,7 @@ import type {
 } from './types.ts';
 
 export type SuDexView = 'chat' | 'history' | 'settings';
-type SettingsTabKey = 'models' | 'appearance' | 'skills' | 'prompts' | 'mcp';
+export type SettingsTabKey = 'models' | 'appearance' | 'skills' | 'prompts' | 'mcp';
 
 function PanelSectionCard({
   title,
@@ -117,6 +122,11 @@ export interface SuDexPanelProps {
   /** Controlled active view (`chat` | `history` | `settings`). Falls back to internal state when omitted. */
   view?: SuDexView;
   onViewChange?: (next: SuDexView) => void;
+  /** Controlled active settings tab when `view === 'settings'`. */
+  settingsTab?: SettingsTabKey;
+  onSettingsTabChange?: (next: SettingsTabKey) => void;
+  /** Optional host callback when clicking the folder icon in the stage header to bind/switch project. */
+  onRequestWorkspacePicker?: () => void;
   /** Optional leading slot in panel header (e.g. expand-sidebar toggle in desktop workspace mode). */
   headerLeading?: React.ReactNode;
   /** Optional extra trailing controls in panel header (e.g. workspace & theme controls when external rail is collapsed). */
@@ -436,6 +446,9 @@ export function SuDexPanel({
   presentation = 'workspace',
   view: controlledView,
   onViewChange,
+  settingsTab: controlledSettingsTab,
+  onSettingsTabChange,
+  onRequestWorkspacePicker,
   headerLeading,
   headerExtra,
   windowControls,
@@ -553,9 +566,44 @@ export function SuDexPanel({
   });
   const [searchResult, setSearchResult] = React.useState<HistorySearchResult | null>(null);
 
-  // Settings view state
-  const [settingsTab, setSettingsTab] = React.useState<SettingsTabKey>('models');
+  // Settings & inspector state
+  const [internalSettingsTab, setInternalSettingsTab] = React.useState<SettingsTabKey>('models');
+  const settingsTab: SettingsTabKey = controlledSettingsTab ?? internalSettingsTab;
+  const settingsTabRef = React.useRef<SettingsTabKey>(settingsTab);
+  settingsTabRef.current = settingsTab;
+  const controlledSettingsTabRef = React.useRef(controlledSettingsTab);
+  controlledSettingsTabRef.current = controlledSettingsTab;
+  const onSettingsTabChangeRef = React.useRef(onSettingsTabChange);
+  onSettingsTabChangeRef.current = onSettingsTabChange;
+  const setSettingsTab = React.useCallback(
+    (next: SettingsTabKey | ((prev: SettingsTabKey) => SettingsTabKey)) => {
+      const resolved = typeof next === 'function' ? next(settingsTabRef.current) : next;
+      if (controlledSettingsTabRef.current === undefined) {
+        setInternalSettingsTab(resolved);
+      }
+      onSettingsTabChangeRef.current?.(resolved);
+    },
+    [],
+  );
   const [changesDrawerOpen, setChangesDrawerOpen] = React.useState(false);
+  const [inspectorCardOpen, setInspectorCardOpen] = React.useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth > 900 : true,
+  );
+  const userToggledInspectorRef = React.useRef<boolean | null>(null);
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || presentation !== 'workspace') return;
+    const mq = window.matchMedia('(max-width: 900px)');
+    const onChange = (e: MediaQueryListEvent) => {
+      if (e.matches) {
+        setInspectorCardOpen(false);
+      } else if (userToggledInspectorRef.current !== false) {
+        setInspectorCardOpen(true);
+      }
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [presentation]);
   const [skillsOverview, setSkillsOverview] = React.useState<SkillsOverview | null>(null);
   const [loadingSkills, setLoadingSkills] = React.useState(false);
   const [promptsOverview, setPromptsOverview] = React.useState<PromptsOverview | null>(null);
@@ -2796,6 +2844,144 @@ export function SuDexPanel({
     [snapshot?.items],
   );
 
+  const threadArtifacts = React.useMemo(() => {
+    const out: Array<{
+      id: string;
+      itemId: string;
+      label: string;
+      kind: 'diff' | 'table' | 'code';
+      content: string;
+    }> = [];
+    for (const it of snapshot?.items ?? []) {
+      if (it.kind === 'action' && it.diffPreview && it.diffPreview.trim()) {
+        const shortFile =
+          it.targetLabel.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || it.targetLabel;
+        out.push({
+          id: `diff-${it.id}`,
+          itemId: it.id,
+          label: `${shortFile} 变更`,
+          kind: 'diff',
+          content: it.diffPreview,
+        });
+      } else if (it.kind === 'assistantMessage' && it.text.trim()) {
+        const blocks = parseMarkdownBlocks(it.text);
+        let codeIdx = 0;
+        let tableIdx = 0;
+        for (const blk of blocks) {
+          if (blk.type === 'code' && blk.code.trim()) {
+            codeIdx += 1;
+            out.push({
+              id: `code-${it.id}-${codeIdx}`,
+              itemId: it.id,
+              label: blk.language ? `代码片段 (${blk.language})` : `代码片段 #${codeIdx}`,
+              kind: 'code',
+              content: blk.code,
+            });
+          } else if (blk.type === 'table' && blk.rows.length > 0) {
+            tableIdx += 1;
+            out.push({
+              id: `tbl-${it.id}-${tableIdx}`,
+              itemId: it.id,
+              label: `数据表格 (${blk.rows.length} 行)`,
+              kind: 'table',
+              content: it.text,
+            });
+          }
+        }
+      }
+    }
+    return out.slice(-5).reverse();
+  }, [snapshot?.items]);
+
+  const subagentExecutionSummary = React.useMemo(() => {
+    if (!snapshot) {
+      return { completedCount: 0, latestJumpItemId: null as string | null };
+    }
+    let completedCount = 0;
+    let latestJumpItemId: string | null = null;
+    for (const it of snapshot.items) {
+      if (it.kind === 'action' && it.state === 'succeeded') {
+        completedCount += 1;
+        latestJumpItemId = it.id;
+      } else if (
+        it.kind === 'assistantMessage' &&
+        !it.streaming &&
+        Boolean(it.reasoningText && it.reasoningText.trim())
+      ) {
+        completedCount += 1;
+        latestJumpItemId = it.id;
+      }
+    }
+    if (completedCount === 0) {
+      completedCount = snapshot.turns.filter((t) => t.status === 'completed').length;
+    }
+    return { completedCount, latestJumpItemId };
+  }, [snapshot]);
+
+  const jumpToTranscriptItem = React.useCallback((itemId: string) => {
+    setHighlightedItemId(itemId);
+    const container = transcriptRef.current;
+    if (!container) return;
+    const target = container.querySelector<HTMLElement>(
+      `[data-sudex-item-id="${CSS.escape(itemId)}"]`,
+    );
+    if (target) {
+      programmaticScrollRef.current = true;
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      requestAnimationFrame(() => {
+        programmaticScrollRef.current = false;
+      });
+    }
+  }, []);
+
+  const handleExportThreadMarkdown = React.useCallback(() => {
+    if (!snapshot || snapshot.items.length === 0) {
+      toast('当前会话暂无可导出内容', { tone: 'neutral' });
+      return;
+    }
+    const lines: string[] = [`# ${snapshot.title || 'SuDex 会话'}`, ''];
+    for (const it of snapshot.items) {
+      if (it.kind === 'userMessage') {
+        lines.push('## 用户', '', it.text, '');
+      } else if (it.kind === 'assistantMessage' && it.text.trim()) {
+        lines.push(`## SuDex (${it.modelId})`, '', it.text, '');
+      }
+    }
+    const md = lines.join('\n').trim();
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard
+        .writeText(md)
+        .then(() => {
+          toast('已导出会话 Markdown 到剪贴板', { tone: 'positive' });
+        })
+        .catch(() => {
+          toast('复制会话内容失败', { tone: 'danger' });
+        });
+    }
+  }, [snapshot, toast]);
+
+  const handleQuickCreateOutput = React.useCallback(() => {
+    const latest = threadArtifacts[0];
+    if (latest && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard
+        .writeText(latest.content)
+        .then(() => {
+          toast(`已复制「${latest.label}」内容`, { tone: 'positive' });
+        })
+        .catch(() => {});
+      return;
+    }
+    setDraft((prev) =>
+      prev.trim() ? prev : '请将当前分析结论整理为结构化报告与可复用代码产物：',
+    );
+    requestAnimationFrame(() => {
+      const input = document.querySelector<HTMLTextAreaElement>(
+        '[data-testid="sudex-composer-input"]',
+      );
+      input?.focus();
+    });
+  }, [threadArtifacts, toast]);
+
   const isEmptyThread = !snapshot || snapshot.items.length === 0;
   const isEmptyHero = presentation === 'workspace' && isEmptyThread && !pendingConsent;
   const threadWorkspaceRoot = snapshot?.workspaceRoot?.trim() || defaultWorkspaceRoot?.trim() || '';
@@ -3285,21 +3471,56 @@ export function SuDexPanel({
           {view !== 'chat' ? (
             <Button
               variant="ghost"
-              size="sm"
+              size="xs"
               onClick={() => setView('chat')}
               data-testid="sudex-back-to-chat"
             >
               返回对话
             </Button>
-          ) : threadWorkspaceTag ? (
+          ) : onRequestWorkspacePicker ? (
+            <Tooltip
+              content={
+                threadWorkspaceRoot
+                  ? `工作区：${threadWorkspaceRoot}（点击切换）`
+                  : '关联本地项目文件夹'
+              }
+              side="bottom"
+            >
+              <button
+                type="button"
+                className="sudex-header-folder-btn"
+                aria-label={
+                  threadWorkspaceRoot
+                    ? `当前项目 ${threadWorkspaceTag ?? ''}，点击切换`
+                    : '关联本地项目文件夹'
+                }
+                onClick={onRequestWorkspacePicker}
+                data-testid="sudex-header-folder-btn"
+              >
+                {threadWorkspaceTag ? (
+                  <FolderOpen size={14} strokeWidth={1.7} />
+                ) : (
+                  <Folder size={14} strokeWidth={1.7} />
+                )}
+              </button>
+            </Tooltip>
+          ) : (
             <span
               className="sudex-header-folder-icon"
-              title={`工作区：${threadWorkspaceRoot || threadWorkspaceTag}`}
+              title={
+                threadWorkspaceRoot
+                  ? `工作区：${threadWorkspaceRoot}`
+                  : '通用会话'
+              }
               aria-hidden="true"
             >
-              <Folder size={15} strokeWidth={1.7} />
+              {threadWorkspaceTag ? (
+                <FolderOpen size={14} strokeWidth={1.7} />
+              ) : (
+                <Folder size={14} strokeWidth={1.7} />
+              )}
             </span>
-          ) : null}
+          )}
           <div
             className="sudex-header-title"
             data-muted={view === 'chat' && isEmptyHero ? 'true' : undefined}
@@ -3310,62 +3531,124 @@ export function SuDexPanel({
           {view === 'chat' && isAwaitingApproval ? (
             <Badge tone="accent">等待审批确认</Badge>
           ) : view === 'chat' && isStreaming ? (
-            <Spinner size={14} />
+            <Spinner size={13} />
           ) : null}
         </div>
         <div className="sudex-panel-header-actions">
-          {view === 'chat' && threadDiffActions.length > 0 ? (
+          {view === 'chat' && presentation === 'workspace' && !isEmptyThread ? (
+            <div className="sudex-header-tool-strip">
+              <DropdownMenu
+                side="bottom"
+                align="end"
+                tooltip="更多会话操作"
+                trigger={
+                  <IconButton
+                    icon={<MoreHorizontal size={14} strokeWidth={1.75} />}
+                    label="更多会话操作"
+                    variant="ghost"
+                    size="xs"
+                    data-testid="sudex-header-more-btn"
+                  />
+                }
+                items={[
+                  ...(client.compactThread
+                    ? [
+                        {
+                          id: 'header-compact',
+                          label: '压缩历史上下文 (/compact)',
+                          icon: <Layers size={13} strokeWidth={1.7} />,
+                          disabled: isStreaming || isAwaitingApproval || compacting,
+                          onSelect: () => {
+                            void handleCompactThread();
+                          },
+                        },
+                      ]
+                    : []),
+                  {
+                    id: 'header-export-md',
+                    label: '导出会话 Markdown',
+                    icon: <Share size={13} strokeWidth={1.7} />,
+                    onSelect: handleExportThreadMarkdown,
+                  },
+                  {
+                    id: 'header-api-settings',
+                    label: '模型与 API 设置…',
+                    icon: <Settings size={13} strokeWidth={1.7} />,
+                    onSelect: () => {
+                      void handleOpenSettingsForProvider(activeProvider?.id, 'models');
+                    },
+                  },
+                ]}
+              />
+              <Tooltip content="导出会话 Markdown" side="bottom">
+                <IconButton
+                  icon={<Share size={14} strokeWidth={1.7} />}
+                  label="导出会话 Markdown"
+                  variant="ghost"
+                  size="xs"
+                  onClick={handleExportThreadMarkdown}
+                  data-testid="sudex-header-export-btn"
+                />
+              </Tooltip>
+              <Tooltip content="切换输出内容与子智能体概览" side="bottom">
+                <IconButton
+                  icon={<ListTodo size={14} strokeWidth={1.75} />}
+                  label="输出内容与子智能体概览"
+                  variant="ghost"
+                  size="xs"
+                  active={inspectorCardOpen && !changesDrawerOpen}
+                  className="sudex-header-pill-toggle"
+                  onClick={() => {
+                    if (changesDrawerOpen) {
+                      setChangesDrawerOpen(false);
+                      userToggledInspectorRef.current = true;
+                      setInspectorCardOpen(true);
+                    } else {
+                      setInspectorCardOpen((v) => {
+                        const next = !v;
+                        userToggledInspectorRef.current = next;
+                        return next;
+                      });
+                    }
+                  }}
+                  data-testid="sudex-inspector-card-toggle"
+                />
+              </Tooltip>
+              <Tooltip
+                content={
+                  threadDiffActions.length > 0
+                    ? `变更侧栏 (${threadDiffActions.length})`
+                    : '展开/收起变更侧栏'
+                }
+                side="bottom"
+              >
+                <IconButton
+                  icon={<PanelRight size={14} strokeWidth={1.7} />}
+                  label={
+                    threadDiffActions.length > 0
+                      ? `本会话变更 (${threadDiffActions.length})`
+                      : '展开变更侧栏'
+                  }
+                  variant="ghost"
+                  size="xs"
+                  active={changesDrawerOpen}
+                  className="sudex-header-pill-toggle"
+                  onClick={() => setChangesDrawerOpen((v) => !v)}
+                  data-testid="sudex-changes-drawer-toggle"
+                />
+              </Tooltip>
+            </div>
+          ) : view === 'chat' && presentation === 'sidebar' && threadDiffActions.length > 0 ? (
             <Button
               variant={changesDrawerOpen ? 'secondary' : 'ghost'}
-              size={presentation === 'sidebar' ? 'xs' : 'sm'}
-              icon={<FileDiff size={presentation === 'sidebar' ? 13 : 14} strokeWidth={1.7} />}
+              size="xs"
+              icon={<FileDiff size={13} strokeWidth={1.7} />}
               aria-label={`本会话变更 (${threadDiffActions.length})`}
               onClick={() => setChangesDrawerOpen((v) => !v)}
               data-testid="sudex-changes-drawer-toggle"
             >
-              {presentation === 'sidebar'
-                ? `${threadDiffActions.length}`
-                : `变更 (${threadDiffActions.length})`}
+              {`${threadDiffActions.length}`}
             </Button>
-          ) : null}
-          {view === 'chat' && presentation === 'workspace' && !isEmptyThread ? (
-            <DropdownMenu
-              side="bottom"
-              align="end"
-              tooltip="更多会话操作"
-              trigger={
-                <IconButton
-                  icon={<MoreHorizontal size={15} strokeWidth={1.75} />}
-                  label="更多会话操作"
-                  variant="ghost"
-                  size="sm"
-                  data-testid="sudex-header-more-btn"
-                />
-              }
-              items={[
-                ...(client.compactThread
-                  ? [
-                      {
-                        id: 'header-compact',
-                        label: '压缩历史上下文 (/compact)',
-                        icon: <Layers size={14} strokeWidth={1.7} />,
-                        disabled: isStreaming || isAwaitingApproval || compacting,
-                        onSelect: () => {
-                          void handleCompactThread();
-                        },
-                      },
-                    ]
-                  : []),
-                {
-                  id: 'header-api-settings',
-                  label: '模型与 API 设置…',
-                  icon: <Settings size={14} strokeWidth={1.7} />,
-                  onSelect: () => {
-                    void handleOpenSettingsForProvider(activeProvider?.id);
-                  },
-                },
-              ]}
-            />
           ) : null}
           {headerExtra ? (
             <div className="sudex-panel-header-extra">{headerExtra}</div>
@@ -3653,15 +3936,123 @@ export function SuDexPanel({
             </footer>
           </div>
 
-          {changesDrawerOpen && threadDiffActions.length > 0 ? (
+          {presentation === 'workspace' &&
+          !isEmptyThread &&
+          inspectorCardOpen &&
+          !changesDrawerOpen ? (
+            <aside
+              className="sudex-inspector-rail"
+              aria-label="输出内容与子智能体概览"
+              data-testid="sudex-inspector-rail"
+            >
+              <div className="sudex-inspector-card" data-testid="sudex-inspector-card">
+                <div className="sudex-inspector-section">
+                  <div className="sudex-inspector-head">
+                    <span className="sudex-inspector-title">输出内容</span>
+                    <Tooltip
+                      content={
+                        threadArtifacts.length > 0
+                          ? '复制最新输出产物'
+                          : '创建结构化输出内容'
+                      }
+                      side="left"
+                    >
+                      <IconButton
+                        icon={<Plus size={13} strokeWidth={1.8} />}
+                        label="创建输出内容"
+                        variant="ghost"
+                        size="xs"
+                        onClick={handleQuickCreateOutput}
+                        data-testid="sudex-inspector-add-output"
+                      />
+                    </Tooltip>
+                  </div>
+                  {threadArtifacts.length > 0 ? (
+                    <div className="sudex-inspector-artifact-list">
+                      {threadArtifacts.map((art) => (
+                        <button
+                          key={art.id}
+                          type="button"
+                          className="sudex-inspector-artifact-btn"
+                          onClick={() => {
+                            if (art.kind === 'diff') {
+                              setChangesDrawerOpen(true);
+                            } else {
+                              jumpToTranscriptItem(art.itemId);
+                            }
+                          }}
+                          title={art.label}
+                        >
+                          <FileCode2 size={12} strokeWidth={1.7} aria-hidden="true" />
+                          <span>{art.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="sudex-inspector-empty-btn"
+                      onClick={handleQuickCreateOutput}
+                    >
+                      创建输出内容
+                    </button>
+                  )}
+                </div>
+
+                <div className="sudex-inspector-divider" role="separator" />
+
+                <div className="sudex-inspector-section">
+                  <div className="sudex-inspector-head">
+                    <span className="sudex-inspector-title">子智能体</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="sudex-inspector-agent-row"
+                    onClick={() => {
+                      if (subagentExecutionSummary.latestJumpItemId) {
+                        jumpToTranscriptItem(subagentExecutionSummary.latestJumpItemId);
+                      }
+                    }}
+                    disabled={!subagentExecutionSummary.latestJumpItemId}
+                  >
+                    <span className="sudex-inspector-glyphs" aria-hidden="true">
+                      <span className="sudex-agent-dot" data-tone="teal">
+                        <Sparkles size={10} strokeWidth={2} />
+                      </span>
+                      <span className="sudex-agent-dot" data-tone="blue">
+                        <Sparkles size={10} strokeWidth={2} />
+                      </span>
+                      {subagentExecutionSummary.completedCount >= 2 ? (
+                        <span className="sudex-agent-dot" data-tone="violet">
+                          <Sparkles size={10} strokeWidth={2} />
+                        </span>
+                      ) : null}
+                      {subagentExecutionSummary.completedCount >= 3 ? (
+                        <span className="sudex-agent-dot" data-tone="emerald">
+                          <Sparkles size={10} strokeWidth={2} />
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="sudex-inspector-agent-status">
+                      {isStreaming
+                        ? '运行中…'
+                        : `${subagentExecutionSummary.completedCount} 完成`}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </aside>
+          ) : null}
+
+          {changesDrawerOpen ? (
             <aside className="sudex-changes-drawer" data-testid="sudex-changes-drawer" aria-label="本会话代码变更">
               <div className="sudex-changes-drawer-head">
                 <Inline gap={2}>
-                  <FileDiff size={15} strokeWidth={1.7} />
+                  <FileDiff size={14} strokeWidth={1.7} />
                   <Text size="label">{`本会话变更 (${threadDiffActions.length})`}</Text>
                 </Inline>
                 <IconButton
-                  icon={<X size={14} strokeWidth={1.8} />}
+                  icon={<X size={13} strokeWidth={1.8} />}
                   size="xs"
                   variant="ghost"
                   label="关闭变更抽屉"
@@ -3669,9 +4060,17 @@ export function SuDexPanel({
                 />
               </div>
               <div className="sudex-changes-drawer-body sk-scroll">
-                {threadDiffActions.map((act) => (
-                  <DiffView key={act.id} filename={act.targetLabel} diff={act.diffPreview!} />
-                ))}
+                {threadDiffActions.length > 0 ? (
+                  threadDiffActions.map((act) => (
+                    <DiffView key={act.id} filename={act.targetLabel} diff={act.diffPreview!} />
+                  ))
+                ) : (
+                  <EmptyState
+                    icon={<FileDiff size={16} strokeWidth={1.7} />}
+                    title="暂无文件变更"
+                    description="执行受控改码后，此处将集中展示所有 Unified Diff 变更对比。"
+                  />
+                )}
               </div>
             </aside>
           ) : null}

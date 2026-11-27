@@ -24,9 +24,12 @@ test('zero horizontal overflow across workspace and 360px sidebar modes in both 
   // Verify debug shell remnants are removed from production topbar
   await expect(page.getByText('Stage 2')).toHaveCount(0);
   await expect(page.getByText('360px 侧栏预览')).toHaveCount(0);
-  // Workspace mode uses Codex-style full-height 2-column layout without full-width topbar
+  // Workspace mode uses Codex-style full-height layout (Activity Rail + Thread Rail + Stage + Right Inspector Card)
   await expect(page.locator('header.sudex-app-topbar')).toHaveCount(0);
+  await expect(page.getByTestId('sudex-activity-rail')).toBeVisible();
   await expect(page.locator('aside.sudex-thread-rail')).toBeVisible();
+  await expect(page.getByTestId('sudex-header-folder-btn')).toBeVisible();
+  await expect(page.getByTestId('sudex-inspector-card')).toBeVisible();
   await assertNoHorizontalOverflow(page);
 
   // Toggle theme (ThemeToggle switches light/dark in rail footer)

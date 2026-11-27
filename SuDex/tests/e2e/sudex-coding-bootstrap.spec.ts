@@ -272,8 +272,8 @@ test('inTauri frameless split header starts dragging once synchronously on mouse
   await page.mouse.up();
   expect(await readCalls()).toEqual(['plugin:window|start_dragging']);
 
-  // 3. Clicking sidebar toggle button inside rail header does NOT trigger start_dragging
-  await railHeader.getByTestId('sudex-sidebar-toggle').click();
+  // 3. Clicking sidebar toggle button inside activity rail does NOT trigger start_dragging
+  await page.getByTestId('sudex-sidebar-toggle').click();
   expect(await readCalls()).toEqual([]);
 
   // 4. Double-clicking stage header triggers start_dragging on 1st down and toggle_maximize on 2nd down
