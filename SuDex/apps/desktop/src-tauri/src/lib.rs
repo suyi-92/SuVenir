@@ -449,14 +449,23 @@ pub fn run() {
             )?;
 
             let mut rx = runtime.subscribe();
+            let runtime_for_events = Arc::clone(&runtime);
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
+                let mut last_forwarded_seq = 0u64;
                 loop {
                     match rx.recv().await {
                         Ok(ev) => {
+                            last_forwarded_seq = last_forwarded_seq.max(ev.seq);
                             let _ = handle.emit("sudex://runtime-event", &ev);
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            for missed in runtime_for_events.events_after(None, last_forwarded_seq)
+                            {
+                                last_forwarded_seq = last_forwarded_seq.max(missed.seq);
+                                let _ = handle.emit("sudex://runtime-event", &missed);
+                            }
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }

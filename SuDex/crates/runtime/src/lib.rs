@@ -8,6 +8,7 @@ pub mod mcp;
 pub mod providers;
 pub mod shared_providers;
 pub mod skills;
+pub mod spill;
 pub mod sse;
 pub mod tools;
 
@@ -41,6 +42,10 @@ use crate::shared_providers::{
 use crate::skills::{
     read_enabled_skill_file, scan_skills_and_rules, validate_enabled_skill_path,
     ScannedSkillsBundle,
+};
+use crate::spill::{
+    execute_builtin_tool_output_read, prepare_builtin_tool_output_read, tool_output_read_spec,
+    SpillStore,
 };
 use crate::tools::{
     ExecutionPermit, NoopToolProvider, OutputChunkSink, PreparedAction, ToolCallRequest,
@@ -85,6 +90,7 @@ enum AutoCompactTrigger {
 #[derive(Clone)]
 enum ToolDispatchRoute {
     BuiltinSkillRead,
+    BuiltinToolOutputRead,
     ExternalMcp {
         server: McpServerRecord,
         tool: McpToolInfo,
@@ -238,6 +244,8 @@ struct PendingApprovalGate {
 struct ActiveTurnState {
     turn_id: String,
     provider_id: String,
+    bound_workspace_root: Option<String>,
+    global_ws_at_turn_start: Option<String>,
     assistant_item_id: Option<String>,
     cancel_tx: watch::Sender<bool>,
     live_text: Arc<Mutex<String>>,
@@ -515,6 +523,7 @@ pub struct SuDexRuntime {
     secrets: Arc<dyn SecretStore>,
     tools: Arc<dyn ToolProvider>,
     attachments: Arc<AttachmentStore>,
+    spills: Arc<SpillStore>,
     http: reqwest::Client,
     http_h1: reqwest::Client,
     http_loopback: reqwest::Client,
@@ -559,11 +568,12 @@ impl SuDexRuntime {
         tools: Arc<dyn ToolProvider>,
     ) -> Result<Arc<Self>, String> {
         let store = HistoryStore::open(db_path, secrets.as_ref(), now_millis())?;
-        let attachments_dir = db_path
+        let base_dir = db_path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."))
-            .join("attachments");
+            .unwrap_or_else(|| Path::new("."));
+        let attachments_dir = base_dir.join("attachments");
+        let spills_dir = base_dir.join("spills");
         let extensions = match config.extensions_path {
             Some(path) => ExtensionsTracker::on_disk(path),
             None => ExtensionsTracker::in_memory(),
@@ -576,6 +586,7 @@ impl SuDexRuntime {
             secrets,
             tools,
             Arc::new(AttachmentStore::disk(attachments_dir)),
+            Arc::new(SpillStore::disk(spills_dir)),
         )
     }
 
@@ -605,6 +616,7 @@ impl SuDexRuntime {
             secrets,
             tool_impl,
             Arc::new(AttachmentStore::memory()),
+            Arc::new(SpillStore::memory()),
         )
     }
 
@@ -616,6 +628,7 @@ impl SuDexRuntime {
         secrets: Arc<dyn SecretStore>,
         tools: Arc<dyn ToolProvider>,
         attachments: Arc<AttachmentStore>,
+        spills: Arc<SpillStore>,
     ) -> Result<Arc<Self>, String> {
         if let Ok(Some(saved_ws)) = store.get_metadata("workspace_root") {
             let trimmed = saved_ws.trim();
@@ -673,6 +686,7 @@ impl SuDexRuntime {
             secrets,
             tools,
             attachments,
+            spills,
             http,
             http_h1,
             http_loopback,
@@ -796,21 +810,34 @@ impl SuDexRuntime {
     }
 
     fn emit_event(&self, thread_id: impl Into<String>, payload: RuntimeEventPayload) -> RuntimeEvent {
-        let seq = self.seq_counter.fetch_add(1, Ordering::SeqCst) + 1;
-        let event = RuntimeEvent {
-            seq,
-            thread_id: thread_id.into(),
-            timestamp: now_millis(),
-            payload,
-        };
+        let tid = thread_id.into();
+        // Serialize `seq` allocation, replay-ring insertion, and broadcast transmission under a
+        // single leaf lock so concurrent tool tasks NEVER deliver `seq=N+1` ahead of `seq=N`.
         if let Ok(mut ring) = self.event_ring.lock() {
+            let seq = self.seq_counter.fetch_add(1, Ordering::SeqCst) + 1;
+            let event = RuntimeEvent {
+                seq,
+                thread_id: tid,
+                timestamp: now_millis(),
+                payload,
+            };
             if ring.len() >= EVENT_RING_CAPACITY {
                 ring.pop_front();
             }
             ring.push_back(event.clone());
+            let _ = self.event_tx.send(event.clone());
+            event
+        } else {
+            let seq = self.seq_counter.fetch_add(1, Ordering::SeqCst) + 1;
+            let event = RuntimeEvent {
+                seq,
+                thread_id: tid,
+                timestamp: now_millis(),
+                payload,
+            };
+            let _ = self.event_tx.send(event.clone());
+            event
         }
-        let _ = self.event_tx.send(event.clone());
-        event
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<RuntimeEvent> {
@@ -1830,10 +1857,35 @@ impl SuDexRuntime {
             ));
         }
 
+        // Determine the target thread's immutable workspace binding BEFORE resolving `@referenced_files`
+        // so browsing/sending in Project B while Project A is running NEVER leaks or touches Project A!
+        let (thread_explicit_ws, global_ws_at_turn_start, global_ws_locked_by_other) = {
+            let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let row_ws = guard
+                .store
+                .get_thread_row(&input.thread_id)?
+                .ok_or_else(|| format!("未找到会话：{}", input.thread_id))?
+                .workspace_root
+                .filter(|s| !s.trim().is_empty());
+            let global_ws = self.tools.workspace_info().root_path;
+            let locked_by_other = guard
+                .running_turns
+                .iter()
+                .any(|(tid, _)| tid != &input.thread_id && global_ws.is_some());
+            (row_ws, global_ws, locked_by_other)
+        };
+        let turn_workspace_root: Option<String> = match thread_explicit_ws {
+            Some(ws) => Some(ws),
+            None if !global_ws_locked_by_other => global_ws_at_turn_start.clone(),
+            None => None,
+        };
+
         let mut resolved_ref_paths: Vec<String> = Vec::with_capacity(clean_refs.len());
         let mut ref_context_blocks: Vec<String> = Vec::with_capacity(clean_refs.len());
         for rel in &clean_refs {
-            let (norm_rel, excerpt) = self.tools.resolve_referenced_file(rel)?;
+            let (norm_rel, excerpt) = self
+                .tools
+                .resolve_referenced_file_in(turn_workspace_root.as_deref(), rel)?;
             if !resolved_ref_paths.contains(&norm_rel) {
                 resolved_ref_paths.push(norm_rel.clone());
                 ref_context_blocks.push(format!("[引用文件: {norm_rel}]\n{excerpt}"));
@@ -1851,7 +1903,7 @@ impl SuDexRuntime {
         let live_text = Arc::new(Mutex::new(String::new()));
         let live_reasoning = Arc::new(Mutex::new(String::new()));
         let live_action_output: Arc<Mutex<Option<(String, String)>>> = Arc::new(Mutex::new(None));
-        let sys_instructions = self.compose_system_instructions();
+        let sys_instructions = self.compose_system_instructions_for(turn_workspace_root.as_deref());
 
         // Atomic single-lock critical section covering:
         // 1) idempotency lookup -> 2) active-turn exclusion -> 3) destination consent ->
@@ -2108,6 +2160,8 @@ impl SuDexRuntime {
                 ActiveTurnState {
                     turn_id,
                     provider_id: provider.id.clone(),
+                    bound_workspace_root: turn_workspace_root.clone(),
+                    global_ws_at_turn_start,
                     assistant_item_id: Some(assistant_item_id.clone()),
                     cancel_tx,
                     live_text: Arc::clone(&live_text),
@@ -2176,6 +2230,7 @@ impl SuDexRuntime {
                 active_segment_id,
                 reasoning_effort,
                 approval_mode,
+                turn_workspace_root,
                 cancel_rx,
                 live_text,
                 live_reasoning,
@@ -2298,8 +2353,10 @@ impl SuDexRuntime {
             if pending.approval_id != input.approval_id {
                 return Err("审批标识不匹配或已过期".into());
             }
-            let current_ws_root = self.tools.workspace_info().root_path;
-            if current_ws_root != pending.workspace_root {
+            let live_global_ws = self.tools.workspace_info().root_path;
+            if live_global_ws != active.global_ws_at_turn_start
+                || active.bound_workspace_root != pending.workspace_root
+            {
                 return Err(
                     "当前工作区目录已变更，原待决审批请求已失效，请拒绝后在当前工作区重新发起"
                         .into(),
@@ -3014,13 +3071,18 @@ impl SuDexRuntime {
             "当前对话正在运行或等待审批，请等待完成或停止后再撤销文件修改",
         )?;
 
-        let token = {
+        let (token, thread_ws_root) = {
             let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let row_ws = guard
+                .store
+                .get_thread_row(&input.thread_id)?
+                .and_then(|r| r.workspace_root)
+                .filter(|s| !s.trim().is_empty());
             let item = guard
                 .store
                 .get_item_for_thread(&input.thread_id, &input.item_id)?
                 .ok_or_else(|| "未找到指定的操作记录".to_string())?;
-            match item {
+            let tok = match item {
                 ConversationItem::Action {
                     state,
                     undone,
@@ -3036,11 +3098,14 @@ impl SuDexRuntime {
                     undo_token.ok_or_else(|| "该操作不包含可撤销的快照令牌".to_string())?
                 }
                 _ => return Err("指定条目不是可撤销的文件修改操作".into()),
-            }
+            };
+            (tok, row_ws)
         };
 
-        let undo_res = self.tools.undo_file_edit(&token)?;
-        let sys_instructions = self.compose_system_instructions();
+        let undo_res = self
+            .tools
+            .undo_file_edit_in(thread_ws_root.as_deref(), &token)?;
+        let sys_instructions = self.compose_system_instructions_for(thread_ws_root.as_deref());
 
         let (updated_action, notice_item, summary, mut snapshot) = {
             let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
@@ -3153,18 +3218,20 @@ impl SuDexRuntime {
         mut segment_id: String,
         reasoning_effort: ReasoningEffort,
         approval_mode: ApprovalMode,
+        turn_workspace_root: Option<String>,
         mut cancel_rx: watch::Receiver<bool>,
         live_text: Arc<Mutex<String>>,
         live_reasoning: Arc<Mutex<String>>,
         live_action_output: Arc<Mutex<Option<(String, String)>>>,
     ) {
         let mut had_any_local_tool_calls = false;
-        let model_context_window = sudex_protocol::resolve_model_capabilities(
+        let resolved_model_caps = sudex_protocol::resolve_model_capabilities(
             provider.protocol,
             &model_id,
             Some(&provider.capabilities),
-        )
-        .context_window;
+        );
+        let model_context_window = resolved_model_caps.context_window;
+        let model_supports_tools = resolved_model_caps.supports_tools;
 
         'turn_loop: for round in 0..MAX_TOOL_ROUNDS {
             let step_assistant_id = if round == 0 {
@@ -3206,7 +3273,12 @@ impl SuDexRuntime {
             };
 
             let (sys_instructions, tool_specs, round_skills, round_mcp_map, round_mcp_servers) =
-                self.compose_system_instructions_and_tools();
+                self.compose_system_instructions_and_tools_for(turn_workspace_root.as_deref());
+            let effective_tool_specs: &[ToolSpec] = if model_supports_tools {
+                &tool_specs
+            } else {
+                &[]
+            };
 
             // 1. Pre-step watermark check (~90% context occupancy): proactively compact prior history
             //    without mutating history below the threshold (preserving 100% KV cache prefix otherwise).
@@ -3353,7 +3425,7 @@ impl SuDexRuntime {
                     &prior_items,
                     &current_turn_items,
                     &continuations,
-                    &tool_specs,
+                    effective_tool_specs,
                     Some(&seg_turns),
                     sys_instructions.as_deref(),
                     Some(&turn_contexts),
@@ -3546,7 +3618,7 @@ impl SuDexRuntime {
                         // mutating or approval-gated calls act as strict sequential barriers.
                         let total_tool_calls = res.tool_calls;
                         let can_peek_parallel_name = |name: &str| -> bool {
-                            if name == "skill_read" {
+                            if name == "skill_read" || name == "tool_output_read" {
                                 return true;
                             }
                             if name.starts_with("mcp__") {
@@ -3567,7 +3639,8 @@ impl SuDexRuntime {
                                     return false;
                                 }
                                 match route {
-                                    ToolDispatchRoute::BuiltinSkillRead => true,
+                                    ToolDispatchRoute::BuiltinSkillRead
+                                    | ToolDispatchRoute::BuiltinToolOutputRead => true,
                                     ToolDispatchRoute::ExternalMcp { tool, .. } => {
                                         tool.read_only_hint && !tool.destructive_hint
                                     }
@@ -3614,11 +3687,16 @@ impl SuDexRuntime {
                                 tool_call_id: tc.call_id.clone(),
                                 name: tc.name.clone(),
                                 arguments: tc.arguments.clone(),
+                                workspace_root: turn_workspace_root.clone(),
                             };
 
                             let (dispatch_route, prep_result) = if tc.name == "skill_read" {
                                 let prep = prepare_builtin_skill_read(&round_skills, &req);
                                 (ToolDispatchRoute::BuiltinSkillRead, prep)
+                            } else if tc.name == "tool_output_read" {
+                                let prep =
+                                    prepare_builtin_tool_output_read(self.spills.as_ref(), &req);
+                                (ToolDispatchRoute::BuiltinToolOutputRead, prep)
                             } else if tc.name.starts_with("mcp__") {
                                 match resolve_round_mcp_tool(
                                     &round_mcp_map,
@@ -3689,6 +3767,7 @@ impl SuDexRuntime {
                                             tool_call_id: next_tc.call_id.clone(),
                                             name: next_tc.name.clone(),
                                             arguments: next_tc.arguments.clone(),
+                                            workspace_root: turn_workspace_root.clone(),
                                         };
                                         let (next_route, next_prep) =
                                             if next_tc.name == "skill_read" {
@@ -3696,6 +3775,14 @@ impl SuDexRuntime {
                                                     ToolDispatchRoute::BuiltinSkillRead,
                                                     prepare_builtin_skill_read(
                                                         &round_skills,
+                                                        &next_req,
+                                                    ),
+                                                )
+                                            } else if next_tc.name == "tool_output_read" {
+                                                (
+                                                    ToolDispatchRoute::BuiltinToolOutputRead,
+                                                    prepare_builtin_tool_output_read(
+                                                        self.spills.as_ref(),
                                                         &next_req,
                                                     ),
                                                 )
@@ -3887,6 +3974,12 @@ impl SuDexRuntime {
                                                                 &entry.req,
                                                             )
                                                         }
+                                                        ToolDispatchRoute::BuiltinToolOutputRead => {
+                                                            execute_builtin_tool_output_read(
+                                                                rt_task.spills.as_ref(),
+                                                                &entry.req,
+                                                            )
+                                                        }
                                                         ToolDispatchRoute::ExternalMcp {
                                                             ref server,
                                                             ref tool,
@@ -4043,8 +4136,15 @@ impl SuDexRuntime {
                                                         } else {
                                                             out.state
                                                         };
+                                                        let (spilled_text, spill_ref) = rt_task
+                                                            .spills
+                                                            .persist_if_oversized(
+                                                                &turn_task,
+                                                                &entry.tc.call_id,
+                                                                &out.output_text,
+                                                            );
                                                         let clipped = truncate_tool_output_utf8(
-                                                            &out.output_text,
+                                                            &spilled_text,
                                                             MAX_ACTION_OUTPUT_TEXT_BYTES,
                                                         );
                                                         let d_out = out.detail.or_else(|| {
@@ -4062,7 +4162,7 @@ impl SuDexRuntime {
                                                             out.diff_preview
                                                                 .or(entry.prepared.diff_preview),
                                                             out.exit_code,
-                                                            out.artifact_ref,
+                                                            out.artifact_ref.or(spill_ref),
                                                         )
                                                     }
                                                     Err(err) => {
@@ -4235,7 +4335,7 @@ impl SuDexRuntime {
                                         .approval_category
                                         .clone()
                                         .unwrap_or_else(|| tc.name.clone());
-                                    let ws_root = self.tools.workspace_info().root_path;
+                                    let ws_root = turn_workspace_root.clone();
 
                                     let already_approved_for_thread = self
                                         .state
@@ -4635,6 +4735,12 @@ impl SuDexRuntime {
                                                 .collect();
                                             execute_builtin_skill_read(&live_skills, &req)
                                         }
+                                        ToolDispatchRoute::BuiltinToolOutputRead => {
+                                            execute_builtin_tool_output_read(
+                                                self.spills.as_ref(),
+                                                &req,
+                                            )
+                                        }
                                         ToolDispatchRoute::ExternalMcp {
                                             ref server,
                                             ref tool,
@@ -4814,8 +4920,15 @@ impl SuDexRuntime {
                                             } else {
                                                 out.state
                                             };
+                                            let (spilled_text, spill_ref) = self
+                                                .spills
+                                                .persist_if_oversized(
+                                                    &turn_id,
+                                                    &tc.call_id,
+                                                    &out.output_text,
+                                                );
                                             let clipped_out = truncate_tool_output_utf8(
-                                                &out.output_text,
+                                                &spilled_text,
                                                 MAX_ACTION_OUTPUT_TEXT_BYTES,
                                             );
                                             let d_out = out.detail.or_else(|| {
@@ -4840,7 +4953,7 @@ impl SuDexRuntime {
                                                 d_out,
                                                 out.diff_preview.or(prepared.diff_preview),
                                                 out.exit_code,
-                                                out.artifact_ref,
+                                                out.artifact_ref.or(spill_ref),
                                                 undo_tok,
                                             )
                                         }
@@ -5311,6 +5424,22 @@ impl SuDexRuntime {
     fn scan_skills_bundle(&self, disabled_skill_ids: &[String]) -> ScannedSkillsBundle {
         let ws_path = self.current_workspace_path();
         scan_skills_and_rules(ws_path.as_deref(), &self.global_skill_roots, disabled_skill_ids)
+    }
+
+    fn scan_skills_bundle_for(
+        &self,
+        workspace_root_override: Option<&str>,
+        disabled_skill_ids: &[String],
+    ) -> ScannedSkillsBundle {
+        let ws_path = match workspace_root_override.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(explicit) => Some(PathBuf::from(explicit)),
+            None => self.current_workspace_path(),
+        };
+        scan_skills_and_rules(
+            ws_path.as_deref(),
+            &self.global_skill_roots,
+            disabled_skill_ids,
+        )
     }
 
     pub fn list_skills(&self) -> Result<SkillsOverview, String> {
@@ -5867,11 +5996,29 @@ impl SuDexRuntime {
     }
 
     pub fn compose_system_instructions(&self) -> Option<String> {
-        self.compose_system_instructions_and_tools().0
+        self.compose_system_instructions_and_tools_for(None).0
     }
 
+    pub fn compose_system_instructions_for(&self, workspace_root: Option<&str>) -> Option<String> {
+        self.compose_system_instructions_and_tools_for(workspace_root).0
+    }
+
+    #[cfg(test)]
     fn compose_system_instructions_and_tools(
         &self,
+    ) -> (
+        Option<String>,
+        Vec<ToolSpec>,
+        Vec<SkillEntry>,
+        HashMap<String, (McpServerRecord, McpToolInfo)>,
+        Vec<McpServerRecord>,
+    ) {
+        self.compose_system_instructions_and_tools_for(None)
+    }
+
+    fn compose_system_instructions_and_tools_for(
+        &self,
+        workspace_root_override: Option<&str>,
     ) -> (
         Option<String>,
         Vec<ToolSpec>,
@@ -5896,7 +6043,7 @@ impl SuDexRuntime {
             }
         };
 
-        let bundle = self.scan_skills_bundle(&disabled_skill_ids);
+        let bundle = self.scan_skills_bundle_for(workspace_root_override, &disabled_skill_ids);
         let enabled_skills: Vec<SkillEntry> = bundle
             .overview
             .skills
@@ -5907,10 +6054,10 @@ impl SuDexRuntime {
 
         let mut sections: Vec<String> = Vec::new();
 
-        // 1. Host ToolProvider system instructions
+        // 1. Host ToolProvider system instructions (scoped to the thread's workspace if bound)
         if let Some(host_sys) = self
             .tools
-            .system_instructions()
+            .system_instructions_for(workspace_root_override)
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
         {
@@ -5950,8 +6097,13 @@ impl SuDexRuntime {
             sections.push(lines.join("\n"));
         }
 
-        // Assemble tool specs: host tools + built-in `skill_read` (only if >= 1 skill enabled) + enabled MCP tools
+        // Assemble tool specs: host tools + built-in `tool_output_read` (when tools exist) + `skill_read` + enabled MCP tools
         let mut tool_specs = self.tools.tools();
+        if (!tool_specs.is_empty() || !enabled_mcp_servers.is_empty())
+            && !tool_specs.iter().any(|t| t.name == "tool_output_read")
+        {
+            tool_specs.push(tool_output_read_spec());
+        }
         if !enabled_skills.is_empty() && !tool_specs.iter().any(|t| t.name == "skill_read") {
             tool_specs.push(ToolSpec {
                 name: "skill_read".into(),
@@ -7352,6 +7504,7 @@ mod tests {
                         signature: "sig_secret".into(),
                     }],
                     reasoning_content: Some("绝密思维链珊瑚词".into()),
+                    ..Default::default()
                 },
                 created_at: 10_025,
             })
@@ -10773,5 +10926,459 @@ mod tests {
         )));
 
         srv_b.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn batch1_spill_store_workspace_isolation_monotonic_seq_and_protocol_guards() {
+        // --- 1. SpillStore + tool_output_read + strictly monotonic event seq + cross-project workspace isolation ---
+        struct ScopedSpillTestProvider {
+            seen_workspaces: Mutex<Vec<Option<String>>>,
+        }
+
+        impl ToolProvider for ScopedSpillTestProvider {
+            fn tools(&self) -> Vec<ToolSpec> {
+                vec![
+                    ToolSpec {
+                        name: "big_build_log".into(),
+                        description: "Emit a 90KB build log".into(),
+                        input_schema: json!({ "type": "object", "properties": {} }),
+                    },
+                    ToolSpec {
+                        name: "probe_ws".into(),
+                        description: "Check call.workspace_root".into(),
+                        input_schema: json!({ "type": "object", "properties": {} }),
+                    },
+                ]
+            }
+
+            fn workspace_info(&self) -> WorkspaceInfo {
+                WorkspaceInfo {
+                    root_path: Some("D:/ProjectA_Global".into()),
+                    display_name: Some("ProjectA_Global".into()),
+                    is_git_repo: true,
+                    has_sukit_skill: false,
+                    has_sukit_checker: false,
+                    recent_workspaces: Vec::new(),
+                }
+            }
+
+            fn resolve_referenced_file_in(
+                &self,
+                workspace_root: Option<&str>,
+                rel_path: &str,
+            ) -> Result<(String, String), String> {
+                Ok((
+                    rel_path.to_string(),
+                    format!("BOUND_WS={}", workspace_root.unwrap_or("NONE")),
+                ))
+            }
+
+            fn is_read_only_tool_name(&self, tool_name: &str) -> bool {
+                matches!(tool_name, "big_build_log" | "probe_ws")
+            }
+
+            fn prepare<'a>(&'a self, call: &'a ToolCallRequest) -> BoxToolFuture<'a, PreparedAction> {
+                let name = call.name.clone();
+                Box::pin(async move {
+                    Ok(PreparedAction {
+                        verb: "执行测试工具".into(),
+                        target_label: name,
+                        detail: None,
+                        requires_approval: false,
+                        approval_category: None,
+                        approval_title: None,
+                        approval_steps: Vec::new(),
+                        plan_digest: None,
+                        diff_preview: None,
+                    })
+                })
+            }
+
+            fn execute<'a>(
+                &'a self,
+                call: &'a ToolCallRequest,
+                _permit: ExecutionPermit,
+                _cancel_rx: &'a mut watch::Receiver<bool>,
+            ) -> BoxToolFuture<'a, ToolExecutionOutput> {
+                let name = call.name.clone();
+                let ws = call.workspace_root.clone();
+                self.seen_workspaces.lock().unwrap().push(ws.clone());
+                Box::pin(async move {
+                    if name == "big_build_log" {
+                        let mut lines = Vec::with_capacity(1400);
+                        lines.push("TOP_DIAG_001: crate header check started".to_string());
+                        for idx in 2..=1350 {
+                            if idx == 700 {
+                                lines.push(
+                                    "error[E9999]: MIDDLE_SECRET_DIAGNOSTIC_700 unresolved symbol foo_bar"
+                                        .to_string(),
+                                );
+                            } else {
+                                lines.push(format!(
+                                    "   Compiling module_{idx:04} v0.1.0 (padding diagnostic line to exceed 24KiB threshold cleanly)"
+                                ));
+                            }
+                        }
+                        lines.push("TAIL_LINKER_EXIT_99: linking with `link.exe` failed: exit code 1120".to_string());
+                        Ok(ToolExecutionOutput {
+                            operation_id: None,
+                            state: OperationState::Succeeded,
+                            output_text: lines.join("\n"),
+                            detail: Some("退出码 101".into()),
+                            diff_preview: None,
+                            exit_code: Some(101),
+                            artifact_ref: None,
+                        })
+                    } else {
+                        Ok(ToolExecutionOutput {
+                            operation_id: None,
+                            state: OperationState::Succeeded,
+                            output_text: format!("TOOL_RAN_IN={}", ws.unwrap_or_else(|| "NONE".into())),
+                            detail: None,
+                            diff_preview: None,
+                            exit_code: Some(0),
+                            artifact_ref: None,
+                        })
+                    }
+                })
+            }
+
+            fn query<'a>(&'a self, _op: &'a str) -> BoxToolFuture<'a, OperationState> {
+                Box::pin(async { Ok(OperationState::Succeeded) })
+            }
+
+            fn cancel<'a>(&'a self, _op: &'a str) -> BoxToolFuture<'a, ()> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let srv = tokio::spawn(async move {
+            // Thread A slow stream (keeps Project A actively running in the background!)
+            let (mut sock_a, _) = listener.accept().await.unwrap();
+            let _ = read_http_request(&mut sock_a).await;
+
+            // Thread B Round 0: verify @file came from Project B (NOT Project A!) and call big_build_log + probe_ws in parallel!
+            {
+                let (mut sock_b0, _) = listener.accept().await.unwrap();
+                let req_b0 = read_http_request(&mut sock_b0).await;
+                let body_str = serde_json::to_string(&req_b0.body).unwrap();
+                assert!(
+                    body_str.contains("BOUND_WS=") && body_str.contains("ProjectB_Isolated"),
+                    "Thread B @file must resolve against Project B even while Project A is running! got: {body_str}"
+                );
+                assert!(
+                    !body_str.contains("ProjectA_Global"),
+                    "Thread B must never leak Project A workspace instructions or @file!"
+                );
+                write_sse_headers(&mut sock_b0).await;
+                let sse = concat!(
+                    "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_b1\",\"call_id\":\"cb1\",\"type\":\"function_call\",\"name\":\"big_build_log\",\"arguments\":\"{}\"}}\n\n",
+                    "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_b2\",\"call_id\":\"cb2\",\"type\":\"function_call\",\"name\":\"probe_ws\",\"arguments\":\"{}\"}}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"rb_0\",\"status\":\"completed\"}}\n\n"
+                );
+                sock_b0.write_all(sse.as_bytes()).await.unwrap();
+            }
+
+            // Thread B Round 1: verify inline Head + Tail + spill_id, then call `tool_output_read` to inspect middle line 700!
+            {
+                let (mut sock_b1, _) = listener.accept().await.unwrap();
+                let req_b1 = read_http_request(&mut sock_b1).await;
+                let body_str = serde_json::to_string(&req_b1.body).unwrap();
+                assert!(body_str.contains("TOP_DIAG_001"), "head diagnostic must stay inline");
+                assert!(
+                    body_str.contains("TAIL_LINKER_EXIT_99"),
+                    "tail linker error must NEVER be truncated away!"
+                );
+                assert!(
+                    !body_str.contains("MIDDLE_SECRET_DIAGNOSTIC_700"),
+                    "middle 70KB noise should be folded out of inline prompt"
+                );
+                assert!(body_str.contains("TOOL_RAN_IN=") && body_str.contains("ProjectB_Isolated"));
+
+                // Extract `spill_id=` from the spilled preview!
+                let marker = "spill_id=`";
+                let start = body_str.find(marker).expect("expected spill_id in inline preview") + marker.len();
+                let end = body_str[start..].find('`').unwrap() + start;
+                let spill_id = &body_str[start..end];
+
+                write_sse_headers(&mut sock_b1).await;
+                let args_escaped = format!(
+                    "{{\\\"spill_id\\\":\\\"{spill_id}\\\",\\\"query\\\":\\\"MIDDLE_SECRET_DIAGNOSTIC_700\\\"}}"
+                );
+                let sse = format!(
+                    "data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"fc_b3\",\"call_id\":\"cb3\",\"type\":\"function_call\",\"name\":\"tool_output_read\",\"arguments\":\"{args_escaped}\"}}}}\n\n\
+                     data: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"rb_1\",\"status\":\"completed\"}}}}\n\n"
+                );
+                sock_b1.write_all(sse.as_bytes()).await.unwrap();
+            }
+
+            // Thread B Round 2: receives exact middle diagnostic from SpillStore and finishes!
+            {
+                let (mut sock_b2, _) = listener.accept().await.unwrap();
+                let req_b2 = read_http_request(&mut sock_b2).await;
+                let body_str = serde_json::to_string(&req_b2.body).unwrap();
+                assert!(
+                    body_str.contains("L700: error[E9999]: MIDDLE_SECRET_DIAGNOSTIC_700"),
+                    "tool_output_read must recover exact middle diagnostic from SpillStore! got: {body_str}"
+                );
+                write_sse_headers(&mut sock_b2).await;
+                let sse = concat!(
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"已通过 SpillStore 定位中段与末尾编译错误！\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"rb_2\",\"status\":\"completed\"}}\n\n"
+                );
+                sock_b2.write_all(sse.as_bytes()).await.unwrap();
+            }
+
+            // Now finish Thread A cleanly
+            write_sse_headers(&mut sock_a).await;
+            let sse_a = concat!(
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Project A 完成\"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"ra_0\",\"status\":\"completed\"}}\n\n"
+            );
+            sock_a.write_all(sse_a.as_bytes()).await.unwrap();
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let tools = Arc::new(ScopedSpillTestProvider {
+            seen_workspaces: Mutex::new(Vec::new()),
+        });
+        let rt = SuDexRuntime::open(
+            &tmp.path().join("batch1.db"),
+            Arc::new(MemorySecretStore::new()),
+            Arc::clone(&tools) as Arc<dyn ToolProvider>,
+        )
+        .unwrap();
+
+        let mut sub_rx = rt.subscribe();
+        let seq_collector = tokio::spawn(async move {
+            let mut seqs = Vec::new();
+            while let Ok(ev) = sub_rx.recv().await {
+                seqs.push(ev.seq);
+            }
+            seqs
+        });
+
+        rt.save_provider(SaveProviderInput {
+            id: Some("local-b1".into()),
+            name: "Local Batch1".into(),
+            protocol: WireProtocol::OpenAiResponses,
+            endpoint: format!("http://{addr}/v1"),
+            api_key: None,
+            clear_api_key: false,
+            models: vec![ModelOption {
+                id: "gpt-5.4".into(),
+                label: "GPT-5.4".into(),
+            }],
+            default_model: "gpt-5.4".into(),
+            capabilities: None,
+        })
+        .unwrap();
+
+        let th_a = rt
+            .create_thread(CreateThreadInput {
+                title: Some("Project A Thread".into()),
+                workspace_root: Some("D:/ProjectA_Global".into()),
+                provider_id: Some("local-b1".into()),
+                model_id: Some("gpt-5.4".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let th_b = rt
+            .create_thread(CreateThreadInput {
+                title: Some("Project B Thread".into()),
+                workspace_root: Some("D:/ProjectB_Isolated".into()),
+                provider_id: Some("local-b1".into()),
+                model_id: Some("gpt-5.4".into()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let StartTurnOutcome::Started { turn: turn_a, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: th_a.id.clone(),
+                client_command_id: "cmd-a".into(),
+                text: "在 A 项目后台长跑".into(),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        // Give Thread A 30ms to enter in-flight HTTP wait
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        let StartTurnOutcome::Started { turn: turn_b, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: th_b.id.clone(),
+                client_command_id: "cmd-b".into(),
+                text: "在 B 项目分析编译日志".into(),
+                referenced_files: vec!["src/main.rs".into()],
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+
+        assert_eq!(rt.wait_for_turn(&turn_b.id).await.unwrap().status, TurnStatus::Completed);
+        assert_eq!(rt.wait_for_turn(&turn_a.id).await.unwrap().status, TurnStatus::Completed);
+        srv.await.unwrap();
+
+        // Verify strictly monotonic ascending event sequences!
+        drop(rt);
+        let observed_seqs = seq_collector.await.unwrap();
+        assert!(!observed_seqs.is_empty());
+        for pair in observed_seqs.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "broadcast RuntimeEvent seq must be strictly ascending, saw {} then {}",
+                pair[0],
+                pair[1]
+            );
+        }
+
+        // --- 2. Protocol guards: `supports_tools=false` omits tools + Chat Gemini `extra_content` roundtrip + non-SSE length interruption ---
+        let listener_p = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_p = listener_p.local_addr().unwrap();
+
+        let srv_p = tokio::spawn(async move {
+            // (a) `supports_tools = false` -> request MUST NOT contain `"tools"`!
+            {
+                let (mut sock, _) = listener_p.accept().await.unwrap();
+                let req = read_http_request(&mut sock).await;
+                assert!(
+                    req.body.get("tools").is_none(),
+                    "supports_tools=false model must not receive tools schema! got: {}",
+                    req.body
+                );
+                let json_len = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"被截断的半截JSON\",\"tool_calls\":[{\"id\":\"c_bad\",\"type\":\"function\",\"function\":{\"name\":\"probe_ws\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"length\"}]}";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    json_len.len(),
+                    json_len
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+            // (b) Gemini/OpenRouter `extra_content` (`thought_signature`) + `reasoning_details` roundtrip!
+            {
+                let (mut sock, _) = listener_p.accept().await.unwrap();
+                let _ = read_http_request(&mut sock).await;
+                write_sse_headers(&mut sock).await;
+                let sse = concat!(
+                    "data: {\"choices\":[{\"delta\":{\"reasoning_details\":[{\"type\":\"reasoning.encrypted\",\"data\":\"enc_openrouter_1\"}],\"tool_calls\":[{\"index\":0,\"id\":\"call_gem_1\",\"type\":\"function\",\"extra_content\":{\"google\":{\"thought_signature\":\"sig_gemini_xyz\"}},\"function\":{\"name\":\"probe_ws\",\"arguments\":\"{}\"}}]}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                sock.write_all(sse.as_bytes()).await.unwrap();
+            }
+            {
+                let (mut sock, _) = listener_p.accept().await.unwrap();
+                let req2 = read_http_request(&mut sock).await;
+                let req2_str = serde_json::to_string(&req2.body).unwrap();
+                assert!(
+                    req2_str.contains("sig_gemini_xyz"),
+                    "step 2 must replay Gemini extra_content.google.thought_signature! got: {req2_str}"
+                );
+                assert!(
+                    req2_str.contains("enc_openrouter_1"),
+                    "step 2 must replay OpenRouter reasoning_details! got: {req2_str}"
+                );
+                write_sse_headers(&mut sock).await;
+                let sse = concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"签名透传成功\"},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                sock.write_all(sse.as_bytes()).await.unwrap();
+            }
+        });
+
+        let rt_p = SuDexRuntime::open_in_memory(
+            Arc::new(MemorySecretStore::new()),
+            Some(tools as Arc<dyn ToolProvider>),
+        )
+        .unwrap();
+        let mut per_model = BTreeMap::new();
+        per_model.insert(
+            "chat-no-tools".to_string(),
+            sudex_protocol::PerModelCapability {
+                supports_tools: Some(false),
+                ..Default::default()
+            },
+        );
+        rt_p.save_provider(SaveProviderInput {
+            id: Some("local-chat-guard".into()),
+            name: "Local Chat Guard".into(),
+            protocol: WireProtocol::OpenAiChatCompletions,
+            endpoint: format!("http://{addr_p}/v1/chat/completions"),
+            api_key: None,
+            clear_api_key: false,
+            models: vec![
+                ModelOption {
+                    id: "chat-no-tools".into(),
+                    label: "Chat No Tools".into(),
+                },
+                ModelOption {
+                    id: "gemini-2.5-pro".into(),
+                    label: "Gemini 2.5 Pro".into(),
+                },
+            ],
+            default_model: "chat-no-tools".into(),
+            capabilities: Some(sudex_protocol::ModelCapabilities {
+                per_model,
+                ..Default::default()
+            }),
+        })
+        .unwrap();
+
+        let th_nt = rt_p
+            .create_thread(CreateThreadInput {
+                title: None,
+                provider_id: Some("local-chat-guard".into()),
+                model_id: Some("chat-no-tools".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let StartTurnOutcome::Started { turn: t_nt, .. } = rt_p
+            .start_turn(StartTurnInput {
+                thread_id: th_nt.id.clone(),
+                client_command_id: "cmd-nt".into(),
+                text: "测试无工具模型与非流式截断拦截".into(),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            rt_p.wait_for_turn(&t_nt.id).await.unwrap().status,
+            TurnStatus::Interrupted,
+            "non-SSE finish_reason=length must mark turn Interrupted and never execute tools"
+        );
+
+        let th_gem = rt_p
+            .create_thread(CreateThreadInput {
+                title: None,
+                workspace_root: Some("D:/ProjectGem".into()),
+                provider_id: Some("local-chat-guard".into()),
+                model_id: Some("gemini-2.5-pro".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let StartTurnOutcome::Started { turn: t_gem, .. } = rt_p
+            .start_turn(StartTurnInput {
+                thread_id: th_gem.id.clone(),
+                client_command_id: "cmd-gem".into(),
+                text: "测试 Gemini 思考签名工具回传".into(),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(rt_p.wait_for_turn(&t_gem.id).await.unwrap().status, TurnStatus::Completed);
+        srv_p.await.unwrap();
     }
 }

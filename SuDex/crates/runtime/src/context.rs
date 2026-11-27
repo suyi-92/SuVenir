@@ -246,6 +246,10 @@ pub struct ContinuationData {
     #[serde(default)]
     pub anthropic_thinking: Vec<AnthropicThinkingBlock>,
     pub reasoning_content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_details: Option<Value>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tool_call_extra_content: std::collections::BTreeMap<String, Value>,
 }
 
 impl ContinuationData {
@@ -258,6 +262,8 @@ impl ContinuationData {
                 .as_deref()
                 .map(str::is_empty)
                 .unwrap_or(true)
+            && self.reasoning_details.is_none()
+            && self.tool_call_extra_content.is_empty()
     }
 }
 
@@ -278,16 +284,16 @@ pub struct StoredContinuation {
     pub created_at: i64,
 }
 
-/// Filters out items belonging to `TurnStatus::Failed` turns that produced neither
-/// non-empty assistant output nor any dispatched/executed tool action.
-/// Prevents failed-then-retried turns from duplicating the user prompt in model requests.
+/// Filters out items belonging to `TurnStatus::Failed` or `TurnStatus::Interrupted` turns
+/// that produced neither non-empty assistant output nor any dispatched/executed tool action.
+/// Prevents failed/aborted empty turns from leaving orphan user prompts in subsequent requests.
 pub fn filter_pure_failed_turn_items(
     items: &[ConversationItem],
     turns: &[TurnRecord],
 ) -> Vec<ConversationItem> {
     let failed_turn_ids: HashSet<&str> = turns
         .iter()
-        .filter(|t| t.status == TurnStatus::Failed)
+        .filter(|t| matches!(t.status, TurnStatus::Failed | TurnStatus::Interrupted))
         .map(|t| t.id.as_str())
         .collect();
     if failed_turn_ids.is_empty() {
@@ -977,17 +983,28 @@ pub fn compile_provider_request_full(
             && cont.history_prefix_hash == prior_hash
     });
 
-    // Multi-step current turns reuse continuations stored earlier within the same active segment
+    // Multi-step current turns reuse continuations stored earlier within the SAME `turn_id`
+    // and active segment, while Round 0 of any new turn MUST strictly match `prior_hash`.
+    let current_turn_id = current_turn_items.iter().find_map(|it| it.turn_id());
+    let current_turn_has_steps = current_turn_items.iter().any(|it| {
+        matches!(
+            it,
+            ConversationItem::AssistantMessage { .. } | ConversationItem::Action { .. }
+        )
+    });
     let segment_chain_valid = matching_latest.is_some()
-        || !current_turn_items.is_empty()
-            && continuations.iter().any(|cont| {
-                cont.segment_id == active_segment_id
-                    && cont.provider_id == provider.id
-                    && cont.endpoint == provider.endpoint
-                    && cont.protocol == provider.protocol
-                    && cont.model_id == model_id
-                    && cont.adapter_version == ADAPTER_VERSION
-            });
+        || (current_turn_has_steps
+            && current_turn_id.is_some_and(|tid| {
+                continuations.iter().any(|cont| {
+                    cont.turn_id == tid
+                        && cont.segment_id == active_segment_id
+                        && cont.provider_id == provider.id
+                        && cont.endpoint == provider.endpoint
+                        && cont.protocol == provider.protocol
+                        && cont.model_id == model_id
+                        && cont.adapter_version == ADAPTER_VERSION
+                })
+            }));
 
     let clean_system = system_instructions.map(str::trim).filter(|s| !s.is_empty());
 
@@ -1545,7 +1562,7 @@ fn compile_chat_completions(
     compaction_summary: Option<&str>,
     attachment_loader: Option<&AttachmentLoader<'_>>,
 ) -> CompiledProviderRequest {
-    let mut reasoning_by_item: HashMap<&str, &str> = HashMap::new();
+    let mut cont_by_item: HashMap<&str, &ContinuationData> = HashMap::new();
     if segment_chain_valid {
         for cont in continuations {
             if cont.segment_id == active_segment_id
@@ -1555,12 +1572,9 @@ fn compile_chat_completions(
                 && cont.model_id == model_id
                 && cont.adapter_version == ADAPTER_VERSION
             {
-                if let (Some(item_id), Some(rc)) = (
-                    cont.assistant_item_id.as_deref(),
-                    cont.data.reasoning_content.as_deref(),
-                ) {
-                    if !rc.is_empty() {
-                        reasoning_by_item.insert(item_id, rc);
+                if let Some(item_id) = cont.assistant_item_id.as_deref() {
+                    if !cont.data.is_empty() {
+                        cont_by_item.insert(item_id, &cont.data);
                     }
                 }
             }
@@ -1703,17 +1717,25 @@ fn compile_chat_completions(
                     }
                 }
 
+                let step_cont = item_id.and_then(|id| cont_by_item.get(id).copied());
                 let tool_calls_json: Vec<Value> = calls
                     .iter()
                     .map(|c| {
-                        json!({
+                        let mut call_obj = json!({
                             "id": c.tool_call_id,
                             "type": "function",
                             "function": {
                                 "name": c.tool_name,
                                 "arguments": c.arguments_json,
                             }
-                        })
+                        });
+                        if let Some(extra) = step_cont
+                            .and_then(|d| d.tool_call_extra_content.get(c.tool_call_id))
+                        {
+                            call_obj["extra_content"] = extra.clone();
+                            reused = true;
+                        }
+                        call_obj
                     })
                     .collect();
 
@@ -1723,9 +1745,17 @@ fn compile_chat_completions(
                     "tool_calls": tool_calls_json,
                 });
 
-                if let Some(id) = item_id {
-                    if let Some(rc) = reasoning_by_item.get(id) {
+                if let Some(cont_data) = step_cont {
+                    if let Some(rc) = cont_data
+                        .reasoning_content
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                    {
                         assistant_msg["reasoning_content"] = json!(rc);
+                        reused = true;
+                    }
+                    if let Some(ref rd) = cont_data.reasoning_details {
+                        assistant_msg["reasoning_details"] = rd.clone();
                         reused = true;
                     }
                 }

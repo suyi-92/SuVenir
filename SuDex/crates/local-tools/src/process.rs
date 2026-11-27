@@ -7,7 +7,9 @@ use tokio::process::Command;
 use tokio::sync::watch;
 
 pub const CREATE_NO_WINDOW_FLAG: u32 = 0x0800_0000;
-pub const MAX_SUBPROCESS_OUTPUT_BYTES: usize = 64 * 1024;
+pub const MAX_LIVE_STREAM_EMIT_BYTES: usize = 64 * 1024;
+pub const MAX_SUBPROCESS_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+const SUBPROCESS_TAIL_PRESERVE_BYTES: usize = 32 * 1024;
 pub type ProcessChunkCallback = Arc<dyn Fn(&str) + Send + Sync>;
 
 struct AbortOnDrop(tokio::task::AbortHandle);
@@ -209,10 +211,13 @@ async fn read_bounded_stream_streaming<R: tokio::io::AsyncRead + Unpin>(
     emit_lock: Arc<Mutex<()>>,
 ) -> String {
     let mut collected = Vec::with_capacity(4096);
+    let mut tail_ring: Vec<u8> = Vec::new();
+    let mut total_bytes_seen: usize = 0;
+    let mut live_emitted_bytes: usize = 0;
     let mut pending_utf8: Vec<u8> = Vec::with_capacity(16);
     let mut chunk = [0u8; 4096];
-    let mut truncated = false;
-    let mut emitted_truncation_notice = false;
+    let mut capture_truncated = false;
+    let mut emitted_live_cap_notice = false;
     let mut at_line_start = true;
 
     let emit_text = |text: &str| {
@@ -229,35 +234,55 @@ async fn read_bounded_stream_streaming<R: tokio::io::AsyncRead + Unpin>(
         match reader.read(&mut chunk).await {
             Ok(0) => break,
             Ok(n) => {
+                let raw_slice = &chunk[..n];
+                total_bytes_seen = total_bytes_seen.saturating_add(n);
+
                 if collected.len() < max_bytes {
                     let remain = max_bytes - collected.len();
                     let take = n.min(remain);
-                    let slice = &chunk[..take];
-                    collected.extend_from_slice(slice);
-                    pending_utf8.extend_from_slice(slice);
+                    collected.extend_from_slice(&raw_slice[..take]);
+                    if take < n {
+                        capture_truncated = true;
+                        let overflow = &raw_slice[take..];
+                        tail_ring.extend_from_slice(overflow);
+                        if tail_ring.len() > SUBPROCESS_TAIL_PRESERVE_BYTES {
+                            let drop_n = tail_ring.len() - SUBPROCESS_TAIL_PRESERVE_BYTES;
+                            tail_ring.drain(..drop_n);
+                        }
+                    }
+                } else {
+                    capture_truncated = true;
+                    tail_ring.extend_from_slice(raw_slice);
+                    if tail_ring.len() > SUBPROCESS_TAIL_PRESERVE_BYTES {
+                        let drop_n = tail_ring.len() - SUBPROCESS_TAIL_PRESERVE_BYTES;
+                        tail_ring.drain(..drop_n);
+                    }
+                }
 
+                if live_emitted_bytes < MAX_LIVE_STREAM_EMIT_BYTES {
+                    let remain_live = MAX_LIVE_STREAM_EMIT_BYTES - live_emitted_bytes;
+                    let take_live = n.min(remain_live);
+                    live_emitted_bytes += take_live;
+                    pending_utf8.extend_from_slice(&raw_slice[..take_live]);
                     let decoded = drain_valid_utf8_prefix(&mut pending_utf8);
                     if !decoded.is_empty() {
                         let outbound = format_stream_delta(&decoded, is_stderr, &mut at_line_start);
                         emit_text(&outbound);
                     }
-
-                    if take < n {
-                        truncated = true;
+                    if take_live < n && !emitted_live_cap_notice {
+                        emitted_live_cap_notice = true;
+                        if !pending_utf8.is_empty() {
+                            let tail = String::from_utf8_lossy(&pending_utf8).into_owned();
+                            pending_utf8.clear();
+                            let outbound =
+                                format_stream_delta(&tail, is_stderr, &mut at_line_start);
+                            emit_text(&outbound);
+                        }
+                        emit_text("\n...[实时流预览已达 64 KiB，后续日志继续在后台完整采集中]");
                     }
-                } else {
-                    truncated = true;
-                }
-
-                if truncated && !emitted_truncation_notice {
-                    emitted_truncation_notice = true;
-                    if !pending_utf8.is_empty() {
-                        let tail = String::from_utf8_lossy(&pending_utf8).into_owned();
-                        pending_utf8.clear();
-                        let outbound = format_stream_delta(&tail, is_stderr, &mut at_line_start);
-                        emit_text(&outbound);
-                    }
-                    emit_text("\n...[输出超过 64 KiB 上限，后续字节已截断]");
+                } else if !emitted_live_cap_notice {
+                    emitted_live_cap_notice = true;
+                    emit_text("\n...[实时流预览已达 64 KiB，后续日志继续在后台完整采集中]");
                 }
             }
             Err(_) => break,
@@ -272,8 +297,16 @@ async fn read_bounded_stream_streaming<R: tokio::io::AsyncRead + Unpin>(
     }
 
     let mut text = String::from_utf8_lossy(&collected).into_owned();
-    if truncated {
-        text.push_str("\n...[输出超过 64 KiB 上限，后续字节已截断]");
+    if capture_truncated {
+        let omitted = total_bytes_seen
+            .saturating_sub(collected.len())
+            .saturating_sub(tail_ring.len());
+        text.push_str(&format!(
+            "\n...[单流输出共 {total_bytes_seen} 字节，超出 2 MiB 采集上限，中段省略 {omitted} 字节，以下保留末尾诊断]...\n"
+        ));
+        if !tail_ring.is_empty() {
+            text.push_str(&String::from_utf8_lossy(&tail_ring));
+        }
     }
     text
 }

@@ -1,4 +1,5 @@
 .sudex-panel {
+  --sudex-fg-meta: #6b645b;
   --sudex-user-bubble-bg: color-mix(in srgb, var(--sk-fg) 5.5%, var(--sk-bg-subtle));
   --sudex-user-token-fg: var(--sk-accent-fg);
   --sudex-effort-elevated-fg: var(--sk-accent-fg);
@@ -36,6 +37,7 @@
 }
 
 [data-sukit-mode="dark"] .sudex-panel {
+  --sudex-fg-meta: #a39c92;
   --sudex-user-bubble-bg: color-mix(in srgb, var(--sk-fg) 8%, var(--sk-bg-elevated));
   --sudex-send-disabled-bg: rgba(255, 255, 255, 0.14);
   --sudex-send-disabled-fg: rgba(255, 255, 255, 0.48);
@@ -687,7 +689,7 @@
   margin-bottom: 6px;
   font-size: 11px;
   line-height: 1.4;
-  color: var(--sk-fg-subtle);
+  color: var(--sudex-fg-meta);
   font-variant-numeric: tabular-nums;
   user-select: none;
 }
@@ -828,6 +830,14 @@
 .sudex-md-heading[data-level="3"] {
   font-size: 14.5px;
   line-height: 1.44;
+}
+
+.sudex-md-heading[data-level="4"],
+.sudex-md-heading[data-level="5"],
+.sudex-md-heading[data-level="6"] {
+  font-size: 13.5px;
+  line-height: 1.44;
+  color: var(--sk-fg-muted);
 }
 
 .sudex-md-list {

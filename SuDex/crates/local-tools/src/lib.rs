@@ -165,6 +165,23 @@ impl LocalCodingToolProvider {
             .ok_or_else(|| "尚未绑定本地工作区目录，请先在顶部工作区栏选择或输入本地工程目录".into())
     }
 
+    fn resolve_call_workspace_root(&self, override_root: Option<&str>) -> Result<PathBuf, String> {
+        match override_root.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw_str) => {
+                let raw = PathBuf::from(raw_str);
+                if !raw.exists() {
+                    return Err(format!("会话绑定的工作区目录不存在：{}", raw.display()));
+                }
+                if !raw.is_dir() {
+                    return Err(format!("会话绑定的工作区路径不是文件夹：{}", raw.display()));
+                }
+                std::fs::canonicalize(&raw)
+                    .map_err(|e| format!("无法解析会话工作区真实目录 {}：{e}", raw.display()))
+            }
+            None => self.require_workspace_root(),
+        }
+    }
+
     fn cache_staged_edit(&self, key: (String, String), plan: StagedFileEdit) {
         if let Ok(mut guard) = self.staged_edits.lock() {
             let (order, map) = &mut *guard;
@@ -584,7 +601,7 @@ impl LocalCodingToolProvider {
             if permit.turn_id() != call.turn_id || permit.tool_call_id() != call.tool_call_id {
                 return Err("安全拦截：ExecutionPermit 令牌无效".into());
             }
-            let root = self.require_workspace_root()?;
+            let root = self.resolve_call_workspace_root(call.workspace_root.as_deref())?;
 
             match call.name.as_str() {
                 "workspace_list" => {
@@ -884,7 +901,18 @@ impl LocalCodingToolProvider {
 
 impl ToolProvider for LocalCodingToolProvider {
     fn system_instructions(&self) -> Option<String> {
-        let info = self.workspace_info();
+        self.system_instructions_for(None)
+    }
+
+    fn system_instructions_for(&self, workspace_root: Option<&str>) -> Option<String> {
+        let info = match workspace_root.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(override_root) => {
+                let p = PathBuf::from(override_root);
+                let canon = std::fs::canonicalize(&p).unwrap_or(p);
+                build_workspace_info(Some(&canon))
+            }
+            None => self.workspace_info(),
+        };
         match info.root_path.as_deref() {
             Some(root) => {
                 let name = info.display_name.as_deref().unwrap_or(root);
@@ -1044,7 +1072,16 @@ impl ToolProvider for LocalCodingToolProvider {
     }
 
     fn list_workspace_files(&self, query: &str, limit: usize) -> Result<Vec<String>, String> {
-        let Ok(root) = self.require_workspace_root() else {
+        self.list_workspace_files_in(None, query, limit)
+    }
+
+    fn list_workspace_files_in(
+        &self,
+        workspace_root: Option<&str>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<String>, String> {
+        let Ok(root) = self.resolve_call_workspace_root(workspace_root) else {
             return Ok(Vec::new());
         };
         let max_out = limit.clamp(1, 30);
@@ -1129,7 +1166,15 @@ impl ToolProvider for LocalCodingToolProvider {
     }
 
     fn resolve_referenced_file(&self, rel_path: &str) -> Result<(String, String), String> {
-        let root = self.require_workspace_root()?;
+        self.resolve_referenced_file_in(None, rel_path)
+    }
+
+    fn resolve_referenced_file_in(
+        &self,
+        workspace_root: Option<&str>,
+        rel_path: &str,
+    ) -> Result<(String, String), String> {
+        let root = self.resolve_call_workspace_root(workspace_root)?;
         reject_lexical_symlinks_under_root(&root, rel_path)?;
         let resolved = resolve_workspace_path(&root, Some(rel_path), false, AccessMode::Read)?;
         if is_forbidden_reference_path(&resolved.rel_posix) {
@@ -1183,7 +1228,9 @@ impl ToolProvider for LocalCodingToolProvider {
         call.name == "file_edit"
             && prepared.requires_approval
             && prepared.approval_category.as_deref() == Some("file_edit")
-            && self.workspace_info().root_path.is_some()
+            && self
+                .resolve_call_workspace_root(call.workspace_root.as_deref())
+                .is_ok()
     }
 
     fn is_read_only_tool_name(&self, tool_name: &str) -> bool {
@@ -1195,7 +1242,7 @@ impl ToolProvider for LocalCodingToolProvider {
 
     fn prepare<'a>(&'a self, call: &'a ToolCallRequest) -> BoxToolFuture<'a, PreparedAction> {
         Box::pin(async move {
-            let root = self.require_workspace_root()?;
+            let root = self.resolve_call_workspace_root(call.workspace_root.as_deref())?;
             match call.name.as_str() {
                 "workspace_list" => {
                     let raw_path = call.arguments.get("path").and_then(Value::as_str);
@@ -1363,6 +1410,9 @@ impl ToolProvider for LocalCodingToolProvider {
                         .as_bytes(),
                     );
 
+                    let (cmd_approval_category, cmd_scope_desc) =
+                        derive_command_approval_scope(command, &resolved_cwd.rel_posix);
+
                     Ok(PreparedAction {
                         verb: "运行命令".into(),
                         target_label,
@@ -1372,11 +1422,12 @@ impl ToolProvider for LocalCodingToolProvider {
                             timeout_ms / 1000
                         )),
                         requires_approval: true,
-                        approval_category: Some("command_run".into()),
+                        approval_category: Some(cmd_approval_category),
                         approval_title: Some("确认在工作区内运行命令".into()),
                         approval_steps: vec![
                             format!("执行目录：{}", strip_verbatim_prefix(&resolved_cwd.full_path)),
                             format!("超时限制：{} 秒（后台无窗口受管进程树）", timeout_ms / 1000),
+                            format!("会话放行范围：{cmd_scope_desc}"),
                         ],
                         plan_digest: Some(digest),
                         diff_preview: Some(format!(
@@ -1425,11 +1476,19 @@ impl ToolProvider for LocalCodingToolProvider {
     }
 
     fn undo_file_edit(&self, undo_token: &str) -> Result<UndoEditResult, String> {
+        self.undo_file_edit_in(None, undo_token)
+    }
+
+    fn undo_file_edit_in(
+        &self,
+        workspace_root: Option<&str>,
+        undo_token: &str,
+    ) -> Result<UndoEditResult, String> {
         let _exec_guard = self
             .undo_exec_lock
             .lock()
             .map_err(|_| "撤销执行串行锁异常".to_string())?;
-        let current_root = self.require_workspace_root()?;
+        let current_root = self.resolve_call_workspace_root(workspace_root)?;
         let record = {
             let guard = self
                 .undo_records
@@ -1553,6 +1612,101 @@ impl ToolProvider for LocalCodingToolProvider {
     fn cancel<'a>(&'a self, _operation_id: &'a str) -> BoxToolFuture<'a, ()> {
         Box::pin(async { Ok(()) })
     }
+}
+
+fn derive_command_approval_scope(command: &str, rel_cwd: &str) -> (String, String) {
+    let trimmed = command.trim();
+    let has_chaining_or_redirection = trimmed.chars().any(|c| {
+        matches!(
+            c,
+            ';' | '|' | '&' | '>' | '<' | '`' | '\n' | '\r'
+        )
+    }) || trimmed.contains("$(");
+
+    if has_chaining_or_redirection {
+        let exact_hash = sha256_hex(format!("{rel_cwd}\n{trimmed}").as_bytes());
+        return (
+            format!("command_run:exact:{}", safe_char_prefix(&exact_hash, 24)),
+            format!("仅限目录 `{rel_cwd}` 下完全相同的当前命令文本"),
+        );
+    }
+
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    let Some(first_raw) = tokens.first().copied() else {
+        let exact_hash = sha256_hex(format!("{rel_cwd}\n{trimmed}").as_bytes());
+        return (
+            format!("command_run:exact:{}", safe_char_prefix(&exact_hash, 24)),
+            format!("仅限目录 `{rel_cwd}` 下完全相同的当前命令文本"),
+        );
+    };
+
+    let unquoted = first_raw.trim_matches(|c| c == '"' || c == '\'');
+    let base = unquoted
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(unquoted)
+        .to_ascii_lowercase();
+    let prog = base
+        .strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".cmd"))
+        .or_else(|| base.strip_suffix(".bat"))
+        .or_else(|| base.strip_suffix(".ps1"))
+        .unwrap_or(base.as_str());
+
+    if prog.is_empty() || !prog.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        let exact_hash = sha256_hex(format!("{rel_cwd}\n{trimmed}").as_bytes());
+        return (
+            format!("command_run:exact:{}", safe_char_prefix(&exact_hash, 24)),
+            format!("仅限目录 `{rel_cwd}` 下完全相同的当前命令文本"),
+        );
+    }
+
+    let subcommand_clis = [
+        "git", "cargo", "npm", "npx", "pnpm", "yarn", "python", "python3", "py", "uv", "pip",
+        "go", "dotnet", "node", "rustup", "tauri",
+    ];
+    let mut family = prog.to_string();
+    if subcommand_clis.contains(&prog) {
+        if let Some(sub) = tokens
+            .iter()
+            .skip(1)
+            .copied()
+            .find(|t| !t.starts_with('-'))
+        {
+            let clean_sub = sub.trim_matches(|c| c == '"' || c == '\'').to_ascii_lowercase();
+            if !clean_sub.is_empty()
+                && clean_sub
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ':')
+            {
+                family = format!("{prog} {clean_sub}");
+                if matches!(prog, "npm" | "pnpm" | "yarn") && clean_sub == "run" {
+                    if let Some(script_tok) = tokens
+                        .iter()
+                        .skip(2)
+                        .copied()
+                        .find(|t| !t.starts_with('-'))
+                    {
+                        let clean_script = script_tok
+                            .trim_matches(|c| c == '"' || c == '\'')
+                            .to_ascii_lowercase();
+                        if !clean_script.is_empty()
+                            && clean_script.chars().all(|c| {
+                                c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ':'
+                            })
+                        {
+                            family = format!("{prog} run {clean_script}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (
+        format!("command_run:family:{rel_cwd}:{family}"),
+        format!("仅限目录 `{rel_cwd}` 下的 `{family}` 命令族（不含管道/链式或其他子命令）"),
+    )
 }
 
 fn reject_lexical_symlinks_under_root(root_canonical: &Path, raw_rel: &str) -> Result<(), String> {
@@ -2134,5 +2288,36 @@ fn format_process_streams(stdout: &str, stderr: &str) -> String {
         (true, false) => out_trim.to_string(),
         (false, true) => format!("--- stderr ---\n{err_trim}"),
         (false, false) => "(无标准输出)".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_approval_scope_distinguishes_subcommands_cwds_and_compound_chains() {
+        let (cat_test_a, desc_a) = derive_command_approval_scope("cargo test --workspace", ".");
+        let (cat_test_b, _) = derive_command_approval_scope("cargo.exe test -p sudex-runtime", ".");
+        let (cat_clean, _) = derive_command_approval_scope("cargo clean", ".");
+        let (cat_other_cwd, _) = derive_command_approval_scope("cargo test", "packages/ui");
+        let (cat_chained_1, desc_chain) =
+            derive_command_approval_scope("cargo test; Remove-Item foo", ".");
+        let (cat_chained_2, _) =
+            derive_command_approval_scope("cargo test; Remove-Item bar", ".");
+        let (cat_npm_build, _) = derive_command_approval_scope("npm.cmd run build", ".");
+        let (cat_npm_verify, _) = derive_command_approval_scope("npm run verify", ".");
+
+        assert_eq!(cat_test_a, "command_run:family:.:cargo test");
+        assert_eq!(cat_test_a, cat_test_b);
+        assert!(desc_a.contains("cargo test"));
+        assert_ne!(cat_test_a, cat_clean, "cargo clean must not match cargo test approval");
+        assert_ne!(cat_test_a, cat_other_cwd, "different cwd must require separate approval");
+        assert!(cat_chained_1.starts_with("command_run:exact:"));
+        assert!(desc_chain.contains("完全相同"));
+        assert_ne!(cat_chained_1, cat_test_a);
+        assert_ne!(cat_chained_1, cat_chained_2);
+        assert_eq!(cat_npm_build, "command_run:family:.:npm run build");
+        assert_ne!(cat_npm_build, cat_npm_verify);
     }
 }

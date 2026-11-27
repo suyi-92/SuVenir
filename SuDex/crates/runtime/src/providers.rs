@@ -625,10 +625,7 @@ fn strip_rejected_optional_fields(
                     changed = true;
                 }
             }
-            if obj.contains_key("store") && lower.contains("store") {
-                obj.remove("store");
-                changed = true;
-            }
+            // Never silently strip `store: false` — stateless retention is a privacy invariant.
             if obj.contains_key("max_output_tokens") && lower.contains("max_output_tokens") {
                 obj.remove("max_output_tokens");
                 changed = true;
@@ -1308,6 +1305,11 @@ where
                 .get("choices")
                 .and_then(Value::as_array)
                 .and_then(|a| a.first())?;
+            let finish_reason = choice
+                .get("finish_reason")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let msg = choice.get("message")?;
             if let Some(rc) = msg
                 .get("reasoning_content")
@@ -1320,10 +1322,29 @@ where
                     on_reasoning_delta(rc);
                 }
             }
+            if let Some(rd) = msg.get("reasoning_details") {
+                if !rd.is_null() {
+                    continuation.reasoning_details = Some(rd.clone());
+                }
+            }
             if let Some(txt) = msg.get("content").and_then(Value::as_str) {
                 if !txt.is_empty() {
                     full_text.push_str(txt);
                     on_text_delta(txt);
+                }
+            }
+            if let Some(fr) = finish_reason {
+                if !matches!(fr, "stop" | "tool_calls" | "function_call") {
+                    return Some(Ok(ProviderStreamResult {
+                        full_text,
+                        reasoning_text,
+                        tool_calls: Vec::new(),
+                        continuation: ContinuationData::default(),
+                        termination: StreamTermination::Interrupted(format!(
+                            "模型输出因 {fr} 截断或拦截，未完整收口的工具调用已安全丢弃"
+                        )),
+                        usage: parsed_usage,
+                    }));
                 }
             }
             if let Some(tcs) = msg.get("tool_calls").and_then(Value::as_array) {
@@ -1334,6 +1355,13 @@ where
                         .filter(|s| !s.is_empty())
                         .map(str::to_string)
                         .unwrap_or_else(|| format!("call_{idx}"));
+                    if let Some(extra) = tc.get("extra_content") {
+                        if !extra.is_null() {
+                            continuation
+                                .tool_call_extra_content
+                                .insert(call_id.clone(), extra.clone());
+                        }
+                    }
                     let fn_obj = tc.get("function");
                     let name = fn_obj
                         .and_then(|f| f.get("name"))
@@ -1371,6 +1399,11 @@ where
             if let Some(id) = val.get("id").and_then(Value::as_str) {
                 continuation.response_id = Some(id.to_string());
             }
+            let stop_reason = val
+                .get("stop_reason")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let content = val.get("content").and_then(Value::as_array)?;
             for block in content {
                 match block.get("type").and_then(Value::as_str) {
@@ -1425,6 +1458,20 @@ where
                         }
                     }
                     _ => {}
+                }
+            }
+            if let Some(sr) = stop_reason {
+                if !matches!(sr, "end_turn" | "tool_use" | "stop_sequence") {
+                    return Some(Ok(ProviderStreamResult {
+                        full_text,
+                        reasoning_text,
+                        tool_calls: Vec::new(),
+                        continuation: ContinuationData::default(),
+                        termination: StreamTermination::Interrupted(format!(
+                            "Claude 响应因 {sr} 截断或中止，未授权的工具调用已安全丢弃"
+                        )),
+                        usage: parsed_usage,
+                    }));
                 }
             }
         }
@@ -1966,6 +2013,7 @@ struct PendingFunctionCall {
     name: String,
     arguments_buf: String,
     completed: bool,
+    extra_content: Option<Value>,
 }
 
 enum AnthropicBlock {
@@ -2001,6 +2049,7 @@ struct ProtocolStreamState {
     anthropic_stop_reason: Option<String>,
     // Chat Completions
     reasoning_buf: String,
+    chat_reasoning_details: Vec<Value>,
     chat_calls: BTreeMap<usize, PendingFunctionCall>,
     chat_finish_reason: Option<String>,
 }
@@ -2022,6 +2071,7 @@ impl ProtocolStreamState {
             anthropic_blocks: BTreeMap::new(),
             anthropic_stop_reason: None,
             reasoning_buf: String::new(),
+            chat_reasoning_details: Vec::new(),
             chat_calls: BTreeMap::new(),
             chat_finish_reason: None,
         }
@@ -2149,6 +2199,7 @@ impl ProtocolStreamState {
                                 name,
                                 arguments_buf,
                                 completed: false,
+                                extra_content: None,
                             },
                         );
                     }
@@ -2532,6 +2583,13 @@ impl ProtocolStreamState {
                         on_reasoning_delta(rc);
                     }
                 }
+                if let Some(rd_arr) = delta.get("reasoning_details").and_then(Value::as_array) {
+                    for elem in rd_arr {
+                        if !elem.is_null() && self.chat_reasoning_details.len() < 64 {
+                            self.chat_reasoning_details.push(elem.clone());
+                        }
+                    }
+                }
                 if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
                     if !tcs.is_empty() {
                         self.mark_first_token();
@@ -2542,6 +2600,11 @@ impl ProtocolStreamState {
                         if let Some(id) = tc.get("id").and_then(Value::as_str) {
                             if !id.is_empty() {
                                 entry.call_id = id.to_string();
+                            }
+                        }
+                        if let Some(extra) = tc.get("extra_content") {
+                            if !extra.is_null() {
+                                entry.extra_content = Some(extra.clone());
                             }
                         }
                         if let Some(fn_obj) = tc.get("function") {
@@ -2595,6 +2658,9 @@ impl ProtocolStreamState {
             reasoning_items: self.reasoning_items,
             anthropic_thinking: Vec::new(),
             reasoning_content: (!self.reasoning_buf.is_empty()).then_some(self.reasoning_buf),
+            reasoning_details: (!self.chat_reasoning_details.is_empty())
+                .then(|| Value::Array(self.chat_reasoning_details)),
+            tool_call_extra_content: BTreeMap::new(),
         };
 
         match self.protocol {
@@ -2786,15 +2852,23 @@ impl ProtocolStreamState {
                         };
                     }
                     match parse_tool_json(&call.arguments_buf) {
-                        Ok(args) => tool_calls.push(CompletedToolCall {
-                            call_id: if call.call_id.is_empty() {
+                        Ok(args) => {
+                            let resolved_id = if call.call_id.is_empty() {
                                 format!("call_{idx}")
                             } else {
                                 call.call_id
-                            },
-                            name: call.name,
-                            arguments: args,
-                        }),
+                            };
+                            if let Some(extra) = call.extra_content {
+                                continuation
+                                    .tool_call_extra_content
+                                    .insert(resolved_id.clone(), extra);
+                            }
+                            tool_calls.push(CompletedToolCall {
+                                call_id: resolved_id,
+                                name: call.name,
+                                arguments: args,
+                            });
+                        }
                         Err(reason) => {
                             return ProviderStreamResult {
                                 full_text: self.full_text,

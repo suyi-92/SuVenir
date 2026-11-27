@@ -100,8 +100,13 @@ export function MarkdownContent({
         if (block.type === 'ul') {
           return (
             <ul key={idx} className="sudex-md-list">
-              {block.items.map((itemTokens, itemIdx) => (
-                <li key={itemIdx}>{renderInline(itemTokens)}</li>
+              {block.items.map((item, itemIdx) => (
+                <li
+                  key={itemIdx}
+                  style={item.indent > 0 ? { marginLeft: `${item.indent * 16}px` } : undefined}
+                >
+                  {renderInline(item.tokens)}
+                </li>
               ))}
             </ul>
           );
@@ -110,8 +115,13 @@ export function MarkdownContent({
         if (block.type === 'ol') {
           return (
             <ol key={idx} className="sudex-md-list">
-              {block.items.map((itemTokens, itemIdx) => (
-                <li key={itemIdx}>{renderInline(itemTokens)}</li>
+              {block.items.map((item, itemIdx) => (
+                <li
+                  key={itemIdx}
+                  style={item.indent > 0 ? { marginLeft: `${item.indent * 16}px` } : undefined}
+                >
+                  {renderInline(item.tokens)}
+                </li>
               ))}
             </ol>
           );

@@ -64,7 +64,11 @@ import {
   SkillsSettingsTab,
 } from './ExtensionsSettingsTabs.tsx';
 import { isImeComposing, shouldSubmitComposerKey } from './ime.ts';
-import { MarkdownContent, parseMarkdownBlocks } from './markdown.tsx';
+import {
+  MarkdownContent,
+  parseMarkdownBlocks,
+  serializeMarkdownTable,
+} from './markdown.tsx';
 import {
   formatContextWindowShort,
   resolveModelCapabilities,
@@ -3303,7 +3307,12 @@ export function SuDexPanel({
     () =>
       (snapshot?.items ?? []).filter(
         (it): it is Extract<ConversationItem, { kind: 'action' }> =>
-          it.kind === 'action' && Boolean(it.diffPreview && it.diffPreview.trim()),
+          it.kind === 'action' &&
+          it.state === 'succeeded' &&
+          !it.undone &&
+          it.toolName !== 'command_run' &&
+          Boolean(it.diffPreview && it.diffPreview.trim()) &&
+          !it.diffPreview!.trimStart().startsWith('# cwd:'),
       ),
     [snapshot?.items],
   );
@@ -3317,7 +3326,15 @@ export function SuDexPanel({
       content: string;
     }> = [];
     for (const it of snapshot?.items ?? []) {
-      if (it.kind === 'action' && it.diffPreview && it.diffPreview.trim()) {
+      if (
+        it.kind === 'action' &&
+        it.state === 'succeeded' &&
+        !it.undone &&
+        it.toolName !== 'command_run' &&
+        it.diffPreview &&
+        it.diffPreview.trim() &&
+        !it.diffPreview.trimStart().startsWith('# cwd:')
+      ) {
         const shortFile =
           it.targetLabel.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || it.targetLabel;
         out.push({
@@ -3348,7 +3365,7 @@ export function SuDexPanel({
               itemId: it.id,
               label: `数据表格 (${blk.rows.length} 行)`,
               kind: 'table',
-              content: it.text,
+              content: serializeMarkdownTable(blk),
             });
           }
         }
@@ -3359,27 +3376,27 @@ export function SuDexPanel({
 
   const subagentExecutionSummary = React.useMemo(() => {
     if (!snapshot) {
-      return { completedCount: 0, latestJumpItemId: null as string | null };
+      return { completedCount: 0, runningCount: 0, latestJumpItemId: null as string | null };
     }
     let completedCount = 0;
+    let runningCount = 0;
     let latestJumpItemId: string | null = null;
     for (const it of snapshot.items) {
-      if (it.kind === 'action' && it.state === 'succeeded') {
-        completedCount += 1;
-        latestJumpItemId = it.id;
-      } else if (
-        it.kind === 'assistantMessage' &&
-        !it.streaming &&
-        Boolean(it.reasoningText && it.reasoningText.trim())
+      if (
+        it.kind === 'action' &&
+        it.toolName &&
+        (it.toolName === 'delegate_subagent' || it.toolName.startsWith('subagent_'))
       ) {
-        completedCount += 1;
-        latestJumpItemId = it.id;
+        if (it.state === 'succeeded') {
+          completedCount += 1;
+          latestJumpItemId = it.id;
+        } else if (it.state === 'running' || it.state === 'queued') {
+          runningCount += 1;
+          latestJumpItemId = it.id;
+        }
       }
     }
-    if (completedCount === 0) {
-      completedCount = snapshot.turns.filter((t) => t.status === 'completed').length;
-    }
-    return { completedCount, latestJumpItemId };
+    return { completedCount, runningCount, latestJumpItemId };
   }, [snapshot]);
 
   const jumpToTranscriptItem = React.useCallback((itemId: string) => {
@@ -3432,7 +3449,9 @@ export function SuDexPanel({
         .then(() => {
           toast(`已复制「${latest.label}」内容`, { tone: 'positive' });
         })
-        .catch(() => {});
+        .catch(() => {
+          toast(`复制「${latest.label}」失败，请检查剪贴板权限`, { tone: 'danger' });
+        });
       return;
     }
     setDraft((prev) =>
@@ -4581,8 +4600,8 @@ export function SuDexPanel({
                       ) : null}
                     </span>
                     <span className="sudex-inspector-agent-status">
-                      {isStreaming
-                        ? '运行中…'
+                      {subagentExecutionSummary.runningCount > 0
+                        ? `${subagentExecutionSummary.runningCount} 运行中…`
                         : `${subagentExecutionSummary.completedCount} 完成`}
                     </span>
                   </button>

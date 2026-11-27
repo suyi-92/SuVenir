@@ -3,11 +3,16 @@ export type InlineToken =
   | { type: 'code'; value: string }
   | { type: 'strong'; value: string };
 
+export interface MarkdownListItem {
+  indent: number;
+  tokens: InlineToken[];
+}
+
 export type MarkdownBlock =
   | { type: 'code'; language: string; code: string }
-  | { type: 'heading'; level: 1 | 2 | 3; tokens: InlineToken[] }
-  | { type: 'ul'; items: InlineToken[][] }
-  | { type: 'ol'; items: InlineToken[][] }
+  | { type: 'heading'; level: 1 | 2 | 3 | 4 | 5 | 6; tokens: InlineToken[] }
+  | { type: 'ul'; items: MarkdownListItem[] }
+  | { type: 'ol'; items: MarkdownListItem[] }
   | { type: 'table'; headers: InlineToken[][]; rows: InlineToken[][][] }
   | { type: 'paragraph'; tokens: InlineToken[] };
 
@@ -61,9 +66,44 @@ export function parseInlineTokens(line: string): InlineToken[] {
   return tokens;
 }
 
-function splitTableRow(line: string): string[] {
-  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
-  return trimmed.split('|').map((cell) => cell.trim());
+/**
+ * Splits a GFM pipe-table row while respecting escaped pipes (`\|`) and pipes
+ * inside inline code spans (`` `a | b` ``).
+ */
+export function splitTableRow(line: string): string[] {
+  let trimmed = line.trim();
+  if (trimmed.startsWith('|')) {
+    trimmed = trimmed.slice(1);
+  }
+  if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) {
+    trimmed = trimmed.slice(0, -1);
+  }
+
+  const cells: string[] = [];
+  let current = '';
+  let inCode = false;
+
+  for (let idx = 0; idx < trimmed.length; idx += 1) {
+    const ch = trimmed[idx];
+    if (ch === '\\' && idx + 1 < trimmed.length && trimmed[idx + 1] === '|' && !inCode) {
+      current += '|';
+      idx += 1;
+      continue;
+    }
+    if (ch === '`') {
+      inCode = !inCode;
+      current += ch;
+      continue;
+    }
+    if (ch === '|' && !inCode) {
+      cells.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  cells.push(current.trim());
+  return cells;
 }
 
 function isTableSeparator(line: string): boolean {
@@ -73,6 +113,44 @@ function isTableSeparator(line: string): boolean {
   return cells.length > 0 && cells.every((c) => /^:?-{3,}:?$/.test(c));
 }
 
+function inlineTokensPlainText(tokens: InlineToken[]): string {
+  return tokens
+    .map((tok) => {
+      if (tok.type === 'code') return `\`${tok.value}\``;
+      if (tok.type === 'strong') return `**${tok.value}**`;
+      return tok.value;
+    })
+    .join('')
+    .replace(/\|/g, '\\|');
+}
+
+export function serializeMarkdownTable(
+  block: Extract<MarkdownBlock, { type: 'table' }>,
+): string {
+  const headerLine = `| ${block.headers.map(inlineTokensPlainText).join(' | ')} |`;
+  const sepLine = `| ${block.headers.map(() => '---').join(' | ')} |`;
+  const rowLines = block.rows.map(
+    (row) => `| ${block.headers.map((_, ci) => inlineTokensPlainText(row[ci] ?? [])).join(' | ')} |`,
+  );
+  return [headerLine, sepLine, ...rowLines].join('\n');
+}
+
+function computeListIndent(rawLine: string): number {
+  const expanded = rawLine.match(/^[\t ]*/)?.[0]?.replace(/\t/g, '  ') ?? '';
+  return Math.min(3, Math.floor(expanded.length / 2));
+}
+
+function matchCodeFenceStart(line: string): string | null {
+  const m = line.match(/^\s*```(.*)$/);
+  if (!m) return null;
+  const info = m[1].trim();
+  // CommonMark: backtick info strings cannot contain backticks (otherwise inline ```` ```foo``` ````)
+  if (info.includes('`')) return null;
+  const firstWord = info.split(/\s+/)[0] ?? '';
+  const cleanLang = firstWord.replace(/[^\w.+-]/g, '');
+  return cleanLang || 'text';
+}
+
 export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
   const normalized = raw.replace(/\r\n/g, '\n');
   const lines = normalized.split('\n');
@@ -80,14 +158,14 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
   let i = 0;
 
   while (i < lines.length) {
+    const loopStart = i;
     const line = lines[i];
 
-    const fenceMatch = line.match(/^```([\w.+-]*)\s*$/);
-    if (fenceMatch) {
-      const language = fenceMatch[1] || 'text';
+    const fenceLang = matchCodeFenceStart(line);
+    if (fenceLang !== null) {
       const codeLines: string[] = [];
       i += 1;
-      while (i < lines.length && !/^```\s*$/.test(lines[i])) {
+      while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) {
         codeLines.push(lines[i]);
         i += 1;
       }
@@ -96,7 +174,7 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       }
       blocks.push({
         type: 'code',
-        language,
+        language: fenceLang,
         code: codeLines.join('\n'),
       });
       continue;
@@ -107,9 +185,9 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       continue;
     }
 
-    const headingMatch = line.match(/^(#{1,3})\s+(.+)$/);
+    const headingMatch = line.match(/^\s*(#{1,6})\s+(.+)$/);
     if (headingMatch) {
-      const level = Math.min(3, headingMatch[1].length) as 1 | 2 | 3;
+      const level = Math.min(6, headingMatch[1].length) as 1 | 2 | 3 | 4 | 5 | 6;
       blocks.push({
         type: 'heading',
         level,
@@ -133,10 +211,11 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
     }
 
     if (/^\s*[-*]\s+/.test(line)) {
-      const items: InlineToken[][] = [];
+      const items: MarkdownListItem[] = [];
       while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        const indent = computeListIndent(lines[i]);
         const content = lines[i].replace(/^\s*[-*]\s+/, '');
-        items.push(parseInlineTokens(content));
+        items.push({ indent, tokens: parseInlineTokens(content) });
         i += 1;
       }
       blocks.push({ type: 'ul', items });
@@ -144,10 +223,11 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
     }
 
     if (/^\s*\d+\.\s+/.test(line)) {
-      const items: InlineToken[][] = [];
+      const items: MarkdownListItem[] = [];
       while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        const indent = computeListIndent(lines[i]);
         const content = lines[i].replace(/^\s*\d+\.\s+/, '');
-        items.push(parseInlineTokens(content));
+        items.push({ indent, tokens: parseInlineTokens(content) });
         i += 1;
       }
       blocks.push({ type: 'ol', items });
@@ -158,8 +238,8 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
     while (
       i < lines.length &&
       lines[i].trim() !== '' &&
-      !/^```/.test(lines[i]) &&
-      !/^(#{1,3})\s+/.test(lines[i]) &&
+      matchCodeFenceStart(lines[i]) === null &&
+      !/^\s*(#{1,6})\s+/.test(lines[i]) &&
       !/^\s*[-*]\s+/.test(lines[i]) &&
       !/^\s*\d+\.\s+/.test(lines[i]) &&
       !(lines[i].includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
@@ -167,6 +247,13 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       paragraphLines.push(lines[i]);
       i += 1;
     }
+
+    // Hard termination invariant: always advance at least 1 line even on malformed syntax!
+    if (paragraphLines.length === 0 || i <= loopStart) {
+      paragraphLines.push(lines[loopStart]);
+      i = loopStart + 1;
+    }
+
     blocks.push({
       type: 'paragraph',
       tokens: parseInlineTokens(paragraphLines.join('\n')),

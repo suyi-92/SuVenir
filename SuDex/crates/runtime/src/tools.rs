@@ -30,6 +30,8 @@ pub struct ToolCallRequest {
     pub tool_call_id: String,
     pub name: String,
     pub arguments: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,6 +110,10 @@ pub trait ToolProvider: Send + Sync {
         None
     }
 
+    fn system_instructions_for(&self, _workspace_root: Option<&str>) -> Option<String> {
+        self.system_instructions()
+    }
+
     fn resolve_turn_context(&self, _context_label: &str) -> Option<String> {
         None
     }
@@ -116,8 +122,25 @@ pub trait ToolProvider: Send + Sync {
         Ok(Vec::new())
     }
 
+    fn list_workspace_files_in(
+        &self,
+        _workspace_root: Option<&str>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<String>, String> {
+        self.list_workspace_files(query, limit)
+    }
+
     fn resolve_referenced_file(&self, _rel_path: &str) -> Result<(String, String), String> {
         Err("当前工具提供方不支持引用本地工作区文件".into())
+    }
+
+    fn resolve_referenced_file_in(
+        &self,
+        _workspace_root: Option<&str>,
+        rel_path: &str,
+    ) -> Result<(String, String), String> {
+        self.resolve_referenced_file(rel_path)
     }
 
     /// Returns true ONLY when this tool provider explicitly certifies that the
@@ -183,6 +206,14 @@ pub trait ToolProvider: Send + Sync {
 
     fn undo_file_edit(&self, _undo_token: &str) -> Result<UndoEditResult, String> {
         Err("当前工具提供方不支持撤销文件修改".into())
+    }
+
+    fn undo_file_edit_in(
+        &self,
+        _workspace_root: Option<&str>,
+        undo_token: &str,
+    ) -> Result<UndoEditResult, String> {
+        self.undo_file_edit(undo_token)
     }
 
     fn query<'a>(&'a self, operation_id: &'a str) -> BoxToolFuture<'a, OperationState>;

@@ -6,7 +6,12 @@ import {
 } from '../packages/ui/src/endpointPreview.ts';
 import { shouldSubmitComposerKey, isImeComposing } from '../packages/ui/src/ime.ts';
 import { createReplayEventSequencer } from '../packages/ui/src/eventSequencer.ts';
-import { parseInlineTokens, parseMarkdownBlocks } from '../packages/ui/src/markdownParser.ts';
+import {
+  parseInlineTokens,
+  parseMarkdownBlocks,
+  serializeMarkdownTable,
+  splitTableRow,
+} from '../packages/ui/src/markdownParser.ts';
 import { createInMemorySuDexClient } from '../packages/ui/src/mockClient.ts';
 import {
   formatWorkspaceShortLabel,
@@ -754,4 +759,68 @@ test('InMemorySuDexClient Battle 3: Skills toggle, Prompt Presets CRUD, MCP Serv
       (it) => it.kind === 'action' && it.state === 'succeeded' && it.toolName?.startsWith('mcp__'),
     ),
   );
+});
+
+test('Markdown parser never hangs on attributed fences, preserves escaped pipes and nested list indents', () => {
+  const trickyInput = [
+    '#### 四级小标题',
+    '```ts title="packages/ui/src/SuDexPanel.tsx" {12-18}',
+    'const x: string | number = 1;',
+    '```',
+    '```c++ (win32 demo)',
+    'int main() { return 0; }',
+    '```',
+    '行内三反引号 ```not_a_fence``` 普通段落不卡死',
+    '- 一级条目',
+    '  - 二级缩进条目',
+    '    - 三级缩进条目',
+    '| 表达式 | 含义 |',
+    '| --- | --- |',
+    '| `a | b` | 转义竖线 a \\| b 正常分列 |',
+    '```python unclosed fence at EOF',
+    'print("safe")',
+  ].join('\n');
+
+  const t0 = performance.now();
+  const blocks = parseMarkdownBlocks(trickyInput);
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 100, `parser must terminate immediately, took ${elapsedMs}ms`);
+
+  assert.equal(blocks[0]?.type, 'heading');
+  if (blocks[0]?.type === 'heading') {
+    assert.equal(blocks[0].level, 4);
+  }
+  assert.equal(blocks[1]?.type, 'code');
+  if (blocks[1]?.type === 'code') {
+    assert.equal(blocks[1].language, 'ts');
+    assert.equal(blocks[1].code, 'const x: string | number = 1;');
+  }
+  assert.equal(blocks[2]?.type, 'code');
+  if (blocks[2]?.type === 'code') {
+    assert.equal(blocks[2].language, 'c++');
+  }
+  assert.equal(blocks[3]?.type, 'paragraph');
+
+  const ulBlock = blocks[4];
+  assert.equal(ulBlock?.type, 'ul');
+  if (ulBlock?.type === 'ul') {
+    assert.deepEqual(
+      ulBlock.items.map((it) => it.indent),
+      [0, 1, 2],
+    );
+  }
+
+  assert.deepEqual(splitTableRow('| `a | b` | 转义竖线 a \\| b 正常分列 |'), [
+    '`a | b`',
+    '转义竖线 a | b 正常分列',
+  ]);
+  const tableBlock = blocks[5];
+  assert.equal(tableBlock?.type, 'table');
+  if (tableBlock?.type === 'table') {
+    assert.equal(tableBlock.headers.length, 2);
+    assert.equal(tableBlock.rows[0]?.length, 2);
+    const serialized = serializeMarkdownTable(tableBlock);
+    assert.ok(serialized.startsWith('| 表达式 | 含义 |'));
+    assert.ok(!serialized.includes('四级小标题'), 'serialized table must not include surrounding prose');
+  }
 });
