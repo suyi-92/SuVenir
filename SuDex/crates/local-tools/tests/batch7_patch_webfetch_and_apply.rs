@@ -379,8 +379,8 @@ async fn batch7_web_fetch_ssrf_blocking_domain_approval_and_code_block_controlle
             "PlanOnly must expose web_fetch"
         );
         assert!(
-            !tools_str.contains("apply_patch"),
-            "PlanOnly must strip apply_patch"
+            tools_str.contains("apply_patch"),
+            "PlanOnly must preserve the workspace tool schema"
         );
         write_sse_tool_call(
             s0,

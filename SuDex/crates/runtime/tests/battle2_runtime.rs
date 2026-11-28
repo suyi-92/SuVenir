@@ -267,8 +267,9 @@ async fn context_usage_and_lossless_compaction_with_model_and_local_fallback() {
 
     let bodies = captured_bodies.lock().unwrap().clone();
     assert_eq!(bodies.len(), 4);
-    // Request 3 (index 2) was compaction summary: MUST have no tools
-    assert!(bodies[2].get("tools").is_none());
+    for key in ["instructions", "tools", "reasoning", "prompt_cache_key"] {
+        assert_eq!(bodies[2].get(key), bodies[1].get(key), "{key}");
+    }
     // Request 4 (index 3) was Turn 3 post-compaction:
     assert!(
         bodies[3].get("previous_response_id").is_none(),

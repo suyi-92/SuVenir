@@ -14,7 +14,7 @@ use crate::execpolicy::{
 };
 use crate::patch::{stage_multi_patch, StagedMultiPatch, EMPTY_FILE_SHA256};
 use crate::path_guard::{
-    check_command_cwd_safety, resolve_workspace_path, strip_verbatim_prefix, AccessMode,
+    check_command_cwd_safety, resolve_workspace_path, strip_verbatim_prefix, AccessMode, PinnedWriteTarget,
 };
 use crate::process::run_managed_process_streaming;
 use crate::sukit::{
@@ -173,57 +173,6 @@ impl LocalCodingToolProvider {
             .entry(full_path.to_path_buf())
             .or_insert_with(|| Arc::new(Mutex::new(())))
             .clone()
-    }
-
-    fn atomic_write_bytes(&self, target: &Path, rel_posix: &str, bytes: &[u8]) -> Result<(), String> {
-        let parent = target
-            .parent()
-            .ok_or_else(|| format!("无法解析目标文件父目录 ({rel_posix})"))?;
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("创建父目录失败 ({rel_posix})：{e}"))?;
-        let tmp_name = format!(
-            ".sudex-atomic-{}-{}.tmp",
-            std::process::id(),
-            self.undo_seq.fetch_add(1, Ordering::Relaxed)
-        );
-        let tmp_path = parent.join(tmp_name);
-        {
-            use std::io::Write;
-            let mut file = std::fs::File::create(&tmp_path)
-                .map_err(|e| format!("创建原子写临时文件失败 ({rel_posix})：{e}"))?;
-            file.write_all(bytes)
-                .map_err(|e| {
-                    let _ = std::fs::remove_file(&tmp_path);
-                    format!("写入原子写临时文件失败 ({rel_posix})：{e}")
-                })?;
-            let _ = file.sync_all();
-        }
-        let mut renamed = false;
-        let mut last_err = None;
-        for attempt in 0..3 {
-            match std::fs::rename(&tmp_path, target) {
-                Ok(()) => {
-                    renamed = true;
-                    break;
-                }
-                Err(err) => {
-                    last_err = Some(err);
-                    if attempt < 2 {
-                        std::thread::sleep(Duration::from_millis(15 * (attempt as u64 + 1)));
-                    }
-                }
-            }
-        }
-        if !renamed {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(format!(
-                "原子替换目标文件失败 ({rel_posix})：{}",
-                last_err
-                    .map(|e| e.to_string())
-                    .unwrap_or_else(|| "未知 I/O 错误".into())
-            ));
-        }
-        Ok(())
     }
 
     pub fn set_workspace_path(&self, root: Option<PathBuf>) -> Result<WorkspaceInfo, String> {
@@ -637,16 +586,8 @@ impl LocalCodingToolProvider {
             return Err("安全拦截：ExecutionPermit 令牌与当前工具调用不匹配".into());
         }
 
-        let staged = match self.take_staged_edit(&(call.turn_id.clone(), call.tool_call_id.clone()))
-        {
-            Some(s) => s,
-            None => {
-                // Re-prepare if cache was evicted, then take
-                let _ = self.prepare_file_edit(root, call)?;
-                self.take_staged_edit(&(call.turn_id.clone(), call.tool_call_id.clone()))
-                    .ok_or_else(|| "读取已准备的编辑计划失败".to_string())?
-            }
-        };
+        let staged = self.take_staged_edit(&(call.turn_id.clone(), call.tool_call_id.clone()))
+            .ok_or("编辑准备记录已失效，请重新申请编辑")?;
 
         if root != staged.prepared_workspace_root {
             return Err(
@@ -654,30 +595,21 @@ impl LocalCodingToolProvider {
             );
         }
 
-        // Re-verify path boundary & sensitive path guard right before touching disk
-        let rechecked =
-            resolve_workspace_path(root, Some(&staged.rel_posix), false, AccessMode::Write)?;
-        if rechecked.full_path != staged.full_path {
-            return Err(format!(
-                "TOCTOU 路径漂移拦截：目标文件真实物理路径已变化 ({})",
-                staged.rel_posix
-            ));
-        }
-
-        let path_lock = self.lock_for_path(&rechecked.full_path);
+        let target = PinnedWriteTarget::open(root, &staged.full_path)?;
+        let path_lock = self.lock_for_path(&staged.full_path);
         let _file_guard = path_lock
             .lock()
             .map_err(|_| format!("获取文件写入串行锁失败 ({})", staged.rel_posix))?;
 
         // Mandatory TOCTOU verification against concurrent external modifications during approval wait
         if staged.existed_at_prepare {
-            if !rechecked.full_path.is_file() {
+            if !staged.full_path.is_file() {
                 return Err(format!(
                     "TOCTOU 冲突拦截：等待审批期间目标文件 `{}` 已被外部移除，已中止写入",
                     staged.rel_posix
                 ));
             }
-            let current_bytes = std::fs::read(&rechecked.full_path)
+            let current_bytes = std::fs::read(&staged.full_path)
                 .map_err(|e| format!("写入前重读文件失败：{e}"))?;
             let current_sha = sha256_hex(&current_bytes);
             if current_sha != staged.old_sha256 {
@@ -686,16 +618,16 @@ impl LocalCodingToolProvider {
                     staged.rel_posix, staged.old_sha256, current_sha
                 ));
             }
-        } else if rechecked.full_path.exists() {
+        } else if staged.full_path.exists() {
             return Err(format!(
                 "TOCTOU 冲突拦截：审批等待期间目标路径 `{}` 已被外部新建，已中止覆盖",
                 staged.rel_posix
             ));
         }
 
-        self.atomic_write_bytes(&rechecked.full_path, &staged.rel_posix, &staged.final_bytes)?;
+        target.atomic_write_bytes(&staged.final_bytes)?;
 
-        let verify_bytes = std::fs::read(&rechecked.full_path)
+        let verify_bytes = std::fs::read(&staged.full_path)
             .map_err(|e| format!("写入后核对文件失败：{e}"))?;
         let disk_new_sha = sha256_hex(&verify_bytes);
         if disk_new_sha != staged.new_sha256 {
@@ -706,7 +638,7 @@ impl LocalCodingToolProvider {
             (call.turn_id.clone(), call.tool_call_id.clone()),
             UndoFileEditRecord {
                 prepared_workspace_root: staged.prepared_workspace_root,
-                full_path: rechecked.full_path,
+                full_path: staged.full_path,
                 rel_posix: staged.rel_posix.clone(),
                 existed_before: staged.existed_at_prepare,
                 existed_after: true,
@@ -787,11 +719,8 @@ impl LocalCodingToolProvider {
             return Err("安全拦截：ExecutionPermit 令牌与当前工具调用不匹配".into());
         }
 
-        let staged = match self.take_staged_patch(&(call.turn_id.clone(), call.tool_call_id.clone()))
-        {
-            Some(s) => s,
-            None => stage_multi_patch(root, &call.arguments)?,
-        };
+        let staged = self.take_staged_patch(&(call.turn_id.clone(), call.tool_call_id.clone()))
+            .ok_or("批量补丁准备记录已失效，请重新申请编辑")?;
 
         if root != staged.prepared_workspace_root {
             return Err(
@@ -799,17 +728,9 @@ impl LocalCodingToolProvider {
             );
         }
 
-        for m in &staged.mutations {
-            reject_lexical_symlinks_under_root(root, &m.rel_posix)?;
-            let rechecked =
-                resolve_workspace_path(root, Some(&m.rel_posix), false, AccessMode::Write)?;
-            if rechecked.full_path != m.full_path {
-                return Err(format!(
-                    "TOCTOU 路径漂移拦截：目标文件真实物理路径已变化 ({})",
-                    m.rel_posix
-                ));
-            }
-        }
+        let targets = staged.mutations.iter()
+            .map(|m| PinnedWriteTarget::open(root, &m.full_path))
+            .collect::<Result<Vec<_>, _>>()?;
 
         // Lock all involved paths in deterministic sorted order to prevent deadlocks
         let sorted_paths: BTreeSet<PathBuf> =
@@ -858,7 +779,7 @@ impl LocalCodingToolProvider {
 
         for (idx, m) in staged.mutations.iter().enumerate() {
             let step_res: Result<(), String> = if m.existed_after {
-                self.atomic_write_bytes(&m.full_path, &m.rel_posix, &m.final_bytes)
+                targets[idx].atomic_write_bytes(&m.final_bytes)
                     .and_then(|()| {
                         let verify = std::fs::read(&m.full_path)
                             .map_err(|e| format!("写入后核对 `{}` 失败：{e}", m.rel_posix))?;
@@ -869,8 +790,7 @@ impl LocalCodingToolProvider {
                         }
                     })
             } else {
-                std::fs::remove_file(&m.full_path)
-                    .map_err(|e| format!("删除 `{}` 失败：{e}", m.rel_posix))
+                targets[idx].remove()
             };
 
             match step_res {
@@ -885,15 +805,11 @@ impl LocalCodingToolProvider {
         }
 
         if let Some(err_msg) = batch_err {
-            for prev in staged.mutations[..completed_count].iter().rev() {
+            for (prev, target) in staged.mutations.iter().zip(&targets).take(completed_count).rev() {
                 if prev.existed_before {
-                    let _ = self.atomic_write_bytes(
-                        &prev.full_path,
-                        &prev.rel_posix,
-                        &prev.old_bytes,
-                    );
+                    let _ = target.atomic_write_bytes(&prev.old_bytes);
                 } else if prev.full_path.is_file() {
-                    let _ = std::fs::remove_file(&prev.full_path);
+                    let _ = target.remove();
                 }
             }
             return Err(format!(
@@ -2576,7 +2492,6 @@ impl ToolProvider for LocalCodingToolProvider {
                         .into(),
                 );
             }
-            reject_lexical_symlinks_under_root(&current_root, &record.rel_posix)?;
             let rechecked = resolve_workspace_path(
                 &current_root,
                 Some(&record.rel_posix),
@@ -2623,16 +2538,16 @@ impl ToolProvider for LocalCodingToolProvider {
             let _file_guard = path_lock
                 .lock()
                 .map_err(|_| format!("获取文件撤销锁失败 ({})", record.rel_posix))?;
+            let target = PinnedWriteTarget::open(&current_root, full_path)?;
             if record.existed_before {
-                self.atomic_write_bytes(full_path, &record.rel_posix, &record.old_bytes)?;
+                target.atomic_write_bytes(&record.old_bytes)?;
                 let verify_bytes = std::fs::read(full_path)
                     .map_err(|e| format!("撤销后校验文件失败 ({})：{e}", record.rel_posix))?;
                 if sha256_hex(&verify_bytes) != record.old_sha256 {
                     return Err("撤销写回后 SHA-256 与原始快照不一致".into());
                 }
             } else if full_path.is_file() {
-                std::fs::remove_file(full_path)
-                    .map_err(|e| format!("删除新建文件失败 ({})：{e}", record.rel_posix))?;
+                target.remove()?;
             }
             labels.push(record.rel_posix.clone());
         }
@@ -2720,7 +2635,6 @@ impl ToolProvider for LocalCodingToolProvider {
             .lock()
             .map_err(|_| "恢复执行串行锁异常".to_string())?;
         let current_root = self.resolve_call_workspace_root(workspace_root)?;
-        reject_lexical_symlinks_under_root(&current_root, rel_path)?;
         let rechecked =
             resolve_workspace_path(&current_root, Some(rel_path), false, AccessMode::Write)?;
 
@@ -2754,8 +2668,9 @@ impl ToolProvider for LocalCodingToolProvider {
             ));
         }
 
+        let target = PinnedWriteTarget::open(&current_root, &rechecked.full_path)?;
         let detail = if existed_before {
-            self.atomic_write_bytes(&rechecked.full_path, &rechecked.rel_posix, target_bytes)?;
+            target.atomic_write_bytes(target_bytes)?;
             let verify_bytes = std::fs::read(&rechecked.full_path)
                 .map_err(|e| format!("回退后校验文件失败 ({})：{e}", rechecked.rel_posix))?;
             if !sha256_hex(&verify_bytes).eq_ignore_ascii_case(target_sha256) {
@@ -2767,8 +2682,7 @@ impl ToolProvider for LocalCodingToolProvider {
             )
         } else {
             if rechecked.full_path.is_file() {
-                std::fs::remove_file(&rechecked.full_path)
-                    .map_err(|e| format!("删除新建文件失败 ({})：{e}", rechecked.rel_posix))?;
+                target.remove()?;
             }
             "已移除由会话新建的文件".to_string()
         };
@@ -2786,7 +2700,6 @@ impl ToolProvider for LocalCodingToolProvider {
         new_content: &str,
     ) -> Result<PreviewFileApplyResult, String> {
         let root = self.resolve_call_workspace_root(workspace_root)?;
-        reject_lexical_symlinks_under_root(&root, rel_path)?;
         let resolved = resolve_workspace_path(&root, Some(rel_path), false, AccessMode::Write)?;
 
         let existed_before = resolved.full_path.exists();
@@ -2837,7 +2750,6 @@ impl ToolProvider for LocalCodingToolProvider {
         expected_base_sha256: Option<&str>,
     ) -> Result<(RecordedFileEdit, String, u32, u32), String> {
         let root = self.resolve_call_workspace_root(workspace_root)?;
-        reject_lexical_symlinks_under_root(&root, rel_path)?;
         let resolved = resolve_workspace_path(&root, Some(rel_path), false, AccessMode::Write)?;
 
         let path_lock = self.lock_for_path(&resolved.full_path);
@@ -2918,7 +2830,7 @@ impl ToolProvider for LocalCodingToolProvider {
         };
         let final_bytes = final_text.as_bytes().to_vec();
 
-        self.atomic_write_bytes(&resolved.full_path, &resolved.rel_posix, &final_bytes)?;
+        PinnedWriteTarget::open(&root, &resolved.full_path)?.atomic_write_bytes(&final_bytes)?;
         let verify_bytes = std::fs::read(&resolved.full_path)
             .map_err(|e| format!("写入后核对文件失败 ({})：{e}", resolved.rel_posix))?;
         let new_sha256 = sha256_hex(&verify_bytes);
@@ -4086,7 +3998,7 @@ fn capture_workspace_dirty_digest_impl(root: &Path) -> BTreeMap<String, Workspac
             &strip_verbatim_prefix(root),
             "status",
             "--porcelain=v1",
-            "-uall",
+            "-unormal",
         ]);
         #[cfg(windows)]
         {
@@ -4477,6 +4389,66 @@ fn format_process_streams(stdout: &str, stderr: &str) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn pinned_write_parent_rejects_junctions_and_holds_ancestors_until_commit() {
+        use std::os::windows::process::CommandExt;
+        let ws = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = ws.path().canonicalize().unwrap();
+        let file = root.join("src/nested/file.txt");
+        let target = PinnedWriteTarget::open(&root, &file).unwrap();
+        assert!(std::fs::rename(root.join("src"), root.join("renamed")).is_err());
+        target.atomic_write_bytes(b"ok").unwrap();
+        drop(target);
+        std::fs::rename(root.join("src"), root.join("renamed")).unwrap();
+        let link = ws.path().join("src");
+        let output = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/j"])
+            .arg(&link)
+            .arg(outside.path())
+            .creation_flags(0x0800_0000)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let err = PinnedWriteTarget::open(&root, &file).err().unwrap();
+        assert!(err.contains("重解析点"), "{err}");
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+        std::fs::remove_dir(link).unwrap();
+    }
+
+    #[test]
+    fn git_dirty_digest_keeps_loose_files_and_collapses_untracked_directories() {
+        let ws = tempfile::tempdir().unwrap();
+        let root = ws.path().canonicalize().unwrap();
+        let mut git = std::process::Command::new("git");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            git.creation_flags(0x0800_0000);
+        }
+        assert!(git
+            .arg("init")
+            .arg(ws.path())
+            .output()
+            .unwrap()
+            .status
+            .success());
+        std::fs::create_dir(root.join("generated")).unwrap();
+        std::fs::write(root.join("generated/deep.txt"), b"generated").unwrap();
+        std::fs::write(root.join("loose.txt"), b"shell change").unwrap();
+        let digest = capture_workspace_dirty_digest_impl(&root);
+        assert_eq!(
+            digest["loose.txt"].sha256,
+            Some(sha256_hex(b"shell change"))
+        );
+        assert!(digest.contains_key("generated") && !digest.contains_key("generated/deep.txt"));
+    }
+
     #[test]
     fn command_approval_scope_distinguishes_subcommands_cwds_and_compound_chains() {
         let (cat_test_a, desc_a) = derive_command_approval_scope("cargo test --workspace", ".");
@@ -4656,8 +4628,7 @@ mod tests {
         let old_sha = sha256_hex(&old_bytes);
         let new_bytes = b"fn alpha_one() {}\nfn alpha_two() {\n    let target_val = 100;\n}\n";
         let new_sha = sha256_hex(new_bytes);
-        provider
-            .atomic_write_bytes(&alpha_path, "src/alpha.rs", new_bytes)
+        PinnedWriteTarget::open(dir.path(), &alpha_path).unwrap().atomic_write_bytes(new_bytes)
             .unwrap();
 
         let leftover_tmp = std::fs::read_dir(dir.path().join("src"))

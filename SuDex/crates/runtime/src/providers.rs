@@ -2270,7 +2270,7 @@ struct ProtocolStreamState {
     response_id: Option<String>,
     responses_incomplete_reason: Option<String>,
     reasoning_items: Vec<Value>,
-    responses_calls: BTreeMap<String, PendingFunctionCall>,
+    responses_calls: indexmap::IndexMap<String, PendingFunctionCall>,
     // Anthropic Messages
     anthropic_blocks: BTreeMap<usize, AnthropicBlock>,
     anthropic_stop_reason: Option<String>,
@@ -2294,7 +2294,7 @@ impl ProtocolStreamState {
             response_id: None,
             responses_incomplete_reason: None,
             reasoning_items: Vec::new(),
-            responses_calls: BTreeMap::new(),
+            responses_calls: indexmap::IndexMap::new(),
             anthropic_blocks: BTreeMap::new(),
             anthropic_stop_reason: None,
             reasoning_buf: String::new(),

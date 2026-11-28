@@ -3118,6 +3118,13 @@ impl SuDexRuntime {
                     }
                 }
             }
+            if row.approval_mode == ApprovalMode::PlanOnly {
+                turn_context_sections.push("[当前会话模式：规划只读模式 (Plan Mode)]\n\
+                 - 当前会话处于严格只读规划阶段：禁止修改任何文件或执行终端命令。\n\
+                 - 请先使用只读工具（如 `workspace_list`、`workspace_search`、`file_read`）或并行调用 `delegate_subagent`（`explore` / `review`）核对真实代码与行号。\n\
+                 - 若需求边界或方案路线存在关键取舍，请调用 `ask_user` 弹出结构化选项卡片请用户确认，并调用 `todo_write` 更新实施步骤清单。\n\
+                 - 请给出清晰的实施方案（涉及文件、关键改动点、风险与验证方式），供用户确认后一键切换至执行模式落地。".into());
+            }
             turn_context_sections.extend(ref_context_blocks);
             let merged_ctx_opt = (!turn_context_sections.is_empty())
                 .then(|| turn_context_sections.join("\n\n"));
@@ -4088,6 +4095,138 @@ impl SuDexRuntime {
         })
     }
 
+    fn load_request_image(&self, att_id: &str) -> Option<(String, String)> {
+        let ext = att_id.rsplit('.').next()?;
+        let mime = match ext {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            _ => return None,
+        };
+        let b64 = self.attachments.load_base64(att_id)?;
+        Some((mime.to_string(), b64))
+    }
+
+    fn prompt_item(&self, turn_id: &str, text: String) -> ConversationItem {
+        ConversationItem::UserMessage {
+            id: self.next_id("item"),
+            turn_id: turn_id.into(),
+            text,
+            context_label: None,
+            referenced_files: Vec::new(),
+            attachments: Vec::new(),
+            text_attachments: Vec::new(),
+            created_at: now_millis(),
+        }
+    }
+
+    async fn request_compaction_summary(
+        &self,
+        row: &history::ThreadRow,
+        provider: &ProviderProfile,
+        api_key: Option<&str>,
+        mut items: Vec<ConversationItem>,
+        contexts: &HashMap<String, String>,
+        instructions: Option<&str>,
+        tools: &[ToolSpec],
+        effort: ReasoningEffort,
+        focus: Option<&str>,
+        cancel: &mut watch::Receiver<bool>,
+    ) -> Option<String> {
+        if !provider.is_local_loopback
+            && (api_key.is_none() || (row.has_local_history && !provider.external_consent_granted))
+        {
+            return None;
+        }
+        let (mut continuations, segment_turns) = {
+            let guard = self.state.lock().ok()?;
+            (
+                guard.store.list_continuations(&row.id).ok()?,
+                guard
+                    .store
+                    .turn_ids_for_segment(&row.id, &row.active_segment_id)
+                    .ok()?,
+            )
+        };
+        let item_indices: HashMap<_, _> = items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| (it.id(), i))
+            .collect();
+        continuations.retain(|c| {
+            c.segment_id == row.active_segment_id
+                && c.assistant_item_id
+                    .as_deref()
+                    .is_some_and(|id| item_indices.contains_key(id))
+        });
+
+        // A continuation is sealed when the assistant finishes, before its tool results arrive.
+        let prefix_end = continuations
+            .last()
+            .and_then(|c| c.assistant_item_id.as_deref())
+            .and_then(|id| item_indices.get(id))
+            .map_or(items.len(), |idx| idx + 1);
+        if continuations.last().is_some_and(|c| {
+            c.history_prefix_hash != compute_portable_history_hash(&items[..prefix_end])
+        }) {
+            continuations.clear();
+        }
+
+        let mut prompt = String::from("请将以上历史对话压缩为简洁、客观的中文工作交接摘要，仅基于事实，不调用工具，直接输出 800 字以内的正文。\n\
+            1. 目标\n\
+            2. 已完成事项与关键文件路径\n\
+            3. 重要决策与结论\n\
+            4. 剩余待办事项\n\
+            5. 已排除方向与关键报错（仅在历史中出现过命令/测试报错或失败尝试时简要列出报错关键信息与动作/Spill ID；若无失败尝试直接省略本项）");
+        if let Some(focus) = focus {
+            prompt.push_str(&format!("\n重点关注：{focus}"));
+        }
+        items.push(self.prompt_item(&self.next_id("compact-turn"), prompt));
+        let (prefix, tail) = items.split_at(prefix_end);
+        let mut compiled = compile_provider_request_full(
+            provider,
+            &row.active_model_id,
+            &row.active_segment_id,
+            prefix,
+            tail,
+            &continuations,
+            tools,
+            Some(&segment_turns),
+            instructions,
+            Some(contexts),
+            effort,
+            row.compaction_summary.as_deref(),
+            Some(&|id| self.load_request_image(id)),
+        );
+        crate::context::apply_fast_mode_to_request(
+            provider,
+            &row.active_model_id,
+            &mut compiled.body,
+            row.fast_mode,
+        );
+        let res = tokio::time::timeout(
+            Duration::from_secs(COMPACTION_MODEL_TIMEOUT_SECS),
+            stream_provider_response_with_reasoning_and_fallback(
+                self.http_for(provider),
+                self.http_fallback_for(provider),
+                provider,
+                api_key,
+                &compiled.body,
+                cancel,
+                |_| {},
+                |_| {},
+            ),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        (res.termination == StreamTermination::Completed
+            && res.tool_calls.is_empty()
+            && !res.full_text.trim().is_empty())
+        .then(|| res.full_text.trim().chars().take(2400).collect())
+    }
+
     pub async fn compact_thread(
         &self,
         input: CompactThreadInput,
@@ -4117,7 +4256,11 @@ impl SuDexRuntime {
             &input.thread_id,
             "当前对话正在运行或等待审批，请先等待完成或点击停止后再压缩上下文",
         )?;
-        let sys_instructions = self.compose_system_instructions();
+        let workspace = self.state.lock().map_err(|_| "运行态存储锁异常")?
+            .store.get_thread_row(&input.thread_id)?.and_then(|r| r.workspace_root)
+            .or_else(|| self.tools.workspace_info().root_path);
+        let (sys_instructions, tool_specs, ..) =
+            self.compose_system_instructions_and_tools_for(workspace.as_deref());
 
         let prep = {
             let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
@@ -4288,85 +4431,38 @@ impl SuDexRuntime {
             focus_note.as_deref(),
         );
 
-        let mut used_model_summary = false;
-        let mut blocked_by_external_consent = false;
-        let final_summary = if let Some(ref provider) = provider_opt {
-            // Mandatory outbound redline: NEVER send local-model history to an unconsented public provider!
-            let consent_ok = provider.is_local_loopback
-                || !row.has_local_history
-                || provider.external_consent_granted;
-            if !consent_ok {
-                blocked_by_external_consent = true;
-                fallback_summary
-            } else if provider.is_local_loopback || api_key.is_some() {
-                let mut prompt_text = String::from(
-                    "请将以上历史对话压缩为简洁、客观的中文工作交接摘要，严格基于事实且绝不捏造，包含以下 4 个部分：\n\
-                     1. 目标\n\
-                     2. 已完成事项与关键文件路径\n\
-                     3. 重要决策与结论\n\
-                     4. 剩余待办事项\n\
-                     请直接输出结构化摘要正文，控制在 800 字以内。",
-                );
-                if let Some(ref focus) = focus_note {
-                    prompt_text.push_str(&format!("\n重点关注：{focus}"));
-                }
-                let summary_prompt_item = ConversationItem::UserMessage {
-                    id: self.next_id("compact-prompt"),
-                    turn_id: self.next_id("compact-turn"),
-                    text: prompt_text,
-                    context_label: None,
-                    referenced_files: Vec::new(),
-                    attachments: Vec::new(),
-                    text_attachments: Vec::new(),
-                    created_at: now_millis(),
-                };
-                let compact_sys = "你是负责上下文无损压缩的工程记录员。仅基于给定历史事实提炼工作摘要，不得编造文件或结论，不调用任何工具。";
-                let compiled = compile_provider_request_full(
-                    provider,
-                    &row.active_model_id,
-                    &self.next_id("compact-seg"),
-                    &to_compact_items,
-                    &[summary_prompt_item],
-                    &[],
-                    &[],
-                    None,
-                    Some(compact_sys),
-                    Some(&turn_contexts),
-                    ReasoningEffort::Auto,
-                    row.compaction_summary.as_deref(),
-                    None,
-                );
-                let (_cancel_tx, mut cancel_rx) = watch::channel(false);
-                match tokio::time::timeout(
-                    Duration::from_secs(COMPACTION_MODEL_TIMEOUT_SECS),
-                    stream_provider_response_with_reasoning_and_fallback(
-                        self.http_for(provider),
-                        self.http_fallback_for(provider),
-                        provider,
-                        api_key.as_deref().map(String::as_str),
-                        &compiled.body,
-                        &mut cancel_rx,
-                        |_| {},
-                        |_| {},
-                    ),
-                )
-                .await
-                {
-                    Ok(Ok(res))
-                        if res.termination == StreamTermination::Completed
-                            && !res.full_text.trim().is_empty() =>
-                    {
-                        used_model_summary = true;
-                        res.full_text.trim().chars().take(2400).collect()
-                    }
-                    _ => fallback_summary,
-                }
-            } else {
-                fallback_summary
-            }
+        let blocked_by_external_consent = provider_opt.as_ref().is_some_and(|p| {
+            !p.is_local_loopback && row.has_local_history && !p.external_consent_granted
+        });
+        let model_summary = if let Some(provider) = &provider_opt {
+            let caps = sudex_protocol::resolve_model_capabilities(
+                provider.protocol,
+                &row.active_model_id,
+                Some(&provider.capabilities),
+            );
+            let (_cancel_tx, mut cancel) = watch::channel(false);
+            self.request_compaction_summary(
+                &row,
+                provider,
+                api_key.as_deref().map(String::as_str),
+                to_compact_items,
+                &turn_contexts,
+                sys_instructions.as_deref(),
+                if caps.supports_tools {
+                    &tool_specs
+                } else {
+                    &[]
+                },
+                row.reasoning_effort,
+                focus_note.as_deref(),
+                &mut cancel,
+            )
+            .await
         } else {
-            fallback_summary
+            None
         };
+        let used_model_summary = model_summary.is_some();
+        let final_summary = model_summary.unwrap_or(fallback_summary);
 
         let (notice_item, summary, mut snapshot, note_text) = {
             let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
@@ -4473,14 +4569,15 @@ impl SuDexRuntime {
         active_turn_id: &str,
         step_assistant_id: &str,
         provider: &ProviderProfile,
-        model_id: &str,
+        sys_instructions: Option<&str>,
+        tool_specs: &[ToolSpec],
+        reasoning_effort: ReasoningEffort,
         trigger: AutoCompactTrigger,
         cancel_rx: &mut watch::Receiver<bool>,
     ) -> Option<String> {
         if *cancel_rx.borrow() {
             return None;
         }
-        let sys_instructions = self.compose_system_instructions();
 
         let (row, api_key, to_compact_items, cutoff_seq, compacted_count, turn_contexts) = {
             let guard = self.state.lock().ok()?;
@@ -4556,74 +4653,22 @@ impl SuDexRuntime {
             None,
         );
 
-        let consent_ok = provider.is_local_loopback
-            || !row.has_local_history
-            || provider.external_consent_granted;
-
-        let mut used_model_summary = false;
-        let final_summary = if consent_ok && (provider.is_local_loopback || api_key.is_some()) {
-            let prompt_text = String::from(
-                "请将以上历史对话压缩为简洁、客观的中文工作交接摘要，严格基于事实且绝不捏造，包含以下 4 个部分：\n\
-                 1. 目标\n\
-                 2. 已完成事项与关键文件路径\n\
-                 3. 重要决策与结论\n\
-                 4. 剩余待办事项\n\
-                 请直接输出结构化摘要正文，控制在 800 字以内。",
-            );
-            let summary_prompt_item = ConversationItem::UserMessage {
-                id: self.next_id("compact-prompt"),
-                turn_id: self.next_id("compact-turn"),
-                text: prompt_text,
-                context_label: None,
-                referenced_files: Vec::new(),
-                attachments: Vec::new(),
-                text_attachments: Vec::new(),
-                created_at: now_millis(),
-            };
-            let compact_sys = "你是负责上下文无损压缩的工程记录员。仅基于给定历史事实提炼工作摘要，不得编造文件或结论，不调用任何工具。";
-            let compiled = compile_provider_request_full(
+        let model_summary = self
+            .request_compaction_summary(
+                &row,
                 provider,
-                model_id,
-                &self.next_id("compact-seg"),
-                &to_compact_items,
-                &[summary_prompt_item],
-                &[],
-                &[],
+                api_key.as_deref().map(String::as_str),
+                to_compact_items,
+                &turn_contexts,
+                sys_instructions,
+                tool_specs,
+                reasoning_effort,
                 None,
-                Some(compact_sys),
-                Some(&turn_contexts),
-                ReasoningEffort::Auto,
-                row.compaction_summary.as_deref(),
-                None,
-            );
-            let mut sub_cancel = cancel_rx.clone();
-            match tokio::time::timeout(
-                Duration::from_secs(COMPACTION_MODEL_TIMEOUT_SECS),
-                stream_provider_response_with_reasoning_and_fallback(
-                    self.http_for(provider),
-                    self.http_fallback_for(provider),
-                    provider,
-                    api_key.as_deref().map(String::as_str),
-                    &compiled.body,
-                    &mut sub_cancel,
-                    |_| {},
-                    |_| {},
-                ),
+                cancel_rx,
             )
-            .await
-            {
-                Ok(Ok(res))
-                    if res.termination == StreamTermination::Completed
-                        && !res.full_text.trim().is_empty() =>
-                {
-                    used_model_summary = true;
-                    res.full_text.trim().chars().take(2400).collect()
-                }
-                _ => fallback_summary,
-            }
-        } else {
-            fallback_summary
-        };
+            .await;
+        let used_model_summary = model_summary.is_some();
+        let final_summary = model_summary.unwrap_or(fallback_summary);
 
         if *cancel_rx.borrow() {
             return None;
@@ -4660,7 +4705,7 @@ impl SuDexRuntime {
                 &mut preview_snap,
                 self.tools.as_ref(),
                 self.secrets.as_ref(),
-                sys_instructions.as_deref(),
+                sys_instructions,
             );
             let new_pct = preview_snap
                 .context_usage
@@ -5418,6 +5463,10 @@ impl SuDexRuntime {
         live_action_output: Arc<Mutex<Option<(String, String)>>>,
     ) {
         let mut had_any_local_tool_calls = false;
+        let mut turn_dirty_files: BTreeMap<String, (Option<String>, u64)> = BTreeMap::new();
+        let mut last_verify: Option<(u64, bool, String)> = None;
+        let mut action_seq = 0;
+        let mut stop_gate_reminded = false;
         let resolved_model_caps = sudex_protocol::resolve_model_capabilities(
             provider.protocol,
             &model_id,
@@ -5478,10 +5527,7 @@ impl SuDexRuntime {
             };
 
             let (sys_instructions, tool_specs, round_skills, round_mcp_map, round_mcp_servers) =
-                self.compose_system_instructions_and_tools_with_mode(
-                    turn_workspace_root.as_deref(),
-                    approval_mode,
-                );
+                self.compose_system_instructions_and_tools_for(turn_workspace_root.as_deref());
             let effective_tool_specs: &[ToolSpec] = if model_supports_tools {
                 &tool_specs
             } else {
@@ -5539,7 +5585,7 @@ impl SuDexRuntime {
                             &turn_id,
                             &step_assistant_id,
                             &provider,
-                            &model_id,
+                            sys_instructions.as_deref(), effective_tool_specs, reasoning_effort,
                             AutoCompactTrigger::Pressure,
                             &mut cancel_rx,
                         )
@@ -5623,19 +5669,6 @@ impl SuDexRuntime {
                     }
                 }
 
-                let attachments_ref = Arc::clone(&self.attachments);
-                let attachment_loader = move |att_id: &str| -> Option<(String, String)> {
-                    let ext = att_id.rsplit('.').next()?;
-                    let mime = match ext {
-                        "png" => "image/png",
-                        "jpg" | "jpeg" => "image/jpeg",
-                        "webp" => "image/webp",
-                        "gif" => "image/gif",
-                        _ => return None,
-                    };
-                    let b64 = attachments_ref.load_base64(att_id)?;
-                    Some((mime.to_string(), b64))
-                };
                 let mut compiled = compile_provider_request_full(
                     &provider,
                     &model_id,
@@ -5649,7 +5682,7 @@ impl SuDexRuntime {
                     Some(&turn_contexts),
                     reasoning_effort,
                     compaction_summary.as_deref(),
-                    Some(&attachment_loader),
+                    Some(&|id| self.load_request_image(id)),
                 );
                 crate::context::apply_fast_mode_to_request(
                     &provider,
@@ -5781,7 +5814,7 @@ impl SuDexRuntime {
                             &turn_id,
                             &step_assistant_id,
                             &provider,
-                            &model_id,
+                            sys_instructions.as_deref(), effective_tool_specs, reasoning_effort,
                             AutoCompactTrigger::OverflowError,
                             &mut cancel_rx,
                         )
@@ -5792,11 +5825,11 @@ impl SuDexRuntime {
                     }
                 }
 
-                stream_outcome_opt = Some(candidate_outcome);
+                stream_outcome_opt = Some((candidate_outcome, prior_items, current_turn_items));
                 break;
             }
 
-            let Some(stream_outcome) = stream_outcome_opt else {
+            let Some((stream_outcome, mut prior_items, current_turn_items)) = stream_outcome_opt else {
                 break 'turn_loop;
             };
 
@@ -5823,13 +5856,6 @@ impl SuDexRuntime {
                                 active.assistant_item_id = None;
                             }
                         }
-                        self.emit_event(
-                            &thread_id,
-                            RuntimeEventPayload::ItemUpserted {
-                                item: final_assistant,
-                            },
-                        );
-
                         if !res.tool_calls.is_empty() {
                             had_any_local_tool_calls = true;
                         }
@@ -5839,33 +5865,35 @@ impl SuDexRuntime {
                             continuation_data.response_id = None;
                         }
                         if !continuation_data.is_empty() {
+                            prior_items.extend(current_turn_items);
+                            prior_items.push(final_assistant.clone());
+                            let prefix_hash = compute_portable_history_hash(&prior_items);
                             if let Ok(guard) = self.state.lock() {
-                                if let Ok(Some(snap)) =
-                                    guard.store.load_snapshot(&thread_id, self.current_seq())
-                                {
-                                    let effective_items =
-                                        filter_pure_failed_turn_items(&snap.items, &snap.turns);
-                                    let prefix_hash =
-                                        compute_portable_history_hash(&effective_items);
-                                    let cont = StoredContinuation {
-                                        id: self.next_id("cont"),
-                                        thread_id: thread_id.clone(),
-                                        turn_id: turn_id.clone(),
-                                        assistant_item_id: Some(step_assistant_id.clone()),
-                                        segment_id: segment_id.clone(),
-                                        provider_id: provider.id.clone(),
-                                        endpoint: provider.endpoint.clone(),
-                                        protocol: provider.protocol,
-                                        model_id: model_id.clone(),
-                                        adapter_version: ADAPTER_VERSION.to_string(),
-                                        history_prefix_hash: prefix_hash,
-                                        data: continuation_data,
-                                        created_at: now_millis(),
-                                    };
-                                    let _ = guard.store.insert_continuation(&cont);
-                                }
+                                let cont = StoredContinuation {
+                                    id: self.next_id("cont"),
+                                    thread_id: thread_id.clone(),
+                                    turn_id: turn_id.clone(),
+                                    assistant_item_id: Some(step_assistant_id.clone()),
+                                    segment_id: segment_id.clone(),
+                                    provider_id: provider.id.clone(),
+                                    endpoint: provider.endpoint.clone(),
+                                    protocol: provider.protocol,
+                                    model_id: model_id.clone(),
+                                    adapter_version: ADAPTER_VERSION.to_string(),
+                                    history_prefix_hash: prefix_hash,
+                                    data: continuation_data,
+                                    created_at: now_millis(),
+                                };
+                                let _ = guard.store.insert_continuation(&cont);
                             }
                         }
+
+                        self.emit_event(
+                            &thread_id,
+                            RuntimeEventPayload::ItemUpserted {
+                                item: final_assistant,
+                            },
+                        );
 
                         // Natural turn completion when no tool calls were requested
                         // (unless a `Steer` arrived during streaming — if so, continue into next step!)
@@ -5879,6 +5907,24 @@ impl SuDexRuntime {
                                 ) > 0
                             {
                                 continue 'turn_loop;
+                            }
+                            if !stop_gate_reminded && round + 1 < max_tool_rounds && !*cancel_rx.borrow() {
+                                if let Some(reason) = stop_gate_feedback(&turn_dirty_files, last_verify.as_ref(), |path| {
+                                    self.tools
+                                        .inspect_workspace_file_sha256(turn_workspace_root.as_deref(), path)
+                                }) {
+                                    let feedback =
+                                        self.prompt_item(&turn_id, format!("[本轮收口校验] {reason}。请核对后继续。"));
+                                    if let Ok(mut guard) = self.state.lock() {
+                                        let _ = guard.store.upsert_item(&thread_id, &feedback);
+                                    }
+                                    self.emit_event(
+                                        &thread_id,
+                                        RuntimeEventPayload::ItemUpserted { item: feedback },
+                                    );
+                                    stop_gate_reminded = true;
+                                    continue 'turn_loop;
+                                }
                             }
                             let updated_turn_opt = self
                                 .state
@@ -5949,25 +5995,15 @@ impl SuDexRuntime {
                                 }
                             };
                         let check_plan_only_gate =
-                            |route: &ToolDispatchRoute, tool_name: &str| -> Result<(), String> {
+                            |tool_name: &str| -> Result<(), String> {
                                 if approval_mode != ApprovalMode::PlanOnly {
                                     return Ok(());
                                 }
-                                let allowed = match route {
-                                    ToolDispatchRoute::BuiltinSkillRead
-                                    | ToolDispatchRoute::BuiltinToolOutputRead
-                                    | ToolDispatchRoute::BuiltinTodoWrite
-                                    | ToolDispatchRoute::BuiltinSubagent
-                                    | ToolDispatchRoute::BuiltinAskUser
-                                    | ToolDispatchRoute::BuiltinWebFetch => true,
-                                    ToolDispatchRoute::ExternalMcp { server, tool } => {
-                                        !mcp_tool_requires_approval(server, tool)
-                                            && tool.read_only_hint
-                                            && !tool.destructive_hint
-                                    }
-                                    ToolDispatchRoute::HostProvider => {
-                                        self.tools.is_read_only_tool_name(tool_name)
-                                    }
+                                let allowed = match tool_name {
+                                    "skill_read" | "tool_output_read" | "todo_write" |
+                                    "delegate_subagent" | "ask_user" | "web_fetch" => true,
+                                    name if name.starts_with("mcp__") => can_peek_parallel_name(name),
+                                    name => self.tools.is_read_only_tool_name(name),
                                 };
                                 if allowed {
                                     Ok(())
@@ -6018,7 +6054,9 @@ impl SuDexRuntime {
                                 workspace_root: turn_workspace_root.clone(),
                             };
 
-                            let (dispatch_route, mut prep_result) = if tc.name == "skill_read" {
+                            let (dispatch_route, prep_result) = if let Err(err) = check_plan_only_gate(&tc.name) {
+                                (ToolDispatchRoute::HostProvider, Err(err))
+                            } else if tc.name == "skill_read" {
                                 let prep = prepare_builtin_skill_read(&round_skills, &req);
                                 (ToolDispatchRoute::BuiltinSkillRead, prep)
                             } else if tc.name == "tool_output_read" {
@@ -6047,33 +6085,14 @@ impl SuDexRuntime {
                                     &tc.name,
                                 ) {
                                     Ok((server, tool)) => {
-                                        let prep =
-                                            prepare_external_mcp_call(&server, &tool, &args_json_str);
-                                        (
-                                            ToolDispatchRoute::ExternalMcp { server, tool },
-                                            Ok(prep),
-                                        )
+                                        let prep = prepare_external_mcp_call(&server, &tool, &args_json_str);
+                                        (ToolDispatchRoute::ExternalMcp { server, tool }, Ok(prep))
                                     }
                                     Err(err) => (ToolDispatchRoute::HostProvider, Err(err)),
                                 }
                             } else {
-                                // Enforce PlanOnly hard gate BEFORE `self.tools.prepare` so staging caches
-                                // or write-access checks are never even entered in read-only Plan mode!
-                                if let Err(gate_err) =
-                                    check_plan_only_gate(&ToolDispatchRoute::HostProvider, &tc.name)
-                                {
-                                    (ToolDispatchRoute::HostProvider, Err(gate_err))
-                                } else {
-                                    (ToolDispatchRoute::HostProvider, self.tools.prepare(&req).await)
-                                }
+                                (ToolDispatchRoute::HostProvider, self.tools.prepare(&req).await)
                             };
-                            if prep_result.is_ok() {
-                                if let Err(gate_err) = check_plan_only_gate(&dispatch_route, &tc.name)
-                                {
-                                    prep_result = Err(gate_err);
-                                }
-                            }
-
                             // Fast path: if this call is an approval-free read-only tool and followed by
                             // more read-only calls, collect the contiguous read-only batch and execute concurrently!
                             let mut deferred_prep_err: Option<(CompletedToolCall, String, String)> =
@@ -7652,6 +7671,21 @@ impl SuDexRuntime {
                                         }
                                     };
 
+                                    action_seq += 1;
+                                    if matches!(tc.name.as_str(), "command_run" | "sukit_check")
+                                        && exec_res.as_ref().map_or(true, |out| {
+                                            matches!(
+                                                out.state,
+                                                OperationState::Succeeded | OperationState::Failed
+                                            )
+                                        })
+                                    {
+                                        let passed = exec_res
+                                            .as_ref()
+                                            .is_ok_and(|out| verification_passed(&tc.name, out.exit_code, &out.output_text));
+                                        let target: String = prepared.target_label.chars().take(80).collect();
+                                        last_verify = Some((action_seq, passed, format!("{} {target}", tc.name)));
+                                    }
                                     // Mark throttle closed BEFORE clearing live_action_output so late chunks
                                     // from a timed-out/exiting child can never pollute terminal Action state.
                                     let final_flush = if let Ok(mut st) = throttle.lock() {
@@ -7816,6 +7850,15 @@ impl SuDexRuntime {
                                         Vec::new()
                                     };
                                     for rec in &recorded_edits {
+                                        if matches!(tc.name.as_str(), "file_edit" | "apply_patch") {
+                                            turn_dirty_files.insert(
+                                                rec.file_path.clone(),
+                                                (
+                                                    rec.existed_after.then(|| rec.new_sha256.clone()),
+                                                    action_seq,
+                                                ),
+                                            );
+                                        }
                                         if rec.existed_before {
                                             let _ = self.edit_blobs.put_bytes(&rec.old_bytes);
                                         }
@@ -9028,23 +9071,6 @@ impl SuDexRuntime {
         HashMap<String, (McpServerRecord, McpToolInfo)>,
         Vec<McpServerRecord>,
     ) {
-        self.compose_system_instructions_and_tools_with_mode(
-            workspace_root_override,
-            ApprovalMode::ConfirmWrites,
-        )
-    }
-
-    fn compose_system_instructions_and_tools_with_mode(
-        &self,
-        workspace_root_override: Option<&str>,
-        approval_mode: ApprovalMode,
-    ) -> (
-        Option<String>,
-        Vec<ToolSpec>,
-        Vec<SkillEntry>,
-        HashMap<String, (McpServerRecord, McpToolInfo)>,
-        Vec<McpServerRecord>,
-    ) {
         let (disabled_skill_ids, active_preset, enabled_mcp_servers) = {
             if let Ok(mut ext) = self.extensions.lock() {
                 ext.sync_from_disk_graceful();
@@ -9124,8 +9150,7 @@ impl SuDexRuntime {
             tool_specs.push(tool_output_read_spec());
         }
         if (!tool_specs.is_empty()
-            || !enabled_mcp_servers.is_empty()
-            || approval_mode == ApprovalMode::PlanOnly)
+            || !enabled_mcp_servers.is_empty())
             && !tool_specs.iter().any(|t| t.name == "todo_write")
         {
             tool_specs.push(todo_write_spec());
@@ -9138,15 +9163,13 @@ impl SuDexRuntime {
             tool_specs.push(delegate_subagent_spec());
         }
         if (!tool_specs.is_empty()
-            || !enabled_mcp_servers.is_empty()
-            || approval_mode == ApprovalMode::PlanOnly)
+            || !enabled_mcp_servers.is_empty())
             && !tool_specs.iter().any(|t| t.name == "ask_user")
         {
             tool_specs.push(ask_user_spec());
         }
         if (!tool_specs.is_empty()
-            || !enabled_mcp_servers.is_empty()
-            || approval_mode == ApprovalMode::PlanOnly)
+            || !enabled_mcp_servers.is_empty())
             && !tool_specs.iter().any(|t| t.name == "web_fetch")
         {
             tool_specs.push(web_fetch_spec());
@@ -9226,37 +9249,6 @@ impl SuDexRuntime {
             ];
             block.extend(mcp_summary_lines);
             sections.push(block.join("\n"));
-        }
-
-        // 6. PlanOnly mode enforcement & structured planning guidance
-        if approval_mode == ApprovalMode::PlanOnly {
-            tool_specs.retain(|t| {
-                if t.name == "skill_read"
-                    || t.name == "tool_output_read"
-                    || t.name == "todo_write"
-                    || t.name == "delegate_subagent"
-                    || t.name == "ask_user"
-                    || t.name == "web_fetch"
-                {
-                    return true;
-                }
-                if t.name.starts_with("mcp__") {
-                    return round_mcp_map.get(&t.name).is_some_and(|(srv, tl)| {
-                        !mcp_tool_requires_approval(srv, tl)
-                            && tl.read_only_hint
-                            && !tl.destructive_hint
-                    });
-                }
-                self.tools.is_read_only_tool_name(&t.name)
-            });
-            sections.push(
-                "[当前会话模式：规划只读模式 (Plan Mode)]\n\
-                 - 当前会话处于严格只读规划阶段：禁止修改任何文件或执行终端命令。\n\
-                 - 请先使用只读工具（如 `workspace_list`、`workspace_search`、`file_read`）或并行调用 `delegate_subagent`（`explore` / `review`）核对真实代码与行号。\n\
-                 - 若需求边界或方案路线存在关键取舍，请调用 `ask_user` 弹出结构化选项卡片请用户确认，并调用 `todo_write` 更新实施步骤清单。\n\
-                 - 请给出清晰的实施方案（涉及文件、关键改动点、风险与验证方式），供用户确认后一键切换至执行模式落地。"
-                    .to_string(),
-            );
         }
 
         let composed = if sections.is_empty() {
@@ -9959,6 +9951,41 @@ fn hydrate_snapshot_attachments(snapshot: &mut ThreadSnapshot, store: &Attachmen
     }
 }
 
+fn sukit_report_passed(output: &str) -> Option<bool> {
+    let report: serde_json::Value = serde_json::from_str(output).ok()?;
+    Some(report["ok"].as_bool()? && report["activeFindingsCount"].as_u64()? == 0)
+}
+
+fn verification_passed(tool: &str, code: Option<i32>, output: &str) -> bool {
+    code == Some(0) && (tool != "sukit_check" || sukit_report_passed(output) == Some(true))
+}
+
+fn stop_gate_feedback(
+    dirty: &BTreeMap<String, (Option<String>, u64)>,
+    verification: Option<&(u64, bool, String)>,
+    mut inspect: impl FnMut(&str) -> Result<Option<String>, String>,
+) -> Option<String> {
+    let last_write = dirty.values().map(|(_, seq)| seq).max()?;
+    let changed: Vec<_> = dirty
+        .iter()
+        .filter_map(|(path, (written, _))| {
+            inspect(path)
+                .is_ok_and(|current| &current != written)
+                .then_some(path.as_str())
+        })
+        .collect();
+    if !changed.is_empty() {
+        return Some(format!("文件已被外部改写：{}", changed.join("、")));
+    }
+    match verification {
+        Some((_, false, check)) => Some(format!("验证未通过：{check}")),
+        Some((seq, true, check)) if last_write > seq => {
+            Some(format!("通过 {check} 后又修改了文件，请重新验证"))
+        }
+        _ => None,
+    }
+}
+
 fn build_deterministic_compaction_summary(
     prev_summary: Option<&str>,
     items: &[ConversationItem],
@@ -9973,6 +10000,7 @@ fn build_deterministic_compaction_summary(
     let mut goals: Vec<String> = Vec::new();
     let mut actions: Vec<String> = Vec::new();
     let mut conclusions: Vec<String> = Vec::new();
+    let mut failures = Vec::new();
 
     for item in items {
         match item {
@@ -10011,9 +10039,40 @@ fn build_deterministic_compaction_summary(
                 target_label,
                 state,
                 detail,
-                undone,
+                undone, id, tool_name, exit_code, output_text,
                 ..
             } => {
+                let output = output_text.as_deref().unwrap_or_default();
+                let failed = *state == ActionState::Failed
+                    || exit_code.is_some_and(|code| code != 0)
+                    || (tool_name.as_deref() == Some("sukit_check")
+                        && *state == ActionState::Succeeded
+                        && (sukit_report_passed(output) == Some(false)
+                            || detail
+                                .as_deref()
+                                .is_some_and(|d| d.starts_with("检出 ") || d.starts_with("依赖身份门禁失败"))));
+                if failed {
+                    let diagnostic = if tool_name.as_deref() == Some("sukit_check") {
+                        detail.as_deref()
+                    } else {
+                        output
+                            .lines()
+                            .find(|line| line.to_ascii_lowercase().contains("error"))
+                            .or_else(|| output.lines().rev().find(|line| !line.trim().is_empty()))
+                    }
+                    .or(detail.as_deref())
+                    .unwrap_or_default();
+                    let spill = output
+                        .split_once("spill_id=`")
+                        .and_then(|(_, s)| s.split_once('`'))
+                        .map(|(id, _)| format!(" · Spill {id}"))
+                        .unwrap_or_default();
+                    let code = exit_code.map(|c| format!(" exit={c}")).unwrap_or_default();
+                    failures.push(format!(
+                        "- {verb} {target_label}（Action {id}{spill}{code}）：{}",
+                        diagnostic.chars().take(140).collect::<String>()
+                    ));
+                }
                 if actions.len() < 10 {
                     let state_str = if *undone {
                         "已撤销".to_string()
@@ -10065,6 +10124,12 @@ fn build_deterministic_compaction_summary(
     }
 
     let joined = lines.join("\n\n");
+    if !failures.is_empty() {
+        let tail = failures.len().saturating_sub(4);
+        let section: String = failures[tail..].join("\n").chars().take(900).collect();
+        let body: String = joined.chars().take(2380 - section.chars().count()).collect();
+        return format!("{body}\n\n### 已排除方向与关键报错\n{section}");
+    }
     if joined.trim().is_empty() {
         "此前已进行若干轮对话与排查。".to_string()
     } else {
@@ -14178,10 +14243,11 @@ mod tests {
         let addr = listener.local_addr().unwrap();
 
         let srv = tokio::spawn(async move {
+            let normal;
             // 1) Turn 1 normal completion
             {
                 let (mut sock, _) = listener.accept().await.unwrap();
-                let _ = read_http_request(&mut sock).await;
+                normal = read_http_request(&mut sock).await.body;
                 let sse = concat!(
                     "data: {\"type\":\"response.output_text.delta\",\"delta\":\"第一轮长历史回复内容完毕\"}\n\n",
                     "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_t1\",\"status\":\"completed\"}}\n\n"
@@ -14213,7 +14279,11 @@ mod tests {
             // 3) Auto-compaction model summary call
             {
                 let (mut sock, _) = listener.accept().await.unwrap();
-                let _ = read_http_request(&mut sock).await;
+                let summary = read_http_request(&mut sock).await.body;
+                for key in ["instructions", "tools", "reasoning", "prompt_cache_key"] {
+                    assert_eq!(normal.get(key), summary.get(key), "{key}");
+                }
+                assert!(summary["tools"].as_array().unwrap().len() > 0);
                 let sse = concat!(
                     "data: {\"type\":\"response.output_text.delta\",\"delta\":\"1. 目标：验证溢出自愈摘要\\n2. 已完成：第一轮梳理\"}\n\n",
                     "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_sum\",\"status\":\"completed\"}}\n\n"
@@ -14252,7 +14322,7 @@ mod tests {
         });
 
         let secrets = Arc::new(MemorySecretStore::new());
-        let rt = SuDexRuntime::open_in_memory(secrets, None).unwrap();
+        let rt = SuDexRuntime::open_in_memory(secrets, Some(Arc::new(CountingToolProvider::new()))).unwrap();
         rt.save_provider(SaveProviderInput {
             id: Some("local-ac".into()),
             name: "Local AutoCompact".into(),
@@ -14354,7 +14424,7 @@ mod tests {
                 let req = read_http_request(&mut sock).await;
                 let req_text = serde_json::to_string(&req.body).unwrap();
                 assert!(
-                    req_text.contains("负责上下文无损压缩的工程记录员"),
+                    req_text.contains("工作交接摘要"),
                     "expected proactive pressure summary call first, got: {req_text}"
                 );
                 let sse = concat!(
@@ -15249,6 +15319,11 @@ mod tests {
                     input_schema: serde_json::json!({ "type": "object" }),
                 },
                 ToolSpec {
+                    name: "sukit_check".into(),
+                    description: "检查边界".into(),
+                    input_schema: json!({"type": "object"}),
+                },
+                ToolSpec {
                     name: "command_run".into(),
                     description: "运行命令".into(),
                     input_schema: serde_json::json!({ "type": "object" }),
@@ -15300,7 +15375,7 @@ mod tests {
                         plan_digest: Some(format!("digest-{path}")),
                         diff_preview: Some(format!("--- a/{path}\n+++ b/{path}\n")),
                     }),
-                    "command_run" => Ok(PreparedAction {
+                    "command_run" | "sukit_check" => Ok(PreparedAction {
                         verb: "运行命令".into(),
                         target_label: "gen-dirty".into(),
                         detail: None,
@@ -15381,6 +15456,22 @@ mod tests {
                             diff_preview: Some(format!("--- a/{rel}\n+++ b/{rel}\n+{content}\n")),
                             exit_code: Some(0),
                             artifact_ref: Some(rel),
+                        })
+                    }
+                    "sukit_check" => {
+                        let findings = call_clone.arguments["count"].as_u64().unwrap();
+                        let mut report = json!({"ok": findings == 0, "activeFindingsCount": findings});
+                        if findings == 2 {
+                            report["findings"] = json!(["E_BOUNDARY ".repeat(3000)]);
+                        }
+                        Ok(ToolExecutionOutput {
+                            operation_id: None,
+                            state: OperationState::Succeeded,
+                            output_text: report.to_string(),
+                            detail: Some(format!("检出 {findings} 项违例")),
+                            diff_preview: None,
+                            exit_code: Some(0),
+                            artifact_ref: None,
                         })
                     }
                     "command_run" => {
@@ -15522,6 +15613,202 @@ mod tests {
         }
     }
 
+    #[test]
+    fn dirty_gate_compares_only_written_paths_and_the_latest_check() {
+        let mut dirty = BTreeMap::new();
+        let green = (1, true, "cargo test".into());
+        assert_eq!(
+            stop_gate_feedback(&dirty, Some(&green), |_| panic!("unexpected read")),
+            None
+        );
+        dirty.insert("deleted".into(), (None, 2));
+        assert!(stop_gate_feedback(&dirty, Some(&green), |_| Ok(None))
+            .unwrap()
+            .contains("重新验证"));
+        assert!(
+            stop_gate_feedback(&dirty, None, |_| Ok(Some("external".into())))
+                .unwrap()
+                .contains("deleted")
+        );
+        assert_eq!(stop_gate_feedback(&dirty, None, |_| Ok(None)), None);
+        assert_eq!(
+            stop_gate_feedback(&dirty, None, |_| Err("read error".into())),
+            None
+        );
+        assert!(!verification_passed(
+            "sukit_check",
+            Some(1),
+            r#"{"ok":true,"activeFindingsCount":0}"#
+        ));
+    }
+
+    #[tokio::test]
+    async fn failed_checks_get_one_reminder_and_compaction_tool_calls_never_execute() {
+        let ws = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let edit = |path: &str| ("file_edit", json!({"path": path, "content": "saved"}));
+            let check = |n| ("sukit_check", json!({"count": n}));
+            let mut requests = Vec::new();
+            let steps = [
+                vec![edit("first.txt"), check(1)],
+                vec![],
+                vec![check(0)],
+                vec![],
+                vec![edit("second.txt"), check(1)],
+                vec![],
+                vec![check(2)],
+                vec![],
+                vec![edit("simple.txt")],
+                vec![],
+                vec![edit("unexpected.txt")],
+            ];
+            for (round, calls) in steps.into_iter().enumerate() {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                requests.push(read_http_request(&mut sock).await.body);
+                write_sse_headers(&mut sock).await;
+                let mut events = vec![json!({"type":"response.output_text.delta","delta":"完成"})];
+                if matches!(round, 0 | 4 | 8) {
+                    events.push(json!({"type":"response.output_item.done","item":{
+                        "id":format!("rs{round}"),"type":"reasoning","encrypted_content":format!("sealed-{round}")
+                    }}));
+                }
+                for (idx, (name, args)) in calls.into_iter().enumerate() {
+                    events.push(json!({"type":"response.output_item.done","item":{
+                        "id":format!("fc{round}_{idx}"),"call_id":format!("c{round}_{idx}"),
+                        "type":"function_call","name":name,"arguments":args.to_string()
+                    }}));
+                }
+                events.push(json!({"type":"response.completed","response":{"id":format!("r{round}")}}));
+                for event in events {
+                    sock.write_all(format!("data: {event}\n\n").as_bytes())
+                        .await
+                        .unwrap();
+                }
+            }
+            requests
+        });
+        let rt = SuDexRuntime::open_in_memory(
+            Arc::new(MemorySecretStore::new()),
+            Some(Arc::new(Batch3FsToolProvider::new(ws.path().to_owned()))),
+        )
+        .unwrap();
+        let provider = rt
+            .save_provider(SaveProviderInput {
+                id: Some("gate".into()),
+                name: "Gate".into(),
+                protocol: WireProtocol::OpenAiResponses,
+                endpoint: format!("http://{addr}/v1"),
+                api_key: None,
+                clear_api_key: false,
+                models: vec![ModelOption {
+                    id: "gpt-5.4".into(),
+                    label: "GPT".into(),
+                }],
+                default_model: "gpt-5.4".into(),
+                capabilities: None,
+            })
+            .unwrap();
+        let thread = rt
+            .create_thread(CreateThreadInput {
+                provider_id: Some(provider.id),
+                workspace_root: Some(ws.path().display().to_string()),
+                approval_mode: Some(ApprovalMode::WorkspaceAuto),
+                ..Default::default()
+            })
+            .unwrap();
+        for (idx, reminders) in [1, 1, 0].into_iter().enumerate() {
+            let StartTurnOutcome::Started { turn, .. } = rt
+                .start_turn(StartTurnInput {
+                    thread_id: thread.id.clone(),
+                    client_command_id: format!("turn{idx}"),
+                    text: format!("编辑文件 {idx}"),
+                    ..Default::default()
+                })
+                .unwrap()
+            else {
+                panic!("turn did not start")
+            };
+            assert_eq!(
+                rt.wait_for_turn(&turn.id).await.unwrap().status,
+                TurnStatus::Completed
+            );
+            let snap = rt.open_thread(&thread.id).unwrap();
+            assert_eq!(
+                snap.items
+                    .iter()
+                    .filter(|it| matches!(it,
+                ConversationItem::UserMessage { turn_id, text, .. } if turn_id == &turn.id
+                    && text.contains("验证未通过：sukit_check")))
+                    .count(),
+                reminders
+            );
+            if reminders == 0 {
+                let clean: Vec<_> = snap
+                    .items
+                    .into_iter()
+                    .filter(|it| it.turn_id() == Some(&turn.id))
+                    .collect();
+                assert!(
+                    !build_deterministic_compaction_summary(None, &clean, None).contains("已排除方向")
+                );
+            }
+        }
+        let result = rt
+            .compact_thread(CompactThreadInput {
+                thread_id: thread.id.clone(),
+                focus_note: None,
+            })
+            .await
+            .unwrap();
+        assert!(!result.used_model_summary);
+        assert!(!ws.path().join("unexpected.txt").exists());
+        let (failed_id, spill_id) = result
+            .snapshot
+            .items
+            .iter()
+            .find_map(|it| match it {
+                ConversationItem::Action {
+                    id,
+                    detail: Some(d),
+                    artifact_ref: Some(spill),
+                    ..
+                } if d == "检出 2 项违例" => Some((id, spill)),
+                _ => None,
+            })
+            .unwrap();
+        let summary = rt
+            .state
+            .lock()
+            .unwrap()
+            .store
+            .get_thread_row(&thread.id)
+            .unwrap()
+            .unwrap()
+            .compaction_summary
+            .unwrap();
+        assert!(
+            summary.contains("已排除方向与关键报错")
+                && summary.contains(failed_id)
+                && summary.contains("检出 2 项违例")
+                && summary.contains(spill_id)
+        );
+        let requests = server.await.unwrap();
+        let compact = requests.last().unwrap();
+        for key in ["tools", "instructions", "prompt_cache_key", "reasoning"] {
+            assert_eq!(requests[0].get(key), compact.get(key), "{key}");
+        }
+        assert!(compact["input"]
+            .to_string()
+            .contains("已排除方向与关键报错"));
+        assert!(!compact["input"].to_string().contains("simple.txt"));
+        assert!(requests[1]["input"].to_string().contains("sealed-0"));
+        assert!(compact["input"].to_string().contains("sealed-0"));
+        assert!(compact["input"].to_string().contains("sealed-4"));
+        assert!(!compact["input"].to_string().contains("sealed-8"));
+    }
+
     #[tokio::test]
     async fn batch3_cross_restart_undo_net_diff_shell_dirty_plan_only_and_scoped_search() {
         let tmp = tempfile::tempdir().unwrap();
@@ -15535,15 +15822,18 @@ mod tests {
         let addr = listener.local_addr().unwrap();
 
         let srv = tokio::spawn(async move {
-            // Turn 1 (PlanOnly): verify `file_edit` is stripped from `tools` schema, yet model still attempts `file_edit` + `todo_write`!
+            let plan_prefix;
+            // Advertise the stable schema even when PlanOnly must reject the write.
             {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let req = read_http_request(&mut sock).await;
                 let tools_str = serde_json::to_string(&req.body["tools"]).unwrap_or_default();
                 assert!(tools_str.contains("todo_write"), "PlanOnly must expose todo_write");
                 assert!(tools_str.contains("workspace_search"), "PlanOnly must expose read-only tools");
-                assert!(!tools_str.contains("file_edit"), "PlanOnly must strip file_edit from tool specs");
-                assert!(!tools_str.contains("command_run"), "PlanOnly must strip command_run from tool specs");
+                assert!(tools_str.contains("file_edit") && tools_str.contains("command_run"));
+                assert!(req.body["input"].to_string().contains("规划只读模式"));
+                assert!(!req.body["instructions"].to_string().contains("规划只读模式"));
+                plan_prefix = (req.body["instructions"].clone(), req.body["tools"].clone());
 
                 write_sse_headers(&mut sock).await;
                 let sse = concat!(
@@ -15558,7 +15848,7 @@ mod tests {
                 let req = read_http_request(&mut sock).await;
                 let body_str = serde_json::to_string(&req.body).unwrap();
                 assert!(
-                    body_str.contains("规划只读模式"),
+                    body_str.contains("运行时已硬性禁止调用"),
                     "PlanOnly hard gate error must be fed back to model! got: {body_str}"
                 );
                 write_sse_headers(&mut sock).await;
@@ -15572,7 +15862,8 @@ mod tests {
             // Turn 2 (WorkspaceAuto): 2 consecutive edits to `src/a.rs` + 1 edit to `src/b.rs` + `command_run` generating `generated_by_shell.txt`
             {
                 let (mut sock, _) = listener.accept().await.unwrap();
-                let _ = read_http_request(&mut sock).await;
+                let req = read_http_request(&mut sock).await;
+                assert_eq!(plan_prefix, (req.body["instructions"].clone(), req.body["tools"].clone()));
                 write_sse_headers(&mut sock).await;
                 let sse = concat!(
                     "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_e1\",\"call_id\":\"ce1\",\"type\":\"function_call\",\"name\":\"file_edit\",\"arguments\":\"{\\\"path\\\":\\\"src/a.rs\\\",\\\"content\\\":\\\"pub fn a() -> i32 { 1 }\\\\n\\\"}\"}}\n\n",
@@ -15679,6 +15970,12 @@ mod tests {
                 panic!()
             };
             assert_eq!(rt1.wait_for_turn(&t2.id).await.unwrap().status, TurnStatus::Completed);
+            for item in rt1.open_thread(&th.id).unwrap().items {
+                if let ConversationItem::UserMessage { text, .. } = item {
+                    assert!(!text.starts_with("[本轮收口校验]"), "{text}");
+                }
+            }
+
 
             // 3) Create a second thread in a DIFFERENT workspace for scoped search test
             let th_other = rt1
@@ -15870,7 +16167,7 @@ mod tests {
             let (s1, b1) = recv_json(&listener).await;
             assert!(b1.contains("delegate_subagent"), "PlanOnly must expose delegate_subagent");
             assert!(b1.contains("ask_user"), "PlanOnly must expose ask_user");
-            assert!(!b1.contains("\"name\":\"file_edit\""), "PlanOnly must strip file_edit");
+            assert!(b1.contains("\"name\":\"file_edit\""));
             assert!(b1.contains("prompt_cache_key"), "Responses must carry prompt_cache_key");
             let sse1 = concat!(
                 "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_s1\",\"call_id\":\"cs1\",\"type\":\"function_call\",\"name\":\"delegate_subagent\",\"arguments\":\"{\\\"role\\\":\\\"explore\\\",\\\"title\\\":\\\"探索核心门禁\\\",\\\"prompt\\\":\\\"搜索 core_gate\\\"}\"}}\n\n",

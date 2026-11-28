@@ -1,6 +1,6 @@
 use crate::diff::generate_unified_diff;
 use crate::path_guard::{resolve_workspace_path, AccessMode};
-use crate::{is_probably_binary, reject_lexical_symlinks_under_root, sha256_hex};
+use crate::{is_probably_binary, sha256_hex};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -663,7 +663,6 @@ pub fn stage_multi_patch(root: &Path, args: &Value) -> Result<StagedMultiPatch, 
     for op in ops {
         match op {
             ParsedPatchOp::Add { path, content } => {
-                reject_lexical_symlinks_under_root(root, &path)?;
                 let resolved = resolve_workspace_path(root, Some(&path), false, AccessMode::Write)?;
                 claim_unique_path(&resolved.rel_posix)?;
                 if resolved.full_path.exists() {
@@ -704,7 +703,6 @@ pub fn stage_multi_patch(root: &Path, args: &Value) -> Result<StagedMultiPatch, 
                 });
             }
             ParsedPatchOp::Delete { path } => {
-                reject_lexical_symlinks_under_root(root, &path)?;
                 let resolved = resolve_workspace_path(root, Some(&path), false, AccessMode::Write)?;
                 claim_unique_path(&resolved.rel_posix)?;
                 if !resolved.full_path.exists() {
@@ -758,7 +756,6 @@ pub fn stage_multi_patch(root: &Path, args: &Value) -> Result<StagedMultiPatch, 
                 move_to,
                 chunks,
             } => {
-                reject_lexical_symlinks_under_root(root, &path)?;
                 let src_res = resolve_workspace_path(root, Some(&path), false, AccessMode::Write)?;
                 claim_unique_path(&src_res.rel_posix)?;
                 if !src_res.full_path.exists() {
@@ -806,7 +803,6 @@ pub fn stage_multi_patch(root: &Path, args: &Value) -> Result<StagedMultiPatch, 
 
                 let dst_opt = match move_to {
                     Some(raw_dst) => {
-                        reject_lexical_symlinks_under_root(root, &raw_dst)?;
                         let dst =
                             resolve_workspace_path(root, Some(&raw_dst), false, AccessMode::Write)?;
                         if dst.rel_posix != src_res.rel_posix {

@@ -178,6 +178,130 @@ fn check_sensitive_segments(full_path: &Path, rel_posix: &str, mode: AccessMode)
     Ok(())
 }
 
+fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+    }
+    #[cfg(not(windows))]
+    metadata.file_type().is_symlink()
+}
+
+fn check_write_leaf(path: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if is_reparse_point(&m) => {
+            Err(format!("安全拦截：禁止通过重解析点写入 {}", path.display()))
+        }
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("检查写入路径 {} 失败：{e}", path.display())),
+    }
+}
+
+pub(crate) struct PinnedWriteTarget {
+    path: PathBuf,
+    // Keep every ancestor pinned: subsequent path-based opens cannot be redirected by a rename.
+    _directories: Vec<std::fs::File>,
+}
+
+impl PinnedWriteTarget {
+    pub(crate) fn open(root: &Path, path: &Path) -> Result<Self, String> {
+        let parent = path
+            .parent()
+            .and_then(|p| p.strip_prefix(root).ok())
+            .ok_or_else(|| format!("写入目标不在工作区内：{}", path.display()))?;
+        let mut dir = root.to_owned();
+        let mut directories =
+            vec![open_directory(&dir)
+                .map_err(|e| format!("固定目录 {} 失败：{e}", dir.display()))?];
+        for component in parent.components() {
+            let Component::Normal(name) = component else {
+                return Err(format!("写入父目录未经规范化：{}", parent.display()));
+            };
+            dir.push(name);
+            let handle = open_directory(&dir)
+                .or_else(|e| {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        return Err(e);
+                    }
+                    match std::fs::create_dir(&dir) {
+                        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+                        _ => {}
+                    }
+                    open_directory(&dir)
+                })
+                .map_err(|e| format!("固定目录 {} 失败：{e}", dir.display()))?;
+            directories.push(handle);
+        }
+        check_write_leaf(path)?;
+        Ok(Self {
+            path: path.to_owned(),
+            _directories: directories,
+        })
+    }
+
+    pub(crate) fn atomic_write_bytes(&self, bytes: &[u8]) -> Result<(), String> {
+        use std::io::Write;
+        let mut tmp = tempfile::Builder::new()
+            .prefix(".sudex-atomic-")
+            .tempfile_in(self.path.parent().unwrap())
+            .map_err(|e| format!("创建临时文件失败：{e}"))?;
+        tmp.write_all(bytes)
+            .and_then(|()| tmp.as_file().sync_all())
+            .map_err(|e| format!("写入临时文件失败：{e}"))?;
+        let mut retries = 0;
+        loop {
+            check_write_leaf(&self.path)?;
+            match tmp.persist(&self.path) {
+                Ok(_) => return Ok(()),
+                Err(e) if retries < 2 => {
+                    retries += 1;
+                    tmp = e.file;
+                    std::thread::sleep(std::time::Duration::from_millis(15 * retries));
+                }
+                Err(e) => return Err(format!("原子替换 {} 失败：{e}", self.path.display())),
+            }
+        }
+    }
+
+    pub(crate) fn remove(&self) -> Result<(), String> {
+        check_write_leaf(&self.path)?;
+        std::fs::remove_file(&self.path)
+            .map_err(|e| format!("删除 {} 失败：{e}", self.path.display()))
+    }
+}
+
+fn open_directory(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ,
+        };
+        options
+            .access_mode(FILE_READ_ATTRIBUTES.0)
+            .share_mode(FILE_SHARE_READ.0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_BACKUP_SEMANTICS.0);
+    }
+    #[cfg(not(windows))]
+    if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return Err(std::io::Error::other("禁止通过符号链接写入"));
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_dir() || is_reparse_point(&metadata) {
+        return Err(std::io::Error::other(
+            "安全拦截：写入父路径不是普通目录或为重解析点",
+        ));
+    }
+    Ok(file)
+}
+
 pub fn resolve_workspace_path(
     root_canonical: &Path,
     raw_path: Option<&str>,
@@ -269,6 +393,15 @@ pub fn resolve_workspace_path(
         ));
     }
 
+    if mode == AccessMode::Write {
+        check_sensitive_segments(&lexical_norm, trimmed, mode)?;
+        let mut path = root_plain.clone();
+        for component in lexical_norm.components().skip(root_plain.components().count()) {
+            path.push(component);
+            check_write_leaf(&path)?;
+        }
+    }
+
     // 3. Physical canonicalization of nearest existing ancestor (catches NTFS Junctions & symlinks!)
     let mut existing_ancestor = lexical_norm.as_path();
     let mut missing_tail: Vec<std::ffi::OsString> = Vec::new();
@@ -281,17 +414,6 @@ pub fn resolve_workspace_path(
             return Err(format!("安全拦截：无法解析路径父目录 ({trimmed})"));
         };
         existing_ancestor = parent;
-    }
-
-    // Reject if existing target itself is a symlink/reparse point on write, or resolves outside workspace
-    if missing_tail.is_empty() {
-        if let Ok(sym_meta) = std::fs::symlink_metadata(&lexical_norm) {
-            if sym_meta.file_type().is_symlink() && mode == AccessMode::Write {
-                return Err(format!(
-                    "安全拦截：禁止通过符号链接或目录联接写入目标 ({trimmed})"
-                ));
-            }
-        }
     }
 
     let canonical_existing = std::fs::canonicalize(existing_ancestor)

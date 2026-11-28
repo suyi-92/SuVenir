@@ -3486,6 +3486,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
+ "indexmap 2.14.2",
  "reqwest",
  "rusqlite",
  "serde",
