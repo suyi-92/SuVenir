@@ -16,5 +16,21 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     target: 'es2022',
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules')) {
+            if (id.includes('lucide-react')) {
+              return 'icons';
+            }
+            return 'vendor';
+          }
+          if (id.includes('/SuKit/') || id.includes('\\SuKit\\')) {
+            return 'sukit';
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

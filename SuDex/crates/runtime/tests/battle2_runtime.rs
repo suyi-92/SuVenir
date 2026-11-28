@@ -86,6 +86,7 @@ async fn workspace_root_inheritance_and_legacy_sqlite_schema_migration() {
                 root_path: Some(self.0.clone()),
                 display_name: Some("DemoRepo".into()),
                 is_git_repo: true,
+                git_branch: Some("main".into()),
                 has_sukit_skill: false,
                 has_sukit_checker: false,
                 recent_workspaces: vec![self.0.clone()],

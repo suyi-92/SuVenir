@@ -154,6 +154,8 @@ pub struct ExtensionsFile {
     pub prompt_presets: Vec<PromptPreset>,
     #[serde(default)]
     pub mcp_servers: Vec<McpServerRecord>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub allowed_command_prefixes: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for ExtensionsFile {
@@ -164,6 +166,7 @@ impl Default for ExtensionsFile {
             active_prompt_preset_id: None,
             prompt_presets: Vec::new(),
             mcp_servers: Vec::new(),
+            allowed_command_prefixes: BTreeMap::new(),
         }
     }
 }
@@ -401,6 +404,13 @@ fn sanitize_loaded_extensions(mut file: ExtensionsFile) -> ExtensionsFile {
     }
     file.mcp_servers
         .retain(|s| !s.id.trim().is_empty() && !s.name.trim().is_empty());
+    file.allowed_command_prefixes.retain(|ws_key, list| {
+        if ws_key.trim().is_empty() {
+            return false;
+        }
+        list.retain(|p| !p.trim().is_empty());
+        !list.is_empty()
+    });
     file
 }
 

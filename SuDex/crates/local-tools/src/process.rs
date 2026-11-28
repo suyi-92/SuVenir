@@ -142,7 +142,10 @@ mod win_job {
 }
 
 #[cfg(windows)]
-async fn async_fallback_taskkill(pid: u32) {
+pub(crate) use win_job::JobTreeGuard;
+
+#[cfg(windows)]
+pub(crate) async fn async_fallback_taskkill(pid: u32) {
     let mut cmd = Command::new("taskkill.exe");
     cmd.args(["/T", "/F", "/PID", &pid.to_string()])
         .creation_flags(CREATE_NO_WINDOW_FLAG)
@@ -231,7 +234,7 @@ fn decode_single_span_windows(slice: &[u8]) -> String {
     String::from_utf8_lossy(slice).into_owned()
 }
 
-fn drain_valid_utf8_prefix(pending: &mut Vec<u8>) -> String {
+pub(crate) fn drain_valid_utf8_prefix(pending: &mut Vec<u8>) -> String {
     if pending.is_empty() {
         return String::new();
     }
@@ -271,7 +274,7 @@ fn drain_valid_utf8_prefix(pending: &mut Vec<u8>) -> String {
     }
 }
 
-fn format_stream_delta(chunk: &str, is_stderr: bool, at_line_start: &mut bool) -> String {
+pub(crate) fn format_stream_delta(chunk: &str, is_stderr: bool, at_line_start: &mut bool) -> String {
     if !is_stderr {
         return chunk.to_string();
     }

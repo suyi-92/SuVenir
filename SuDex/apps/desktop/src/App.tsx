@@ -480,7 +480,8 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     return base.filter((th) => {
       if (th.id === activeThreadId) return true;
       if (railProjectOnlyFilter && activeWorkspaceKey) {
-        if (normalizeWorkspaceKey(th.workspaceRoot) !== activeWorkspaceKey) {
+        const projectRoot = th.worktreeBaseRoot ?? th.workspaceRoot;
+        if (normalizeWorkspaceKey(projectRoot) !== activeWorkspaceKey) {
           return false;
         }
       }
@@ -545,14 +546,15 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     const generalList: ThreadSummary[] = [];
     for (const th of visibleThreads) {
       const isPinned = pinnedSet.has(th.id);
-      const wsKey = normalizeWorkspaceKey(th.workspaceRoot);
-      if (!wsKey || !th.workspaceRoot) {
+      const projectRoot = th.worktreeBaseRoot ?? th.workspaceRoot;
+      const wsKey = normalizeWorkspaceKey(projectRoot);
+      if (!wsKey || !projectRoot) {
         if (!isPinned) {
           generalList.push(th);
         }
         continue;
       }
-      const entry = ensureProjectEntry(th.workspaceRoot);
+      const entry = ensureProjectEntry(projectRoot);
       if (entry) {
         if (!isPinned) {
           entry.threads.push(th);
@@ -729,7 +731,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     async (th: ThreadSummary) => {
       const reqSeq = ++selectSeqRef.current;
       const capturedViewSeq = viewSeqRef.current;
-      await syncWorkspaceForThread(th.workspaceRoot, reqSeq);
+      await syncWorkspaceForThread(th.worktreeBaseRoot ?? th.workspaceRoot, reqSeq);
       if (selectSeqRef.current !== reqSeq) return;
       setActiveThreadId(th.id);
       if (viewSeqRef.current === capturedViewSeq) {
@@ -787,6 +789,19 @@ function DesktopShell({ client }: { client: SuDexClient }) {
             data-testid="sudex-rail-status-failed"
             aria-label="上一轮失败"
           />
+          <span className="sudex-rail-time">{formatCompactTime(th.updatedAt)}</span>
+        </span>
+      );
+    }
+    if (th.worktreeBranch) {
+      return (
+        <span
+          className="sudex-rail-status-inline"
+          title={`独立 Worktree 分支：${th.worktreeBranch}`}
+        >
+          <span className="sudex-rail-wt-pill" data-testid="sudex-rail-worktree-pill">
+            WT
+          </span>
           <span className="sudex-rail-time">{formatCompactTime(th.updatedAt)}</span>
         </span>
       );

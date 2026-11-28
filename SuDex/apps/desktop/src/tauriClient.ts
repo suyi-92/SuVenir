@@ -17,6 +17,7 @@ import {
   type ImageAttachmentInput,
   type ImportCodexConfigResult,
   type ImportCodexMcpResult,
+  type IsolateThreadWorktreeInput,
   type McpServerProfile,
   type McpServerTestResult,
   type PromptsOverview,
@@ -94,6 +95,9 @@ export function createTauriSuDexClient(): SuDexClient {
     },
     forkThread(input: ForkThreadInput) {
       return invoke<ThreadSnapshot>('sudex_fork_thread', { input });
+    },
+    isolateThreadWorktree(input: IsolateThreadWorktreeInput) {
+      return invoke<ThreadSnapshot>('sudex_isolate_thread_worktree', { input });
     },
     interruptTurn(threadId: string) {
       return invoke<ThreadSnapshot>('sudex_interrupt_turn', { threadId });

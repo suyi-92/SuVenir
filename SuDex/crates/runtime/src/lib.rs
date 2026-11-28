@@ -69,9 +69,10 @@ use sudex_protocol::{
     CompactThreadResult, ConversationItem, CreateThreadInput, EnqueuePromptInput,
     FetchModelsResult, FetchProviderModelsInput, FileChangeSource, FileNetDiffEntry,
     FilePreviewResult, ForkThreadInput, HistoryOverview, HistorySearchResult, ImageAttachmentMeta,
-    ImportCodexConfigResult, ImportCodexMcpResult, InboxDeliveryMode, McpApprovalPolicy,
-    McpServerProfile, McpServerTestResult, McpToolInfo, McpTransportKind, ModelSelection,
-    NoticeTone, OperationState, PromptPreset, PromptsOverview, ProviderProfile, ProviderTestResult,
+    ImportCodexConfigResult, ImportCodexMcpResult, InboxDeliveryMode, IsolateThreadWorktreeInput,
+    McpApprovalPolicy, McpServerProfile, McpServerTestResult, McpToolInfo, McpTransportKind,
+    ModelSelection, NoticeTone, OperationState, PromptPreset, PromptsOverview, ProviderProfile,
+    ProviderTestResult,
     QueuedPromptItem, ReadFilePreviewInput, ReasoningEffort, RespondApprovalInput,
     RespondUserInput, RevertFileInput, RevertFileResult, RuntimeEvent, RuntimeEventPayload,
     SaveMcpServerInput, SavePromptPresetInput, SaveProviderInput, SelectModelInput,
@@ -252,7 +253,9 @@ struct PendingApprovalGate {
     approval_id: String,
     plan_digest: String,
     approval_category: String,
+    suggested_prefix: Option<String>,
     workspace_root: Option<String>,
+    worktree_base_root: Option<String>,
     tx: oneshot::Sender<ApprovalChoice>,
 }
 
@@ -579,12 +582,14 @@ pub struct SuDexRuntimeConfig {
     pub shared_providers_path: Option<PathBuf>,
     pub extensions_path: Option<PathBuf>,
     pub global_skill_roots: Option<Vec<(PathBuf, String)>>,
+    pub worktrees_dir: Option<PathBuf>,
 }
 
 pub struct SuDexRuntime {
     state: Mutex<RuntimeCoordState>,
     extensions: Mutex<ExtensionsTracker>,
     global_skill_roots: Vec<(PathBuf, String)>,
+    worktrees_dir: PathBuf,
     mcp: McpManager,
     secrets: Arc<dyn SecretStore>,
     tools: Arc<dyn ToolProvider>,
@@ -622,6 +627,7 @@ impl SuDexRuntime {
                 shared_providers_path: shared_providers_path.map(Path::to_path_buf),
                 extensions_path: None,
                 global_skill_roots: None,
+                worktrees_dir: None,
             },
             secrets,
             tools,
@@ -642,6 +648,9 @@ impl SuDexRuntime {
         let attachments_dir = base_dir.join("attachments");
         let spills_dir = base_dir.join("spills");
         let edit_blobs_dir = base_dir.join("edit-blobs");
+        let worktrees_dir = config
+            .worktrees_dir
+            .unwrap_or_else(|| base_dir.join("worktrees"));
         let extensions = match config.extensions_path {
             Some(path) => ExtensionsTracker::on_disk(path),
             None => ExtensionsTracker::in_memory(),
@@ -651,6 +660,7 @@ impl SuDexRuntime {
             config.shared_providers_path.map(SharedProvidersTracker::new),
             extensions,
             config.global_skill_roots.unwrap_or_default(),
+            worktrees_dir,
             secrets,
             tools,
             Arc::new(AttachmentStore::disk(attachments_dir)),
@@ -673,6 +683,9 @@ impl SuDexRuntime {
     ) -> Result<Arc<Self>, String> {
         let tool_impl = tools.unwrap_or_else(|| Arc::new(NoopToolProvider));
         let store = HistoryStore::open_in_memory(secrets.as_ref(), now_millis())?;
+        let worktrees_dir = config.worktrees_dir.unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("sudex-mem-worktrees-{}", std::process::id()))
+        });
         let extensions = match config.extensions_path {
             Some(path) => ExtensionsTracker::on_disk(path),
             None => ExtensionsTracker::in_memory(),
@@ -682,6 +695,7 @@ impl SuDexRuntime {
             config.shared_providers_path.map(SharedProvidersTracker::new),
             extensions,
             config.global_skill_roots.unwrap_or_default(),
+            worktrees_dir,
             secrets,
             tool_impl,
             Arc::new(AttachmentStore::memory()),
@@ -696,6 +710,7 @@ impl SuDexRuntime {
         shared_providers: Option<SharedProvidersTracker>,
         extensions: ExtensionsTracker,
         global_skill_roots: Vec<(PathBuf, String)>,
+        worktrees_dir: PathBuf,
         secrets: Arc<dyn SecretStore>,
         tools: Arc<dyn ToolProvider>,
         attachments: Arc<AttachmentStore>,
@@ -755,6 +770,7 @@ impl SuDexRuntime {
             state: Mutex::new(coord),
             extensions: Mutex::new(extensions),
             global_skill_roots,
+            worktrees_dir,
             mcp: McpManager::new(),
             secrets,
             tools,
@@ -1656,6 +1672,127 @@ impl SuDexRuntime {
             RuntimeEventPayload::ThreadSummaryUpdated { summary },
         );
         snapshot.latest_seq = ev.seq;
+
+        if input.isolate_worktree {
+            match self.isolate_thread_worktree(IsolateThreadWorktreeInput {
+                thread_id: thread_id.clone(),
+                branch_hint: input.title,
+            }) {
+                Ok(wt_snap) => return Ok(wt_snap),
+                Err(err) => {
+                    let _ = self.delete_thread(&thread_id);
+                    return Err(err);
+                }
+            }
+        }
+
+        Ok(snapshot)
+    }
+
+    pub fn isolate_thread_worktree(
+        &self,
+        input: IsolateThreadWorktreeInput,
+    ) -> Result<ThreadSnapshot, String> {
+        let _busy_guard = self.acquire_thread_busy_guard(
+            &input.thread_id,
+            "当前对话正在运行或等待审批，无法切换独立 Git Worktree",
+        )?;
+
+        let (base_ws, slug) = {
+            let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let row = guard
+                .store
+                .get_thread_row(&input.thread_id)?
+                .ok_or_else(|| format!("未找到会话：{}", input.thread_id))?;
+            if row.worktree_branch.is_some() {
+                return Err("当前会话已绑定独立 Git Worktree，无需重复开启".into());
+            }
+            let snap = guard
+                .store
+                .load_snapshot(&input.thread_id, self.current_seq())?
+                .ok_or_else(|| format!("未找到对话：{}", input.thread_id))?;
+            if !snap.turns.is_empty() {
+                return Err(
+                    "仅支持在新建对话尚未发送首轮消息前开启独立 Git Worktree".into(),
+                );
+            }
+            let ws = row
+                .workspace_root
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| self.get_workspace().root_path)
+                .ok_or_else(|| {
+                    "当前会话尚未绑定本地 Git 项目目录，请先在左侧选择项目后再开启独立 Worktree"
+                        .to_string()
+                })?;
+            let raw_hint = input
+                .branch_hint
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "新对话")
+                .or_else(|| {
+                    let t = row.title.trim();
+                    (!t.is_empty() && t != "新对话").then_some(t)
+                })
+                .unwrap_or(&row.id);
+            (ws, raw_hint.to_string())
+        };
+
+        let (wt_path, branch_name) =
+            self.tools
+                .create_managed_worktree(&base_ws, &self.worktrees_dir, &slug)?;
+        let wt_norm = history::normalize_workspace_path_display(&wt_path);
+        let base_norm = history::normalize_workspace_path_display(&base_ws);
+        let sys_instructions = self.compose_system_instructions_for(Some(&wt_norm));
+
+        let (notice_item, summary, mut snapshot) = {
+            let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let now_ms = now_millis();
+            guard.store.set_thread_worktree(
+                &input.thread_id,
+                &wt_norm,
+                &branch_name,
+                &base_norm,
+                now_ms,
+            )?;
+            let notice_item = ConversationItem::SystemNotice {
+                id: self.next_id("item"),
+                turn_id: None,
+                tone: NoticeTone::Info,
+                text: format!(
+                    "已为当前会话开启独立 Git Worktree 隔离（分支 `{branch_name}`），文件读写与命令均在隔离目录内运行，左侧列表仍归属原项目。"
+                ),
+                created_at: now_ms,
+            };
+            guard.store.upsert_item(&input.thread_id, &notice_item)?;
+            let summary = guard
+                .store
+                .get_thread_summary(&input.thread_id, None)?
+                .ok_or_else(|| "开启 Worktree 后读取会话摘要失败".to_string())?;
+            let mut snap = guard
+                .store
+                .load_snapshot(&input.thread_id, self.current_seq())?
+                .ok_or_else(|| "开启 Worktree 后加载会话快照失败".to_string())?;
+            guard.populate_snapshot_metadata(
+                &mut snap,
+                self.tools.as_ref(),
+                self.secrets.as_ref(),
+                sys_instructions.as_deref(),
+            );
+            (notice_item, summary, snap)
+        };
+        drop(_busy_guard);
+        hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
+
+        self.emit_event(
+            &input.thread_id,
+            RuntimeEventPayload::ItemUpserted { item: notice_item },
+        );
+        let ev = self.emit_event(
+            &input.thread_id,
+            RuntimeEventPayload::ThreadSummaryUpdated { summary },
+        );
+        snapshot.latest_seq = ev.seq;
         Ok(snapshot)
     }
 
@@ -1772,17 +1909,36 @@ impl SuDexRuntime {
     }
 
     pub fn delete_thread(&self, thread_id: &str) -> Result<(), String> {
-        let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
-        if guard.busy_threads.contains(thread_id) {
-            return Err("当前会话正在执行上下文压缩或撤销修改，请完成后再删除".into());
+        let wt_cleanup = {
+            let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            if guard.busy_threads.contains(thread_id) {
+                return Err("当前会话正在执行上下文压缩或撤销修改，请完成后再删除".into());
+            }
+            if let Some(active) = guard.running_turns.get(thread_id) {
+                let _ = active.cancel_tx.send(true);
+            }
+            let row_opt = guard.store.get_thread_row(thread_id)?;
+            guard
+                .thread_approvals
+                .retain(|(tid, _, _)| tid != thread_id);
+            guard.store.delete_thread(thread_id)?;
+            row_opt.and_then(|row| {
+                let wt = row.workspace_root?;
+                let br = row.worktree_branch?;
+                let base = row.worktree_base_root?;
+                let remaining = guard
+                    .store
+                    .count_threads_using_workspace_root(&wt)
+                    .unwrap_or(1);
+                (remaining == 0).then_some((base, wt, br))
+            })
+        };
+        if let Some((base_root, wt_path, branch_name)) = wt_cleanup {
+            let _ = self
+                .tools
+                .cleanup_managed_worktree(&base_root, &wt_path, &branch_name);
         }
-        if let Some(active) = guard.running_turns.get(thread_id) {
-            let _ = active.cancel_tx.send(true);
-        }
-        guard
-            .thread_approvals
-            .retain(|(tid, _, _)| tid != thread_id);
-        guard.store.delete_thread(thread_id)
+        Ok(())
     }
 
     pub fn select_model(&self, input: SelectModelInput) -> Result<SelectModelResult, String> {
@@ -2910,9 +3066,76 @@ impl SuDexRuntime {
         Ok(true)
     }
 
+    fn workspace_prefix_keys(
+        ws_root: Option<&str>,
+        worktree_base_root: Option<&str>,
+    ) -> Vec<String> {
+        let mut keys = Vec::new();
+        for raw in [worktree_base_root, ws_root].into_iter().flatten() {
+            let key = history::normalize_workspace_path_key(raw);
+            if !key.is_empty() && !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        keys
+    }
+
+    fn allowed_prefixes_for_workspace(
+        &self,
+        ws_root: Option<&str>,
+        worktree_base_root: Option<&str>,
+    ) -> Vec<String> {
+        let keys = Self::workspace_prefix_keys(ws_root, worktree_base_root);
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        let Ok(mut ext) = self.extensions.lock() else {
+            return Vec::new();
+        };
+        ext.sync_from_disk_graceful();
+        let mut out = Vec::new();
+        for key in &keys {
+            if let Some(list) = ext.data.allowed_command_prefixes.get(key) {
+                for item in list {
+                    if !out.contains(item) {
+                        out.push(item.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn record_allowed_command_prefix(
+        &self,
+        ws_root: Option<&str>,
+        worktree_base_root: Option<&str>,
+        prefix: &str,
+    ) -> Result<(), String> {
+        let clean_prefix = prefix.trim();
+        if clean_prefix.is_empty() {
+            return Err("空白命令前缀无法加入白名单".into());
+        }
+        let keys = Self::workspace_prefix_keys(ws_root, worktree_base_root);
+        let Some(primary_key) = keys.into_iter().next() else {
+            return Err("当前会话未绑定本地工作区，无法保存工作区级命令白名单".into());
+        };
+        let mut ext = self
+            .extensions
+            .lock()
+            .map_err(|_| "扩展配置存储锁异常".to_string())?;
+        ext.update_and_persist(|data| {
+            let entry = data.allowed_command_prefixes.entry(primary_key).or_default();
+            if !entry.iter().any(|existing| existing == clean_prefix) {
+                entry.push(clean_prefix.to_string());
+            }
+            Ok(())
+        })
+    }
+
     pub fn respond_approval(&self, input: RespondApprovalInput) -> Result<ThreadSnapshot, String> {
         let sys_instructions = self.compose_system_instructions();
-            let (gate, updated_approval_opt, cleared_summary_opt, mut snapshot) = {
+        let (gate, prefix_to_persist, updated_approval_opt, cleared_summary_opt, mut snapshot) = {
             let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
             let Some(active) = guard.running_turns.get_mut(&input.thread_id) else {
                 return Err("当前对话没有正在等待审批的操作".into());
@@ -2922,7 +3145,7 @@ impl SuDexRuntime {
             };
             if pending.approval_id != input.approval_id {
                 return Err("审批标识不匹配或已过期".into());
-            }
+            };
             let live_global_ws = self.tools.workspace_info().root_path;
             if live_global_ws != active.global_ws_at_turn_start
                 || active.bound_workspace_root != pending.workspace_root
@@ -2944,16 +3167,37 @@ impl SuDexRuntime {
                     );
                 }
             }
+            if input.decision == ApprovalChoice::ApprovePrefix
+                && (pending.suggested_prefix.is_none() || pending.workspace_root.is_none())
+            {
+                return Err(
+                    "当前待审批操作不支持按命令前缀永久放行，请选择允许一次或本会话允许".into(),
+                );
+            }
 
             let running_tid_now = active.turn_id.clone();
             let gate = active.pending_approval.take().unwrap();
-            if input.decision == ApprovalChoice::ApproveForThread {
+            if matches!(
+                input.decision,
+                ApprovalChoice::ApproveForThread | ApprovalChoice::ApprovePrefix
+            ) {
                 guard.thread_approvals.insert((
                     input.thread_id.clone(),
                     gate.workspace_root.clone(),
                     gate.approval_category.clone(),
                 ));
             }
+            let prefix_to_persist = if input.decision == ApprovalChoice::ApprovePrefix {
+                gate.suggested_prefix.clone().map(|pfx| {
+                    (
+                        gate.workspace_root.clone(),
+                        gate.worktree_base_root.clone(),
+                        pfx,
+                    )
+                })
+            } else {
+                None
+            };
 
             let mut updated_approval_opt = None;
             if let Some(snap_before) = guard
@@ -2991,8 +3235,18 @@ impl SuDexRuntime {
                     sys_instructions.as_deref(),
                 )?
                 .ok_or_else(|| format!("未找到对话：{}", input.thread_id))?;
-            (gate, updated_approval_opt, cleared_summary_opt, snapshot)
+            (
+                gate,
+                prefix_to_persist,
+                updated_approval_opt,
+                cleared_summary_opt,
+                snapshot,
+            )
         };
+        if let Some((ws_root, wt_base, pfx)) = prefix_to_persist {
+            let _ =
+                self.record_allowed_command_prefix(ws_root.as_deref(), wt_base.as_deref(), &pfx);
+        }
         hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
 
         if let Some(updated_approval) = updated_approval_opt {
@@ -4203,12 +4457,13 @@ impl SuDexRuntime {
             &model_id,
             Some(&provider.capabilities),
         );
-        let thread_window_override = self
+        let (thread_window_override, thread_worktree_base_root) = self
             .state
             .lock()
             .ok()
             .and_then(|g| g.store.get_thread_row(&thread_id).ok().flatten())
-            .and_then(|r| r.context_window_override);
+            .map(|r| (r.context_window_override, r.worktree_base_root))
+            .unwrap_or((None, None));
         let model_context_window = thread_window_override.unwrap_or(resolved_model_caps.context_window);
         let model_supports_tools = resolved_model_caps.supports_tools;
         let max_tool_rounds = if reasoning_effort == ReasoningEffort::Ultra {
@@ -5502,6 +5757,33 @@ impl SuDexRuntime {
                                                 ApprovalMode::ConfirmWrites | ApprovalMode::PlanOnly => false,
                                             };
 
+                                    let suggested_prefix =
+                                        if matches!(dispatch_route, ToolDispatchRoute::HostProvider)
+                                            && ws_root.is_some()
+                                        {
+                                            self.tools.suggest_command_prefix(&req, &prepared)
+                                        } else {
+                                            None
+                                        };
+
+                                    let auto_approved_by_prefix =
+                                        matches!(dispatch_route, ToolDispatchRoute::HostProvider)
+                                            && approval_mode != ApprovalMode::PlanOnly
+                                            && ws_root.is_some()
+                                            && {
+                                                let allowed_list = self.allowed_prefixes_for_workspace(
+                                                    ws_root.as_deref(),
+                                                    thread_worktree_base_root.as_deref(),
+                                                );
+                                                self.tools
+                                                    .matches_allowed_command_prefix(
+                                                        &req,
+                                                        &prepared,
+                                                        &allowed_list,
+                                                    )
+                                                    .is_some()
+                                            };
+
                                     if matches!(dispatch_route, ToolDispatchRoute::BuiltinAskUser) {
                                         let (q_title, questions) =
                                             match parse_ask_user_arguments(&tc.arguments) {
@@ -5781,6 +6063,7 @@ impl SuDexRuntime {
                                     if prepared.requires_approval
                                         && !already_approved_for_thread
                                         && !auto_approved_by_mode
+                                        && !auto_approved_by_prefix
                                     {
                                         let approval_item_id = self.next_id("item");
                                         let approval_id = self.next_id("approval");
@@ -5824,6 +6107,7 @@ impl SuDexRuntime {
                                             steps: prepared.approval_steps.clone(),
                                             plan_digest: plan_digest.clone(),
                                             diff_preview: prepared.diff_preview.clone(),
+                                            suggested_prefix: suggested_prefix.clone(),
                                             decision: None,
                                             cancelled: false,
                                             created_at: approval_created_at,
@@ -5842,7 +6126,9 @@ impl SuDexRuntime {
                                                     approval_id: approval_id.clone(),
                                                     plan_digest: plan_digest.clone(),
                                                     approval_category: category,
+                                                    suggested_prefix: suggested_prefix.clone(),
                                                     workspace_root: ws_root,
+                                                    worktree_base_root: thread_worktree_base_root.clone(),
                                                     tx: approval_tx,
                                                 });
                                             }
@@ -5893,6 +6179,7 @@ impl SuDexRuntime {
                                                     steps: prepared.approval_steps,
                                                     plan_digest,
                                                     diff_preview: prepared.diff_preview.clone(),
+                                                    suggested_prefix,
                                                     decision: None,
                                                     cancelled: true,
                                                     created_at: approval_created_at,
@@ -6013,7 +6300,8 @@ impl SuDexRuntime {
                                             }
                                             Some(
                                                 ApprovalChoice::ApproveOnce
-                                                | ApprovalChoice::ApproveForThread,
+                                                | ApprovalChoice::ApproveForThread
+                                                | ApprovalChoice::ApprovePrefix,
                                             ) => {}
                                         }
                                     }
@@ -7635,6 +7923,10 @@ impl SuDexRuntime {
 
     pub fn shutdown_mcp_servers(&self) {
         self.mcp.shutdown_all();
+    }
+
+    pub fn shutdown_background_processes(&self) {
+        self.tools.shutdown_background_processes();
     }
 
     pub fn compose_system_instructions(&self) -> Option<String> {
@@ -9387,6 +9679,7 @@ mod tests {
                         steps: vec!["写入配置".into()],
                         plan_digest: "digest-1".into(),
                         diff_preview: None,
+                        suggested_prefix: None,
                         decision: None,
                         cancelled: false,
                         created_at: 1_025,
@@ -10252,6 +10545,7 @@ mod tests {
                     root_path,
                     display_name: Some("MockWS".into()),
                     is_git_repo: true,
+                    git_branch: None,
                     has_sukit_skill: false,
                     has_sukit_checker: false,
                     recent_workspaces: Vec::new(),
@@ -11322,6 +11616,7 @@ mod tests {
                 shared_providers_path: None,
                 extensions_path: Some(ext_path.clone()),
                 global_skill_roots: Some(Vec::new()),
+                worktrees_dir: None,
             },
             secrets,
             Some(Arc::new(FixedWorkspaceToolProvider(ws.path().to_path_buf()))),
@@ -11610,6 +11905,7 @@ mod tests {
                 shared_providers_path: None,
                 extensions_path: Some(ext_path.clone()),
                 global_skill_roots: Some(Vec::new()),
+                worktrees_dir: None,
             },
             Arc::clone(&secrets) as Arc<dyn SecretStore>,
             None,
@@ -11990,6 +12286,7 @@ mod tests {
                 shared_providers_path: None,
                 extensions_path: Some(ext_path),
                 global_skill_roots: Some(Vec::new()),
+                worktrees_dir: None,
             },
             Arc::clone(&secrets) as Arc<dyn SecretStore>,
             None,
@@ -12360,6 +12657,7 @@ mod tests {
                 shared_providers_path: None,
                 extensions_path: Some(ext_path),
                 global_skill_roots: Some(Vec::new()),
+                worktrees_dir: None,
             },
             Arc::clone(&secrets) as Arc<dyn SecretStore>,
             None,
@@ -12983,6 +13281,7 @@ mod tests {
                     root_path: Some("D:/ProjectA_Global".into()),
                     display_name: Some("ProjectA_Global".into()),
                     is_git_repo: true,
+                    git_branch: None,
                     has_sukit_skill: false,
                     has_sukit_checker: false,
                     recent_workspaces: Vec::new(),
@@ -13679,6 +13978,7 @@ mod tests {
                 title: Some("未开启的新会话".into()),
                 scope_label: None,
                 workspace_root: None,
+                isolate_worktree: false,
                 provider_id: Some("openai".into()),
                 model_id: Some("gpt-5.4".into()),
                 reasoning_effort: None,

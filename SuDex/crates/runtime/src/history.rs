@@ -35,6 +35,8 @@ pub struct ThreadRow {
     pub title: String,
     pub scope_label: Option<String>,
     pub workspace_root: Option<String>,
+    pub worktree_branch: Option<String>,
+    pub worktree_base_root: Option<String>,
     pub pinned: bool,
     pub active_provider_id: String,
     pub active_model_id: String,
@@ -287,6 +289,16 @@ impl HistoryStore {
                 "ALTER TABLE threads ADD COLUMN fast_mode INTEGER NOT NULL DEFAULT 0",
                 [],
             );
+        }
+        if !cols.contains("worktree_branch") {
+            let _ = self
+                .conn
+                .execute("ALTER TABLE threads ADD COLUMN worktree_branch TEXT", []);
+        }
+        if !cols.contains("worktree_base_root") {
+            let _ = self
+                .conn
+                .execute("ALTER TABLE threads ADD COLUMN worktree_base_root TEXT", []);
         }
         Ok(())
     }
@@ -1015,6 +1027,8 @@ impl HistoryStore {
             title: title.to_string(),
             scope_label: scope_label.map(str::to_string),
             workspace_root: workspace_root.map(str::to_string),
+            worktree_branch: None,
+            worktree_base_root: None,
             pinned: false,
             active_provider_id: provider_id.to_string(),
             active_model_id: model_id.to_string(),
@@ -1032,10 +1046,50 @@ impl HistoryStore {
         })
     }
 
+    pub fn set_thread_worktree(
+        &self,
+        thread_id: &str,
+        workspace_root: &str,
+        worktree_branch: &str,
+        worktree_base_root: &str,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE threads
+                 SET workspace_root = ?1,
+                     worktree_branch = ?2,
+                     worktree_base_root = ?3,
+                     updated_at = MAX(updated_at, ?4)
+                 WHERE id = ?5",
+                params![
+                    workspace_root,
+                    worktree_branch,
+                    worktree_base_root,
+                    now_ms,
+                    thread_id,
+                ],
+            )
+            .map_err(|e| format!("更新会话独立 Worktree 绑定失败：{e}"))?;
+        Ok(())
+    }
+
+    pub fn count_threads_using_workspace_root(&self, workspace_root: &str) -> Result<usize, String> {
+        let count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM threads WHERE workspace_root = ?1",
+                params![workspace_root],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("查询共享 Worktree 会话数失败：{e}"))?;
+        Ok(count.max(0) as usize)
+    }
+
     pub fn get_thread_row(&self, thread_id: &str) -> Result<Option<ThreadRow>, String> {
         self.conn
             .query_row(
-                "SELECT id, title, scope_label, workspace_root, active_provider_id, active_model_id, pending_switch_json, has_local_history, active_segment_id, updated_at, reasoning_effort, approval_mode, compaction_summary, compaction_cutoff_seq, todos_json, pinned, context_window_override, fast_mode
+                "SELECT id, title, scope_label, workspace_root, active_provider_id, active_model_id, pending_switch_json, has_local_history, active_segment_id, updated_at, reasoning_effort, approval_mode, compaction_summary, compaction_cutoff_seq, todos_json, pinned, context_window_override, fast_mode, worktree_branch, worktree_base_root
                  FROM threads WHERE id = ?1",
                 params![thread_id],
                 |row| {
@@ -1061,6 +1115,8 @@ impl HistoryStore {
                         title: row.get(1)?,
                         scope_label: row.get(2)?,
                         workspace_root: row.get(3)?,
+                        worktree_branch: row.get(18).unwrap_or(None),
+                        worktree_base_root: row.get(19).unwrap_or(None),
                         pinned: pinned_int != 0,
                         active_provider_id: row.get(4)?,
                         active_model_id: row.get(5)?,
@@ -1103,7 +1159,9 @@ impl HistoryStore {
                         (SELECT status FROM turns WHERE thread_id = t.id ORDER BY started_at DESC, rowid DESC LIMIT 1),
                         (SELECT COUNT(*) FROM thread_inbox WHERE thread_id = t.id),
                         t.pinned,
-                        t.fast_mode
+                        t.fast_mode,
+                        t.worktree_branch,
+                        t.worktree_base_root
                  FROM threads t
                  ORDER BY t.updated_at DESC, t.rowid DESC",
             )
@@ -1133,6 +1191,8 @@ impl HistoryStore {
                     title: row.get(1)?,
                     scope_label: row.get(2)?,
                     workspace_root: row.get(3)?,
+                    worktree_branch: row.get(16).unwrap_or(None),
+                    worktree_base_root: row.get(17).unwrap_or(None),
                     pinned: pinned_int != 0,
                     active_provider_id: row.get(4)?,
                     active_model_id: row.get(5)?,
@@ -1193,6 +1253,8 @@ impl HistoryStore {
             title: row.title,
             scope_label: row.scope_label,
             workspace_root: row.workspace_root,
+            worktree_branch: row.worktree_branch,
+            worktree_base_root: row.worktree_base_root,
             pinned: row.pinned,
             active_provider_id: row.active_provider_id,
             active_model_id: row.active_model_id,
@@ -2273,6 +2335,8 @@ impl HistoryStore {
             title: row.title,
             scope_label: row.scope_label,
             workspace_root: row.workspace_root,
+            worktree_branch: row.worktree_branch,
+            worktree_base_root: row.worktree_base_root,
             pinned: row.pinned,
             active_provider_id: row.active_provider_id,
             active_model_id: row.active_model_id,
@@ -2550,10 +2614,10 @@ impl HistoryStore {
                 .map_err(|e| format!("开启净空分叉事务失败：{e}"))?;
             tx.execute(
                 "INSERT INTO threads (
-                    id, title, scope_label, workspace_root, pinned, active_provider_id, active_model_id,
+                    id, title, scope_label, workspace_root, worktree_branch, worktree_base_root, pinned, active_provider_id, active_model_id,
                     pending_switch_json, has_local_history, active_segment_id, updated_at, created_at,
                     reasoning_effort, approval_mode, fast_mode, context_window_override, compaction_summary, compaction_cutoff_seq, todos_json
-                ) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, NULL, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?13, ?14, 1, NULL)",
+                ) VALUES (?1, ?2, ?3, ?4, ?15, ?16, 0, ?5, ?6, NULL, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?13, ?14, 1, NULL)",
                 params![
                     new_thread_id,
                     fork_title,
@@ -2569,6 +2633,8 @@ impl HistoryStore {
                     i32::from(src_row.fast_mode),
                     src_row.context_window_override.map(i64::from),
                     summary_seed,
+                    src_row.worktree_branch,
+                    src_row.worktree_base_root,
                 ],
             )
             .map_err(|e| format!("创建净空分叉会话失败：{e}"))?;
@@ -2690,10 +2756,10 @@ impl HistoryStore {
 
         tx.execute(
             "INSERT INTO threads (
-                id, title, scope_label, workspace_root, pinned, active_provider_id, active_model_id,
+                id, title, scope_label, workspace_root, worktree_branch, worktree_base_root, pinned, active_provider_id, active_model_id,
                 pending_switch_json, has_local_history, active_segment_id, updated_at, created_at,
                 reasoning_effort, approval_mode, fast_mode, context_window_override, compaction_summary, compaction_cutoff_seq, todos_json
-            ) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, NULL, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            ) VALUES (?1, ?2, ?3, ?4, ?17, ?18, 0, ?5, ?6, NULL, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 new_thread_id,
                 fork_title,
@@ -2711,6 +2777,8 @@ impl HistoryStore {
                 forked_summary,
                 forked_cutoff_seq,
                 forked_todos_json,
+                src_row.worktree_branch,
+                src_row.worktree_base_root,
             ],
         )
         .map_err(|e| format!("创建分叉会话失败：{e}"))?;

@@ -302,6 +302,43 @@ pub trait ToolProvider: Send + Sync {
         Err("当前工具提供方不支持源码只读预览".into())
     }
 
+    fn suggest_command_prefix(
+        &self,
+        _call: &ToolCallRequest,
+        _prepared: &PreparedAction,
+    ) -> Option<String> {
+        None
+    }
+
+    fn matches_allowed_command_prefix(
+        &self,
+        _call: &ToolCallRequest,
+        _prepared: &PreparedAction,
+        _allowed_prefixes: &[String],
+    ) -> Option<String> {
+        None
+    }
+
+    fn create_managed_worktree(
+        &self,
+        _repo_root: &str,
+        _worktree_parent_dir: &std::path::Path,
+        _slug: &str,
+    ) -> Result<(String, String), String> {
+        Err("当前工具提供方不支持创建受管 Git Worktree".into())
+    }
+
+    fn cleanup_managed_worktree(
+        &self,
+        _base_root: &str,
+        _worktree_path: &str,
+        _branch_name: &str,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn shutdown_background_processes(&self) {}
+
     fn query<'a>(&'a self, operation_id: &'a str) -> BoxToolFuture<'a, OperationState>;
 
     fn cancel<'a>(&'a self, operation_id: &'a str) -> BoxToolFuture<'a, ()>;

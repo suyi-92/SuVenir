@@ -1,5 +1,5 @@
 import React from 'react';
-import { CodeCard } from '@sukit/workbench';
+import { HighlightedCodeCard } from './codeHighlight.tsx';
 import {
   parseMarkdownBlocks,
   parseWorkspaceFileRef,
@@ -73,13 +73,12 @@ export function MarkdownContent({
       {blocks.map((block, idx) => {
         if (block.type === 'code') {
           return (
-            <div key={idx} onClick={(e) => {
-              if ((e.target as HTMLElement).closest('button') && onCopyCode) {
-                onCopyCode(block.code);
-              }
-            }}>
-              <CodeCard code={block.code} language={block.language} />
-            </div>
+            <HighlightedCodeCard
+              key={idx}
+              code={block.code}
+              language={block.language}
+              onCopyCode={onCopyCode}
+            />
           );
         }
 

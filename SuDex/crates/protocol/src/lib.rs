@@ -1722,6 +1722,7 @@ pub enum ActionState {
 pub enum ApprovalChoice {
     ApproveOnce,
     ApproveForThread,
+    ApprovePrefix,
     Reject,
 }
 
@@ -1758,6 +1759,8 @@ pub struct WorkspaceInfo {
     pub display_name: Option<String>,
     #[serde(default)]
     pub is_git_repo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_branch: Option<String>,
     #[serde(default)]
     pub has_sukit_skill: bool,
     #[serde(default)]
@@ -1949,6 +1952,8 @@ pub enum ConversationItem {
         plan_digest: String,
         #[serde(default)]
         diff_preview: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suggested_prefix: Option<String>,
         #[serde(default)]
         decision: Option<ApprovalChoice>,
         #[serde(default)]
@@ -2352,6 +2357,10 @@ pub struct ThreadSummary {
     pub scope_label: Option<String>,
     #[serde(default)]
     pub workspace_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_base_root: Option<String>,
     #[serde(default)]
     pub pinned: bool,
     pub active_provider_id: String,
@@ -2382,6 +2391,10 @@ pub struct ThreadSnapshot {
     pub scope_label: Option<String>,
     #[serde(default)]
     pub workspace_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_base_root: Option<String>,
     #[serde(default)]
     pub pinned: bool,
     pub active_provider_id: String,
@@ -2420,6 +2433,8 @@ pub struct CreateThreadInput {
     #[serde(default)]
     pub workspace_root: Option<String>,
     #[serde(default)]
+    pub isolate_worktree: bool,
+    #[serde(default)]
     pub provider_id: Option<String>,
     #[serde(default)]
     pub model_id: Option<String>,
@@ -2429,6 +2444,14 @@ pub struct CreateThreadInput {
     pub approval_mode: Option<ApprovalMode>,
     #[serde(default)]
     pub context_window_override: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IsolateThreadWorktreeInput {
+    pub thread_id: String,
+    #[serde(default)]
+    pub branch_hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

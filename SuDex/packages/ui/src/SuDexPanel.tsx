@@ -9,6 +9,7 @@ import {
   Copy,
   CornerDownRight,
   Download,
+  Eye,
   FileCode2,
   FileDiff,
   Folder,
@@ -69,11 +70,24 @@ import {
 import { ComposerCard, DiffView } from '@sukit/workbench';
 import { resolveEndpointPreview, sanitizeUrlForDisplay } from './endpointPreview.ts';
 import {
-  McpSettingsTab,
-  PromptsSettingsTab,
-  SkillsSettingsTab,
-} from './ExtensionsSettingsTabs.tsx';
+  ArtifactPreviewPane,
+  detectCodeArtifactKind,
+  type ThreadArtifactItem,
+} from './panel/ArtifactPreviewPane.tsx';
+import { DiffViewerCard, type DiffRenderMode } from './panel/DiffSplitView.tsx';
+import { InspectorRail } from './panel/InspectorRail.tsx';
+import { UserInputRequestCard } from './panel/UserInputRequestCard.tsx';
 import { isImeComposing, shouldSubmitComposerKey } from './ime.ts';
+
+const LazyMcpSettingsTab = React.lazy(() =>
+  import('./ExtensionsSettingsTabs.tsx').then((m) => ({ default: m.McpSettingsTab })),
+);
+const LazyPromptsSettingsTab = React.lazy(() =>
+  import('./ExtensionsSettingsTabs.tsx').then((m) => ({ default: m.PromptsSettingsTab })),
+);
+const LazySkillsSettingsTab = React.lazy(() =>
+  import('./ExtensionsSettingsTabs.tsx').then((m) => ({ default: m.SkillsSettingsTab })),
+);
 import {
   MarkdownContent,
   parseMarkdownBlocks,
@@ -93,7 +107,6 @@ import type {
   ActionState,
   ApprovalChoice,
   ApprovalMode,
-  AskUserQuestion,
   ConversationItem,
   FilePreviewResult,
   ForkMode,
@@ -562,6 +575,7 @@ const ALLOWED_IMAGE_MIMES = new Set([
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGES_PER_TURN = 4;
 const MAX_REFERENCED_FILES = 6;
+const TRANSCRIPT_WINDOW_SIZE = 60;
 
 interface SlashCommandDef {
   command: '/compact' | '/new' | '/clear';
@@ -1564,9 +1578,14 @@ export function SuDexPanel({
     [],
   );
   const [changesDrawerOpen, setChangesDrawerOpen] = React.useState(false);
-  const [changesDrawerTab, setChangesDrawerTab] = React.useState<'net' | 'steps' | 'preview'>(
-    'net',
-  );
+  const [changesDrawerTab, setChangesDrawerTab] = React.useState<
+    'net' | 'steps' | 'preview' | 'artifact'
+  >('net');
+  const [diffRenderMode, setDiffRenderMode] = React.useState<DiffRenderMode>('unified');
+  const [selectedArtifactId, setSelectedArtifactId] = React.useState<string | null>(null);
+  const [draftIsolateWorktree, setDraftIsolateWorktree] = React.useState(false);
+  const [isolatingWorktree, setIsolatingWorktree] = React.useState(false);
+  const [showAllTranscript, setShowAllTranscript] = React.useState(false);
   const [filePreview, setFilePreview] = React.useState<FilePreviewResult | null>(null);
   const [filePreviewLoading, setFilePreviewLoading] = React.useState(false);
   const [filePreviewError, setFilePreviewError] = React.useState<string | null>(null);
@@ -1649,7 +1668,9 @@ export function SuDexPanel({
     setFilePreview(null);
     setFilePreviewError(null);
     setFilePreviewLoading(false);
-    setChangesDrawerTab((cur) => (cur === 'preview' ? 'net' : cur));
+    setSelectedArtifactId(null);
+    setShowAllTranscript(false);
+    setChangesDrawerTab((cur) => (cur === 'preview' || cur === 'artifact' ? 'net' : cur));
   }, [snapshot?.id]);
 
   React.useEffect(() => {
@@ -1786,6 +1807,7 @@ export function SuDexPanel({
       });
       if (options?.resetTargetDraft) {
         setDraftContextWindowOverride(null);
+        setDraftIsolateWorktree(false);
         setFastMode(false);
       }
       setDraftProviderId((cur) => snapshot?.activeProviderId ?? cur);
@@ -2190,6 +2212,8 @@ export function SuDexPanel({
                           ...prev,
                           contextUsage: fresh.contextUsage,
                           workspaceRoot: fresh.workspaceRoot,
+                          worktreeBranch: fresh.worktreeBranch ?? prev.worktreeBranch,
+                          worktreeBaseRoot: fresh.worktreeBaseRoot ?? prev.worktreeBaseRoot,
                           queuedPrompts: fresh.queuedPrompts ?? prev.queuedPrompts,
                           todos: fresh.todos ?? prev.todos,
                           netFileDiffs: fresh.netFileDiffs ?? prev.netFileDiffs,
@@ -2227,6 +2251,8 @@ export function SuDexPanel({
               ...prev,
               title: payload.summary.title,
               workspaceRoot: payload.summary.workspaceRoot ?? prev.workspaceRoot,
+              worktreeBranch: payload.summary.worktreeBranch ?? prev.worktreeBranch,
+              worktreeBaseRoot: payload.summary.worktreeBaseRoot ?? prev.worktreeBaseRoot,
               activeProviderId: payload.summary.activeProviderId,
               activeModelId: payload.summary.activeModelId,
               pendingModelSwitch: payload.summary.pendingModelSwitch,
@@ -2260,6 +2286,10 @@ export function SuDexPanel({
     const target = container.querySelector<HTMLElement>(
       `[data-sudex-item-id="${CSS.escape(highlightedItemId)}"]`,
     );
+    if (!target && !showAllTranscript && (snapshot?.items.length ?? 0) > TRANSCRIPT_WINDOW_SIZE) {
+      setShowAllTranscript(true);
+      return;
+    }
     if (target) {
       programmaticScrollRef.current = true;
       target.scrollIntoView({ block: 'center' });
@@ -2271,12 +2301,21 @@ export function SuDexPanel({
       setHighlightedItemId(null);
     }, 2600);
     return () => clearTimeout(timer);
-  }, [view, highlightedItemId, snapshot?.id]);
+  }, [view, highlightedItemId, showAllTranscript, snapshot?.id, snapshot?.items.length]);
 
   const activeWorkspaceFilter = React.useMemo(() => {
-    const root = snapshot?.workspaceRoot?.trim() || defaultWorkspaceRoot?.trim() || '';
+    const root =
+      snapshot?.worktreeBaseRoot?.trim() ||
+      snapshot?.workspaceRoot?.trim() ||
+      defaultWorkspaceRoot?.trim() ||
+      '';
     return historyCurrentProjectOnly && root ? root : null;
-  }, [defaultWorkspaceRoot, historyCurrentProjectOnly, snapshot?.workspaceRoot]);
+  }, [
+    defaultWorkspaceRoot,
+    historyCurrentProjectOnly,
+    snapshot?.workspaceRoot,
+    snapshot?.worktreeBaseRoot,
+  ]);
 
   // Load history overview & debounced search when in history view
   React.useEffect(() => {
@@ -3011,6 +3050,7 @@ export function SuDexPanel({
             approvalMode: effectiveApprovalMode,
             fastMode,
             contextWindowOverride: draftContextWindowOverride,
+            isolateWorktree: draftIsolateWorktree,
           });
           if (fastMode && !created.fastMode && client.updateThreadSettings) {
             created = await client.updateThreadSettings({
@@ -3019,6 +3059,7 @@ export function SuDexPanel({
             });
           }
           setDraftContextWindowOverride(null);
+          setDraftIsolateWorktree(false);
           targetThreadId = created.id;
           sessionDraftsRef.current.delete(prevDraftKey);
           activeThreadIdRef.current = created.id;
@@ -3097,6 +3138,7 @@ export function SuDexPanel({
       defaultScopeLabel,
       defaultWorkspaceRoot,
       draftContextWindowOverride,
+      draftIsolateWorktree,
       effectiveReasoningEffort,
       executeSlashCommand,
       fastMode,
@@ -4832,19 +4874,15 @@ export function SuDexPanel({
     return historyOverview.groups
       .map((g) => ({
         ...g,
-        threads: g.threads.filter((th) => normalizeWorkspaceKey(th.workspaceRoot) === filterKey),
+        threads: g.threads.filter(
+          (th) => normalizeWorkspaceKey(th.worktreeBaseRoot ?? th.workspaceRoot) === filterKey,
+        ),
       }))
       .filter((g) => g.threads.length > 0);
   }, [activeWorkspaceFilter, historyOverview.groups]);
 
-  const threadArtifacts = React.useMemo(() => {
-    const out: Array<{
-      id: string;
-      itemId: string;
-      label: string;
-      kind: 'diff' | 'table' | 'code';
-      content: string;
-    }> = [];
+  const threadArtifacts = React.useMemo<ThreadArtifactItem[]>(() => {
+    const out: ThreadArtifactItem[] = [];
     for (const it of snapshot?.items ?? []) {
       if (
         it.kind === 'action' &&
@@ -4867,17 +4905,45 @@ export function SuDexPanel({
       } else if (it.kind === 'assistantMessage' && it.text.trim()) {
         const blocks = parseMarkdownBlocks(it.text);
         let codeIdx = 0;
+        let htmlIdx = 0;
+        let svgIdx = 0;
         let tableIdx = 0;
         for (const blk of blocks) {
           if (blk.type === 'code' && blk.code.trim()) {
-            codeIdx += 1;
-            out.push({
-              id: `code-${it.id}-${codeIdx}`,
-              itemId: it.id,
-              label: blk.language ? `代码片段 (${blk.language})` : `代码片段 #${codeIdx}`,
-              kind: 'code',
-              content: blk.code,
-            });
+            const detected = detectCodeArtifactKind(blk.language, blk.code);
+            if (detected.kind === 'html') {
+              htmlIdx += 1;
+              out.push({
+                id: `html-${it.id}-${htmlIdx}`,
+                itemId: it.id,
+                label: `${detected.labelPrefix} #${htmlIdx}`,
+                kind: 'html',
+                language: blk.language || 'html',
+                content: blk.code,
+              });
+            } else if (detected.kind === 'svg') {
+              svgIdx += 1;
+              out.push({
+                id: `svg-${it.id}-${svgIdx}`,
+                itemId: it.id,
+                label: `${detected.labelPrefix} #${svgIdx}`,
+                kind: 'svg',
+                language: blk.language || 'svg',
+                content: blk.code,
+              });
+            } else {
+              codeIdx += 1;
+              out.push({
+                id: `code-${it.id}-${codeIdx}`,
+                itemId: it.id,
+                label: blk.language
+                  ? `${detected.labelPrefix} (${blk.language})`
+                  : `${detected.labelPrefix} #${codeIdx}`,
+                kind: detected.kind,
+                language: blk.language,
+                content: blk.code,
+              });
+            }
           } else if (blk.type === 'table' && blk.rows.length > 0) {
             tableIdx += 1;
             out.push({
@@ -4885,14 +4951,23 @@ export function SuDexPanel({
               itemId: it.id,
               label: `数据表格 (${blk.rows.length} 行)`,
               kind: 'table',
+              language: 'markdown',
               content: serializeMarkdownTable(blk),
             });
           }
         }
       }
     }
-    return out.slice(-5).reverse();
+    return out.slice(-6).reverse();
   }, [snapshot?.items]);
+
+  const selectedArtifact = React.useMemo<ThreadArtifactItem | null>(() => {
+    if (selectedArtifactId) {
+      const exact = threadArtifacts.find((a) => a.id === selectedArtifactId);
+      if (exact) return exact;
+    }
+    return threadArtifacts.find((a) => a.kind !== 'diff') ?? null;
+  }, [selectedArtifactId, threadArtifacts]);
 
   const subagentExecutionSummary = React.useMemo(() => {
     const items: Array<{
@@ -4964,13 +5039,15 @@ export function SuDexPanel({
     const target = container.querySelector<HTMLElement>(
       `[data-sudex-item-id="${CSS.escape(itemId)}"]`,
     );
-    if (target) {
-      programmaticScrollRef.current = true;
-      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      requestAnimationFrame(() => {
-        programmaticScrollRef.current = false;
-      });
+    if (!target) {
+      setShowAllTranscript(true);
+      return;
     }
+    programmaticScrollRef.current = true;
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    requestAnimationFrame(() => {
+      programmaticScrollRef.current = false;
+    });
   }, []);
 
   const handleExportThreadMarkdown = React.useCallback(() => {
@@ -5026,10 +5103,49 @@ export function SuDexPanel({
   const isEmptyThread = !snapshot || snapshot.items.length === 0;
   const isEmptyHero = presentation === 'workspace' && isEmptyThread && !pendingConsent;
   const threadWorkspaceRoot = snapshot?.workspaceRoot?.trim() || defaultWorkspaceRoot?.trim() || '';
+  const threadProjectRoot =
+    snapshot?.worktreeBaseRoot?.trim() || threadWorkspaceRoot;
   const threadWorkspaceTag = React.useMemo(() => {
-    if (!threadWorkspaceRoot) return null;
-    return formatProjectBadge(threadWorkspaceRoot, null);
-  }, [threadWorkspaceRoot]);
+    if (!threadProjectRoot) return null;
+    return formatProjectBadge(threadProjectRoot, null);
+  }, [threadProjectRoot]);
+
+  const canToggleWorktreeIsolation = Boolean(
+    presentation === 'workspace' &&
+      client.isolateThreadWorktree &&
+      threadProjectRoot &&
+      (!snapshot || (snapshot.turns.length === 0 && !snapshot.worktreeBranch)),
+  );
+
+  const handleToggleOrIsolateWorktree = React.useCallback(async () => {
+    if (!snapshot) {
+      setDraftIsolateWorktree((prev) => !prev);
+      return;
+    }
+    if (snapshot.worktreeBranch || snapshot.turns.length > 0 || !client.isolateThreadWorktree) {
+      return;
+    }
+    setIsolatingWorktree(true);
+    setStatusBanner(null);
+    try {
+      const next = await client.isolateThreadWorktree({ threadId: snapshot.id });
+      if (activeThreadIdRef.current === snapshot.id) {
+        latestSeqRef.current = Math.max(latestSeqRef.current, next.latestSeq);
+        setSnapshot(next);
+      }
+      onThreadsChangedRef.current?.();
+      if (next.worktreeBranch) {
+        toast(`已切换至独立 Worktree 分支 ${next.worktreeBranch}`, { tone: 'positive' });
+      }
+    } catch (err) {
+      setStatusBanner({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setIsolatingWorktree(false);
+    }
+  }, [client, snapshot, toast]);
 
   const headerTitle =
     view === 'history'
@@ -5543,6 +5659,30 @@ export function SuDexPanel({
                     })}
                   </div>
                 </Popover>
+              ) : null}
+              {canToggleWorktreeIsolation ? (
+                <Tooltip
+                  content={
+                    draftIsolateWorktree
+                      ? '已开启独立 Git Worktree 隔离（首轮自动新建分支与工作树，点击关闭）'
+                      : '为本会话创建独立 Git Worktree 分支，与主目录互不干扰并行改码'
+                  }
+                >
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    className="sudex-composer-worktree-btn"
+                    data-active={draftIsolateWorktree ? 'true' : undefined}
+                    loading={isolatingWorktree}
+                    icon={<GitBranch size={13} strokeWidth={1.85} />}
+                    onClick={() => void handleToggleOrIsolateWorktree()}
+                    data-testid="sudex-isolate-worktree-btn"
+                  >
+                    <span className="sudex-footer-btn-text">
+                      {draftIsolateWorktree ? 'Worktree 隔离' : '独立分支'}
+                    </span>
+                  </Button>
+                </Tooltip>
               ) : null}
               {isAwaitingApproval ? (
                 <Badge tone="accent">等待审批确认</Badge>
@@ -6127,6 +6267,20 @@ export function SuDexPanel({
                 >
                   {headerTitle}
                 </div>
+                {view === 'chat' && snapshot?.worktreeBranch ? (
+                  <Tooltip
+                    content={`独立 Git Worktree 分支：${snapshot.worktreeBranch}（目录：${snapshot.workspaceRoot ?? ''}）`}
+                    side="bottom"
+                  >
+                    <span
+                      className="sudex-header-wt-badge"
+                      data-testid="sudex-worktree-badge"
+                    >
+                      <GitBranch size={11.5} strokeWidth={1.85} aria-hidden="true" />
+                      <span>{snapshot.worktreeBranch}</span>
+                    </span>
+                  </Tooltip>
+                ) : null}
               </>
             )}
             {view === 'chat' && isAwaitingApproval ? (
@@ -6533,25 +6687,46 @@ export function SuDexPanel({
                         );
                       };
 
-                      return entries.map((entry) => {
-                        if (entry.type === 'single') {
-                          return renderSingleItem(entry.item);
-                        }
-                        const containsHighlighted = Boolean(
-                          highlightedItemId &&
-                            entry.items.some((inner) => inner.id === highlightedItemId),
-                        );
-                        return (
-                          <TurnProcessGroup
-                            key={entry.id}
-                            summaryLabel={entry.summaryLabel}
-                            defaultOpen={entry.defaultOpen}
-                            forceOpen={containsHighlighted}
-                          >
-                            {entry.items.map((inner) => renderSingleItem(inner))}
-                          </TurnProcessGroup>
-                        );
-                      });
+                      const shouldWindow =
+                        !showAllTranscript && entries.length > TRANSCRIPT_WINDOW_SIZE;
+                      const visibleEntries = shouldWindow
+                        ? entries.slice(entries.length - TRANSCRIPT_WINDOW_SIZE)
+                        : entries;
+                      const hiddenEntryCount = entries.length - visibleEntries.length;
+
+                      return (
+                        <>
+                          {hiddenEntryCount > 0 ? (
+                            <button
+                              type="button"
+                              className="sudex-transcript-older-btn"
+                              onClick={() => setShowAllTranscript(true)}
+                              data-testid="sudex-transcript-load-older"
+                            >
+                              {`展开更早的 ${hiddenEntryCount} 组对话记录`}
+                            </button>
+                          ) : null}
+                          {visibleEntries.map((entry) => {
+                            if (entry.type === 'single') {
+                              return renderSingleItem(entry.item);
+                            }
+                            const containsHighlighted = Boolean(
+                              highlightedItemId &&
+                                entry.items.some((inner) => inner.id === highlightedItemId),
+                            );
+                            return (
+                              <TurnProcessGroup
+                                key={entry.id}
+                                summaryLabel={entry.summaryLabel}
+                                defaultOpen={entry.defaultOpen}
+                                forceOpen={containsHighlighted}
+                              >
+                                {entry.items.map((inner) => renderSingleItem(inner))}
+                              </TurnProcessGroup>
+                            );
+                          })}
+                        </>
+                      );
                     })()}
                   </div>
                 )}
@@ -6621,150 +6796,81 @@ export function SuDexPanel({
           !isEmptyThread &&
           inspectorCardOpen &&
           !changesDrawerOpen ? (
-            <aside
-              className="sudex-inspector-rail"
-              aria-label="输出内容与子智能体概览"
-              data-testid="sudex-inspector-rail"
-            >
-              <div className="sudex-inspector-card" data-testid="sudex-inspector-card">
-                <div className="sudex-inspector-section">
-                  <div className="sudex-inspector-head">
-                    <span className="sudex-inspector-title">输出内容</span>
-                    <Tooltip
-                      content={
-                        threadArtifacts.length > 0
-                          ? '复制最新输出产物'
-                          : '创建结构化输出内容'
-                      }
-                      side="left"
-                    >
-                      <IconButton
-                        icon={<Plus size={13} strokeWidth={1.8} />}
-                        label="创建输出内容"
-                        variant="ghost"
-                        size="xs"
-                        onClick={handleQuickCreateOutput}
-                        data-testid="sudex-inspector-add-output"
-                      />
-                    </Tooltip>
-                  </div>
-                  {threadArtifacts.length > 0 ? (
-                    <div className="sudex-inspector-artifact-list">
-                      {threadArtifacts.map((art) => (
-                        <button
-                          key={art.id}
-                          type="button"
-                          className="sudex-inspector-artifact-btn"
-                          onClick={() => {
-                            if (art.kind === 'diff') {
-                              setChangesDrawerOpen(true);
-                            } else {
-                              jumpToTranscriptItem(art.itemId);
-                            }
-                          }}
-                        >
-                          <FileCode2 size={12} strokeWidth={1.7} aria-hidden="true" />
-                          <span>{art.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      className="sudex-inspector-empty-btn"
-                      onClick={handleQuickCreateOutput}
-                    >
-                      创建输出内容
-                    </button>
-                  )}
-                </div>
-
-                <div className="sudex-inspector-divider" role="separator" />
-
-                <div className="sudex-inspector-section">
-                  <div className="sudex-inspector-head">
-                    <span className="sudex-inspector-title">子智能体</span>
-                    <span
-                      className="sudex-inspector-count-badge"
-                      data-running={subagentExecutionSummary.runningCount > 0 ? 'true' : undefined}
-                      data-testid="sudex-inspector-subagent-summary"
-                    >
-                      {subagentExecutionSummary.runningCount > 0
-                        ? `${subagentExecutionSummary.runningCount} 运行中…`
-                        : `${subagentExecutionSummary.completedCount} 完成`}
-                    </span>
-                  </div>
-                  {subagentExecutionSummary.items.length > 0 ? (
-                    <div
-                      className="sudex-inspector-subagent-list"
-                      data-testid="sudex-inspector-subagent-list"
-                    >
-                      {subagentExecutionSummary.items.map((sub) => (
-                        <button
-                          key={sub.id}
-                          type="button"
-                          className="sudex-inspector-subagent-item"
-                          onClick={() => jumpToTranscriptItem(sub.id)}
-                          title={sub.detail ? `${sub.title} · ${sub.detail}` : sub.title}
-                          data-testid={`sudex-subagent-row-${sub.role}`}
-                        >
-                          <span className="sudex-subagent-role-pill" data-role={sub.role}>
-                            {sub.role === 'review' ? '审查' : '探索'}
-                          </span>
-                          <span className="sudex-inspector-subagent-title">{sub.title}</span>
-                          <span
-                            className="sudex-inspector-subagent-state"
-                            data-state={sub.state}
-                            aria-hidden="true"
-                          >
-                            {sub.state === 'running' || sub.state === 'queued' ? (
-                              <Spinner size={12} />
-                            ) : sub.state === 'succeeded' ? (
-                              <Check size={12} strokeWidth={2} />
-                            ) : (
-                              <X size={12} strokeWidth={2} />
-                            )}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="sudex-inspector-subagent-empty">暂无运行记录</div>
-                  )}
-                </div>
-              </div>
-            </aside>
+            <InspectorRail
+              artifacts={threadArtifacts}
+              subagents={subagentExecutionSummary.items}
+              runningSubagentCount={subagentExecutionSummary.runningCount}
+              completedSubagentCount={subagentExecutionSummary.completedCount}
+              onQuickCreateOutput={handleQuickCreateOutput}
+              onOpenArtifact={(art) => {
+                if (art.kind === 'diff') {
+                  setChangesDrawerOpen(true);
+                  setChangesDrawerTab('net');
+                } else {
+                  setSelectedArtifactId(art.id);
+                  setChangesDrawerOpen(true);
+                  setChangesDrawerTab('artifact');
+                }
+              }}
+              onJumpToSubagent={jumpToTranscriptItem}
+            />
           ) : null}
 
           {changesDrawerOpen ? (
             <aside
               className="sudex-changes-drawer"
+              data-wide={
+                diffRenderMode === 'split' || changesDrawerTab === 'artifact'
+                  ? 'true'
+                  : undefined
+              }
               data-testid="sudex-changes-drawer"
               aria-label="本会话代码变更与源码预览"
             >
               <div className="sudex-changes-drawer-head">
                 <Inline gap={2}>
-                  {changesDrawerTab === 'preview' ? (
+                  {changesDrawerTab === 'artifact' ? (
+                    <Eye size={14} strokeWidth={1.75} />
+                  ) : changesDrawerTab === 'preview' ? (
                     <FileCode2 size={14} strokeWidth={1.75} />
                   ) : (
                     <FileDiff size={14} strokeWidth={1.7} />
                   )}
                   <Text size="label">
-                    {changesDrawerTab === 'preview'
-                      ? '源码证据预览'
-                      : `本会话变更 (${changesCount})`}
+                    {changesDrawerTab === 'artifact'
+                      ? '产物预览与源码'
+                      : changesDrawerTab === 'preview'
+                        ? '源码证据预览'
+                        : `本会话变更 (${changesCount})`}
                   </Text>
                 </Inline>
-                <IconButton
-                  icon={<X size={13} strokeWidth={1.8} />}
-                  size="xs"
-                  variant="ghost"
-                  label="关闭变更抽屉"
-                  onClick={() => setChangesDrawerOpen(false)}
-                />
+                <Inline gap={1}>
+                  {(changesDrawerTab === 'net' || changesDrawerTab === 'steps') &&
+                  (changesCount > 0 || threadDiffActions.length > 0) ? (
+                    <SegmentedControl
+                      size="sm"
+                      aria-label="差异排版切换"
+                      value={diffRenderMode}
+                      onValueChange={(next) => setDiffRenderMode(next as DiffRenderMode)}
+                      options={[
+                        { value: 'unified', label: '统一' },
+                        { value: 'split', label: '并排' },
+                      ]}
+                    />
+                  ) : null}
+                  <IconButton
+                    icon={<X size={13} strokeWidth={1.8} />}
+                    size="xs"
+                    variant="ghost"
+                    label="关闭变更抽屉"
+                    onClick={() => setChangesDrawerOpen(false)}
+                  />
+                </Inline>
               </div>
 
               {changesCount > 0 ||
+              selectedArtifact !== null ||
+              changesDrawerTab === 'artifact' ||
               filePreview !== null ||
               filePreviewLoading ||
               filePreviewError !== null ? (
@@ -6774,13 +6880,16 @@ export function SuDexPanel({
                     aria-label="变更审阅视图切换"
                     value={changesDrawerTab}
                     onValueChange={(next) =>
-                      setChangesDrawerTab(next as 'net' | 'steps' | 'preview')
+                      setChangesDrawerTab(next as 'net' | 'steps' | 'preview' | 'artifact')
                     }
                     options={[
                       { value: 'net', label: `按文件净变更 (${changesCount})` },
                       { value: 'steps', label: `逐次记录 (${threadDiffActions.length})` },
                       ...(filePreview || filePreviewLoading || filePreviewError
                         ? [{ value: 'preview', label: '源码预览' }]
+                        : []),
+                      ...(selectedArtifact || changesDrawerTab === 'artifact'
+                        ? [{ value: 'artifact', label: '产物预览' }]
                         : []),
                     ]}
                   />
@@ -6791,7 +6900,21 @@ export function SuDexPanel({
                 ref={previewContainerRef}
                 className="sudex-changes-drawer-body sk-scroll"
               >
-                {changesDrawerTab === 'preview' ? (
+                {changesDrawerTab === 'artifact' ? (
+                  selectedArtifact ? (
+                    <ArtifactPreviewPane
+                      artifact={selectedArtifact}
+                      onJumpToItem={jumpToTranscriptItem}
+                      onCopySuccess={(lbl) => toast(`已复制「${lbl}」`, { tone: 'positive' })}
+                    />
+                  ) : (
+                    <EmptyState
+                      icon={<Eye size={16} strokeWidth={1.7} />}
+                      title="暂无可预览产物"
+                      description="当模型输出 HTML、SVG、表格或代码块后，可从右侧输出内容一键打开预览。"
+                    />
+                  )
+                ) : changesDrawerTab === 'preview' ? (
                   filePreviewLoading ? (
                     <div className="sudex-thinking-placeholder">
                       <Spinner size={14} />
@@ -6849,7 +6972,12 @@ export function SuDexPanel({
                 ) : changesDrawerTab === 'steps' ? (
                   threadDiffActions.length > 0 ? (
                     threadDiffActions.map((act) => (
-                      <DiffView key={act.id} filename={act.targetLabel} diff={act.diffPreview!} />
+                      <DiffViewerCard
+                        key={act.id}
+                        filename={act.targetLabel}
+                        diff={act.diffPreview!}
+                        mode={diffRenderMode}
+                      />
                     ))
                   ) : (
                     <EmptyState
@@ -6928,12 +7056,19 @@ export function SuDexPanel({
                         </div>
                       ) : null}
 
-                      {entry.unifiedDiff ? <DiffView diff={entry.unifiedDiff} /> : null}
+                      {entry.unifiedDiff ? (
+                        <DiffViewerCard diff={entry.unifiedDiff} mode={diffRenderMode} />
+                      ) : null}
                     </div>
                   ))
                 ) : threadDiffActions.length > 0 ? (
                   threadDiffActions.map((act) => (
-                    <DiffView key={act.id} filename={act.targetLabel} diff={act.diffPreview!} />
+                    <DiffViewerCard
+                      key={act.id}
+                      filename={act.targetLabel}
+                      diff={act.diffPreview!}
+                      mode={diffRenderMode}
+                    />
                   ))
                 ) : (
                   <EmptyState
@@ -7171,27 +7306,38 @@ export function SuDexPanel({
                   </div>
                 ) : null}
 
-                {customizeTab === 'mcp' && client.listMcpServers ? (
-                  <McpSettingsTab
-                    client={client}
-                    servers={mcpServers}
-                    onReload={refreshMcpServers}
-                    flatStage
-                    externalSelectedServerId={externalSelectedMcpId}
-                    onExternalSelectHandled={onExternalSelectMcpHandled}
-                  />
-                ) : null}
+                <React.Suspense
+                  fallback={
+                    <div className="sudex-thinking-placeholder">
+                      <Spinner size={14} />
+                      <Text size="small" tone="muted">
+                        正在加载扩展模块…
+                      </Text>
+                    </div>
+                  }
+                >
+                  {customizeTab === 'mcp' && client.listMcpServers ? (
+                    <LazyMcpSettingsTab
+                      client={client}
+                      servers={mcpServers}
+                      onReload={refreshMcpServers}
+                      flatStage
+                      externalSelectedServerId={externalSelectedMcpId}
+                      onExternalSelectHandled={onExternalSelectMcpHandled}
+                    />
+                  ) : null}
 
-                {customizeTab === 'skills' && client.listSkills ? (
-                  <SkillsSettingsTab
-                    client={client}
-                    overview={skillsOverview}
-                    loading={loadingSkills}
-                    onReload={() => refreshSkills({ throwOnError: true })}
-                    onOverviewChange={setSkillsOverview}
-                    flatStage
-                  />
-                ) : null}
+                  {customizeTab === 'skills' && client.listSkills ? (
+                    <LazySkillsSettingsTab
+                      client={client}
+                      overview={skillsOverview}
+                      loading={loadingSkills}
+                      onReload={() => refreshSkills({ throwOnError: true })}
+                      onOverviewChange={setSkillsOverview}
+                      flatStage
+                    />
+                  ) : null}
+                </React.Suspense>
               </Stack>
             </div>
           </div>
@@ -7503,14 +7649,22 @@ export function SuDexPanel({
                 ) : null}
 
                 {settingsTab === 'skills' && client.listSkills ? (
-                  <SkillsSettingsTab
-                    client={client}
-                    overview={skillsOverview}
-                    loading={loadingSkills}
-                    onReload={() => refreshSkills({ throwOnError: true })}
-                    onOverviewChange={setSkillsOverview}
-                    flatStage={hideSubViewChrome}
-                  />
+                  <React.Suspense
+                    fallback={
+                      <div className="sudex-thinking-placeholder">
+                        <Spinner size={14} />
+                      </div>
+                    }
+                  >
+                    <LazySkillsSettingsTab
+                      client={client}
+                      overview={skillsOverview}
+                      loading={loadingSkills}
+                      onReload={() => refreshSkills({ throwOnError: true })}
+                      onOverviewChange={setSkillsOverview}
+                      flatStage={hideSubViewChrome}
+                    />
+                  </React.Suspense>
                 ) : null}
 
                 {settingsTab === 'prompts' && client.listPrompts ? (
@@ -7525,21 +7679,37 @@ export function SuDexPanel({
                         </div>
                       </div>
                     ) : null}
-                    <PromptsSettingsTab
-                      client={client}
-                      overview={promptsOverview}
-                      onOverviewChange={setPromptsOverview}
-                    />
+                    <React.Suspense
+                      fallback={
+                        <div className="sudex-thinking-placeholder">
+                          <Spinner size={14} />
+                        </div>
+                      }
+                    >
+                      <LazyPromptsSettingsTab
+                        client={client}
+                        overview={promptsOverview}
+                        onOverviewChange={setPromptsOverview}
+                      />
+                    </React.Suspense>
                   </div>
                 ) : null}
 
                 {settingsTab === 'mcp' && client.listMcpServers ? (
-                  <McpSettingsTab
-                    client={client}
-                    servers={mcpServers}
-                    onReload={refreshMcpServers}
-                    flatStage={hideSubViewChrome}
-                  />
+                  <React.Suspense
+                    fallback={
+                      <div className="sudex-thinking-placeholder">
+                        <Spinner size={14} />
+                      </div>
+                    }
+                  >
+                    <LazyMcpSettingsTab
+                      client={client}
+                      servers={mcpServers}
+                      onReload={refreshMcpServers}
+                      flatStage={hideSubViewChrome}
+                    />
+                  </React.Suspense>
                 ) : null}
 
                 {settingsTab === 'models' ? (
@@ -8331,6 +8501,8 @@ function formatApprovalDecisionMeta(decision: ApprovalChoice): {
       return { label: '已允许执行', tone: 'positive' };
     case 'approveForThread':
       return { label: '本会话已授权', tone: 'positive' };
+    case 'approvePrefix':
+      return { label: '已加入前缀白名单', tone: 'positive' };
     case 'reject':
       return { label: '已拒绝', tone: 'neutral' };
   }
@@ -9048,6 +9220,23 @@ function ConversationItemRow({
               >
                 允许一次
               </Button>
+              {item.suggestedPrefix ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() =>
+                    void onRespondApproval(
+                      item.approvalId,
+                      'approvePrefix',
+                      item.planDigest,
+                    )
+                  }
+                  data-testid="sudex-approve-prefix-btn"
+                >
+                  {`允许 \`${item.suggestedPrefix}\` 前缀`}
+                </Button>
+              ) : null}
               <Button
                 variant="secondary"
                 size="sm"
@@ -9155,219 +9344,6 @@ function ConversationItemRow({
       >
         <div className="sudex-notice-text">{item.text}</div>
       </Notice>
-    </div>
-  );
-}
-
-function UserInputRequestCard({
-  item,
-  highlighted,
-  isTurnRunning,
-  busy,
-  onSubmit,
-}: {
-  item: Extract<ConversationItem, { kind: 'userInputRequest' }>;
-  highlighted: boolean;
-  isTurnRunning: boolean;
-  busy: boolean;
-  onSubmit: (
-    requestId: string,
-    answers: UserQuestionAnswer[],
-    skipped: boolean,
-  ) => Promise<void>;
-}) {
-  const [selectedMap, setSelectedMap] = React.useState<Record<string, string[]>>(() => {
-    const init: Record<string, string[]> = {};
-    for (const q of item.questions) {
-      if (!q.multiSelect && q.options.length > 0) {
-        const rec = q.options.find(
-          (o) => o.label.includes('推荐') || /recommended/i.test(o.label),
-        );
-        init[q.id] = [rec ? rec.label : q.options[0]!.label];
-      } else {
-        init[q.id] = [];
-      }
-    }
-    return init;
-  });
-  const [customMap, setCustomMap] = React.useState<Record<string, string>>({});
-
-  if (item.skipped) {
-    return (
-      <div
-        className="sudex-item-wrap sudex-approval-receipt"
-        data-sudex-item-id={item.id}
-        data-highlighted={highlighted ? 'true' : undefined}
-        data-testid="sudex-ask-user-receipt"
-      >
-        <Badge tone="neutral">已跳过提问</Badge>
-        <span className="sudex-approval-receipt-text">
-          {`${item.title}（已交由 SuDex 自行决策）`}
-        </span>
-      </div>
-    );
-  }
-
-  if (item.answers && item.answers.length > 0) {
-    const summaryText = item.answers
-      .flatMap((a) => [
-        ...a.selectedOptions,
-        ...(a.customText && a.customText.trim() ? [`补充：${a.customText.trim()}`] : []),
-      ])
-      .join(' · ');
-    return (
-      <div
-        className="sudex-item-wrap sudex-approval-receipt"
-        data-sudex-item-id={item.id}
-        data-highlighted={highlighted ? 'true' : undefined}
-        data-testid="sudex-ask-user-receipt"
-      >
-        <Badge tone="positive">已确认选项</Badge>
-        <span className="sudex-approval-receipt-text">
-          {summaryText ? `${item.title}：${summaryText}` : item.title}
-        </span>
-      </div>
-    );
-  }
-
-  if (item.cancelled || !isTurnRunning) {
-    return (
-      <div
-        className="sudex-item-wrap sudex-approval-receipt"
-        data-sudex-item-id={item.id}
-        data-highlighted={highlighted ? 'true' : undefined}
-        data-testid="sudex-ask-user-receipt"
-      >
-        <Badge tone="neutral">已取消</Badge>
-        <span className="sudex-approval-receipt-text">{item.title}</span>
-      </div>
-    );
-  }
-
-  const toggleOption = (q: AskUserQuestion, label: string) => {
-    setSelectedMap((prev) => {
-      const cur = prev[q.id] ?? [];
-      if (q.multiSelect) {
-        const next = cur.includes(label)
-          ? cur.filter((v) => v !== label)
-          : [...cur, label];
-        return { ...prev, [q.id]: next };
-      }
-      return { ...prev, [q.id]: [label] };
-    });
-  };
-
-  const handleConfirm = () => {
-    const answers: UserQuestionAnswer[] = item.questions.map((q) => {
-      const sel = selectedMap[q.id] ?? [];
-      const custom = (customMap[q.id] ?? '').trim();
-      return {
-        questionId: q.id,
-        selectedOptions: sel,
-        customText: custom ? custom : null,
-      };
-    });
-    void onSubmit(item.requestId, answers, false);
-  };
-
-  return (
-    <div
-      className="sudex-item-wrap"
-      data-sudex-item-id={item.id}
-      data-highlighted={highlighted ? 'true' : undefined}
-      data-testid="sudex-ask-user-card"
-    >
-      <div className="sudex-ask-card">
-        <div className="sudex-ask-head">
-          <span className="sudex-ask-title">{item.title}</span>
-          <Badge tone="info">{`共 ${item.questions.length} 题`}</Badge>
-        </div>
-
-        <div className="sudex-ask-question-list">
-          {item.questions.map((q, qIdx) => {
-            const selected = selectedMap[q.id] ?? [];
-            return (
-              <div
-                key={q.id}
-                className="sudex-ask-question-block"
-                data-testid={`sudex-ask-question-${qIdx}`}
-              >
-                <div className="sudex-ask-question-title-row">
-                  {q.header ? (
-                    <span className="sudex-ask-q-header-pill">{q.header}</span>
-                  ) : null}
-                  <span className="sudex-ask-q-mode-hint">
-                    {q.multiSelect ? '可多选' : '单选'}
-                  </span>
-                </div>
-                <div className="sudex-ask-q-text">{q.question}</div>
-                <div className="sudex-ask-options">
-                  {q.options.map((opt, oIdx) => {
-                    const isSelected = selected.includes(opt.label);
-                    return (
-                      <button
-                        key={opt.label}
-                        type="button"
-                        className="sudex-ask-option-btn"
-                        data-selected={isSelected ? 'true' : undefined}
-                        disabled={busy}
-                        onClick={() => toggleOption(q, opt.label)}
-                        data-testid={`sudex-ask-opt-${qIdx}-${oIdx}`}
-                      >
-                        <span
-                          className="sudex-ask-option-indicator"
-                          data-multi={q.multiSelect ? 'true' : undefined}
-                          aria-hidden="true"
-                        >
-                          {isSelected ? <Check size={10} strokeWidth={2.6} /> : null}
-                        </span>
-                        <span className="sudex-ask-option-copy">
-                          <span className="sudex-ask-option-label">{opt.label}</span>
-                          {opt.description ? (
-                            <span className="sudex-ask-option-desc">{opt.description}</span>
-                          ) : null}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <input
-                  type="text"
-                  className="sudex-ask-custom-input"
-                  placeholder="补充说明或其他要求（可选）…"
-                  disabled={busy}
-                  value={customMap[q.id] ?? ''}
-                  onChange={(e) =>
-                    setCustomMap((prev) => ({ ...prev, [q.id]: e.target.value }))
-                  }
-                  data-testid={`sudex-ask-custom-${qIdx}`}
-                />
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="sudex-ask-footer">
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={busy}
-            onClick={() => void onSubmit(item.requestId, [], true)}
-            data-testid="sudex-ask-skip-btn"
-          >
-            跳过（交由 SuDex 决定）
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            loading={busy}
-            onClick={handleConfirm}
-            data-testid="sudex-ask-submit-btn"
-          >
-            提交确认
-          </Button>
-        </div>
-      </div>
     </div>
   );
 }

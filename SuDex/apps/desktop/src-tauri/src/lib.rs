@@ -7,8 +7,8 @@ use sudex_protocol::{
     CancelQueuedPromptInput, CompactThreadInput, CompactThreadResult, CreateThreadInput,
     EnqueuePromptInput, FetchModelsResult, FetchProviderModelsInput, FilePreviewResult,
     ForkThreadInput, HistoryOverview, HistorySearchResult, ImageAttachmentInput,
-    ImportCodexConfigResult, ImportCodexMcpResult, McpServerProfile, McpServerTestResult,
-    PromptsOverview, ProviderProfile, ProviderTestResult, ReadFilePreviewInput,
+    ImportCodexConfigResult, ImportCodexMcpResult, IsolateThreadWorktreeInput, McpServerProfile,
+    McpServerTestResult, PromptsOverview, ProviderProfile, ProviderTestResult, ReadFilePreviewInput,
     RespondApprovalInput, RespondUserInput, RevertFileInput, RevertFileResult, RuntimeEvent,
     SaveMcpServerInput, SavePromptPresetInput, SaveProviderInput, SelectModelInput,
     SelectModelResult, SetThreadPinnedInput, SetWorkspaceInput, SkillsOverview, StartTurnInput,
@@ -114,6 +114,14 @@ fn sudex_fork_thread(
     input: ForkThreadInput,
 ) -> Result<ThreadSnapshot, String> {
     runtime.fork_thread(input)
+}
+
+#[tauri::command]
+fn sudex_isolate_thread_worktree(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: IsolateThreadWorktreeInput,
+) -> Result<ThreadSnapshot, String> {
+    runtime.isolate_thread_worktree(input)
 }
 
 #[tauri::command]
@@ -510,6 +518,7 @@ pub fn run() {
                     shared_providers_path: Some(shared_providers_path),
                     extensions_path: Some(extensions_path),
                     global_skill_roots: Some(default_global_skill_roots()),
+                    worktrees_dir: None,
                 },
                 default_secret_store(),
                 Arc::new(LocalCodingToolProvider::default()),
@@ -559,6 +568,7 @@ pub fn run() {
             sudex_enqueue_prompt,
             sudex_cancel_queued_prompt,
             sudex_fork_thread,
+            sudex_isolate_thread_worktree,
             sudex_interrupt_turn,
             sudex_respond_approval,
             sudex_respond_user_input,
@@ -611,6 +621,7 @@ pub fn run() {
             if let Some(runtime) = app_handle.try_state::<Arc<SuDexRuntime>>() {
                 runtime.interrupt_all_running_turns();
                 runtime.shutdown_mcp_servers();
+                runtime.shutdown_background_processes();
             }
         }
     });

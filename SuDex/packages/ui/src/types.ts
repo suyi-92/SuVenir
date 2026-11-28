@@ -196,7 +196,11 @@ export type ActionState =
   | 'cancelled'
   | 'unknown';
 
-export type ApprovalChoice = 'approveOnce' | 'approveForThread' | 'reject';
+export type ApprovalChoice =
+  | 'approveOnce'
+  | 'approveForThread'
+  | 'approvePrefix'
+  | 'reject';
 
 export type NoticeTone = 'neutral' | 'info' | 'positive' | 'warning' | 'danger';
 
@@ -204,6 +208,7 @@ export interface WorkspaceInfo {
   rootPath: string | null;
   displayName: string | null;
   isGitRepo: boolean;
+  gitBranch?: string | null;
   hasSukitSkill: boolean;
   hasSukitChecker: boolean;
   recentWorkspaces?: string[];
@@ -371,6 +376,7 @@ export type ConversationItem =
       steps: string[];
       planDigest: string;
       diffPreview?: string | null;
+      suggestedPrefix?: string | null;
       decision: ApprovalChoice | null;
       cancelled?: boolean;
       createdAt: number;
@@ -410,6 +416,8 @@ export interface ThreadSummary {
   title: string;
   scopeLabel: string | null;
   workspaceRoot?: string | null;
+  worktreeBranch?: string | null;
+  worktreeBaseRoot?: string | null;
   pinned?: boolean;
   activeProviderId: string;
   activeModelId: string;
@@ -536,6 +544,8 @@ export interface ThreadSnapshot {
   title: string;
   scopeLabel: string | null;
   workspaceRoot?: string | null;
+  worktreeBranch?: string | null;
+  worktreeBaseRoot?: string | null;
   pinned?: boolean;
   activeProviderId: string;
   activeModelId: string;
@@ -565,6 +575,12 @@ export interface CreateThreadInput {
   approvalMode?: ApprovalMode | null;
   fastMode?: boolean | null;
   contextWindowOverride?: number | null;
+  isolateWorktree?: boolean;
+}
+
+export interface IsolateThreadWorktreeInput {
+  threadId: string;
+  branchHint?: string | null;
 }
 
 export interface StartTurnInput {
@@ -833,6 +849,7 @@ export interface SuDexClient {
   enqueuePrompt?(input: EnqueuePromptInput): Promise<ThreadSnapshot>;
   cancelQueuedPrompt?(input: CancelQueuedPromptInput): Promise<ThreadSnapshot>;
   forkThread?(input: ForkThreadInput): Promise<ThreadSnapshot>;
+  isolateThreadWorktree?(input: IsolateThreadWorktreeInput): Promise<ThreadSnapshot>;
   interruptTurn(threadId: string): Promise<ThreadSnapshot>;
   respondApproval(input: RespondApprovalInput): Promise<ThreadSnapshot>;
   respondUserInput?(input: RespondUserInput): Promise<ThreadSnapshot>;

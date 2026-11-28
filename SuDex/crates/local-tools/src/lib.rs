@@ -1,15 +1,24 @@
+pub mod bg_process;
 pub mod diff;
+pub mod execpolicy;
 pub mod path_guard;
 pub mod process;
 pub mod sukit;
+pub mod worktree;
 
+use crate::bg_process::BackgroundProcessRegistry;
 use crate::diff::generate_unified_diff;
+use crate::execpolicy::{command_matches_allowed_prefix, extract_safe_command_prefix};
 use crate::path_guard::{
     check_command_cwd_safety, resolve_workspace_path, strip_verbatim_prefix, AccessMode,
 };
 use crate::process::run_managed_process_streaming;
 use crate::sukit::{
     build_sukit_context_output, execute_sukit_check, locate_sukit_checker, locate_sukit_skill,
+};
+use crate::worktree::{
+    cleanup_managed_worktree as cleanup_managed_worktree_impl,
+    create_managed_worktree as create_managed_worktree_impl, detect_git_repo_and_branch,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -100,6 +109,7 @@ pub struct LocalCodingToolProvider {
     staged_edits: Mutex<(VecDeque<(String, String)>, HashMap<(String, String), StagedFileEdit>)>,
     staged_commands:
         Mutex<(VecDeque<(String, String)>, HashMap<(String, String), StagedCommandRun>)>,
+    bg_processes: BackgroundProcessRegistry,
     undo_records: Mutex<(VecDeque<String>, HashMap<String, UndoFileEditRecord>)>,
     call_undo_tokens: Mutex<(VecDeque<(String, String)>, HashMap<(String, String), String>)>,
     call_ledger_entries:
@@ -121,6 +131,7 @@ impl LocalCodingToolProvider {
             workspace_root: RwLock::new(None),
             staged_edits: Mutex::new((VecDeque::new(), HashMap::new())),
             staged_commands: Mutex::new((VecDeque::new(), HashMap::new())),
+            bg_processes: BackgroundProcessRegistry::new(),
             undo_records: Mutex::new((VecDeque::new(), HashMap::new())),
             call_undo_tokens: Mutex::new((VecDeque::new(), HashMap::new())),
             call_ledger_entries: Mutex::new((VecDeque::new(), HashMap::new())),
@@ -1012,6 +1023,116 @@ impl LocalCodingToolProvider {
                         artifact_ref: None,
                     })
                 }
+                "command_bg_start" => {
+                    let command = call
+                        .arguments
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| "command_bg_start 缺少非空命令参数 command".to_string())?;
+                    let label = call
+                        .arguments
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let raw_cwd = call.arguments.get("cwd").and_then(Value::as_str);
+                    let resolved_cwd =
+                        resolve_workspace_path(&root, raw_cwd, true, AccessMode::Read)?;
+                    check_command_cwd_safety(&resolved_cwd.full_path)?;
+                    validate_command_safety(command, &resolved_cwd.full_path, &root)?;
+
+                    if let Some(staged_cmd) =
+                        self.take_staged_command(&(call.turn_id.clone(), call.tool_call_id.clone()))
+                    {
+                        if staged_cmd.prepared_workspace_root != root {
+                            return Err(
+                                "TOCTOU 工作区越界拦截：审批期间绑定的工作区根目录已切换，已拒绝启动后台进程"
+                                    .into(),
+                            );
+                        }
+                        if staged_cmd.resolved_cwd != resolved_cwd.full_path
+                            || staged_cmd.command != command
+                        {
+                            return Err(
+                                "TOCTOU 参数漂移拦截：待启动后台进程参数与准备阶段不一致".into(),
+                            );
+                        }
+                    }
+
+                    let (output_text, exit_code, detail) = self
+                        .bg_processes
+                        .start_process(
+                            &root,
+                            &resolved_cwd.full_path,
+                            &resolved_cwd.rel_posix,
+                            command,
+                            label,
+                        )
+                        .await?;
+                    Ok(ToolExecutionOutput {
+                        operation_id: None,
+                        state: OperationState::Succeeded,
+                        output_text,
+                        detail: Some(detail),
+                        diff_preview: None,
+                        exit_code: Some(exit_code),
+                        artifact_ref: None,
+                    })
+                }
+                "command_bg_poll" => {
+                    let handle_id = call
+                        .arguments
+                        .get("handle_id")
+                        .or_else(|| call.arguments.get("handleId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| "command_bg_poll 缺少参数 handle_id".to_string())?;
+                    let wait_ms = call
+                        .arguments
+                        .get("wait_ms")
+                        .or_else(|| call.arguments.get("waitMs"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(200)
+                        .min(5_000);
+                    let (output_text, exit_code, detail) = self
+                        .bg_processes
+                        .poll_process(&root, handle_id, wait_ms, cancel_rx)
+                        .await?;
+                    Ok(ToolExecutionOutput {
+                        operation_id: None,
+                        state: OperationState::Succeeded,
+                        output_text,
+                        detail: Some(detail),
+                        diff_preview: None,
+                        exit_code,
+                        artifact_ref: None,
+                    })
+                }
+                "command_bg_stop" => {
+                    let handle_id = call
+                        .arguments
+                        .get("handle_id")
+                        .or_else(|| call.arguments.get("handleId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| "command_bg_stop 缺少参数 handle_id".to_string())?;
+                    let (output_text, detail) =
+                        self.bg_processes.stop_process(&root, handle_id).await?;
+                    Ok(ToolExecutionOutput {
+                        operation_id: None,
+                        state: OperationState::Succeeded,
+                        output_text,
+                        detail: Some(detail),
+                        diff_preview: None,
+                        exit_code: Some(0),
+                        artifact_ref: None,
+                    })
+                }
                 other => Err(format!("未知工具名称：{other}")),
             }
         })
@@ -1035,7 +1156,11 @@ impl ToolProvider for LocalCodingToolProvider {
         match info.root_path.as_deref() {
             Some(root) => {
                 let name = info.display_name.as_deref().unwrap_or(root);
-                let git_note = if info.is_git_repo { "Git 仓库" } else { "普通目录" };
+                let git_note = match (info.is_git_repo, info.git_branch.as_deref()) {
+                    (true, Some(b)) => format!("Git 仓库 · 分支 {b}"),
+                    (true, None) => "Git 仓库".to_string(),
+                    (false, _) => "普通目录".to_string(),
+                };
                 let sukit_note = if info.has_sukit_skill || info.has_sukit_checker {
                     "\n- 当前工程接入了 SuKit UI 体系：改动前端界面前请先调用 `sukit_context` 核对组件契约，完工后调用 `sukit_check` 确保 0 违例。"
                 } else {
@@ -1050,6 +1175,7 @@ impl ToolProvider for LocalCodingToolProvider {
                      [工具与协作准则]\n\
                      - 浏览或定位代码优先使用最小范围的 `workspace_list` 与 `workspace_search`，避免无差别全量遍历。\n\
                      - 修改现有文件前必须先调用 `file_read` 获取最新内容与精确 `sha256`，再通过 `file_edit` 提交补丁。\n\
+                     - 常规测试或构建使用 `command_run`；需持续驻留的本地服务或监听进程使用 `command_bg_start` / `command_bg_poll` / `command_bg_stop`，用毕及时停止。\n\
                      - 严禁基于猜测编造文件内容、行号或命令输出；回答保持精炼清晰。{sukit_note}"
                 ))
             }
@@ -1173,6 +1299,42 @@ impl ToolProvider for LocalCodingToolProvider {
                         "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 180000, "description": "超时毫秒数，默认 60000" }
                     },
                     "required": ["command"]
+                }),
+            },
+            ToolSpec {
+                name: "command_bg_start".into(),
+                description: "在工作区内启动受管无窗口后台驻留进程（如本地预览服务或 watcher），返回句柄 handleId（需用户审批，挂载 Windows Job Object 并在退出时自动清理）。".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "description": "要后台启动的 PowerShell 命令" },
+                        "cwd": { "type": "string", "description": "相对工作区根目录的执行子目录（可选）" },
+                        "label": { "type": "string", "description": "句柄简短说明标签（可选）" }
+                    },
+                    "required": ["command"]
+                }),
+            },
+            ToolSpec {
+                name: "command_bg_poll".into(),
+                description: "只读轮询受管后台进程句柄状态与自上次读取以来的增量输出（免审批）。".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "handle_id": { "type": "string", "description": "command_bg_start 返回的 handleId（如 bg-1）" },
+                        "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "无新输出时最长等待毫秒数 (0..=5000)，默认 200" }
+                    },
+                    "required": ["handle_id"]
+                }),
+            },
+            ToolSpec {
+                name: "command_bg_stop".into(),
+                description: "终止当前工作区下的受管后台进程句柄并回收整棵子进程树。".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "handle_id": { "type": "string", "description": "要停止的后台进程 handleId（如 bg-1）" }
+                    },
+                    "required": ["handle_id"]
                 }),
             },
         ]
@@ -1368,7 +1530,7 @@ impl ToolProvider for LocalCodingToolProvider {
         // `validate_command_safety` (which hard-blocks `.git`, `.ssh`, `.env`, `target/stable`,
         // `git push --force`, `git reset --hard`, destructive `rm -rf`, UNC paths, etc.)
         // may execute automatically.
-        call.name == "command_run"
+        matches!(call.name.as_str(), "command_run" | "command_bg_start")
             && prepared.requires_approval
             && self
                 .resolve_call_workspace_root(call.workspace_root.as_deref())
@@ -1378,8 +1540,70 @@ impl ToolProvider for LocalCodingToolProvider {
     fn is_read_only_tool_name(&self, tool_name: &str) -> bool {
         matches!(
             tool_name,
-            "workspace_list" | "workspace_search" | "file_read" | "sukit_context"
+            "workspace_list"
+                | "workspace_search"
+                | "file_read"
+                | "sukit_context"
+                | "command_bg_poll"
         )
+    }
+
+    fn suggest_command_prefix(
+        &self,
+        call: &ToolCallRequest,
+        prepared: &PreparedAction,
+    ) -> Option<String> {
+        if !matches!(call.name.as_str(), "command_run" | "command_bg_start")
+            || !prepared.requires_approval
+        {
+            return None;
+        }
+        let cmd = call.arguments.get("command").and_then(Value::as_str)?;
+        extract_safe_command_prefix(cmd)
+    }
+
+    fn matches_allowed_command_prefix(
+        &self,
+        call: &ToolCallRequest,
+        prepared: &PreparedAction,
+        allowed_prefixes: &[String],
+    ) -> Option<String> {
+        if !matches!(call.name.as_str(), "command_run" | "command_bg_start")
+            || !prepared.requires_approval
+            || allowed_prefixes.is_empty()
+        {
+            return None;
+        }
+        if self
+            .resolve_call_workspace_root(call.workspace_root.as_deref())
+            .is_err()
+        {
+            return None;
+        }
+        let cmd = call.arguments.get("command").and_then(Value::as_str)?;
+        command_matches_allowed_prefix(cmd, allowed_prefixes)
+    }
+
+    fn create_managed_worktree(
+        &self,
+        repo_root: &str,
+        worktree_parent_dir: &Path,
+        slug: &str,
+    ) -> Result<(String, String), String> {
+        create_managed_worktree_impl(repo_root, worktree_parent_dir, slug)
+    }
+
+    fn cleanup_managed_worktree(
+        &self,
+        base_root: &str,
+        worktree_path: &str,
+        branch_name: &str,
+    ) -> Result<bool, String> {
+        cleanup_managed_worktree_impl(base_root, worktree_path, branch_name)
+    }
+
+    fn shutdown_background_processes(&self) {
+        self.bg_processes.shutdown_all();
     }
 
     fn prepare<'a>(&'a self, call: &'a ToolCallRequest) -> BoxToolFuture<'a, PreparedAction> {
@@ -1595,6 +1819,117 @@ impl ToolProvider for LocalCodingToolProvider {
                             "# cwd: {}\n$ {command}",
                             resolved_cwd.rel_posix
                         )),
+                    })
+                }
+                "command_bg_start" => {
+                    let command = call
+                        .arguments
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            "command_bg_start 缺少非空命令参数 command".to_string()
+                        })?;
+                    let raw_cwd = call.arguments.get("cwd").and_then(Value::as_str);
+                    let resolved_cwd =
+                        resolve_workspace_path(&root, raw_cwd, true, AccessMode::Read)?;
+                    if !resolved_cwd.full_path.is_dir() {
+                        return Err(format!("命令工作目录不存在：{}", resolved_cwd.rel_posix));
+                    }
+                    check_command_cwd_safety(&resolved_cwd.full_path)?;
+                    validate_command_safety(command, &resolved_cwd.full_path, &root)?;
+
+                    self.cache_staged_command(
+                        (call.turn_id.clone(), call.tool_call_id.clone()),
+                        StagedCommandRun {
+                            prepared_workspace_root: root.clone(),
+                            resolved_cwd: resolved_cwd.full_path.clone(),
+                            command: command.to_string(),
+                            timeout_ms: 0,
+                        },
+                    );
+
+                    let short_cmd: String = command.chars().take(56).collect();
+                    let target_label = if command.chars().count() > 56 {
+                        format!("{short_cmd}…")
+                    } else {
+                        short_cmd
+                    };
+                    let digest = sha256_hex(
+                        format!(
+                            "bg\n{}\n{}",
+                            resolved_cwd.full_path.to_string_lossy(),
+                            command
+                        )
+                        .as_bytes(),
+                    );
+                    let (cmd_approval_category, cmd_scope_desc) =
+                        derive_command_approval_scope(command, &resolved_cwd.rel_posix);
+
+                    Ok(PreparedAction {
+                        verb: "启动后台进程".into(),
+                        target_label,
+                        detail: Some(format!("目录: {} · 后台受管句柄", resolved_cwd.rel_posix)),
+                        requires_approval: true,
+                        approval_category: Some(format!("bg:{cmd_approval_category}")),
+                        approval_title: Some("确认在工作区内启动受管后台进程".into()),
+                        approval_steps: vec![
+                            format!(
+                                "执行目录：{}",
+                                strip_verbatim_prefix(&resolved_cwd.full_path)
+                            ),
+                            "生命周期：挂载 Windows Job Object，支持随时停止并在退出时自动回收"
+                                .into(),
+                            format!("会话放行范围：{cmd_scope_desc}"),
+                        ],
+                        plan_digest: Some(digest),
+                        diff_preview: Some(format!(
+                            "# cwd: {} (background)\n$ {command}",
+                            resolved_cwd.rel_posix
+                        )),
+                    })
+                }
+                "command_bg_poll" => {
+                    let handle_id = call
+                        .arguments
+                        .get("handle_id")
+                        .or_else(|| call.arguments.get("handleId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| "command_bg_poll 缺少参数 handle_id".to_string())?;
+                    Ok(PreparedAction {
+                        verb: "读取后台输出".into(),
+                        target_label: handle_id.to_string(),
+                        detail: None,
+                        requires_approval: false,
+                        approval_category: None,
+                        approval_title: None,
+                        approval_steps: Vec::new(),
+                        plan_digest: None,
+                        diff_preview: None,
+                    })
+                }
+                "command_bg_stop" => {
+                    let handle_id = call
+                        .arguments
+                        .get("handle_id")
+                        .or_else(|| call.arguments.get("handleId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| "command_bg_stop 缺少参数 handle_id".to_string())?;
+                    Ok(PreparedAction {
+                        verb: "停止后台进程".into(),
+                        target_label: handle_id.to_string(),
+                        detail: None,
+                        requires_approval: false,
+                        approval_category: None,
+                        approval_title: None,
+                        approval_steps: Vec::new(),
+                        plan_digest: None,
+                        diff_preview: None,
                     })
                 }
                 other => Err(format!("未知工具名称：{other}")),
@@ -2050,10 +2385,7 @@ fn build_workspace_info(root_opt: Option<&Path>) -> WorkspaceInfo {
         .and_then(|n| n.to_str())
         .map(str::to_string)
         .or_else(|| Some(clean_root.clone()));
-    let is_git_repo = root.join(".git").exists()
-        || root
-            .parent()
-            .is_some_and(|parent| parent.join(".git").exists());
+    let (is_git_repo, git_branch) = detect_git_repo_and_branch(root);
     let has_sukit_skill = locate_sukit_skill(root).is_some();
     let has_sukit_checker = locate_sukit_checker(root).is_some();
 
@@ -2061,6 +2393,7 @@ fn build_workspace_info(root_opt: Option<&Path>) -> WorkspaceInfo {
         root_path: Some(clean_root),
         display_name,
         is_git_repo,
+        git_branch,
         has_sukit_skill,
         has_sukit_checker,
         recent_workspaces: Vec::new(),

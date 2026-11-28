@@ -31,6 +31,7 @@ import type {
   ImportCodexConfigResult,
   ImportCodexMcpResult,
   InboxDeliveryMode,
+  IsolateThreadWorktreeInput,
   McpServerProfile,
   McpServerTestResult,
   McpToolInfo,
@@ -206,6 +207,8 @@ interface InternalThread {
   title: string;
   scopeLabel: string | null;
   workspaceRoot: string | null;
+  worktreeBranch: string | null;
+  worktreeBaseRoot: string | null;
   pinned: boolean;
   activeProviderId: string;
   activeModelId: string;
@@ -541,6 +544,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       approvalId: string;
       planDigest: string;
       category: string;
+      suggestedPrefix?: string | null;
       workspaceRoot: string | null;
       resolve: (choice: ApprovalChoice) => void;
     }
@@ -553,6 +557,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
     }
   >();
   const threadApprovals = new Set<string>();
+  const allowedCommandPrefixes = new Map<string, Set<string>>();
   const eventLog: RuntimeEvent[] = [];
   const listeners = new Set<SubscribeOptions>();
   let recentWorkspaces: string[] = [];
@@ -574,6 +579,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         rootPath: null,
         displayName: null,
         isGitRepo: false,
+        gitBranch: null,
         hasSukitSkill: false,
         hasSukitChecker: false,
         recentWorkspaces: [...recentWorkspaces],
@@ -585,6 +591,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       rootPath: cleaned,
       displayName,
       isGitRepo: true,
+      gitBranch: 'main',
       hasSukitSkill: true,
       hasSukitChecker: true,
       recentWorkspaces: [...recentWorkspaces],
@@ -604,6 +611,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       title: '网关 TLS 证书续期与 443 端口排查',
       scopeLabel: 'SuTerm · prod-gateway',
       workspaceRoot: null,
+      worktreeBranch: null,
+      worktreeBaseRoot: null,
       pinned: false,
       activeProviderId: 'anthropic',
       activeModelId: 'claude-sonnet-4-5',
@@ -689,6 +698,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       title: '异步运行时互斥锁顺序审查',
       scopeLabel: 'SuDex · crates/runtime',
       workspaceRoot: options.emptyProjects ? null : 'D:\\SuMeshing\\SuVenir\\SuDex',
+      worktreeBranch: null,
+      worktreeBaseRoot: null,
       pinned: false,
       activeProviderId: 'openai',
       activeModelId: 'gpt-5.4',
@@ -756,6 +767,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         title: '旧项目归档会话（目录已移除）',
         scopeLabel: '@ArchivedRepo',
         workspaceRoot: 'D:\\__nonexistent__\\ArchivedRepo',
+        worktreeBranch: null,
+        worktreeBaseRoot: null,
         pinned: false,
         activeProviderId: 'openai',
         activeModelId: 'gpt-5.4',
@@ -968,6 +981,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       title: t.title,
       scopeLabel: t.scopeLabel,
       workspaceRoot: t.workspaceRoot,
+      worktreeBranch: t.worktreeBranch,
+      worktreeBaseRoot: t.worktreeBaseRoot,
       pinned: t.pinned,
       activeProviderId: t.activeProviderId,
       activeModelId: t.activeModelId,
@@ -1049,6 +1064,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       title: t.title,
       scopeLabel: t.scopeLabel,
       workspaceRoot: t.workspaceRoot,
+      worktreeBranch: t.worktreeBranch,
+      worktreeBaseRoot: t.worktreeBaseRoot,
       pinned: t.pinned,
       activeProviderId: t.activeProviderId,
       activeModelId: t.activeModelId,
@@ -1218,7 +1235,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         !wsFilterKey || normalizeWorkspaceKey(candidate) === wsFilterKey;
       if (!trimmed) {
         const list = [...threads.values()]
-          .filter((t) => matchesWs(t.workspaceRoot))
+          .filter((t) => matchesWs(t.worktreeBaseRoot ?? t.workspaceRoot))
           .sort((a, b) => b.updatedAt - a.updatedAt);
         return {
           query: '',
@@ -1229,7 +1246,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
             itemId: null,
             snippet: t.title,
             scopeLabel: t.scopeLabel,
-            workspaceRoot: t.workspaceRoot,
+            workspaceRoot: t.worktreeBaseRoot ?? t.workspaceRoot,
             updatedAt: t.updatedAt,
           })),
         };
@@ -1238,7 +1255,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       const lower = trimmed.toLowerCase();
       const hits: HistorySearchHit[] = [];
       const sorted = [...threads.values()]
-        .filter((t) => matchesWs(t.workspaceRoot))
+        .filter((t) => matchesWs(t.worktreeBaseRoot ?? t.workspaceRoot))
         .sort((a, b) => b.updatedAt - a.updatedAt);
 
       for (const t of sorted) {
@@ -1296,11 +1313,37 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         input.workspaceRoot !== undefined
           ? normalizeWorkspaceDisplayPath(input.workspaceRoot) || null
           : workspaceInfo.rootPath;
+      let worktreeBranch: string | null = null;
+      let worktreeBaseRoot: string | null = null;
+      let effectiveWorkspaceRoot = resolvedWorkspaceRoot;
+      const initialItems: ConversationItem[] = [];
+      if (input.isolateWorktree && resolvedWorkspaceRoot) {
+        const rawSlug = (input.title || 'session')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 18);
+        const suffix = String(idSeq++).padStart(2, '0');
+        const slug = `${rawSlug || 'wt'}-${suffix}`;
+        worktreeBaseRoot = resolvedWorkspaceRoot;
+        worktreeBranch = `sudex/${slug}`;
+        effectiveWorkspaceRoot = `${resolvedWorkspaceRoot}\\.sudex-worktrees\\wt-${slug}`;
+        initialItems.push({
+          kind: 'systemNotice',
+          id: nextId('item'),
+          turnId: null,
+          tone: 'info',
+          text: `已创建独立 Git Worktree 分支 \`${worktreeBranch}\`（隔离目录 \`${effectiveWorkspaceRoot}\`），本会话改码与命令与主工作树完全隔离。`,
+          createdAt: now,
+        });
+      }
       const thread: InternalThread = {
         id: nextId('thread'),
         title: input.title?.trim() || '新对话',
         scopeLabel: input.scopeLabel ?? null,
-        workspaceRoot: resolvedWorkspaceRoot,
+        workspaceRoot: effectiveWorkspaceRoot,
+        worktreeBranch,
+        worktreeBaseRoot,
         pinned: false,
         activeProviderId: chosenProvider.id,
         activeModelId: chosenModel,
@@ -1319,7 +1362,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         todos: [],
         fileChanges: [],
         turns: [],
-        items: [],
+        items: initialItems,
         updatedAt: now,
       };
       threads.set(thread.id, thread);
@@ -1500,7 +1543,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       }
 
       const now = Date.now();
-      if (t.items.length === 0 && t.title === '新对话') {
+      if (t.items.filter((it) => it.kind !== 'systemNotice').length === 0 && t.title === '新对话') {
         const firstLine = (text || `图片 · ${savedAttachments[0]?.name ?? '附件'}`).split('\n')[0].trim();
         t.title = firstLine.length > 26 ? `${firstLine.slice(0, 26)}…` : firstLine;
       }
@@ -1577,6 +1620,220 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           emit(t.id, { type: 'itemUpserted', item: swItem });
         }
       };
+
+      if (
+        text.includes('[cmd-prefix]') ||
+        text.includes('[cmd-chained]') ||
+        text.includes('[artifact-html]')
+      ) {
+        const runBatch5Flow = async () => {
+          if (cancelled) return;
+          const firstAsst = t.items.find(
+            (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
+              it.kind === 'assistantMessage' && it.id === assistantId,
+          );
+          if (text.includes('[artifact-html]')) {
+            if (firstAsst) {
+              firstAsst.text = [
+                '已为你生成可交互预览的状态卡片组件与性能对比表，可在右侧「输出内容」面板打开安全沙箱实时预览或切换查看高亮源码：',
+                '',
+                '```html',
+                '<div style="padding:16px;border-radius:12px;border:1px solid #e4e4e7;background:linear-gradient(135deg,#f8fafc,#eff6ff);font-family:system-ui,sans-serif;">',
+                '  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">',
+                '    <strong style="font-size:15px;color:#0f172a;">SuDex Worktree 隔离状态卡片</strong>',
+                '    <span style="padding:2px 8px;border-radius:999px;background:#dbeafe;color:#1d4ed8;font-size:12px;font-weight:600;">Active · Clean</span>',
+                '  </div>',
+                '  <p style="margin:0 0 10px;font-size:13px;color:#475569;line-height:1.5;">当前会话运行于独立 Git Worktree 分支，沙箱已阻断任意脚本执行并保留纯正样式排版。</p>',
+                '  <script>window.__sudexSandboxEscaped = true;</script>',
+                '  <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;font-size:12px;">',
+                '    <div style="padding:8px;border-radius:8px;background:#ffffff;border:1px solid #e2e8f0;"><div style="color:#64748b;">分支</div><div style="font-weight:600;color:#0f172a;margin-top:2px;">sudex/wt-01</div></div>',
+                '    <div style="padding:8px;border-radius:8px;background:#ffffff;border:1px solid #e2e8f0;"><div style="color:#64748b;">白名单前缀</div><div style="font-weight:600;color:#059669;margin-top:2px;">cargo test</div></div>',
+                '    <div style="padding:8px;border-radius:8px;background:#ffffff;border:1px solid #e2e8f0;"><div style="color:#64748b;">沙箱脚本</div><div style="font-weight:600;color:#dc2626;margin-top:2px;">已严格拦截</div></div>',
+                '  </div>',
+                '</div>',
+                '```',
+                '',
+                '| 指标项 | 优化前 | 第五批升级后 |',
+                '| --- | --- | --- |',
+                '| 同仓并行改码 | 共享工作树易冲突 | 独立 Worktree 零串扰 |',
+                '| 高频测试审批 | 每次手动点按 | 前缀白名单自动放行 |',
+                '',
+                '```ts',
+                'export async function verifyWorktreeIsolation(branch: string): Promise<boolean> {',
+                '  const normalized = branch.trim();',
+                '  return normalized.startsWith("sudex/");',
+                '}',
+                '```',
+              ].join('\n');
+              firstAsst.streaming = false;
+              firstAsst.usage = {
+                inputTokens: 420,
+                cacheReadTokens: 1280,
+                outputTokens: 265,
+                ttftMs: 140,
+                durationMs: 680,
+              };
+              emit(t.id, { type: 'itemUpserted', item: structuredClone(firstAsst) });
+            }
+            turn.status = 'completed';
+            turn.finishedAt = Date.now();
+            t.updatedAt = turn.finishedAt;
+            runningTimers.delete(t.id);
+            emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+            finalizePendingSwitch();
+            emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+            drainNextFollowUpIfIdle(t);
+            return;
+          }
+
+          const isChained = text.includes('[cmd-chained]');
+          const commandStr = isChained
+            ? 'cargo test --lib; Write-Output chained-side-effect'
+            : 'cargo test --lib';
+          const suggestedPrefix = isChained ? null : 'cargo test';
+          const wsKey =
+            normalizeWorkspaceKey(
+              t.worktreeBaseRoot ?? t.workspaceRoot ?? workspaceInfo.rootPath,
+            ) ?? '__global__';
+          const prefixSet = allowedCommandPrefixes.get(wsKey);
+          const autoByPrefix = Boolean(!isChained && prefixSet?.has('cargo test'));
+
+          if (firstAsst) {
+            firstAsst.text = autoByPrefix
+              ? '检测到 `cargo test` 已在当前项目命令前缀白名单中，正在直接运行单元测试…'
+              : '准备运行工作区单元测试验证改动：';
+            firstAsst.streaming = false;
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(firstAsst) });
+          }
+
+          const cmdActId = nextId('item');
+          const cmdAct: ConversationItem = {
+            kind: 'action',
+            id: cmdActId,
+            turnId: turn.id,
+            assistantItemId: assistantId,
+            toolCallId: nextId('call'),
+            toolName: 'command_run',
+            argumentsJson: JSON.stringify({ command: commandStr }),
+            verb: '运行命令',
+            targetLabel: commandStr,
+            detail: autoByPrefix ? '命中前缀白名单 `cargo test` · 运行中' : '等待命令执行确认',
+            outputText: null,
+            diffPreview: `# cwd: ${t.workspaceRoot ?? '.'}\n$ ${commandStr}`,
+            exitCode: null,
+            state: autoByPrefix ? 'running' : 'awaitingApproval',
+            operationId: nextId('op'),
+            artifactRef: null,
+            createdAt: Date.now(),
+          };
+          t.items.push(cmdAct);
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(cmdAct) });
+
+          let decision: ApprovalChoice = 'approveOnce';
+          if (!autoByPrefix) {
+            const approvalId = nextId('approval');
+            const planDigest = `cmd-digest-${Date.now()}`;
+            const lockedWs = workspaceInfo.rootPath ?? null;
+            const approvalItem: ConversationItem = {
+              kind: 'approval',
+              id: nextId('item'),
+              turnId: turn.id,
+              approvalId,
+              title: `确认运行命令 ${commandStr}`,
+              scopeLabel: commandStr,
+              steps: [
+                `工作目录：\`${t.workspaceRoot ?? workspaceInfo.rootPath ?? '.'}\``,
+                `待执行命令：\`${commandStr}\``,
+              ],
+              planDigest,
+              diffPreview: `# cwd: ${t.workspaceRoot ?? '.'}\n$ ${commandStr}`,
+              suggestedPrefix,
+              decision: null,
+              cancelled: false,
+              createdAt: Date.now() + 1,
+            };
+            t.items.push(approvalItem);
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(approvalItem) });
+
+            const chosen = await new Promise<ApprovalChoice | null>((resolve) => {
+              pendingApprovals.set(t.id, {
+                approvalId,
+                planDigest,
+                category: 'command_run',
+                suggestedPrefix,
+                workspaceRoot: lockedWs,
+                resolve: (c) => resolve(c),
+              });
+              emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+            });
+            if (cancelled || !chosen) return;
+            decision = chosen;
+          }
+
+          if (decision === 'reject') {
+            cmdAct.state = 'cancelled';
+            cmdAct.detail = '已拒绝执行该命令';
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(cmdAct) });
+          } else {
+            cmdAct.state = 'succeeded';
+            cmdAct.exitCode = 0;
+            cmdAct.detail = autoByPrefix
+              ? '退出码 0 · 前缀白名单自动放行'
+              : '退出码 0 · 18 passed; 0 failed';
+            cmdAct.outputText = 'running 18 tests\ntest result: ok. 18 passed; 0 failed; 0 ignored';
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(cmdAct) });
+          }
+
+          const finalMsg: ConversationItem = {
+            kind: 'assistantMessage',
+            id: nextId('item'),
+            turnId: turn.id,
+            text:
+              decision === 'reject'
+                ? `已取消执行命令 \`${commandStr}\`。`
+                : autoByPrefix
+                  ? '已命中项目级命令前缀白名单（`cargo test`）免审批执行完毕，18 项测试全部通过。'
+                  : '命令执行完毕，18 项单元测试全部通过。',
+            providerId: provider.id,
+            modelId: t.activeModelId,
+            streaming: false,
+            interrupted: false,
+            createdAt: Date.now() + 2,
+          };
+          t.items.push(finalMsg);
+          turn.status = 'completed';
+          turn.finishedAt = Date.now() + 3;
+          t.updatedAt = turn.finishedAt;
+          runningTimers.delete(t.id);
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(finalMsg) });
+          emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+          finalizePendingSwitch();
+          emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+          drainNextFollowUpIfIdle(t);
+        };
+
+        runningTimers.set(t.id, {
+          turnId: turn.id,
+          cancel: () => {
+            cancelled = true;
+            if (timerId !== null) clearTimeout(timerId);
+            pendingApprovals.delete(t.id);
+            turn.status = 'cancelled';
+            turn.error = '用户已停止生成';
+            turn.finishedAt = Date.now();
+            t.updatedAt = turn.finishedAt;
+            runningTimers.delete(t.id);
+            emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+            emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+          },
+        });
+        timerId = setTimeout(() => void runBatch5Flow(), Math.max(15, chunkDelayMs));
+        return {
+          status: 'started',
+          turn: { ...turn },
+          snapshot: toSnapshot(t),
+        };
+      }
 
       if (text.includes('[subagent]') || text.includes('[ask]')) {
         const runBatch4Flow = async () => {
@@ -3280,6 +3537,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           title: input.title?.trim() || `${baseTitle} · 摘要分叉`,
           scopeLabel: src.scopeLabel,
           workspaceRoot: src.workspaceRoot,
+          worktreeBranch: src.worktreeBranch,
+          worktreeBaseRoot: src.worktreeBaseRoot,
           pinned: false,
           activeProviderId: src.activeProviderId,
           activeModelId: src.activeModelId,
@@ -3358,6 +3617,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         title: input.title?.trim() || `${baseTitle} · 分叉`,
         scopeLabel: src.scopeLabel,
         workspaceRoot: src.workspaceRoot,
+        worktreeBranch: src.worktreeBranch,
+        worktreeBaseRoot: src.worktreeBaseRoot,
         pinned: false,
         activeProviderId: src.activeProviderId,
         activeModelId: src.activeModelId,
@@ -3380,6 +3641,44 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       threads.set(forked.id, forked);
       emit(forked.id, { type: 'threadSummaryUpdated', summary: toSummary(forked) });
       return toSnapshot(forked);
+    },
+
+    async isolateThreadWorktree(input: IsolateThreadWorktreeInput): Promise<ThreadSnapshot> {
+      const t = threads.get(input.threadId);
+      if (!t) throw new Error(`未找到会话：${input.threadId}`);
+      if (t.worktreeBranch) {
+        return toSnapshot(t);
+      }
+      if (t.turns.length > 0) {
+        throw new Error('已有执行记录的会话不支持中途切换 Worktree，请新建独立 Worktree 会话');
+      }
+      const baseRoot = t.worktreeBaseRoot ?? t.workspaceRoot ?? workspaceInfo.rootPath;
+      if (!baseRoot) {
+        throw new Error('请先绑定本地 Git 项目目录后再启用 Worktree 隔离');
+      }
+      const rawSlug = (input.branchHint || t.title || 'session')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 18);
+      const suffix = String(idSeq++).padStart(2, '0');
+      const slug = `${rawSlug || 'wt'}-${suffix}`;
+      t.worktreeBaseRoot = baseRoot;
+      t.worktreeBranch = `sudex/${slug}`;
+      t.workspaceRoot = `${baseRoot}\\.sudex-worktrees\\wt-${slug}`;
+      const notice: ConversationItem = {
+        kind: 'systemNotice',
+        id: nextId('item'),
+        turnId: null,
+        tone: 'info',
+        text: `已创建独立 Git Worktree 分支 \`${t.worktreeBranch}\`（隔离目录 \`${t.workspaceRoot}\`）。`,
+        createdAt: Date.now(),
+      };
+      t.items.push(notice);
+      t.updatedAt = notice.createdAt;
+      emit(t.id, { type: 'itemUpserted', item: structuredClone(notice) });
+      emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+      return toSnapshot(t);
     },
 
     async interruptTurn(threadId: string): Promise<ThreadSnapshot> {
@@ -3411,6 +3710,17 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         threadApprovals.add(
           `${input.threadId}::${workspaceInfo.rootPath ?? ''}::${pending.category}`,
         );
+      } else if (input.decision === 'approvePrefix' && pending.suggestedPrefix) {
+        const wsKey =
+          normalizeWorkspaceKey(
+            t.worktreeBaseRoot ?? t.workspaceRoot ?? workspaceInfo.rootPath,
+          ) ?? '__global__';
+        let set = allowedCommandPrefixes.get(wsKey);
+        if (!set) {
+          set = new Set<string>();
+          allowedCommandPrefixes.set(wsKey, set);
+        }
+        set.add(pending.suggestedPrefix);
       }
       for (const it of t.items) {
         if (it.kind === 'approval' && it.approvalId === input.approvalId) {
