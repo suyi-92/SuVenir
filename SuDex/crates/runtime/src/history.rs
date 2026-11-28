@@ -2084,9 +2084,7 @@ impl HistoryStore {
         )
         .map_err(|e| format!("更新会话活跃时间失败：{e}"))?;
 
-        if !search_body.trim().is_empty() {
-            sync_fts_item_in_tx(&tx, thread_id, item.id(), &search_body)?;
-        }
+        sync_fts_item_in_tx(&tx, thread_id, item.id(), &search_body)?;
 
         tx.commit()
             .map_err(|e| format!("提交消息写入事务失败：{e}"))
@@ -3330,6 +3328,14 @@ fn sync_fts_item_in_tx(
     item_id: &str,
     body: &str,
 ) -> Result<(), String> {
+    tx.execute(
+        "DELETE FROM history_fts WHERE thread_id = ?1 AND item_id = ?2",
+        params![thread_id, item_id],
+    )
+    .map_err(|e| format!("清理旧 FTS 条目失败：{e}"))?;
+    if body.trim().is_empty() {
+        return Ok(());
+    }
     let title: String = tx
         .query_row(
             "SELECT title FROM threads WHERE id = ?1",
@@ -3337,11 +3343,6 @@ fn sync_fts_item_in_tx(
             |row| row.get(0),
         )
         .unwrap_or_default();
-    tx.execute(
-        "DELETE FROM history_fts WHERE thread_id = ?1 AND item_id = ?2",
-        params![thread_id, item_id],
-    )
-    .map_err(|e| format!("清理旧 FTS 条目失败：{e}"))?;
     tx.execute(
         "INSERT INTO history_fts (thread_id, item_id, title, body) VALUES (?1, ?2, ?3, ?4)",
         params![thread_id, item_id, title, body],

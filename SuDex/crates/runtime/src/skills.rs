@@ -296,6 +296,108 @@ fn scan_one_level_root(
     }
 }
 
+fn ordinary_metadata(path: &Path) -> Option<std::fs::Metadata> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return None;
+        } // FILE_ATTRIBUTE_REPARSE_POINT
+    }
+    (!meta.is_symlink()).then_some(meta)
+}
+
+fn read_rule(path: &Path, root: &Path, limit: usize) -> Option<(PathBuf, String, bool)> {
+    if !ordinary_metadata(path)?.is_file() {
+        return None;
+    }
+    let canonical = path.canonicalize().ok()?;
+    if !is_within_canonical_root(&canonical, root) {
+        return None;
+    }
+    let (bytes, truncated) = read_file_bounded(&canonical, limit).ok()?;
+    if is_probably_binary(&bytes) {
+        return None;
+    }
+    let text = decode_bounded_utf8(&bytes, truncated).ok()?.to_owned();
+    Some((canonical, text, truncated))
+}
+
+pub(crate) fn discover_scoped_subdirectory_rules(
+    root: &Path,
+    targets: &[&str],
+    directories: bool,
+    loaded: &mut HashSet<String>,
+    output: &mut String,
+) {
+    // Visit only lexical ancestors of successful targets, with each parent verified before its children.
+    let mut ancestors = std::collections::BTreeSet::new();
+    for target in targets {
+        let target = Path::new(target.trim());
+        let path = target.strip_prefix(root).unwrap_or(target);
+        if path
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+        {
+            continue;
+        }
+        let dir = if directories {
+            path
+        } else {
+            path.parent().unwrap_or(Path::new(""))
+        };
+        let mut rel = PathBuf::new();
+        for (depth, component) in dir
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(name) => Some(name),
+                _ => None,
+            })
+            .enumerate()
+        {
+            rel.push(component);
+            ancestors.insert((depth, rel.clone()));
+        }
+    }
+    if ancestors.is_empty() {
+        return;
+    }
+    let Ok(root) = root.canonicalize() else {
+        return;
+    };
+    let mut verified = HashSet::from([PathBuf::new()]);
+    for (_, dir) in ancestors {
+        if !dir.parent().is_some_and(|parent| verified.contains(parent)) {
+            continue;
+        }
+        let path = root.join(&dir);
+        if !ordinary_metadata(&path).is_some_and(|m| m.is_dir())
+            || !path
+                .canonicalize()
+                .is_ok_and(|p| is_within_canonical_root(&p, &root))
+        {
+            continue;
+        }
+        for name in ["AGENTS.md", "CLAUDE.md"] {
+            let rel = dir.join(name);
+            let key = normalized_path_key(&rel);
+            if loaded.contains(&key) {
+                continue;
+            }
+            if let Some((_, text, _)) = read_rule(&root.join(&rel), &root, 8192) {
+                let text = text.trim();
+                if !text.is_empty() {
+                    let label = rel.to_string_lossy().replace('\\', "/");
+                    output.push_str(&format!("\n\n[子目录项目规则：{label}]\n{text}"));
+                    loaded.insert(key);
+                }
+            }
+        }
+        verified.insert(dir);
+    }
+}
+
 pub fn scan_workspace_rules(workspace_root: &Path) -> Vec<DiscoveredProjectRule> {
     let Ok(canon_ws) = std::fs::canonicalize(workspace_root) else {
         return Vec::new();
@@ -303,27 +405,9 @@ pub fn scan_workspace_rules(workspace_root: &Path) -> Vec<DiscoveredProjectRule>
     let mut rules = Vec::new();
     for filename in ["AGENTS.md", "CLAUDE.md"] {
         let candidate = workspace_root.join(filename);
-        let Ok(meta) = std::fs::symlink_metadata(&candidate) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() || !meta.is_file() {
-            continue;
-        }
-        let Ok(canon_candidate) = std::fs::canonicalize(&candidate) else {
-            continue;
-        };
-        if !is_within_canonical_root(&canon_candidate, &canon_ws) {
-            continue;
-        }
-        let Ok((bytes, was_truncated)) =
-            read_file_bounded(&canon_candidate, MAX_PROJECT_RULE_BYTES + 8)
+        let Some((canon_candidate, raw, was_truncated)) =
+            read_rule(&candidate, &canon_ws, MAX_PROJECT_RULE_BYTES + 8)
         else {
-            continue;
-        };
-        if is_probably_binary(&bytes) {
-            continue;
-        }
-        let Ok(raw) = decode_bounded_utf8(&bytes, was_truncated) else {
             continue;
         };
         let clean = raw.trim();

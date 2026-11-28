@@ -3,7 +3,8 @@ use crate::extensions::McpServerRecord;
 use crate::sse::SseParser;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::tools::{ToolExecutionOutput, ToolSpec};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,6 +21,65 @@ use zeroize::Zeroizing;
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 pub const MAX_MCP_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_MCP_TOOL_OUTPUT_BYTES: usize = 32 * 1024;
+pub(crate) const MCP_DIRECT_TOOL_LIMIT: usize = 16;
+pub(crate) type McpCatalog = BTreeMap<String, (Arc<McpServerRecord>, McpToolInfo)>;
+
+pub(crate) fn mcp_search_spec() -> ToolSpec {
+    ToolSpec {
+        name: "mcp_tool_search".into(),
+        description: "检索可用外部 MCP 工具，返回名称、只读属性及前八项参数定义。".into(),
+        input_schema: json!({"type":"object","properties":{"query":{"type":"string"},"server_id":{"type":"string"}}}),
+    }
+}
+
+pub(crate) fn mcp_call_spec() -> ToolSpec {
+    ToolSpec {
+        name: "mcp_tool_call".into(),
+        description: "使用检索到的 MCP 工具名称及其参数调用外部工具。".into(),
+        input_schema: json!({"type":"object","properties":{"tool":{"type":"string"},"arguments":{"type":"object"}},"required":["tool","arguments"]}),
+    }
+}
+
+pub(crate) fn search_mcp_tools(
+    catalog: &McpCatalog,
+    args: &Value,
+) -> Result<ToolExecutionOutput, String> {
+    let query = args["query"].as_str().unwrap_or("").trim().to_lowercase();
+    let server_id = args["server_id"].as_str().unwrap_or("").trim();
+    let mut matches = Vec::new();
+    for (name, (server, tool)) in catalog {
+        if !server_id.is_empty() && server_id != server.id {
+            continue;
+        }
+        let searchable =
+            format!("{name} {} {} {}", server.name, tool.name, tool.description).to_lowercase();
+        if !query
+            .split_whitespace()
+            .all(|word| searchable.contains(word))
+        {
+            continue;
+        }
+        let mut entry = json!({"qualified_name":name,"server_id":server.id,"description":tool.description,
+                               "read_only": tool.read_only_hint && !tool.destructive_hint});
+        if matches.len() < 8 {
+            entry["input_schema"] = tool.input_schema.clone();
+        }
+        matches.push(entry);
+        if query.is_empty() && matches.len() == 20 {
+            break;
+        }
+    }
+    Ok(ToolExecutionOutput {
+        operation_id: None,
+        state: OperationState::Succeeded,
+        output_text: json!(matches).to_string(),
+        detail: Some(format!("匹配 {} 个 MCP 工具", matches.len())),
+        diff_preview: None,
+        exit_code: None,
+        artifact_ref: None,
+    })
+}
+
 pub const MAX_MCP_LIST_PAGES: usize = 10;
 pub const MAX_MCP_TOOLS_PER_SERVER: usize = 200;
 const MCP_INIT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -2098,7 +2158,9 @@ pub fn normalize_mcp_input_schema(raw: Option<&Value>) -> Value {
     if !map.get("properties").is_some_and(Value::is_object) {
         map.insert("properties".into(), json!({}));
     }
-    Value::Object(map)
+    let mut schema = Value::Object(map);
+    schema.sort_all_objects();
+    schema
 }
 
 fn parse_tools_list_page(result: &Value, server_id: &str) -> (Vec<McpToolInfo>, Option<String>) {

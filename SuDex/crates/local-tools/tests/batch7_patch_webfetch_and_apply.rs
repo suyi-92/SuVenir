@@ -103,6 +103,162 @@ async fn write_sse_final_text(mut stream: TcpStream, text: &str) {
 }
 
 #[tokio::test]
+async fn scoped_rules_are_attached_once_per_segment_without_changing_the_prefix() {
+    let ws = tempfile::tempdir().unwrap();
+    let sub = ws.path().join("subproj");
+    std::fs::create_dir_all(sub.join("src")).unwrap();
+    std::fs::write(ws.path().join("AGENTS.md"), "ROOT-CONTRACT").unwrap();
+    std::fs::write(sub.join("AGENTS.md"), "SUB-CONTRACT").unwrap();
+    std::fs::write(sub.join("src/CLAUDE.md"), "NESTED-CONTRACT").unwrap();
+    for file in ["lib.rs", "other.rs"] {
+        std::fs::write(sub.join("src").join(file), "content").unwrap();
+    }
+    let rt = SuDexRuntime::open_in_memory(
+        Arc::new(MemorySecretStore::new()),
+        Some(Arc::new(LocalCodingToolProvider::new(Some(
+            ws.path().into(),
+        )))),
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider = rt
+        .save_provider(SaveProviderInput {
+            id: Some("rules".into()),
+            name: "Rules".into(),
+            protocol: WireProtocol::OpenAiResponses,
+            endpoint: format!("http://{}/v1", listener.local_addr().unwrap()),
+            api_key: None,
+            clear_api_key: false,
+            models: vec![ModelOption {
+                id: "gpt-5.4".into(),
+                label: "GPT".into(),
+            }],
+            default_model: "gpt-5.4".into(),
+            capabilities: None,
+        })
+        .unwrap();
+    let thread = rt
+        .create_thread(CreateThreadInput {
+            provider_id: Some(provider.id),
+            ..Default::default()
+        })
+        .unwrap();
+    let server = tokio::spawn(async move {
+        let mut prefix = None;
+        for step in 0..6 {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let (_, req) = read_http_req(&mut sock).await;
+            let current = (req["instructions"].clone(), req["tools"].clone());
+            assert!(current.0.as_str().unwrap().contains("ROOT-CONTRACT"));
+            assert!(!current.0.as_str().unwrap().contains("SUB-CONTRACT"));
+            assert_eq!(prefix.get_or_insert_with(|| current.clone()), &current);
+            let input = req["input"].as_array().unwrap();
+            match step {
+                0 => {
+                    let mut events = String::new();
+                    for (id, file) in [("a", "lib.rs"), ("b", "other.rs")] {
+                        let args = json!({"path":format!("subproj/src/{file}")});
+                        let event = json!({"type":"response.output_item.done","item":{
+                            "type":"function_call","id":id,"call_id":id,"name":"file_read","arguments":args.to_string()}});
+                        events.push_str(&format!("data: {event}\n\n"));
+                    }
+                    let done = json!({"type":"response.completed","response":{"id":"read-two"}});
+                    sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{events}data: {done}\n\n").as_bytes()).await.unwrap();
+                }
+                1 | 5 => {
+                    let outputs: Vec<_> = input
+                        .iter()
+                        .filter(|i| i["type"] == "function_call_output")
+                        .filter_map(|i| i["output"].as_str())
+                        .collect();
+                    assert_eq!(outputs.len(), if step == 1 { 2 } else { 1 });
+                    assert_eq!(
+                        outputs
+                            .iter()
+                            .filter(|s| s.contains("SUB-CONTRACT"))
+                            .count(),
+                        1
+                    );
+                    assert!(outputs.iter().any(|s| s.ends_with("[子目录项目规则：subproj/AGENTS.md]\nSUB-CONTRACT\n\n[子目录项目规则：subproj/src/CLAUDE.md]\nNESTED-CONTRACT")));
+                    if step == 1 {
+                        write_sse_tool_call(
+                            sock,
+                            "again",
+                            "file_read",
+                            &json!({"path":"subproj/src/other.rs"}),
+                        )
+                        .await;
+                    } else {
+                        write_sse_final_text(sock, "done").await;
+                    }
+                }
+                2 => {
+                    assert!(!input.last().unwrap()["output"]
+                        .as_str()
+                        .unwrap()
+                        .contains("子目录项目规则"));
+                    write_sse_final_text(sock, "done").await;
+                }
+                3 => write_sse_final_text(sock, "压缩摘要").await,
+                _ => {
+                    write_sse_tool_call(
+                        sock,
+                        "list",
+                        "workspace_list",
+                        &json!({"path":"subproj/src"}),
+                    )
+                    .await
+                }
+            }
+        }
+    });
+    for step in 0..2 {
+        if step == 1 {
+            let compact = rt
+                .compact_thread(sudex_protocol::CompactThreadInput {
+                    thread_id: thread.id.clone(),
+                    focus_note: None,
+                })
+                .await
+                .unwrap();
+            assert!(compact.compacted_count > 0 && compact.used_model_summary);
+        }
+        let StartTurnOutcome::Started { turn, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: thread.id.clone(),
+                client_command_id: format!("rules-{step}"),
+                text: "读取项目文件".into(),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!("expected started turn")
+        };
+        assert_eq!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                rt.wait_for_turn(&turn.id)
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+            TurnStatus::Completed
+        );
+        assert_ne!(
+            rt.open_thread(&thread.id)
+                .unwrap()
+                .context_usage
+                .unwrap()
+                .cache_status_note
+                .as_deref(),
+            Some("系统规则或工作区已变更")
+        );
+    }
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn first_turn_inherits_workspace_and_next_input_reports_file_and_branch_drift() {
     let ws = tempfile::tempdir().unwrap();
     std::fs::create_dir(ws.path().join(".git")).unwrap();

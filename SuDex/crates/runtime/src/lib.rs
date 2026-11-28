@@ -35,7 +35,7 @@ use crate::history::{FileChangeRow, HistoryStore};
 use crate::mcp::{
     describe_mcp_target_sanitized, mcp_tool_requires_approval, normalize_mcp_input_schema,
     qualify_mcp_tool_name, sanitize_mcp_server_id, server_config_fingerprint,
-    validate_mcp_server_record, McpManager,
+    validate_mcp_server_record, mcp_call_spec, mcp_search_spec, search_mcp_tools, McpCatalog, McpManager, MCP_DIRECT_TOOL_LIMIT,
 };
 use crate::providers::{
     fetch_models_from_endpoint_with_fallback, probe_endpoint_with_fallback,
@@ -145,12 +145,13 @@ enum AutoCompactTrigger {
 enum ToolDispatchRoute {
     BuiltinSkillRead,
     BuiltinToolOutputRead,
+    BuiltinMcpSearch,
     BuiltinTodoWrite,
     BuiltinSubagent,
     BuiltinAskUser,
     BuiltinWebFetch,
     ExternalMcp {
-        server: McpServerRecord,
+        server: Arc<McpServerRecord>,
         tool: McpToolInfo,
     },
     HostProvider,
@@ -3197,7 +3198,9 @@ impl SuDexRuntime {
                 now_ms,
             )?;
 
-            guard.memory.entry(row.id.clone()).or_default().workspace = observed;
+            let memory = guard.memory.entry(row.id.clone()).or_default();
+            memory.workspace = observed;
+            memory.scoped_rules(turn_workspace_root.as_deref(), &row.active_segment_id);
             let user_item_for_emit = user_item_for_db;
 
             let summary = guard
@@ -5521,6 +5524,15 @@ impl SuDexRuntime {
             MAX_TOOL_ROUNDS
         };
 
+        let (sys_instructions, tool_specs, round_skills, round_mcp_map, round_mcp_servers) =
+            self.compose_system_instructions_and_tools_for(turn_workspace_root.as_deref());
+        let effective_tool_specs: &[ToolSpec] = if model_supports_tools {
+            &tool_specs
+        } else {
+            &[]
+        };
+
+        let use_mcp_router = round_mcp_map.len() > MCP_DIRECT_TOOL_LIMIT;
         'turn_loop: for round in 0..max_tool_rounds {
             let step_assistant_id = if round == 0 {
                 initial_assistant_item_id.clone()
@@ -5558,14 +5570,6 @@ impl SuDexRuntime {
                     },
                 );
                 next_aid
-            };
-
-            let (sys_instructions, tool_specs, round_skills, round_mcp_map, round_mcp_servers) =
-                self.compose_system_instructions_and_tools_for(turn_workspace_root.as_deref());
-            let effective_tool_specs: &[ToolSpec] = if model_supports_tools {
-                &tool_specs
-            } else {
-                &[]
             };
 
             // 1. Pre-step watermark check (~90% context occupancy): proactively compact prior history
@@ -6007,10 +6011,17 @@ impl SuDexRuntime {
                         // `workspace_search`, `sukit_context`, or opt-in `readOnlyHint` MCP tools) run concurrently
                         // (capped at MAX_PARALLEL_READONLY_TOOLS = 4) while preserving deterministic SQLite row order;
                         // mutating or approval-gated calls act as strict sequential barriers.
+                        let scoped_rules = self.state.lock().ok().map(|mut state| {
+                            state.memory.entry(thread_id.clone()).or_default()
+                                .scoped_rules(turn_workspace_root.as_deref(), &segment_id)
+                        });
                         let total_tool_calls = res.tool_calls;
                         if round + 2 == max_tool_rounds {
                             budget_call_id = total_tool_calls.last().map(|tc| tc.call_id.clone());
                         }
+                        let readonly_mcp = |name: &str| round_mcp_map.get(name).is_some_and(|(srv, tl)| {
+                            !mcp_tool_requires_approval(srv, tl) && tl.read_only_hint && !tl.destructive_hint
+                        });
                         let can_peek_parallel_name = |name: &str| -> bool {
                             if name == "skill_read"
                                 || name == "tool_output_read"
@@ -6019,13 +6030,9 @@ impl SuDexRuntime {
                                 return true;
                             }
                             if name.starts_with("mcp__") {
-                                return round_mcp_map.get(name).is_some_and(|(srv, tl)| {
-                                    !mcp_tool_requires_approval(srv, tl)
-                                        && tl.read_only_hint
-                                        && !tl.destructive_hint
-                                });
+                                return !use_mcp_router && readonly_mcp(name);
                             }
-                            self.tools.is_read_only_tool_name(name)
+                            !matches!(name, "mcp_tool_search" | "mcp_tool_call") && self.tools.is_read_only_tool_name(name)
                         };
                         let is_prepared_parallel_readonly =
                             |route: &ToolDispatchRoute,
@@ -6039,7 +6046,8 @@ impl SuDexRuntime {
                                     ToolDispatchRoute::BuiltinSkillRead
                                     | ToolDispatchRoute::BuiltinToolOutputRead
                                     | ToolDispatchRoute::BuiltinSubagent => true,
-                                    ToolDispatchRoute::BuiltinTodoWrite
+                                    ToolDispatchRoute::BuiltinMcpSearch
+                                    | ToolDispatchRoute::BuiltinTodoWrite
                                     | ToolDispatchRoute::BuiltinAskUser
                                     | ToolDispatchRoute::BuiltinWebFetch => false,
                                     ToolDispatchRoute::ExternalMcp { tool, .. } => {
@@ -6058,7 +6066,8 @@ impl SuDexRuntime {
                                 let allowed = match tool_name {
                                     "skill_read" | "tool_output_read" | "todo_write" |
                                     "delegate_subagent" | "ask_user" | "web_fetch" => true,
-                                    name if name.starts_with("mcp__") => can_peek_parallel_name(name),
+                                    "mcp_tool_search" if use_mcp_router => true,
+                                    name if name.starts_with("mcp__") => readonly_mcp(name),
                                     name => self.tools.is_read_only_tool_name(name),
                                 };
                                 if allowed {
@@ -6101,7 +6110,7 @@ impl SuDexRuntime {
                             let tc = total_tool_calls[tc_idx].clone();
                             let args_json_str = serde_json::to_string(&tc.arguments)
                                 .unwrap_or_else(|_| "{}".to_string());
-                            let req = ToolCallRequest {
+                            let mut req = ToolCallRequest {
                                 thread_id: thread_id.clone(),
                                 turn_id: turn_id.clone(),
                                 tool_call_id: tc.call_id.clone(),
@@ -6110,7 +6119,14 @@ impl SuDexRuntime {
                                 workspace_root: turn_workspace_root.clone(),
                             };
 
-                            let (dispatch_route, prep_result) = if let Err(err) = check_plan_only_gate(&tc.name) {
+                            let admission = match tc.name.as_str() {
+                                "mcp_tool_call" if use_mcp_router => resolve_wrapped_mcp(&round_mcp_map, &mut req),
+                                "mcp_tool_call" | "mcp_tool_search" if !use_mcp_router => Err("当前目录使用直接 MCP 工具名".into()),
+                                name if use_mcp_router && name.starts_with("mcp__") => Err("请通过 mcp_tool_call 调用已检索的工具".into()),
+                                _ => Ok(()),
+                            };
+                            // Keep tc and args_json_str in their original wire form for history replay.
+                            let (dispatch_route, prep_result) = if let Err(err) = admission.and_then(|_| check_plan_only_gate(&req.name)) {
                                 (ToolDispatchRoute::HostProvider, Err(err))
                             } else if tc.name == "skill_read" {
                                 let prep = prepare_builtin_skill_read(&round_skills, &req);
@@ -6134,14 +6150,20 @@ impl SuDexRuntime {
                                     .load(Ordering::Acquire);
                                 let prep = prepare_builtin_web_fetch(&req, allow_lb);
                                 (ToolDispatchRoute::BuiltinWebFetch, prep)
-                            } else if tc.name.starts_with("mcp__") {
+                            } else if tc.name == "mcp_tool_search" {
+                                (ToolDispatchRoute::BuiltinMcpSearch, Ok(PreparedAction {
+                                    verb: "检索 MCP 工具".into(), target_label: req.arguments["query"].as_str().unwrap_or("").into(),
+                                    detail: None, requires_approval: false, approval_category: None, approval_title: None,
+                                    approval_steps: Vec::new(), plan_digest: None, diff_preview: None,
+                                }))
+                            } else if req.name.starts_with("mcp__") {
                                 match resolve_round_mcp_tool(
                                     &round_mcp_map,
                                     &round_mcp_servers,
-                                    &tc.name,
+                                    &req.name,
                                 ) {
                                     Ok((server, tool)) => {
-                                        let prep = prepare_external_mcp_call(&server, &tool, &args_json_str);
+                                        let prep = prepare_external_mcp_call(&server, &tool, &req.arguments.to_string());
                                         (ToolDispatchRoute::ExternalMcp { server, tool }, Ok(prep))
                                     }
                                     Err(err) => (ToolDispatchRoute::HostProvider, Err(err)),
@@ -6361,9 +6383,11 @@ impl SuDexRuntime {
                                             let rt_task = Arc::clone(&self);
                                             let sem_task = Arc::clone(&sem);
                                             let skills_task = Arc::clone(&skills_arc);
+                                            let catalog = Arc::clone(&round_mcp_map);
                                             let prov_task = Arc::clone(&provider_arc);
                                             let mdl_task = model_id.clone();
                                             let seg_task = segment_id.clone();
+                                            let scoped_rules = scoped_rules.clone();
                                             let ws_task = turn_workspace_root.clone();
                                             let eff_task = reasoning_effort;
                                             let mut task_cancel = cancel_rx.clone();
@@ -6468,13 +6492,15 @@ impl SuDexRuntime {
                                                                     eff_task,
                                                                     ws_task.as_deref(),
                                                                     &skills_task,
+                                                                    &catalog,
                                                                     &entry.req,
                                                                     &mut task_cancel,
                                                                     Some(par_sink),
                                                                 )
                                                                 .await
                                                         }
-                                                        ToolDispatchRoute::BuiltinTodoWrite
+                                                        ToolDispatchRoute::BuiltinMcpSearch
+                                                        | ToolDispatchRoute::BuiltinTodoWrite
                                                         | ToolDispatchRoute::BuiltinAskUser
                                                         | ToolDispatchRoute::BuiltinWebFetch => {
                                                             Err("该内置工具不参与只读并行批次".into())
@@ -6483,92 +6509,7 @@ impl SuDexRuntime {
                                                             ref server,
                                                             ref tool,
                                                         } => {
-                                                            let expected_fp =
-                                                                server_config_fingerprint(server);
-                                                            let live_check: Result<
-                                                                McpServerRecord,
-                                                                String,
-                                                            > = match rt_task.extensions.lock() {
-                                                                Err(_) => {
-                                                                    Err("扩展配置存储锁异常".into())
-                                                                }
-                                                                Ok(mut ext) => {
-                                                                    ext.sync_from_disk_graceful();
-                                                                    match ext
-                                                                        .data
-                                                                        .mcp_servers
-                                                                        .iter()
-                                                                        .find(|s| s.id == server.id)
-                                                                    {
-                                                                        None => Err(format!(
-                                                                            "外部 MCP Server「{}」已被删除",
-                                                                            server.name
-                                                                        )),
-                                                                        Some(latest)
-                                                                            if !latest.enabled =>
-                                                                        {
-                                                                            Err(format!(
-                                                                                "外部 MCP Server「{}」已被禁用",
-                                                                                latest.name
-                                                                            ))
-                                                                        }
-                                                                        Some(latest)
-                                                                            if latest
-                                                                                .disabled_tools
-                                                                                .iter()
-                                                                                .any(|t| {
-                                                                                    t == &tool.name
-                                                                                }) =>
-                                                                        {
-                                                                            Err(format!(
-                                                                                "外部 MCP 工具 `{}` 已被禁用",
-                                                                                tool.name
-                                                                            ))
-                                                                        }
-                                                                        Some(latest)
-                                                                            if server_config_fingerprint(latest)
-                                                                                != expected_fp =>
-                                                                        {
-                                                                            Err(format!(
-                                                                                "外部 MCP Server「{}」配置已变更",
-                                                                                latest.name
-                                                                            ))
-                                                                        }
-                                                                        Some(latest) => {
-                                                                            Ok(latest.clone())
-                                                                        }
-                                                                    }
-                                                                }
-                                                            };
-                                                            match live_check {
-                                                                Ok(live_server) => rt_task
-                                                                    .mcp
-                                                                    .call_tool(
-                                                                        &live_server,
-                                                                        &tool.name,
-                                                                        &entry.tc.arguments,
-                                                                        rt_task.secrets.as_ref(),
-                                                                        &rt_task.http,
-                                                                        &rt_task.http_loopback,
-                                                                        &mut task_cancel,
-                                                                    )
-                                                                    .await
-                                                                    .map(|out| ToolExecutionOutput {
-                                                                        operation_id: None,
-                                                                        state: out.state,
-                                                                        output_text: out.output_text,
-                                                                        detail: out.detail,
-                                                                        diff_preview: None,
-                                                                        exit_code: None,
-                                                                        artifact_ref: Some(
-                                                                            qualify_mcp_tool_name(
-                                                                                &live_server.id,
-                                                                                &tool.name,
-                                                                            ),
-                                                                        ),
-                                                                    }),
-                                                                Err(e) => Err(e),
-                                                            }
+                                                            rt_task.execute_external_mcp_call(server, tool, &entry.req.arguments, &mut task_cancel).await
                                                         }
                                                         ToolDispatchRoute::HostProvider => {
                                                             rt_task
@@ -6642,10 +6583,15 @@ impl SuDexRuntime {
                                                                 &entry.tc.call_id,
                                                                 &out.output_text,
                                                             );
-                                                        let clipped = truncate_tool_output_utf8(
+                                                        let mut clipped = truncate_tool_output_utf8(
                                                             &spilled_text,
                                                             MAX_ACTION_OUTPUT_TEXT_BYTES,
                                                         );
+                                                        if a_state == ActionState::Succeeded {
+                                                            if let Some(rules) = &scoped_rules {
+                                                                rules.append(&entry.req.name, &entry.req.arguments, &[], &mut clipped);
+                                                            }
+                                                        }
                                                         let d_out = out.detail.or_else(|| {
                                                             let preview: String =
                                                                 clipped.chars().take(160).collect();
@@ -7588,6 +7534,7 @@ impl SuDexRuntime {
                                                 &req,
                                             )
                                         }
+                                        ToolDispatchRoute::BuiltinMcpSearch => search_mcp_tools(&round_mcp_map, &req.arguments),
                                         ToolDispatchRoute::BuiltinTodoWrite => {
                                             self.execute_builtin_todo_write(&thread_id, &req)
                                         }
@@ -7599,6 +7546,7 @@ impl SuDexRuntime {
                                                 reasoning_effort,
                                                 turn_workspace_root.as_deref(),
                                                 &round_skills,
+                                                &round_mcp_map,
                                                 &req,
                                                 &mut cancel_rx,
                                                 Some(Arc::clone(&chunk_sink)),
@@ -7640,83 +7588,7 @@ impl SuDexRuntime {
                                             // SECURITY REDLINE: Always re-verify the live MCP Server config
                                             // right before execution (after approval wait / session-grant lookup)
                                             // so disabled, deleted, or modified servers NEVER execute or respawn.
-                                            let expected_fp = server_config_fingerprint(server);
-                                            let live_check: Result<McpServerRecord, String> =
-                                                match self.extensions.lock() {
-                                                    Err(_) => Err("扩展配置存储锁异常".to_string()),
-                                                    Ok(mut ext) => {
-                                                        ext.sync_from_disk_graceful();
-                                                        match ext
-                                                            .data
-                                                            .mcp_servers
-                                                            .iter()
-                                                            .find(|s| s.id == server.id)
-                                                        {
-                                                            None => Err(format!(
-                                                                "外部 MCP Server「{}」已被删除，拒绝执行旧审批请求",
-                                                                server.name
-                                                            )),
-                                                            Some(latest) if !latest.enabled => {
-                                                                Err(format!(
-                                                                    "外部 MCP Server「{}」已被禁用，拒绝执行",
-                                                                    latest.name
-                                                                ))
-                                                            }
-                                                            Some(latest)
-                                                                if latest
-                                                                    .disabled_tools
-                                                                    .iter()
-                                                                    .any(|t| t == &tool.name) =>
-                                                            {
-                                                                Err(format!(
-                                                                    "外部 MCP 工具 `{}` 已被禁用，拒绝执行",
-                                                                    tool.name
-                                                                ))
-                                                            }
-                                                            Some(latest)
-                                                                if server_config_fingerprint(
-                                                                    latest,
-                                                                ) != expected_fp =>
-                                                            {
-                                                                Err(format!(
-                                                                    "外部 MCP Server「{}」配置已在审批期间变更，拒绝执行旧快照",
-                                                                    latest.name
-                                                                ))
-                                                            }
-                                                            Some(latest) => Ok(latest.clone()),
-                                                        }
-                                                    }
-                                                };
-
-                                            match live_check {
-                                                Ok(live_server) => self
-                                                    .mcp
-                                                    .call_tool(
-                                                        &live_server,
-                                                        &tool.name,
-                                                        &tc.arguments,
-                                                        self.secrets.as_ref(),
-                                                        &self.http,
-                                                        &self.http_loopback,
-                                                        &mut cancel_rx,
-                                                    )
-                                                    .await
-                                                    .map(|out| ToolExecutionOutput {
-                                                        operation_id: None,
-                                                        state: out.state,
-                                                        output_text: out.output_text,
-                                                        detail: out.detail,
-                                                        diff_preview: None,
-                                                        exit_code: None,
-                                                        artifact_ref: Some(
-                                                            qualify_mcp_tool_name(
-                                                                &live_server.id,
-                                                                &tool.name,
-                                                            ),
-                                                        ),
-                                                    }),
-                                                Err(err) => Err(err),
-                                            }
+                                            self.execute_external_mcp_call(server, tool, &req.arguments, &mut cancel_rx).await
                                         }
                                         ToolDispatchRoute::HostProvider => {
                                             self.tools
@@ -7779,7 +7651,7 @@ impl SuDexRuntime {
                                         effective_op_id,
                                         final_state,
                                         op_state,
-                                        bounded_output,
+                                        mut bounded_output,
                                         detail_out,
                                         diff_out,
                                         exit_out,
@@ -7908,6 +7780,11 @@ impl SuDexRuntime {
                                             .take_edit_ledger_entries(&turn_id, &tc.call_id);
                                         Vec::new()
                                     };
+                                    if final_state == ActionState::Succeeded {
+                                        if let (Some(rules), Some(output)) = (&scoped_rules, &mut bounded_output) {
+                                            rules.append(&req.name, &req.arguments, &recorded_edits, output);
+                                        }
+                                    }
                                     let is_file_write = matches!(tc.name.as_str(), "file_edit" | "apply_patch");
                                     for rec in &recorded_edits {
                                         if is_file_write {
@@ -9134,6 +9011,67 @@ impl SuDexRuntime {
         })
     }
 
+    async fn execute_external_mcp_call(
+        &self,
+        server: &McpServerRecord,
+        tool: &McpToolInfo,
+        arguments: &serde_json::Value,
+        cancel: &mut watch::Receiver<bool>,
+    ) -> Result<ToolExecutionOutput, String> {
+        // The advertised catalog is frozen. Recheck the live destination and tool policy after approval.
+        let live = {
+            let mut ext = self.extensions.lock().map_err(|_| "扩展配置存储锁异常")?;
+            ext.sync_from_disk_graceful();
+            let latest = ext
+                .data
+                .mcp_servers
+                .iter()
+                .find(|s| s.id == server.id)
+                .ok_or_else(|| format!("外部 MCP Server「{}」已被删除", server.name))?;
+            if !latest.enabled {
+                return Err(format!("外部 MCP Server「{}」已被禁用", latest.name));
+            }
+            if latest.disabled_tools.contains(&tool.name) {
+                return Err(format!("外部 MCP 工具 `{}` 已被禁用", tool.name));
+            }
+            if server_config_fingerprint(latest) != server_config_fingerprint(server)
+                || latest.approval_policy != server.approval_policy
+                || !latest.cached_tools.iter().any(|t| {
+                    t.name == tool.name
+                        && t.read_only_hint == tool.read_only_hint
+                        && t.destructive_hint == tool.destructive_hint
+                })
+            {
+                return Err(format!(
+                    "外部 MCP Server「{}」配置已变更，拒绝执行旧快照",
+                    latest.name
+                ));
+            }
+            latest.clone()
+        };
+        let out = self
+            .mcp
+            .call_tool(
+                &live,
+                &tool.name,
+                arguments,
+                self.secrets.as_ref(),
+                &self.http,
+                &self.http_loopback,
+                cancel,
+            )
+            .await?;
+        Ok(ToolExecutionOutput {
+            operation_id: None,
+            state: out.state,
+            output_text: out.output_text,
+            detail: out.detail,
+            diff_preview: None,
+            exit_code: None,
+            artifact_ref: Some(tool.qualified_name.clone()),
+        })
+    }
+
     pub fn shutdown_mcp_servers(&self) {
         self.mcp.shutdown_all();
     }
@@ -9157,7 +9095,7 @@ impl SuDexRuntime {
         Option<String>,
         Vec<ToolSpec>,
         Vec<SkillEntry>,
-        HashMap<String, (McpServerRecord, McpToolInfo)>,
+        Arc<McpCatalog>,
         Vec<McpServerRecord>,
     ) {
         self.compose_system_instructions_and_tools_for(None)
@@ -9170,10 +9108,10 @@ impl SuDexRuntime {
         Option<String>,
         Vec<ToolSpec>,
         Vec<SkillEntry>,
-        HashMap<String, (McpServerRecord, McpToolInfo)>,
+        Arc<McpCatalog>,
         Vec<McpServerRecord>,
     ) {
-        let (disabled_skill_ids, active_preset, enabled_mcp_servers) = {
+        let (disabled_skill_ids, active_preset, mut enabled_mcp_servers) = {
             if let Ok(mut ext) = self.extensions.lock() {
                 ext.sync_from_disk_graceful();
                 let preset = resolve_active_prompt_preset(&ext.data);
@@ -9291,11 +9229,13 @@ impl SuDexRuntime {
         let mut mcp_summary_lines: Vec<String> = Vec::new();
         let mut seen_tool_names: HashSet<String> =
             tool_specs.iter().map(|t| t.name.clone()).collect();
-        let mut round_mcp_map: HashMap<String, (McpServerRecord, McpToolInfo)> = HashMap::new();
+        enabled_mcp_servers.sort_by_cached_key(|s| sanitize_mcp_server_id(&s.id));
+        let mut round_mcp_map = McpCatalog::new();
         for server in &enabled_mcp_servers {
             let disabled_set: HashSet<&str> =
                 server.disabled_tools.iter().map(String::as_str).collect();
             let mut active_count = 0usize;
+            let shared_server = Arc::new(server.clone());
             for tool in &server.cached_tools {
                 if disabled_set.contains(tool.name.as_str()) {
                     continue;
@@ -9305,23 +9245,11 @@ impl SuDexRuntime {
                 if !seen_tool_names.insert(qname.clone()) {
                     continue;
                 }
-                let normalized_schema = normalize_mcp_input_schema(Some(&tool.input_schema));
                 let mut runtime_tool = tool.clone();
                 runtime_tool.qualified_name = qname.clone();
-                runtime_tool.input_schema = normalized_schema.clone();
-                round_mcp_map.insert(qname.clone(), (server.clone(), runtime_tool));
-
+                runtime_tool.input_schema = normalize_mcp_input_schema(Some(&tool.input_schema));
+                round_mcp_map.insert(qname, (Arc::clone(&shared_server), runtime_tool));
                 active_count += 1;
-                let desc = if tool.description.trim().is_empty() {
-                    format!("外部 MCP Server「{}」工具 {}", server.name, tool.name)
-                } else {
-                    format!("[MCP: {}] {}", server.name, tool.description.trim())
-                };
-                tool_specs.push(ToolSpec {
-                    name: qname,
-                    description: desc,
-                    input_schema: normalized_schema,
-                });
             }
             if active_count > 0 {
                 mcp_summary_lines.push(format!(
@@ -9332,6 +9260,20 @@ impl SuDexRuntime {
                     active_count
                 ));
             }
+        }
+
+        if round_mcp_map.len() > MCP_DIRECT_TOOL_LIMIT {
+            tool_specs.extend([mcp_search_spec(), mcp_call_spec()]);
+        } else {
+            tool_specs.extend(round_mcp_map.iter().map(|(name, (server, tool))| ToolSpec {
+                name: name.clone(),
+                description: if tool.description.trim().is_empty() {
+                    format!("外部 MCP Server「{}」工具 {}", server.name, tool.name)
+                } else {
+                    format!("[MCP: {}] {}", server.name, tool.description.trim())
+                },
+                input_schema: tool.input_schema.clone(),
+            }));
         }
 
         // 5. Enabled external MCP tools note
@@ -9353,7 +9295,7 @@ impl SuDexRuntime {
             composed,
             tool_specs,
             bundle.overview.skills,
-            round_mcp_map,
+            Arc::new(round_mcp_map),
             enabled_mcp_servers,
         )
     }
@@ -9753,13 +9695,32 @@ fn execute_builtin_skill_read(
     })
 }
 
+fn resolve_wrapped_mcp(catalog: &McpCatalog, request: &mut ToolCallRequest) -> Result<(), String> {
+    let name = request.arguments["tool"]
+        .as_str()
+        .ok_or("mcp_tool_call 缺少 tool 名称")?;
+    let qualified = match name.split_once('/') {
+        Some((server, tool)) => qualify_mcp_tool_name(server, tool),
+        None => name.to_owned(),
+    };
+    if !catalog.contains_key(&qualified) {
+        return Err(format!("未找到已启用的外部 MCP 工具：{name}"));
+    }
+    if !request.arguments["arguments"].is_object() {
+        return Err("mcp_tool_call 的 arguments 必须是对象".into());
+    }
+    request.name = qualified;
+    request.arguments = request.arguments["arguments"].take();
+    Ok(())
+}
+
 fn resolve_round_mcp_tool(
-    round_map: &HashMap<String, (McpServerRecord, McpToolInfo)>,
+    round_map: &McpCatalog,
     enabled_servers: &[McpServerRecord],
     qualified_name: &str,
-) -> Result<(McpServerRecord, McpToolInfo), String> {
+) -> Result<(Arc<McpServerRecord>, McpToolInfo), String> {
     if let Some((server, tool)) = round_map.get(qualified_name) {
-        return Ok((server.clone(), tool.clone()));
+        return Ok((Arc::clone(server), tool.clone()));
     }
     for server in enabled_servers {
         if !server.enabled {
@@ -11760,6 +11721,49 @@ mod tests {
         assert!(turn2_body_str.contains("listen 443 ssl"));
     }
 
+    #[test]
+    fn overwriting_streamed_text_with_a_notice_clears_its_fts_entry() {
+        let rt = SuDexRuntime::open_in_memory(Arc::new(MemorySecretStore::new()), None).unwrap();
+        let thread = rt.create_thread(CreateThreadInput::default()).unwrap();
+        let mut state = rt.state.lock().unwrap();
+        let item = ConversationItem::AssistantMessage {
+            id: "draft".into(),
+            turn_id: "turn".into(),
+            text: "discarded-draft-key".into(),
+            provider_id: thread.active_provider_id,
+            model_id: thread.active_model_id,
+            reasoning_text: None,
+            streaming: true,
+            interrupted: false,
+            usage: None,
+            created_at: 1,
+        };
+        state.store.upsert_item(&thread.id, &item).unwrap();
+        assert_eq!(
+            state
+                .store
+                .search_history("discarded-draft-key", 5)
+                .unwrap()
+                .hits
+                .len(),
+            1
+        );
+        let notice = ConversationItem::SystemNotice {
+            id: item.id().into(),
+            turn_id: Some("turn".into()),
+            text: "[输出长度复验] 重试".into(),
+            tone: NoticeTone::Warning,
+            created_at: 1,
+        };
+        state.store.upsert_item(&thread.id, &notice).unwrap();
+        assert!(state
+            .store
+            .search_history("discarded-draft-key", 5)
+            .unwrap()
+            .hits
+            .is_empty());
+    }
+
     #[tokio::test]
     async fn test_10_truncated_finish_reason_length_and_anthropic_max_tokens_never_execute_tools() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -13179,6 +13183,91 @@ mod tests {
         assert_eq!(prompts3.presets.len(), 3);
     }
 
+    fn cached_test_server(id: &str, count: usize, schema: Value) -> McpServerRecord {
+        let mut server: McpServerRecord = serde_json::from_value(json!({
+            "id": id, "name": id, "transport": "stdio", "command": "node", "enabled": true
+        }))
+        .unwrap();
+        server.cached_tools = (0..count)
+            .map(|n| McpToolInfo {
+                name: format!("tool{n}"),
+                qualified_name: String::new(),
+                description: "Catalog lookup".into(),
+                input_schema: schema.clone(),
+                read_only_hint: true,
+                destructive_hint: false,
+                disabled: false,
+            })
+            .collect();
+        server
+    }
+
+    #[test]
+    fn mcp_catalog_order_and_recursive_schema_order_preserve_request_bytes() {
+        let rt = SuDexRuntime::open_in_memory(Arc::new(MemorySecretStore::new()), None).unwrap();
+        let mut baseline = None;
+        for reverse in [false, true] {
+            let mut servers = Vec::new();
+            for id in ["alpha", "beta"] {
+                let schema = if reverse {
+                    r#"{"properties":{"z":{"enum":[{"b":2,"a":1}]},"a":{}},"type":"object"}"#
+                } else {
+                    r#"{"type":"object","properties":{"a":{},"z":{"enum":[{"a":1,"b":2}]}}}"#
+                };
+                let mut server = cached_test_server(id, 8, serde_json::from_str(schema).unwrap());
+                if reverse {
+                    server.cached_tools.reverse();
+                }
+                servers.push(server);
+            }
+            if reverse {
+                servers.reverse();
+            }
+            rt.extensions.lock().unwrap().data.mcp_servers = servers;
+            let (system, tools, _, catalog, _) = rt.compose_system_instructions_and_tools();
+            assert_eq!(catalog.len(), MCP_DIRECT_TOOL_LIMIT);
+            let exposed: Vec<_> = tools
+                .iter()
+                .filter(|s| s.name.starts_with("mcp__"))
+                .map(|s| &s.name)
+                .collect();
+            assert_eq!(exposed, catalog.keys().collect::<Vec<_>>());
+            let found = search_mcp_tools(
+                &catalog,
+                &json!({"query":"LOOKUP tool2","server_id":"beta"}),
+            )
+            .unwrap();
+            let hits: Vec<Value> = serde_json::from_str(&found.output_text).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0]["qualified_name"], "mcp__beta__tool2");
+            let provider = rt
+                .state
+                .lock()
+                .unwrap()
+                .store
+                .list_providers(rt.secrets.as_ref())
+                .unwrap()
+                .remove(0);
+            let request = compile_provider_request_full(
+                &provider,
+                &provider.default_model,
+                "segment",
+                &[],
+                &[],
+                &[],
+                &tools,
+                None,
+                system.as_deref(),
+                None,
+                ReasoningEffort::Auto,
+                None,
+                None,
+            );
+            let bytes = serde_json::to_vec(&request.body).unwrap();
+            assert_eq!(baseline.get_or_insert_with(|| bytes.clone()), &bytes);
+        }
+    }
+
     #[tokio::test]
     async fn battle3_mcp_enforces_approval_even_in_workspace_auto_filters_disabled_tools_and_codex_import_defaults_disabled() {
         let ext_dir = tempfile::TempDir::new().unwrap();
@@ -13274,6 +13363,8 @@ mod tests {
                         }
                     }),
                     "tools/call" => {
+                        assert_eq!(body["params"]["name"], "ping_ro");
+                        assert_eq!(body["params"]["arguments"], json!({"marker":7}));
                         mcp_calls_ref.fetch_add(1, Ordering::SeqCst);
                         serde_json::json!({
                             "jsonrpc": "2.0",
@@ -13347,65 +13438,61 @@ mod tests {
         assert!(specs.iter().any(|t| t.name == "mcp__gate-http__ping_ro"));
         assert!(!specs.iter().any(|t| t.name == "mcp__gate-http__hidden_tool"));
 
-        // 3. Mock LLM calling `mcp__gate-http__ping_ro` inside a thread with `ApprovalMode::WorkspaceAuto`!
-        //    MUST STILL prompt Approval card because `WorkspaceAuto` NEVER auto-approves MCP tools!
-        let llm_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Grow the same catalog to exactly 20 enabled tools. The disabled entry does not count.
+        rt.extensions.lock().unwrap().update_and_persist(|ext| {
+            let server = ext.mcp_servers.iter_mut().find(|s| s.id == "gate-http").unwrap();
+            let template = server.cached_tools[0].clone();
+            for i in 0..19 {
+                let mut extra = template.clone();
+                extra.name = format!("write_{i:02}");
+                extra.read_only_hint = false;
+                extra.input_schema = json!({"type":"object","properties":{"value":{"type":"string"}}});
+                server.cached_tools.push(extra);
+            }
+            Ok(())
+        }).unwrap();
+
+        let llm_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let llm_addr = llm_listener.local_addr().unwrap();
         let llm_server = tokio::spawn(async move {
-            for round in 0..2 {
+            let mut prefix = None;
+            for step in 0..5 {
                 let (mut stream, _) = llm_listener.accept().await.unwrap();
-                let mut raw = Vec::new();
-                let mut buf = [0u8; 4096];
-                let header_end;
-                loop {
-                    let n = stream.read(&mut buf).await.unwrap();
-                    if n == 0 {
-                        header_end = 0;
-                        break;
+                let body = read_http_request(&mut stream).await.body;
+                assert_eq!(prefix.get_or_insert_with(|| body["tools"].clone()), &body["tools"]);
+                let names: Vec<_> = body["tools"].as_array().unwrap().iter().map(|v| v["name"].as_str().unwrap()).collect();
+                assert!(names.contains(&"mcp_tool_search") && names.contains(&"mcp_tool_call"));
+                assert!(!names.iter().any(|name| name.starts_with("mcp__")));
+                let tail = body["input"].as_array().unwrap().last().unwrap();
+                let call = |name, args: Value| json!({"type":"response.output_item.done","item":{
+                    "id":format!("fc{step}"),"call_id":format!("call{step}"),"type":"function_call",
+                    "name":name,"arguments":args.to_string()}});
+                let event = match step {
+                    0 => call("mcp_tool_search", json!({"server_id":"gate-http","query":""})),
+                    1 => {
+                        let found: Vec<Value> = serde_json::from_str(tail["output"].as_str().unwrap()).unwrap();
+                        assert_eq!(found.len(), 20);
+                        assert_eq!(found.iter().filter(|t| t.get("input_schema").is_some()).count(), 8);
+                        assert_eq!(found[0]["qualified_name"], "mcp__gate-http__ping_ro");
+                        assert_eq!(found[0]["read_only"], true);
+                        assert_eq!(found[1]["input_schema"]["properties"]["value"]["type"], "string");
+                        call("mcp_tool_call", json!({"tool":"gate-http/write_00","arguments":{}}))
                     }
-                    raw.extend_from_slice(&buf[..n]);
-                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                        header_end = pos + 4;
-                        break;
+                    2 => {
+                        assert!(tail["output"].as_str().unwrap().contains("规划只读模式"));
+                        json!({"type":"response.output_text.delta","delta":"plan done"})
                     }
-                }
-                let hdr = String::from_utf8_lossy(&raw[..header_end]);
-                let cl: usize = hdr
-                    .lines()
-                    .find_map(|l| {
-                        let (k, v) = l.split_once(':')?;
-                        if k.trim().eq_ignore_ascii_case("content-length") {
-                            v.trim().parse().ok()
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or(0);
-                while raw.len() < header_end + cl {
-                    let n = stream.read(&mut buf).await.unwrap();
-                    if n == 0 {
-                        break;
+                    3 => call("mcp_tool_call", json!({"tool":"mcp__gate-http__ping_ro","arguments":{"marker":7}})),
+                    _ => {
+                        assert!(tail["output"].as_str().unwrap().contains("MCP_PONG_OK"));
+                        assert!(body["input"].as_array().unwrap().iter().any(|item| item["name"] == "mcp_tool_call" &&
+                            item["arguments"].as_str().is_some_and(|args| args.contains("marker"))));
+                        json!({"type":"response.output_text.delta","delta":"MCP 调用完成"})
                     }
-                    raw.extend_from_slice(&buf[..n]);
-                }
-                let sse = if round == 0 {
-                    concat!(
-                        "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_m1\",\"call_id\":\"call_mcp_1\",\"name\":\"mcp__gate-http__ping_ro\",\"arguments\":\"{}\"}}\n\n",
-                        "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_m1\",\"call_id\":\"call_mcp_1\",\"name\":\"mcp__gate-http__ping_ro\",\"arguments\":\"{}\"}}\n\n",
-                        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_m1\"}}\n\n"
-                    )
-                } else {
-                    concat!(
-                        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"MCP 调用完成\"}\n\n",
-                        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_m2\"}}\n\n"
-                    )
                 };
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    sse.len(),
-                    sse
-                );
-                stream.write_all(resp.as_bytes()).await.unwrap();
+                write_sse_headers(&mut stream).await;
+                let done = json!({"type":"response.completed","response":{"id":format!("r{step}")}});
+                stream.write_all(format!("data: {event}\n\ndata: {done}\n\n").as_bytes()).await.unwrap();
             }
         });
 
@@ -13430,11 +13517,13 @@ mod tests {
             .create_thread(CreateThreadInput {
                 provider_id: Some(prov.id.clone()),
                 model_id: Some("gpt-5.4".into()),
-                approval_mode: Some(ApprovalMode::WorkspaceAuto),
+                approval_mode: Some(ApprovalMode::PlanOnly),
                 ..Default::default()
             })
             .unwrap();
 
+        assert_eq!(run_mock_turn(&rt, &th.id, "检索并验证只读门禁").await, TurnStatus::Completed);
+        assert_eq!(mcp_call_count.load(Ordering::SeqCst), 0);
         let mut ev_rx = rt.subscribe();
         let StartTurnOutcome::Started { turn, .. } = rt
             .start_turn(StartTurnInput {
@@ -15907,6 +15996,7 @@ mod tests {
             Some(Arc::new(Batch3FsToolProvider::new(ws.path().to_owned()))),
         )
         .unwrap();
+        rt.extensions.lock().unwrap().data.mcp_servers = vec![cached_test_server("explore", 20, json!({}))];
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let thread = r2_thread(
             &rt,
@@ -15934,8 +16024,15 @@ mod tests {
                     1 => {
                         json!({"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}})
                     }
+                    2 => {
+                        let tools = req["tools"].as_array().unwrap();
+                        assert!(tools.iter().any(|t| t["name"] == "mcp_tool_search"));
+                        assert!(!tools.iter().any(|t| t["name"] == "mcp_tool_call"));
+                        call("mcp_tool_search", json!({"query":"tool15"}))
+                    }
                     n if n < synthesis => {
                         assert!(input.contains(context::LENGTH_REMINDER));
+                        if n == 3 { assert!(input.contains("mcp__explore__tool15")); }
                         call("workspace_search", json!({"query":"entry"}))
                     }
                     n if n == synthesis => {

@@ -1,8 +1,12 @@
 use crate::providers::ProviderUsage;
+use crate::tools::RecordedFileEdit;
 use crate::tools::ToolProvider;
 use indexmap::IndexMap;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 use sudex_protocol::{ActionState, ConversationItem};
 
 #[derive(Clone, Default)]
@@ -79,8 +83,62 @@ struct RequestPrefix {
 }
 
 #[derive(Default)]
+pub(crate) struct ScopedRules {
+    root: String,
+    loaded: Mutex<HashSet<String>>,
+}
+
+impl ScopedRules {
+    pub fn new(root: &str) -> Self {
+        Self {
+            root: root.into(),
+            ..Default::default()
+        }
+    }
+
+    pub fn append(
+        &self,
+        name: &str,
+        args: &Value,
+        edits: &[RecordedFileEdit],
+        output: &mut String,
+    ) {
+        if self.root.is_empty() {
+            return;
+        }
+        let (paths, dirs): (Vec<&str>, bool) = match name {
+            "file_edit" | "apply_patch" if !edits.is_empty() => (
+                edits.iter().map(|edit| edit.file_path.as_str()).collect(),
+                false,
+            ),
+            "file_read" | "file_edit" | "workspace_list" | "workspace_search" => {
+                let Some(path) = args["path"].as_str() else {
+                    return;
+                };
+                (
+                    vec![path],
+                    matches!(name, "workspace_list" | "workspace_search"),
+                )
+            }
+            _ => return,
+        };
+        if let Ok(mut loaded) = self.loaded.lock() {
+            crate::skills::discover_scoped_subdirectory_rules(
+                Path::new(&self.root),
+                &paths,
+                dirs,
+                &mut loaded,
+                output,
+            );
+        }
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct ThreadMemory {
     pub workspace: WorkspaceObservations,
+    scoped_rules: Arc<ScopedRules>,
+    scoped_segment: String,
     prefix: Option<RequestPrefix>,
     pub compacted_segment: Option<String>,
     pub cache_percent: Option<u8>,
@@ -88,6 +146,15 @@ pub(crate) struct ThreadMemory {
 }
 
 impl ThreadMemory {
+    pub fn scoped_rules(&mut self, root: Option<&str>, segment: &str) -> Arc<ScopedRules> {
+        let root = root.unwrap_or("");
+        if self.scoped_rules.root != root || self.scoped_segment != segment {
+            self.scoped_rules = Arc::new(ScopedRules::new(root));
+            self.scoped_segment = segment.into();
+        }
+        Arc::clone(&self.scoped_rules)
+    }
+
     pub fn record_request(&mut self, body: &Value, segment: &str, usage: Option<&ProviderUsage>) {
         fn hash(value: Option<&Value>) -> u64 {
             let mut hasher = DefaultHasher::new();
@@ -128,6 +195,33 @@ mod tests {
     use crate::providers::parse_usage_json;
     use serde_json::json;
     use sudex_protocol::WireProtocol;
+
+    #[test]
+    fn scoped_rules_follow_only_accessed_paths_and_reset_on_workspace_change() {
+        let mut memory = ThreadMemory::default();
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        for (root, text) in [(a.path(), "first"), (b.path(), "second")] {
+            std::fs::create_dir(root.join("sub")).unwrap();
+            std::fs::write(root.join("sub/AGENTS.md"), text.repeat(2000)).unwrap();
+            std::fs::write(root.join("sub/CLAUDE.md"), b"ignore\0binary").unwrap();
+        }
+        let mut out = String::new();
+        let rules = memory.scoped_rules(a.path().to_str(), "s");
+        for path in [".", "../sub", "sub/../sub"] {
+            rules.append("workspace_search", &json!({"path":path}), &[], &mut out);
+        }
+        assert!(out.is_empty());
+        rules.append("file_edit", &json!({"path":"sub/new"}), &[], &mut out);
+        assert_eq!(out.split_once("]\n").unwrap().1.len(), 8192);
+        assert!(!out.contains("CLAUDE.md"));
+        out.clear();
+        rules.append("workspace_search", &json!({"path":"sub"}), &[], &mut out);
+        assert!(out.is_empty());
+        let rules = memory.scoped_rules(b.path().to_str(), "s");
+        rules.append("workspace_search", &json!({"path":"sub"}), &[], &mut out);
+        assert!(out.contains("second"));
+    }
 
     #[test]
     fn cache_percent_requires_feedback_and_notes_identify_the_changed_layer() {

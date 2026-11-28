@@ -459,6 +459,7 @@ impl SuDexRuntime {
         parent_effort: ReasoningEffort,
         turn_workspace_root: Option<&str>,
         round_skills: &[SkillEntry],
+        catalog: &Arc<crate::mcp::McpCatalog>,
         call: &ToolCallRequest,
         cancel_rx: &mut watch::Receiver<bool>,
         chunk_sink: Option<OutputChunkSink>,
@@ -495,6 +496,10 @@ impl SuDexRuntime {
         if !sub_tools.is_empty() && !sub_tools.iter().any(|t| t.name == "tool_output_read") {
             sub_tools.push(tool_output_read_spec());
         }
+        let use_mcp_search = catalog.len() > crate::mcp::MCP_DIRECT_TOOL_LIMIT;
+        if use_mcp_search {
+            sub_tools.push(crate::mcp::mcp_search_spec());
+        }
         let enabled_skills: Vec<SkillEntry> =
             round_skills.iter().filter(|s| s.enabled).cloned().collect();
         if !enabled_skills.is_empty() && !sub_tools.iter().any(|t| t.name == "skill_read") {
@@ -530,6 +535,7 @@ impl SuDexRuntime {
             text_attachments: Vec::new(),
             created_at: now_millis(),
         }];
+        let scoped_rules = crate::thread_memory::ScopedRules::new(turn_workspace_root.unwrap_or(""));
         let mut sub_continuations: Vec<StoredContinuation> = Vec::new();
 
         let mut retried_output_limit = false;
@@ -692,6 +698,7 @@ impl SuDexRuntime {
                 let rt_task = Arc::clone(self);
                 let sem_task = Arc::clone(&sem);
                 let skills_task = Arc::clone(&skills_arc);
+                let catalog = Arc::clone(catalog);
                 let mut task_cancel = cancel_rx.clone();
 
                 join_set.spawn(async move {
@@ -708,7 +715,9 @@ impl SuDexRuntime {
                         );
                     }
 
-                    let res = if sub_req.name == "skill_read" {
+                    let res = if use_mcp_search && sub_req.name == "mcp_tool_search" {
+                        crate::mcp::search_mcp_tools(&catalog, &sub_req.arguments)
+                    } else if sub_req.name == "skill_read" {
                         execute_builtin_skill_read(&skills_task, &sub_req)
                     } else if sub_req.name == "tool_output_read" {
                         match prepare_builtin_tool_output_read(rt_task.spills.as_ref(), &sub_req) {
@@ -758,9 +767,13 @@ impl SuDexRuntime {
                             &tc.call_id,
                             &out.output_text,
                         );
+                        let mut text = truncate_tool_output_utf8(&spilled, MAX_ACTION_OUTPUT_TEXT_BYTES);
+                        if out.state == OperationState::Succeeded {
+                            scoped_rules.append(&tc.name, &tc.arguments, &[], &mut text);
+                        }
                         (
                             ActionState::Succeeded,
-                            truncate_tool_output_utf8(&spilled, MAX_ACTION_OUTPUT_TEXT_BYTES),
+                            text,
                             out.artifact_ref.or(spill_id),
                         )
                     }
