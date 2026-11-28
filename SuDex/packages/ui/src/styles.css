@@ -1534,6 +1534,13 @@
   flex: none;
 }
 
+.sudex-composer-model-btn .sudex-footer-btn-text {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .sudex-composer-model-btn:hover {
   color: var(--sk-fg);
 }
@@ -1762,6 +1769,12 @@
 }
 
 @container sudex-composer (max-width: 560px) {
+  .sudex-model-selector-wrap {
+    max-width: 168px;
+  }
+}
+
+@container sudex-composer (max-width: 400px) {
   .sudex-model-selector-wrap {
     max-width: 112px;
   }
@@ -2587,6 +2600,13 @@
   font-size: var(--sk-text-xs);
   line-height: 1.5;
   white-space: pre;
+}
+
+.sudex-cmd-output[data-wrap="true"] {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: hidden;
+  max-height: 280px;
 }
 
 .sudex-approval-receipt {
@@ -4396,5 +4416,280 @@
   background: var(--sk-bg-hover);
   color: var(--sk-fg);
 }
+
+/* --- Batch 4: Right-rail Subagents live list & Structured AskUser Card --- */
+.sudex-inspector-count-badge {
+  font-size: 11px;
+  font-weight: 520;
+  color: var(--sk-fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sudex-inspector-count-badge[data-running="true"] {
+  color: var(--sk-accent);
+}
+
+.sudex-inspector-subagent-empty {
+  font-size: 11.5px;
+  color: var(--sk-fg-subtle);
+  padding: 2px 0;
+  user-select: none;
+}
+
+.sudex-inspector-subagent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sudex-inspector-subagent-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 25px;
+  padding: 3px 6px;
+  margin-inline: -6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sk-fg-secondary);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.sudex-inspector-subagent-item:hover {
+  background: var(--sk-bg-hover);
+  color: var(--sk-fg);
+}
+
+.sudex-subagent-role-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 560;
+  line-height: 1;
+}
+
+.sudex-subagent-role-pill[data-role="explore"] {
+  color: #0d9488;
+  background: rgba(13, 148, 136, 0.12);
+}
+
+.sudex-subagent-role-pill[data-role="review"] {
+  color: #7c3aed;
+  background: rgba(124, 58, 237, 0.12);
+}
+
+[data-sukit-mode="dark"] .sudex-subagent-role-pill[data-role="explore"] {
+  color: #2dd4bf;
+  background: rgba(45, 212, 191, 0.14);
+}
+
+[data-sukit-mode="dark"] .sudex-subagent-role-pill[data-role="review"] {
+  color: #c4b5fd;
+  background: rgba(167, 139, 250, 0.15);
+}
+
+.sudex-inspector-subagent-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sudex-inspector-subagent-state {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  color: var(--sk-fg-muted);
+}
+
+.sudex-inspector-subagent-state[data-state="succeeded"] {
+  color: #059669;
+}
+
+[data-sukit-mode="dark"] .sudex-inspector-subagent-state[data-state="succeeded"] {
+  color: #34d399;
+}
+
+.sudex-inspector-subagent-state[data-state="failed"] {
+  color: var(--sk-danger, #dc2626);
+}
+
+.sudex-ask-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 13px 15px;
+  border: 1px solid var(--sk-border);
+  border-radius: 12px;
+  background: var(--sk-bg-panel);
+}
+
+.sudex-ask-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sudex-ask-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sk-fg);
+}
+
+.sudex-ask-question-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sudex-ask-question-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.sudex-ask-question-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sudex-ask-q-header-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--sk-bg-hover);
+  color: var(--sk-fg-secondary);
+  font-size: 11px;
+  font-weight: 550;
+}
+
+.sudex-ask-q-mode-hint {
+  font-size: 11px;
+  color: var(--sk-fg-muted);
+}
+
+.sudex-ask-q-text {
+  font-size: 12.5px;
+  font-weight: 520;
+  line-height: 1.45;
+  color: var(--sk-fg);
+}
+
+.sudex-ask-options {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.sudex-ask-option-btn {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--sk-border-subtle);
+  border-radius: 8px;
+  background: var(--sk-bg);
+  color: var(--sk-fg);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 110ms ease, background-color 110ms ease;
+}
+
+.sudex-ask-option-btn:hover:not(:disabled) {
+  border-color: var(--sk-border);
+  background: var(--sk-bg-hover);
+}
+
+.sudex-ask-option-btn[data-selected="true"] {
+  border-color: var(--sk-accent);
+  background: color-mix(in srgb, var(--sk-accent) 8%, var(--sk-bg));
+}
+
+.sudex-ask-option-indicator {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  margin-top: 1.5px;
+  border: 1.5px solid var(--sk-fg-muted);
+  border-radius: 9999px;
+  color: #ffffff;
+  transition: border-color 100ms ease, background-color 100ms ease;
+}
+
+.sudex-ask-option-indicator[data-multi="true"] {
+  border-radius: 4px;
+}
+
+.sudex-ask-option-btn[data-selected="true"] .sudex-ask-option-indicator {
+  border-color: var(--sk-accent);
+  background: var(--sk-accent);
+}
+
+.sudex-ask-option-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sudex-ask-option-label {
+  font-size: 12px;
+  font-weight: 510;
+  line-height: 1.35;
+  color: var(--sk-fg);
+}
+
+.sudex-ask-option-desc {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--sk-fg-muted);
+}
+
+.sudex-ask-custom-input {
+  width: 100%;
+  height: 29px;
+  padding: 0 9px;
+  border: 1px solid var(--sk-border-subtle);
+  border-radius: 7px;
+  background: var(--sk-bg);
+  color: var(--sk-fg);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 110ms ease;
+}
+
+.sudex-ask-custom-input:focus {
+  border-color: var(--sk-accent);
+}
+
+.sudex-ask-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
 
 

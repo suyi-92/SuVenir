@@ -13,11 +13,11 @@ pub const ADAPTER_VERSION: &str = "sudex-adapter-v1";
 pub const DEFAULT_RESPONSES_INSTRUCTIONS: &str =
     "你是 SuDex，安静、准确、务实的桌面智能助手。";
 pub const ULTRA_ORCHESTRATION_INSTRUCTIONS: &str = "\
-[Ultra 深度编排模式（Proactive Decomposition & Parallel Verification）]\n\
+[Ultra 深度编排模式（Proactive Decomposition & Parallel Subagent Verification）]\n\
 当前会话处于最高阶 Ultra 编排档位。面对复杂工程任务、跨模块重构或疑难排查时，请主动执行以下高阶策略：\n\
-1. 主动拆解与维护清单：先剖析任务边界与依赖关系；涉及多步骤实现或跨文件改动时，主动调用 `todo_write` 建立并实时推进结构化执行计划。\n\
-2. 并行批量取证：需要检索或读取多个独立目录、源码与配置时，在同一轮工具调用中并行批量发起只读工具（如 `workspace_search`、`file_read`、`workspace_list`），并行收敛上下文而非逐个串行试探。\n\
-3. 多维交叉核验与闭环验证：修改前核对上下游引用与边界条件，拒绝局部臆测；落盘修改后主动运行针对性检查、编译或测试验证，确保交付结果完整自洽。";
+1. 主动拆解与澄清分歧：先剖析任务边界与依赖关系；遇到关键设计取舍调用 `ask_user` 结构化确认，涉及多步骤实现时主动调用 `todo_write` 建立并推进执行计划。\n\
+2. 并行子智能体与批量取证：需要广度探索多个子系统或独立审查方案时，优先在同一轮并行派生 `delegate_subagent`（`explore` / `review`）或批量发起只读工具（`workspace_search`、`file_read`、`workspace_list`），隔离海量中间检索并保持主窗口高信噪比。\n\
+3. 多维交叉核验与闭环验证：修改前核对上下游引用与边界条件，拒绝局部臆测；落盘修改后主动运行针对性检查、编译或测试验证（或派生 `review` 子智能体交叉审查），确保交付结果完整自洽。";
 const ESTIMATED_TOKENS_PER_IMAGE: u32 = 1024;
 
 pub type AttachmentLoader<'a> = dyn Fn(&str) -> Option<(String, String)> + 'a;
@@ -108,6 +108,7 @@ fn estimate_single_item_tokens(
             (t, 1)
         }
         ConversationItem::Approval { .. }
+        | ConversationItem::UserInputRequest { .. }
         | ConversationItem::ModelSwitch { .. }
         | ConversationItem::SystemNotice { .. } => (0, 0),
     }
@@ -443,6 +444,7 @@ pub fn compute_portable_history_hash(items: &[ConversationItem]) -> String {
                 hasher.update(b"\n");
             }
             ConversationItem::Approval { .. }
+            | ConversationItem::UserInputRequest { .. }
             | ConversationItem::ModelSwitch { .. }
             | ConversationItem::SystemNotice { .. } => {}
         }
@@ -536,10 +538,55 @@ enum LogicalStep<'a> {
     },
 }
 
+const STALE_SPILL_FOLD_TURN_AGE: usize = 4;
+const STALE_IMAGE_OFFLOAD_TURN_AGE: usize = 6;
+const STALE_SPILL_FOLD_MIN_BYTES: usize = 4096;
+const STALE_SPILL_HEAD_BYTES: usize = 1200;
+const STALE_SPILL_TAIL_BYTES: usize = 600;
+
+fn utf8_prefix_boundary(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn utf8_suffix_boundary(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut start = s.len() - max_bytes;
+    while start < s.len() && !s.is_char_boundary(start) {
+        start += 1;
+    }
+    &s[start..]
+}
+
+pub fn derive_prompt_cache_key(
+    provider_id: &str,
+    model_id: &str,
+    active_segment_id: &str,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"sudex-kv:v1:");
+    hasher.update(provider_id.trim().as_bytes());
+    hasher.update(b":");
+    hasher.update(model_id.trim().as_bytes());
+    hasher.update(b":");
+    hasher.update(active_segment_id.trim().as_bytes());
+    let digest = format!("{:x}", hasher.finalize());
+    format!("sdx-{}", &digest[..28])
+}
+
 fn try_extract_native_action<'a>(
     item: &'a ConversationItem,
     in_active_segment: bool,
     has_tools_defined: bool,
+    fold_stale_spill: bool,
 ) -> Option<(&'a str, Option<&'a str>, NativeToolAction<'a>)> {
     if !in_active_segment || !has_tools_defined {
         return None;
@@ -554,6 +601,7 @@ fn try_extract_native_action<'a>(
         target_label,
         detail,
         output_text,
+        artifact_ref,
         state,
         undone,
         ..
@@ -592,6 +640,24 @@ fn try_extract_native_action<'a>(
             }
             _ => format!("{verb} {target_label}: {state:?}"),
         });
+
+    if fold_stale_spill && result_text.len() > STALE_SPILL_FOLD_MIN_BYTES {
+        if let Some(spill_id) = artifact_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| s.starts_with("spill-"))
+        {
+            let head = utf8_prefix_boundary(&result_text, STALE_SPILL_HEAD_BYTES);
+            let tail = utf8_suffix_boundary(&result_text, STALE_SPILL_TAIL_BYTES);
+            let omitted = result_text
+                .len()
+                .saturating_sub(head.len().saturating_add(tail.len()));
+            result_text = format!(
+                "{head}\n...[早期轮次大输出已折叠 {omitted} 字节以节省上下文，完整原始日志保存在 spill_id={spill_id}，如需重读细节请调用 tool_output_read]...\n{tail}"
+            );
+        }
+    }
+
     if *undone {
         result_text.push_str("\n[注意：该次文件修改随后已被用户手动撤销，文件内容已恢复修改前状态]");
     }
@@ -631,6 +697,27 @@ fn build_logical_steps<'a>(
         after_switch && in_turn_set
     };
 
+    let mut ordered_turns: Vec<&'a str> = Vec::new();
+    for it in items {
+        if let Some(tid) = it.turn_id().filter(|s| !s.is_empty()) {
+            if ordered_turns.last().copied() != Some(tid) && !ordered_turns.contains(&tid) {
+                ordered_turns.push(tid);
+            }
+        }
+    }
+    let recent_spill_turns: HashSet<&'a str> = ordered_turns
+        .iter()
+        .rev()
+        .take(STALE_SPILL_FOLD_TURN_AGE)
+        .copied()
+        .collect();
+    let recent_image_turns: HashSet<&'a str> = ordered_turns
+        .iter()
+        .rev()
+        .take(STALE_IMAGE_OFFLOAD_TURN_AGE)
+        .copied()
+        .collect();
+
     let mut steps = Vec::new();
     if let Some(summary) = compaction_summary.map(str::trim).filter(|s| !s.is_empty()) {
         steps.push(LogicalStep::User {
@@ -656,7 +743,13 @@ fn build_logical_steps<'a>(
                 let mut formatted = format_user_text(text, context_label.as_deref(), attachment);
                 let mut images = Vec::new();
                 let mut placeholders = Vec::new();
+                let offload_old_images = ordered_turns.len() > STALE_IMAGE_OFFLOAD_TURN_AGE
+                    && !recent_image_turns.contains(turn_id.as_str());
                 for att in attachments {
+                    if offload_old_images {
+                        placeholders.push(format!("[早期轮次图片附件已折叠: {}]", att.name));
+                        continue;
+                    }
                     match attachment_loader {
                         Some(loader) => {
                             if let Some((mime_type, base64_data)) = loader(&att.id) {
@@ -698,17 +791,26 @@ fn build_logical_steps<'a>(
             } => {
                 let mut calls = Vec::new();
                 let mut lookahead = idx + 1;
+                let fold_spill = ordered_turns.len() > STALE_SPILL_FOLD_TURN_AGE
+                    && !recent_spill_turns.contains(turn_id.as_str());
                 while lookahead < items.len() {
                     if matches!(
                         items[lookahead],
-                        ConversationItem::Approval { .. } | ConversationItem::SystemNotice { .. }
+                        ConversationItem::Approval { .. }
+                            | ConversationItem::UserInputRequest { .. }
+                            | ConversationItem::SystemNotice { .. }
                     ) {
                         lookahead += 1;
                         continue;
                     }
                     let in_seg = is_idx_in_active_segment(lookahead, turn_id);
                     if let Some((act_turn_id, act_assistant_id, native_act)) =
-                        try_extract_native_action(items[lookahead], in_seg, has_tools_defined)
+                        try_extract_native_action(
+                            items[lookahead],
+                            in_seg,
+                            has_tools_defined,
+                            fold_spill,
+                        )
                     {
                         let same_step = act_turn_id == turn_id
                             && act_assistant_id.map_or(true, |aid| aid == id.as_str());
@@ -747,8 +849,10 @@ fn build_logical_steps<'a>(
                 ..
             } => {
                 let in_seg = is_idx_in_active_segment(idx, turn_id);
+                let fold_spill = ordered_turns.len() > STALE_SPILL_FOLD_TURN_AGE
+                    && !recent_spill_turns.contains(turn_id.as_str());
                 if let Some((first_turn_id, first_assistant_id, first_act)) =
-                    try_extract_native_action(items[idx], in_seg, has_tools_defined)
+                    try_extract_native_action(items[idx], in_seg, has_tools_defined, fold_spill)
                 {
                     let mut calls = vec![first_act];
                     let mut lookahead = idx + 1;
@@ -756,6 +860,7 @@ fn build_logical_steps<'a>(
                         if matches!(
                             items[lookahead],
                             ConversationItem::Approval { .. }
+                                | ConversationItem::UserInputRequest { .. }
                                 | ConversationItem::SystemNotice { .. }
                         ) {
                             lookahead += 1;
@@ -767,6 +872,7 @@ fn build_logical_steps<'a>(
                                 items[lookahead],
                                 next_in_seg,
                                 has_tools_defined,
+                                fold_spill,
                             )
                         {
                             let same_step = act_turn_id == first_turn_id
@@ -802,6 +908,7 @@ fn build_logical_steps<'a>(
                 }
             }
             ConversationItem::Approval { .. }
+            | ConversationItem::UserInputRequest { .. }
             | ConversationItem::ModelSwitch { .. }
             | ConversationItem::SystemNotice { .. } => {
                 idx += 1;
@@ -1448,6 +1555,13 @@ fn compile_openai_responses(
         "instructions": instructions,
         "input": input,
     });
+    if !active_segment_id.trim().is_empty() {
+        body["prompt_cache_key"] = json!(derive_prompt_cache_key(
+            &provider.id,
+            model_id,
+            active_segment_id,
+        ));
+    }
 
     let compat = &provider.capabilities.compat;
     let resolved_caps = sudex_protocol::resolve_model_capabilities(
@@ -1798,11 +1912,34 @@ fn compile_anthropic_messages(
     }
 
     if let Some(sys) = system_instructions {
-        body["system"] = json!(sys);
+        let enable_ephemeral_cache = resolved_caps.provider_family == "anthropic"
+            || provider.id == "anthropic"
+            || provider
+                .endpoint
+                .to_ascii_lowercase()
+                .contains("anthropic.com");
+        if enable_ephemeral_cache {
+            body["system"] = json!([
+                {
+                    "type": "text",
+                    "text": sys,
+                    "cache_control": { "type": "ephemeral" }
+                }
+            ]);
+        } else {
+            body["system"] = json!(sys);
+        }
     }
 
+    let enable_ephemeral_cache = resolved_caps.provider_family == "anthropic"
+        || provider.id == "anthropic"
+        || provider
+            .endpoint
+            .to_ascii_lowercase()
+            .contains("anthropic.com");
+
     if !tools.is_empty() {
-        let mapped_tools: Vec<Value> = tools
+        let mut mapped_tools: Vec<Value> = tools
             .iter()
             .map(|t| {
                 json!({
@@ -1812,7 +1949,47 @@ fn compile_anthropic_messages(
                 })
             })
             .collect();
+        if enable_ephemeral_cache {
+            if let Some(last_tool) = mapped_tools.last_mut().and_then(Value::as_object_mut) {
+                last_tool.insert(
+                    "cache_control".to_string(),
+                    json!({ "type": "ephemeral" }),
+                );
+            }
+        }
         body["tools"] = json!(mapped_tools);
+    }
+
+    if enable_ephemeral_cache {
+        if let Some(msgs_arr) = body.get_mut("messages").and_then(Value::as_array_mut) {
+            let len = msgs_arr.len();
+            let mut breakpoint_indices = Vec::with_capacity(2);
+            if len >= 3 {
+                breakpoint_indices.push(len - 3);
+            }
+            if len >= 1 {
+                breakpoint_indices.push(len - 1);
+            }
+            for idx in breakpoint_indices {
+                if let Some(last_block) = msgs_arr
+                    .get_mut(idx)
+                    .and_then(|m| m.get_mut("content"))
+                    .and_then(Value::as_array_mut)
+                    .and_then(|blocks| {
+                        blocks.iter_mut().rev().find(|b| {
+                            let ty = b.get("type").and_then(Value::as_str).unwrap_or_default();
+                            ty != "thinking" && ty != "redacted_thinking"
+                        })
+                    })
+                    .and_then(Value::as_object_mut)
+                {
+                    last_block.insert(
+                        "cache_control".to_string(),
+                        json!({ "type": "ephemeral" }),
+                    );
+                }
+            }
+        }
     }
 
     CompiledProviderRequest {
@@ -1963,24 +2140,48 @@ fn compile_chat_completions(
                     }));
                 }
             }
-            LogicalStep::AssistantPlain { text, .. } => {
-                if text.trim().is_empty() {
+            LogicalStep::AssistantPlain { item_id, text } => {
+                let plain_cont = item_id.and_then(|id| cont_by_item.get(id).copied());
+                let has_plain_reasoning = plain_cont.is_some_and(|d| {
+                    d.reasoning_content.as_deref().is_some_and(|s| !s.is_empty())
+                        || d.reasoning_details.is_some()
+                });
+                if text.trim().is_empty() && !has_plain_reasoning {
                     continue;
                 }
-                if let Some(last) = messages.last_mut() {
-                    if last.get("role").and_then(Value::as_str) == Some("assistant")
-                        && last.get("tool_calls").is_none()
-                    {
-                        if let Some(prev_txt) = last.get("content").and_then(Value::as_str) {
-                            last["content"] = json!(format!("{prev_txt}\n\n{text}"));
-                            continue;
+                if !has_plain_reasoning {
+                    if let Some(last) = messages.last_mut() {
+                        if last.get("role").and_then(Value::as_str) == Some("assistant")
+                            && last.get("tool_calls").is_none()
+                            && last.get("reasoning_content").is_none()
+                            && last.get("reasoning_details").is_none()
+                        {
+                            if let Some(prev_txt) = last.get("content").and_then(Value::as_str) {
+                                last["content"] = json!(format!("{prev_txt}\n\n{text}"));
+                                continue;
+                            }
                         }
                     }
                 }
-                messages.push(json!({
+                let mut plain_msg = json!({
                     "role": "assistant",
                     "content": text,
-                }));
+                });
+                if let Some(cont_data) = plain_cont {
+                    if let Some(rc) = cont_data
+                        .reasoning_content
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                    {
+                        plain_msg["reasoning_content"] = json!(rc);
+                        reused = true;
+                    }
+                    if let Some(ref rd) = cont_data.reasoning_details {
+                        plain_msg["reasoning_details"] = rd.clone();
+                        reused = true;
+                    }
+                }
+                messages.push(plain_msg);
             }
             LogicalStep::AssistantToolStep {
                 item_id,
@@ -1995,6 +2196,8 @@ fn compile_chat_completions(
                 if messages.last().is_some_and(|m| {
                     m.get("role").and_then(Value::as_str) == Some("assistant")
                         && m.get("tool_calls").is_none()
+                        && m.get("reasoning_content").is_none()
+                        && m.get("reasoning_details").is_none()
                 }) {
                     if let Some(popped) = messages.pop() {
                         if let Some(prev_txt) = popped.get("content").and_then(Value::as_str) {
@@ -2067,6 +2270,15 @@ fn compile_chat_completions(
         "stream": true,
         "messages": messages,
     });
+    if !active_segment_id.trim().is_empty()
+        && (resolved_caps.provider_family == "openai" || provider.id == "openai")
+    {
+        body["prompt_cache_key"] = json!(derive_prompt_cache_key(
+            &provider.id,
+            model_id,
+            active_segment_id,
+        ));
+    }
 
     let est_prompt_tokens =
         estimate_text_tokens(&serde_json::to_string(&messages).unwrap_or_default());
@@ -3807,5 +4019,263 @@ mod tests {
         };
         apply_fast_mode_to_request(&claude_prov, "claude-opus-4-6", &mut claude_body, true);
         assert!(claude_body.get("service_tier").is_none());
+    }
+
+    #[test]
+    fn batch4_prompt_cache_keys_anthropic_breakpoints_plain_reasoning_and_stale_spill_folding() {
+        use sudex_protocol::{ModelCapabilities, OperationState};
+
+        let oai_prov = ProviderProfile {
+            id: "openai".into(),
+            name: "OpenAI".into(),
+            protocol: WireProtocol::OpenAiResponses,
+            endpoint: "https://api.openai.com/v1/responses".into(),
+            has_api_key: true,
+            is_local_loopback: false,
+            models: Vec::new(),
+            default_model: "gpt-6.2-sol".into(),
+            external_consent_granted: true,
+            verified_at: None,
+            capabilities: ModelCapabilities::default(),
+        };
+        let u1 = ConversationItem::UserMessage {
+            id: "u1".into(),
+            turn_id: "t1".into(),
+            text: "测试显式缓存键".into(),
+            context_label: None,
+            referenced_files: Vec::new(),
+            attachments: Vec::new(),
+            created_at: 1,
+        };
+        let r1 = compile_provider_request_full(
+            &oai_prov,
+            "gpt-6.2-sol",
+            "seg-alpha",
+            &[],
+            std::slice::from_ref(&u1),
+            &[],
+            &[],
+            None,
+            Some("系统约束"),
+            None,
+            ReasoningEffort::Medium,
+            None,
+            None,
+        );
+        let cache_key = r1.body["prompt_cache_key"]
+            .as_str()
+            .expect("OpenAI Responses must inject prompt_cache_key");
+        assert!(cache_key.starts_with("sdx-") && cache_key.len() == 32);
+        assert_eq!(
+            cache_key,
+            derive_prompt_cache_key("openai", "gpt-6.2-sol", "seg-alpha")
+        );
+
+        // Anthropic Messages: ephemeral cache_control on system, last tool, and message boundary
+        let claude_prov = ProviderProfile {
+            id: "anthropic".into(),
+            name: "Anthropic".into(),
+            protocol: WireProtocol::AnthropicMessages,
+            endpoint: "https://api.anthropic.com/v1/messages".into(),
+            has_api_key: true,
+            is_local_loopback: false,
+            models: Vec::new(),
+            default_model: "claude-sonnet-4-6".into(),
+            external_consent_granted: true,
+            verified_at: None,
+            capabilities: ModelCapabilities::default(),
+        };
+        let dummy_tools = vec![
+            ToolSpec {
+                name: "file_read".into(),
+                description: "read".into(),
+                input_schema: json!({"type":"object"}),
+            },
+            ToolSpec {
+                name: "workspace_search".into(),
+                description: "search".into(),
+                input_schema: json!({"type":"object"}),
+            },
+        ];
+        let claude_req = compile_provider_request_full(
+            &claude_prov,
+            "claude-sonnet-4-6",
+            "seg-claude",
+            &[],
+            std::slice::from_ref(&u1),
+            &[],
+            &dummy_tools,
+            None,
+            Some("Claude 系统指令"),
+            None,
+            ReasoningEffort::High,
+            None,
+            None,
+        );
+        assert_eq!(
+            claude_req.body["system"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert!(claude_req.body["tools"][0].get("cache_control").is_none());
+        assert_eq!(
+            claude_req.body["tools"][1]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert_eq!(
+            claude_req.body["messages"][0]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+
+        // Chat Completions: AssistantPlain preserves same-segment `reasoning_content`
+        let ds_prov = ProviderProfile {
+            id: "deepseek".into(),
+            name: "DeepSeek".into(),
+            protocol: WireProtocol::OpenAiChatCompletions,
+            endpoint: "https://api.deepseek.com/v1".into(),
+            has_api_key: true,
+            is_local_loopback: false,
+            models: Vec::new(),
+            default_model: "deepseek-reasoner".into(),
+            external_consent_granted: true,
+            verified_at: None,
+            capabilities: ModelCapabilities::default(),
+        };
+        let a1 = ConversationItem::AssistantMessage {
+            id: "asst-plain-1".into(),
+            turn_id: "t1".into(),
+            text: "第一轮纯文本结论".into(),
+            reasoning_text: Some("第一轮思考链".into()),
+            provider_id: "deepseek".into(),
+            model_id: "deepseek-reasoner".into(),
+            streaming: false,
+            interrupted: false,
+            usage: None,
+            created_at: 2,
+        };
+        let u2 = ConversationItem::UserMessage {
+            id: "u2".into(),
+            turn_id: "t2".into(),
+            text: "继续".into(),
+            context_label: None,
+            referenced_files: Vec::new(),
+            attachments: Vec::new(),
+            created_at: 3,
+        };
+        let prior_ds = vec![u1.clone(), a1];
+        let cont = StoredContinuation {
+            id: "cont-1".into(),
+            thread_id: "th-1".into(),
+            turn_id: "t1".into(),
+            assistant_item_id: Some("asst-plain-1".into()),
+            segment_id: "seg-ds".into(),
+            provider_id: "deepseek".into(),
+            endpoint: "https://api.deepseek.com/v1".into(),
+            protocol: WireProtocol::OpenAiChatCompletions,
+            model_id: "deepseek-reasoner".into(),
+            adapter_version: ADAPTER_VERSION.into(),
+            history_prefix_hash: compute_portable_history_hash(&prior_ds),
+            data: ContinuationData {
+                reasoning_content: Some("第一轮思考链".into()),
+                ..Default::default()
+            },
+            created_at: 2,
+        };
+        let mut seg_set = HashSet::new();
+        seg_set.insert("t1".to_string());
+        seg_set.insert("t2".to_string());
+        let ds_req = compile_provider_request_full(
+            &ds_prov,
+            "deepseek-reasoner",
+            "seg-ds",
+            &prior_ds,
+            &[u2],
+            &[cont],
+            &[],
+            Some(&seg_set),
+            None,
+            None,
+            ReasoningEffort::Auto,
+            None,
+            None,
+        );
+        assert!(ds_req.reused_continuation);
+        assert_eq!(ds_req.body["messages"][1]["reasoning_content"], "第一轮思考链");
+        assert!(ds_req.body.get("prompt_cache_key").is_none());
+
+        // Stale SpillStore output folding across > 4 turns
+        let huge_log = "X".repeat(8000);
+        let mut multi_items: Vec<ConversationItem> = Vec::new();
+        let mut all_turn_set = HashSet::new();
+        for idx in 1..=6 {
+            let tid = format!("turn-{idx}");
+            all_turn_set.insert(tid.clone());
+            multi_items.push(ConversationItem::UserMessage {
+                id: format!("u-{idx}"),
+                turn_id: tid.clone(),
+                text: format!("问题 {idx}"),
+                context_label: None,
+                referenced_files: Vec::new(),
+                attachments: Vec::new(),
+                created_at: idx as i64,
+            });
+            let aid = format!("a-{idx}");
+            multi_items.push(ConversationItem::AssistantMessage {
+                id: aid.clone(),
+                turn_id: tid.clone(),
+                text: String::new(),
+                reasoning_text: None,
+                provider_id: "openai".into(),
+                model_id: "gpt-6.2-sol".into(),
+                streaming: false,
+                interrupted: false,
+                usage: None,
+                created_at: idx as i64,
+            });
+            multi_items.push(ConversationItem::Action {
+                id: format!("act-{idx}"),
+                turn_id: tid,
+                assistant_item_id: Some(aid),
+                tool_call_id: format!("call-{idx}"),
+                tool_name: Some("file_read".into()),
+                arguments_json: Some("{\"path\":\"a.rs\"}".into()),
+                verb: "读取文件".into(),
+                target_label: "a.rs".into(),
+                detail: None,
+                output_text: Some(huge_log.clone()),
+                diff_preview: None,
+                exit_code: Some(0),
+                state: ActionState::Succeeded,
+                operation_id: Some(format!("op-{idx}")),
+                artifact_ref: Some(format!("spill-turn-{idx}")),
+                undo_token: None,
+                undone: false,
+                created_at: idx as i64,
+            });
+        }
+        let folded_req = compile_provider_request_full(
+            &oai_prov,
+            "gpt-6.2-sol",
+            "seg-fold",
+            &multi_items[..multi_items.len() - 3],
+            &multi_items[multi_items.len() - 3..],
+            &[],
+            &dummy_tools,
+            Some(&all_turn_set),
+            None,
+            None,
+            ReasoningEffort::Medium,
+            None,
+            None,
+        );
+        let serialized = serde_json::to_string(&folded_req.body["input"]).unwrap();
+        assert!(
+            serialized.contains("spill_id=spill-turn-1"),
+            "turn-1 (>4 turns old) large spill output must be folded"
+        );
+        assert!(
+            !serialized.contains("spill_id=spill-turn-6"),
+            "recent turn-6 spill output must remain verbatim"
+        );
+        let _ = OperationState::Succeeded;
     }
 }

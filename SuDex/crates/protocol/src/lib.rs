@@ -1955,6 +1955,21 @@ pub enum ConversationItem {
         cancelled: bool,
         created_at: i64,
     },
+    UserInputRequest {
+        id: String,
+        turn_id: String,
+        request_id: String,
+        title: String,
+        #[serde(default)]
+        questions: Vec<AskUserQuestion>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answers: Option<Vec<UserQuestionAnswer>>,
+        #[serde(default)]
+        skipped: bool,
+        #[serde(default)]
+        cancelled: bool,
+        created_at: i64,
+    },
     ModelSwitch {
         id: String,
         turn_id: Option<String>,
@@ -1979,6 +1994,7 @@ impl ConversationItem {
             | Self::AssistantMessage { id, .. }
             | Self::Action { id, .. }
             | Self::Approval { id, .. }
+            | Self::UserInputRequest { id, .. }
             | Self::ModelSwitch { id, .. }
             | Self::SystemNotice { id, .. } => id,
         }
@@ -1990,6 +2006,7 @@ impl ConversationItem {
             Self::AssistantMessage { .. } => "assistantMessage",
             Self::Action { .. } => "action",
             Self::Approval { .. } => "approval",
+            Self::UserInputRequest { .. } => "userInputRequest",
             Self::ModelSwitch { .. } => "modelSwitch",
             Self::SystemNotice { .. } => "systemNotice",
         }
@@ -2001,6 +2018,7 @@ impl ConversationItem {
             | Self::AssistantMessage { created_at, .. }
             | Self::Action { created_at, .. }
             | Self::Approval { created_at, .. }
+            | Self::UserInputRequest { created_at, .. }
             | Self::ModelSwitch { created_at, .. }
             | Self::SystemNotice { created_at, .. } => *created_at,
         }
@@ -2011,7 +2029,8 @@ impl ConversationItem {
             Self::UserMessage { turn_id, .. }
             | Self::AssistantMessage { turn_id, .. }
             | Self::Action { turn_id, .. }
-            | Self::Approval { turn_id, .. } => Some(turn_id),
+            | Self::Approval { turn_id, .. }
+            | Self::UserInputRequest { turn_id, .. } => Some(turn_id),
             Self::ModelSwitch { turn_id, .. } | Self::SystemNotice { turn_id, .. } => {
                 turn_id.as_deref()
             }
@@ -2045,6 +2064,15 @@ impl ConversationItem {
             Self::Approval {
                 title, scope_label, ..
             } => format!("{title} {scope_label}"),
+            Self::UserInputRequest {
+                title, questions, ..
+            } => {
+                let mut parts = vec![title.clone()];
+                for q in questions {
+                    parts.push(q.question.clone());
+                }
+                parts.join(" ")
+            }
             Self::ModelSwitch { .. } | Self::SystemNotice { .. } => String::new(),
         }
     }
@@ -2147,6 +2175,48 @@ pub struct TodoItem {
     pub content: String,
     #[serde(default)]
     pub status: TodoStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskUserOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskUserQuestion {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<AskUserOption>,
+    #[serde(default)]
+    pub multi_select: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserQuestionAnswer {
+    pub question_id: String,
+    #[serde(default)]
+    pub selected_options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RespondUserInput {
+    pub thread_id: String,
+    pub request_id: String,
+    #[serde(default)]
+    pub answers: Vec<UserQuestionAnswer>,
+    #[serde(default)]
+    pub skipped: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

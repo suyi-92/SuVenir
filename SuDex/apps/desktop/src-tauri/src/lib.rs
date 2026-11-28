@@ -9,11 +9,11 @@ use sudex_protocol::{
     ForkThreadInput, HistoryOverview, HistorySearchResult, ImageAttachmentInput,
     ImportCodexConfigResult, ImportCodexMcpResult, McpServerProfile, McpServerTestResult,
     PromptsOverview, ProviderProfile, ProviderTestResult, ReadFilePreviewInput,
-    RespondApprovalInput, RevertFileInput, RevertFileResult, RuntimeEvent, SaveMcpServerInput,
-    SavePromptPresetInput, SaveProviderInput, SelectModelInput, SelectModelResult,
-    SetThreadPinnedInput, SetWorkspaceInput, SkillsOverview, StartTurnInput, StartTurnOutcome,
-    TestProviderDraftInput, ThreadSnapshot, ThreadSummary, UndoActionInput, UndoTurnInput,
-    UndoTurnResult, UpdateThreadSettingsInput, WorkspaceInfo,
+    RespondApprovalInput, RespondUserInput, RevertFileInput, RevertFileResult, RuntimeEvent,
+    SaveMcpServerInput, SavePromptPresetInput, SaveProviderInput, SelectModelInput,
+    SelectModelResult, SetThreadPinnedInput, SetWorkspaceInput, SkillsOverview, StartTurnInput,
+    StartTurnOutcome, TestProviderDraftInput, ThreadSnapshot, ThreadSummary, UndoActionInput,
+    UndoTurnInput, UndoTurnResult, UpdateThreadSettingsInput, WorkspaceInfo,
 };
 use sudex_runtime::attachments::{
     validate_and_encode_image_bytes, MAX_ATTACHMENTS_PER_TURN, MAX_IMAGE_ATTACHMENT_BYTES,
@@ -130,6 +130,14 @@ fn sudex_respond_approval(
     input: RespondApprovalInput,
 ) -> Result<ThreadSnapshot, String> {
     runtime.respond_approval(input)
+}
+
+#[tauri::command]
+fn sudex_respond_user_input(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: RespondUserInput,
+) -> Result<ThreadSnapshot, String> {
+    runtime.respond_user_input(input)
 }
 
 #[tauri::command]
@@ -553,6 +561,7 @@ pub fn run() {
             sudex_fork_thread,
             sudex_interrupt_turn,
             sudex_respond_approval,
+            sudex_respond_user_input,
             sudex_get_workspace,
             sudex_set_workspace,
             sudex_select_model,

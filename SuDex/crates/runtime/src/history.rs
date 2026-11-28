@@ -477,7 +477,7 @@ impl HistoryStore {
                 {
                     let mut app_stmt = tx
                         .prepare(
-                            "SELECT id, payload_json FROM items WHERE turn_id = ?1 AND kind = 'approval'",
+                            "SELECT id, payload_json FROM items WHERE turn_id = ?1 AND kind IN ('approval', 'userInputRequest')",
                         )
                         .map_err(|e| format!("查询残留待决审批失败：{e}"))?;
                     let app_rows: Vec<(String, String)> = app_stmt
@@ -490,16 +490,29 @@ impl HistoryStore {
                     for (app_id, raw_json) in app_rows {
                         if let Ok(mut item) = serde_json::from_str::<ConversationItem>(&raw_json) {
                             let mut changed = false;
-                            if let ConversationItem::Approval {
-                                decision,
-                                cancelled,
-                                ..
-                            } = &mut item
-                            {
-                                if decision.is_none() && !*cancelled {
-                                    *cancelled = true;
-                                    changed = true;
+                            match &mut item {
+                                ConversationItem::Approval {
+                                    decision,
+                                    cancelled,
+                                    ..
+                                } => {
+                                    if decision.is_none() && !*cancelled {
+                                        *cancelled = true;
+                                        changed = true;
+                                    }
                                 }
+                                ConversationItem::UserInputRequest {
+                                    answers,
+                                    skipped,
+                                    cancelled,
+                                    ..
+                                } => {
+                                    if answers.is_none() && !*skipped && !*cancelled {
+                                        *cancelled = true;
+                                        changed = true;
+                                    }
+                                }
+                                _ => {}
                             }
                             if changed {
                                 let updated_json = serde_json::to_string(&item)
@@ -2793,6 +2806,22 @@ impl HistoryStore {
                         *turn_id = mapped.clone();
                     }
                     if decision.is_none() {
+                        *cancelled = true;
+                    }
+                }
+                ConversationItem::UserInputRequest {
+                    id,
+                    turn_id,
+                    answers,
+                    skipped,
+                    cancelled,
+                    ..
+                } => {
+                    *id = new_iid.clone();
+                    if let Some(mapped) = turn_id_map.get(turn_id) {
+                        *turn_id = mapped.clone();
+                    }
+                    if answers.is_none() && !*skipped {
                         *cancelled = true;
                     }
                 }

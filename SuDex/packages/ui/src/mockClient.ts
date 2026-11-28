@@ -8,6 +8,7 @@ import {
 import type {
   ApprovalChoice,
   ApprovalMode,
+  AskUserQuestion,
   CancelQueuedPromptInput,
   CompactThreadInput,
   CompactThreadResult,
@@ -44,6 +45,7 @@ import type {
   ReadFilePreviewInput,
   ReasoningEffort,
   RespondApprovalInput,
+  RespondUserInput,
   RevertFileInput,
   RevertFileResult,
   RuntimeEvent,
@@ -70,6 +72,7 @@ import type {
   UndoTurnInput,
   UndoTurnResult,
   UpdateThreadSettingsInput,
+  UserQuestionAnswer,
   WorkspaceInfo,
 } from './types.ts';
 
@@ -542,6 +545,13 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       resolve: (choice: ApprovalChoice) => void;
     }
   >();
+  const pendingUserInputs = new Map<
+    string,
+    {
+      requestId: string;
+      resolve: (resp: { answers: UserQuestionAnswer[]; skipped: boolean }) => void;
+    }
+  >();
   const threadApprovals = new Set<string>();
   const eventLog: RuntimeEvent[] = [];
   const listeners = new Set<SubscribeOptions>();
@@ -964,7 +974,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       pendingModelSwitch: t.pendingModelSwitch ? { ...t.pendingModelSwitch } : null,
       hasLocalHistory: t.hasLocalHistory,
       runningTurnId: runningTimers.get(t.id)?.turnId ?? null,
-      hasPendingApproval: pendingApprovals.has(t.id),
+      hasPendingApproval: pendingApprovals.has(t.id) || pendingUserInputs.has(t.id),
       lastTurnStatus: lastTurn ? lastTurn.status : null,
       queuedCount: t.queuedPrompts.length,
       updatedAt: t.updatedAt,
@@ -1567,6 +1577,255 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           emit(t.id, { type: 'itemUpserted', item: swItem });
         }
       };
+
+      if (text.includes('[subagent]') || text.includes('[ask]')) {
+        const runBatch4Flow = async () => {
+          if (cancelled) return;
+          const firstAsst = t.items.find(
+            (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
+              it.kind === 'assistantMessage' && it.id === assistantId,
+          );
+          if (firstAsst) {
+            firstAsst.text = text.includes('[subagent]')
+              ? '正在并行派生探索与审查子智能体梳理关键模块…'
+              : '在落地实施方案前，请先确认以下关键技术选项：';
+            firstAsst.streaming = false;
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(firstAsst) });
+          }
+
+          if (text.includes('[subagent]')) {
+            const subExploreId = nextId('item');
+            const subReviewId = nextId('item');
+            const subExplore: ConversationItem = {
+              kind: 'action',
+              id: subExploreId,
+              turnId: turn.id,
+              assistantItemId: assistantId,
+              toolCallId: nextId('call'),
+              toolName: 'delegate_subagent',
+              argumentsJson: JSON.stringify({
+                role: 'explore',
+                title: '梳理上下文编译与缓存链路',
+                prompt: '定位三协议请求组装与缓存键注入点',
+              }),
+              verb: '子智能体 · 探索',
+              targetLabel: '梳理上下文编译与缓存链路',
+              detail: '独立只读探索子任务运行中…',
+              outputText: '▸ 启动探索子智能体「梳理上下文编译与缓存链路」\n▸ [第 1 步] 调用 `workspace_search` (`compile_provider_request`)\n',
+              diffPreview: null,
+              exitCode: null,
+              state: 'running',
+              operationId: nextId('op'),
+              artifactRef: 'subagent:explore',
+              createdAt: Date.now(),
+            };
+            const subReview: ConversationItem = {
+              kind: 'action',
+              id: subReviewId,
+              turnId: turn.id,
+              assistantItemId: assistantId,
+              toolCallId: nextId('call'),
+              toolName: 'delegate_subagent',
+              argumentsJson: JSON.stringify({
+                role: 'review',
+                title: '审查审批门禁与并发边界',
+                prompt: '检查 PlanOnly 与中断收口状态机是否存在竞态',
+              }),
+              verb: '子智能体 · 审查',
+              targetLabel: '审查审批门禁与并发边界',
+              detail: '独立只读审查子任务运行中…',
+              outputText: '▸ 启动审查子智能体「审查审批门禁与并发边界」\n▸ [第 1 步] 调用 `file_read` (`crates/runtime/src/lib.rs`)\n',
+              diffPreview: null,
+              exitCode: null,
+              state: 'running',
+              operationId: nextId('op'),
+              artifactRef: 'subagent:review',
+              createdAt: Date.now() + 1,
+            };
+            t.items.push(subExplore, subReview);
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(subExplore) });
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(subReview) });
+
+            await new Promise((r) => setTimeout(r, Math.max(40, chunkDelayMs * 2)));
+            if (cancelled) return;
+
+            subExplore.state = 'succeeded';
+            subExplore.exitCode = 0;
+            subExplore.detail = '已完成 · 2 步 / 3 次只读调用';
+            subExplore.outputText =
+              '### 子智能体报告（探索 · 梳理上下文编译与缓存链路）\n> 独立上下文执行 2 步 · 3 次只读调用 · 输入 1,840 / 输出 310 tok · 缓存命中 1,200 tok\n\n- 已定位 `crates/runtime/src/context.rs:1548` 的 `prompt_cache_key` 与 Anthropic `cache_control` 注入点。';
+            subReview.state = 'succeeded';
+            subReview.exitCode = 0;
+            subReview.detail = '已完成 · 2 步 / 2 次只读调用';
+            subReview.outputText =
+              '### 子智能体报告（审查 · 审查审批门禁与并发边界）\n> 独立上下文执行 2 步 · 2 次只读调用 · 输入 2,120 / 输出 390 tok\n\n- 已核验 `PlanOnly` 下只读子智能体与结构化提问均严格阻断写盘副作用。';
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(subExplore) });
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(subReview) });
+          }
+
+          let askSummaryNote = '';
+          if (text.includes('[ask]')) {
+            const askActionId = nextId('item');
+            const askReqItemId = nextId('item');
+            const requestId = nextId('ask');
+            const questions: AskUserQuestion[] = [
+              {
+                id: 'q-cache',
+                header: '缓存策略',
+                question: '第三方中转网关若不支持显式缓存字段，应如何回退？',
+                multiSelect: false,
+                options: [
+                  {
+                    label: '自动剥离并重试（推荐）',
+                    description: '遇到 400 参数未知错误时自动移除缓存字段无感重发',
+                  },
+                  {
+                    label: '直接报错中止',
+                    description: '严格暴露上游协议不兼容错误',
+                  },
+                ],
+              },
+              {
+                id: 'q-roles',
+                header: '子代理分工',
+                question: '需要默认启用哪些内置只读子智能体角色？',
+                multiSelect: true,
+                options: [
+                  { label: '探索检索 (explore)', description: '并行检索目录与调用链' },
+                  { label: '代码审查 (review)', description: '独立上下文交叉审查改动' },
+                ],
+              },
+            ];
+            const askAction: ConversationItem = {
+              kind: 'action',
+              id: askActionId,
+              turnId: turn.id,
+              assistantItemId: assistantId,
+              toolCallId: nextId('call'),
+              toolName: 'ask_user',
+              argumentsJson: JSON.stringify({ title: '确认第四批架构细节', questions }),
+              verb: '提问确认',
+              targetLabel: '确认第四批架构细节',
+              detail: '共 2 项待确认问题',
+              outputText: null,
+              diffPreview: null,
+              exitCode: null,
+              state: 'awaitingApproval',
+              operationId: nextId('op'),
+              artifactRef: null,
+              createdAt: Date.now(),
+            };
+            const askItem: ConversationItem = {
+              kind: 'userInputRequest',
+              id: askReqItemId,
+              turnId: turn.id,
+              requestId,
+              title: '确认第四批架构细节',
+              questions,
+              answers: null,
+              skipped: false,
+              cancelled: false,
+              createdAt: Date.now() + 1,
+            };
+            t.items.push(askAction, askItem);
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(askAction) });
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(askItem) });
+
+            const userResp = await new Promise<{
+              answers: UserQuestionAnswer[];
+              skipped: boolean;
+            } | null>((resolve) => {
+              pendingUserInputs.set(t.id, {
+                requestId,
+                resolve: (val) => resolve(val),
+              });
+              emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+            });
+
+            if (cancelled || !userResp) return;
+            const chosenLabels = userResp.skipped
+              ? '已跳过（采用默认推荐方案）'
+              : userResp.answers
+                  .flatMap((a) => [
+                    ...a.selectedOptions,
+                    ...(a.customText ? [`补充：${a.customText}`] : []),
+                  ])
+                  .join('；');
+            askSummaryNote = chosenLabels;
+            askAction.state = 'succeeded';
+            askAction.exitCode = 0;
+            askAction.detail = `已确认：${chosenLabels}`;
+            askAction.outputText = JSON.stringify({ ok: true, ...userResp }, null, 2);
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(askAction) });
+            await new Promise((r) => setTimeout(r, Math.max(15, chunkDelayMs)));
+            if (cancelled) return;
+          }
+
+          const finalReply: ConversationItem = {
+            kind: 'assistantMessage',
+            id: nextId('item'),
+            turnId: turn.id,
+            text: askSummaryNote
+              ? `已收到你的确认（${askSummaryNote}），并综合子智能体调研结论整理出最终实施方案。`
+              : '已完成并行子智能体探索与独立代码审查，核心链路验证通过。',
+            providerId: provider.id,
+            modelId: t.activeModelId,
+            streaming: false,
+            interrupted: false,
+            usage: {
+              inputTokens: 620,
+              cacheReadTokens: 1840,
+              outputTokens: 210,
+              ttftMs: 180,
+              durationMs: 920,
+            },
+            createdAt: Date.now(),
+          };
+          t.items.push(finalReply);
+          turn.status = 'completed';
+          turn.finishedAt = Date.now();
+          t.updatedAt = turn.finishedAt;
+          runningTimers.delete(t.id);
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(finalReply) });
+          emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+          finalizePendingSwitch();
+          emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+          drainNextFollowUpIfIdle(t);
+        };
+
+        runningTimers.set(t.id, {
+          turnId: turn.id,
+          cancel: () => {
+            cancelled = true;
+            if (timerId !== null) clearTimeout(timerId);
+            pendingUserInputs.delete(t.id);
+            for (const it of t.items) {
+              if (
+                it.kind === 'userInputRequest' &&
+                it.turnId === turn.id &&
+                !it.answers &&
+                !it.skipped
+              ) {
+                it.cancelled = true;
+                emit(t.id, { type: 'itemUpserted', item: structuredClone(it) });
+              }
+            }
+            turn.status = 'cancelled';
+            turn.error = '用户已停止生成';
+            turn.finishedAt = Date.now();
+            t.updatedAt = turn.finishedAt;
+            runningTimers.delete(t.id);
+            emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+            emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+          },
+        });
+        timerId = setTimeout(() => void runBatch4Flow(), Math.max(15, chunkDelayMs));
+        return {
+          status: 'started',
+          turn: { ...turn },
+          snapshot: toSnapshot(t),
+        };
+      }
 
       const isPlanModeTurn = t.approvalMode === 'planOnly' || text.includes('[plan]');
       if (isPlanModeTurn) {
@@ -3161,6 +3420,30 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         }
       }
       pending.resolve(input.decision);
+      return toSnapshot(t);
+    },
+
+    async respondUserInput(input: RespondUserInput): Promise<ThreadSnapshot> {
+      const t = threads.get(input.threadId);
+      if (!t) throw new Error(`未找到会话：${input.threadId}`);
+      const pending = pendingUserInputs.get(input.threadId);
+      if (!pending || pending.requestId !== input.requestId) {
+        throw new Error('该提问请求不存在或已提交');
+      }
+      pendingUserInputs.delete(input.threadId);
+      for (const it of t.items) {
+        if (it.kind === 'userInputRequest' && it.requestId === input.requestId) {
+          it.skipped = Boolean(input.skipped);
+          it.answers = input.skipped ? null : structuredClone(input.answers);
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(it) });
+          break;
+        }
+      }
+      emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+      pending.resolve({
+        answers: structuredClone(input.answers),
+        skipped: Boolean(input.skipped),
+      });
       return toSnapshot(t);
     },
 

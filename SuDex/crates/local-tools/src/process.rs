@@ -153,36 +153,122 @@ async fn async_fallback_taskkill(pid: u32) {
     let _ = tokio::time::timeout(Duration::from_millis(800), cmd.status()).await;
 }
 
-fn drain_valid_utf8_prefix(pending: &mut Vec<u8>) -> String {
-    let mut out = String::new();
-    while !pending.is_empty() {
-        match std::str::from_utf8(pending) {
-            Ok(valid) => {
-                out.push_str(valid);
-                pending.clear();
-                break;
+pub fn decode_process_bytes_smart(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if let Ok(valid) = std::str::from_utf8(bytes) {
+        return valid.to_string();
+    }
+    #[cfg(windows)]
+    {
+        // Decode line-by-line so mixed UTF-8 (PowerShell) and CP_ACP/GBK (native Win32 tools)
+        // streams preserve both encodings without corrupting UTF-8 lines.
+        let mut out = String::with_capacity(bytes.len());
+        let mut start = 0usize;
+        for (i, &b) in bytes.iter().enumerate() {
+            if b == b'\n' {
+                let slice = &bytes[start..=i];
+                out.push_str(&decode_single_span_windows(slice));
+                start = i + 1;
             }
-            Err(err) => {
-                let valid_len = err.valid_up_to();
-                if valid_len > 0 {
-                    if let Ok(valid_prefix) = std::str::from_utf8(&pending[..valid_len]) {
-                        out.push_str(valid_prefix);
-                    }
-                }
-                if let Some(invalid_len) = err.error_len() {
-                    out.push('\u{FFFD}');
-                    pending.drain(..(valid_len + invalid_len));
-                } else {
-                    // Incomplete multi-byte UTF-8 sequence at chunk tail: keep bytes for next read
-                    if valid_len > 0 {
-                        pending.drain(..valid_len);
-                    }
-                    break;
+        }
+        if start < bytes.len() {
+            out.push_str(&decode_single_span_windows(&bytes[start..]));
+        }
+        return out;
+    }
+    #[cfg(not(windows))]
+    {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+#[cfg(windows)]
+fn decode_single_span_windows(slice: &[u8]) -> String {
+    if let Ok(valid) = std::str::from_utf8(slice) {
+        return valid.to_string();
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MultiByteToWideChar(
+            code_page: u32,
+            dw_flags: u32,
+            lp_multi_byte_str: *const u8,
+            cb_multi_byte: i32,
+            lp_wide_char_str: *mut u16,
+            cch_wide_char: i32,
+        ) -> i32;
+    }
+    const CP_ACP: u32 = 0;
+    if slice.len() <= i32::MAX as usize {
+        unsafe {
+            let needed = MultiByteToWideChar(
+                CP_ACP,
+                0,
+                slice.as_ptr(),
+                slice.len() as i32,
+                std::ptr::null_mut(),
+                0,
+            );
+            if needed > 0 {
+                let mut wide = vec![0u16; needed as usize];
+                let written = MultiByteToWideChar(
+                    CP_ACP,
+                    0,
+                    slice.as_ptr(),
+                    slice.len() as i32,
+                    wide.as_mut_ptr(),
+                    needed,
+                );
+                if written > 0 {
+                    wide.truncate(written as usize);
+                    return String::from_utf16_lossy(&wide);
                 }
             }
         }
     }
-    out
+    String::from_utf8_lossy(slice).into_owned()
+}
+
+fn drain_valid_utf8_prefix(pending: &mut Vec<u8>) -> String {
+    if pending.is_empty() {
+        return String::new();
+    }
+    if let Ok(valid) = std::str::from_utf8(pending) {
+        let out = valid.to_string();
+        pending.clear();
+        return out;
+    }
+    // If there is a newline boundary, decode completed lines smartly (UTF-8 or Windows ACP)
+    // so 2-byte DBCS characters (e.g. GBK/CP936) are never split across chunk boundaries!
+    if let Some(last_nl) = pending.iter().rposition(|&b| b == b'\n') {
+        let complete_lines: Vec<u8> = pending.drain(..=last_nl).collect();
+        return decode_process_bytes_smart(&complete_lines);
+    }
+    // No newline yet: if buffer is small, wait for next read in case a multi-byte UTF-8 or DBCS
+    // sequence spans the 4 KiB chunk boundary; if a single line exceeds 1 KiB without newline, flush safely.
+    match std::str::from_utf8(pending) {
+        Ok(_) => unreachable!(),
+        Err(err) => {
+            if err.error_len().is_none() {
+                let valid_len = err.valid_up_to();
+                if valid_len > 0 {
+                    let prefix = std::str::from_utf8(&pending[..valid_len])
+                        .unwrap_or_default()
+                        .to_string();
+                    pending.drain(..valid_len);
+                    return prefix;
+                }
+                return String::new();
+            }
+            if pending.len() >= 1024 {
+                let flushed: Vec<u8> = std::mem::take(pending);
+                return decode_process_bytes_smart(&flushed);
+            }
+            String::new()
+        }
+    }
 }
 
 fn format_stream_delta(chunk: &str, is_stderr: bool, at_line_start: &mut bool) -> String {
@@ -272,7 +358,7 @@ async fn read_bounded_stream_streaming<R: tokio::io::AsyncRead + Unpin>(
                     if take_live < n && !emitted_live_cap_notice {
                         emitted_live_cap_notice = true;
                         if !pending_utf8.is_empty() {
-                            let tail = String::from_utf8_lossy(&pending_utf8).into_owned();
+                            let tail = decode_process_bytes_smart(&pending_utf8);
                             pending_utf8.clear();
                             let outbound =
                                 format_stream_delta(&tail, is_stderr, &mut at_line_start);
@@ -290,13 +376,13 @@ async fn read_bounded_stream_streaming<R: tokio::io::AsyncRead + Unpin>(
     }
 
     if !pending_utf8.is_empty() {
-        let tail = String::from_utf8_lossy(&pending_utf8).into_owned();
+        let tail = decode_process_bytes_smart(&pending_utf8);
         pending_utf8.clear();
         let outbound = format_stream_delta(&tail, is_stderr, &mut at_line_start);
         emit_text(&outbound);
     }
 
-    let mut text = String::from_utf8_lossy(&collected).into_owned();
+    let mut text = decode_process_bytes_smart(&collected);
     if capture_truncated {
         let omitted = total_bytes_seen
             .saturating_sub(collected.len())
@@ -305,7 +391,7 @@ async fn read_bounded_stream_streaming<R: tokio::io::AsyncRead + Unpin>(
             "\n...[单流输出共 {total_bytes_seen} 字节，超出 2 MiB 采集上限，中段省略 {omitted} 字节，以下保留末尾诊断]...\n"
         ));
         if !tail_ring.is_empty() {
-            text.push_str(&String::from_utf8_lossy(&tail_ring));
+            text.push_str(&decode_process_bytes_smart(&tail_ring));
         }
     }
     text

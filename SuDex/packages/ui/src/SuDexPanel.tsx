@@ -93,6 +93,7 @@ import type {
   ActionState,
   ApprovalChoice,
   ApprovalMode,
+  AskUserQuestion,
   ConversationItem,
   FilePreviewResult,
   ForkMode,
@@ -113,6 +114,7 @@ import type {
   QueuedPromptItem,
   ReasoningEffort,
   RuntimeEvent,
+  UserQuestionAnswer,
   SkillsOverview,
   SuDexClient,
   ThinkingWireFormat,
@@ -616,11 +618,14 @@ function buildProcessGroupSummary(
   let editCount = 0;
   let cmdCount = 0;
   let planCount = 0;
+  let subagentCount = 0;
   let otherCount = 0;
   for (const act of actionItems) {
     const tName = act.toolName ?? '';
     const verb = act.verb ?? '';
-    if (tName === 'todo_write' || verb.includes('更新计划')) {
+    if (tName === 'delegate_subagent' || tName.startsWith('subagent_')) {
+      subagentCount += 1;
+    } else if (tName === 'todo_write' || verb.includes('更新计划')) {
       planCount += 1;
     } else if (
       tName === 'workspace_search' ||
@@ -663,6 +668,7 @@ function buildProcessGroupSummary(
   } else {
     parts.push(`已执行 ${actionItems.length} 步操作`);
   }
+  if (subagentCount > 0) parts.push(`子智能体 ${subagentCount} 次`);
   if (searchCount > 0) parts.push(`检索 ${searchCount} 次`);
   if (readCount > 0) parts.push(`读取 ${readCount} 项`);
   if (planCount > 0) parts.push(`规划 ${planCount} 次`);
@@ -693,7 +699,10 @@ function partitionTranscriptEntries(
       !runningTurnIds.has(turnId) &&
       !failedTurnIds.has(turnId) &&
       turnStatusMap.get(turnId) === 'completed' &&
-      (cur.kind === 'assistantMessage' || cur.kind === 'action' || cur.kind === 'approval')
+      (cur.kind === 'assistantMessage' ||
+        cur.kind === 'action' ||
+        cur.kind === 'approval' ||
+        cur.kind === 'userInputRequest')
     ) {
       let j = i + 1;
       while (j < items.length) {
@@ -702,7 +711,8 @@ function partitionTranscriptEntries(
           next.turnId !== turnId ||
           (next.kind !== 'assistantMessage' &&
             next.kind !== 'action' &&
-            next.kind !== 'approval')
+            next.kind !== 'approval' &&
+            next.kind !== 'userInputRequest')
         ) {
           break;
         }
@@ -724,6 +734,10 @@ function partitionTranscriptEntries(
         const hasLiveGate = intermediate.some(
           (it) =>
             (it.kind === 'approval' && it.decision === null && !it.cancelled) ||
+            (it.kind === 'userInputRequest' &&
+              !it.answers &&
+              !it.skipped &&
+              !it.cancelled) ||
             (it.kind === 'action' &&
               (it.state === 'running' ||
                 it.state === 'awaitingApproval' ||
@@ -733,6 +747,7 @@ function partitionTranscriptEntries(
           const hasAuditItem = intermediate.some(
             (it) =>
               it.kind === 'approval' ||
+              it.kind === 'userInputRequest' ||
               (it.kind === 'action' &&
                 (Boolean(it.undoToken) ||
                   (Boolean(it.diffPreview && it.diffPreview.trim()) &&
@@ -2322,6 +2337,10 @@ export function SuDexPanel({
       (it) =>
         Boolean(it.turnId && runningTurnIds.has(it.turnId)) &&
         ((it.kind === 'approval' && it.decision === null && !it.cancelled) ||
+          (it.kind === 'userInputRequest' &&
+            !it.answers &&
+            !it.skipped &&
+            !it.cancelled) ||
           (it.kind === 'action' && it.state === 'awaitingApproval')),
     );
   }, [runningTurnIds, snapshot]);
@@ -3361,8 +3380,10 @@ export function SuDexPanel({
           expectedPlanDigest: planDigest,
         });
         if (activeThreadIdRef.current === targetThreadId) {
-          latestSeqRef.current = Math.max(latestSeqRef.current, next.latestSeq);
-          setSnapshot(next);
+          if (next.latestSeq >= latestSeqRef.current) {
+            latestSeqRef.current = next.latestSeq;
+            setSnapshot(next);
+          }
         }
       } catch (err) {
         if (activeThreadIdRef.current === targetThreadId) {
@@ -3374,6 +3395,44 @@ export function SuDexPanel({
       } finally {
         approvingLockRef.current = null;
         setApprovingId((cur) => (cur === approvalId ? null : cur));
+      }
+    },
+    [client, snapshot],
+  );
+
+  const handleRespondUserInput = React.useCallback(
+    async (requestId: string, answers: UserQuestionAnswer[], skipped: boolean) => {
+      if (!snapshot || !client.respondUserInput || approvingLockRef.current !== null) return;
+      approvingLockRef.current = requestId;
+      const targetThreadId = snapshot.id;
+      setApprovingId(requestId);
+      setStatusBanner(null);
+      try {
+        if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+        const next = await client.respondUserInput({
+          threadId: targetThreadId,
+          requestId,
+          answers,
+          skipped,
+        });
+        if (activeThreadIdRef.current === targetThreadId) {
+          if (next.latestSeq >= latestSeqRef.current) {
+            latestSeqRef.current = next.latestSeq;
+            setSnapshot(next);
+          }
+        }
+      } catch (err) {
+        if (activeThreadIdRef.current === targetThreadId) {
+          setStatusBanner({
+            tone: 'danger',
+            text: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } finally {
+        approvingLockRef.current = null;
+        setApprovingId((cur) => (cur === requestId ? null : cur));
       }
     },
     [client, snapshot],
@@ -4836,8 +4895,20 @@ export function SuDexPanel({
   }, [snapshot?.items]);
 
   const subagentExecutionSummary = React.useMemo(() => {
+    const items: Array<{
+      id: string;
+      role: 'explore' | 'review';
+      title: string;
+      state: ActionState;
+      detail: string | null;
+    }> = [];
     if (!snapshot) {
-      return { completedCount: 0, runningCount: 0, latestJumpItemId: null as string | null };
+      return {
+        completedCount: 0,
+        runningCount: 0,
+        latestJumpItemId: null as string | null,
+        items,
+      };
     }
     let completedCount = 0;
     let runningCount = 0;
@@ -4848,6 +4919,27 @@ export function SuDexPanel({
         it.toolName &&
         (it.toolName === 'delegate_subagent' || it.toolName.startsWith('subagent_'))
       ) {
+        let role: 'explore' | 'review' =
+          it.artifactRef === 'subagent:review' || it.verb.includes('审查')
+            ? 'review'
+            : 'explore';
+        if (it.argumentsJson) {
+          try {
+            const parsed = JSON.parse(it.argumentsJson) as { role?: string };
+            if (parsed.role && parsed.role.toLowerCase().includes('review')) {
+              role = 'review';
+            }
+          } catch {
+            // Ignore malformed JSON preview
+          }
+        }
+        items.push({
+          id: it.id,
+          role,
+          title: it.targetLabel || (role === 'review' ? '独立代码审查' : '代码检索分析'),
+          state: it.state,
+          detail: it.detail,
+        });
         if (it.state === 'succeeded') {
           completedCount += 1;
           latestJumpItemId = it.id;
@@ -4857,7 +4949,12 @@ export function SuDexPanel({
         }
       }
     }
-    return { completedCount, runningCount, latestJumpItemId };
+    return {
+      completedCount,
+      runningCount,
+      latestJumpItemId,
+      items: items.slice(-6).reverse(),
+    };
   }, [snapshot]);
 
   const jumpToTranscriptItem = React.useCallback((itemId: string) => {
@@ -6426,6 +6523,7 @@ export function SuDexPanel({
                             }
                             onForkFromTurn={handleForkFromTurn}
                             onRespondApproval={handleRespondApproval}
+                            onRespondUserInput={handleRespondUserInput}
                             onUndoAction={handleUndoAction}
                             onUndoTurn={handleUndoTurnEdits}
                             onContinueBudgetTurn={handleContinueBudgetTurn}
@@ -6586,41 +6684,53 @@ export function SuDexPanel({
                 <div className="sudex-inspector-section">
                   <div className="sudex-inspector-head">
                     <span className="sudex-inspector-title">子智能体</span>
-                  </div>
-                  <button
-                    type="button"
-                    className="sudex-inspector-agent-row"
-                    onClick={() => {
-                      if (subagentExecutionSummary.latestJumpItemId) {
-                        jumpToTranscriptItem(subagentExecutionSummary.latestJumpItemId);
-                      }
-                    }}
-                    disabled={!subagentExecutionSummary.latestJumpItemId}
-                  >
-                    <span className="sudex-inspector-glyphs" aria-hidden="true">
-                      <span className="sudex-agent-dot" data-tone="teal">
-                        <Sparkles size={10} strokeWidth={2} />
-                      </span>
-                      <span className="sudex-agent-dot" data-tone="blue">
-                        <Sparkles size={10} strokeWidth={2} />
-                      </span>
-                      {subagentExecutionSummary.completedCount >= 2 ? (
-                        <span className="sudex-agent-dot" data-tone="violet">
-                          <Sparkles size={10} strokeWidth={2} />
-                        </span>
-                      ) : null}
-                      {subagentExecutionSummary.completedCount >= 3 ? (
-                        <span className="sudex-agent-dot" data-tone="emerald">
-                          <Sparkles size={10} strokeWidth={2} />
-                        </span>
-                      ) : null}
-                    </span>
-                    <span className="sudex-inspector-agent-status">
+                    <span
+                      className="sudex-inspector-count-badge"
+                      data-running={subagentExecutionSummary.runningCount > 0 ? 'true' : undefined}
+                      data-testid="sudex-inspector-subagent-summary"
+                    >
                       {subagentExecutionSummary.runningCount > 0
                         ? `${subagentExecutionSummary.runningCount} 运行中…`
                         : `${subagentExecutionSummary.completedCount} 完成`}
                     </span>
-                  </button>
+                  </div>
+                  {subagentExecutionSummary.items.length > 0 ? (
+                    <div
+                      className="sudex-inspector-subagent-list"
+                      data-testid="sudex-inspector-subagent-list"
+                    >
+                      {subagentExecutionSummary.items.map((sub) => (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          className="sudex-inspector-subagent-item"
+                          onClick={() => jumpToTranscriptItem(sub.id)}
+                          title={sub.detail ? `${sub.title} · ${sub.detail}` : sub.title}
+                          data-testid={`sudex-subagent-row-${sub.role}`}
+                        >
+                          <span className="sudex-subagent-role-pill" data-role={sub.role}>
+                            {sub.role === 'review' ? '审查' : '探索'}
+                          </span>
+                          <span className="sudex-inspector-subagent-title">{sub.title}</span>
+                          <span
+                            className="sudex-inspector-subagent-state"
+                            data-state={sub.state}
+                            aria-hidden="true"
+                          >
+                            {sub.state === 'running' || sub.state === 'queued' ? (
+                              <Spinner size={12} />
+                            ) : sub.state === 'succeeded' ? (
+                              <Check size={12} strokeWidth={2} />
+                            ) : (
+                              <X size={12} strokeWidth={2} />
+                            )}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="sudex-inspector-subagent-empty">暂无运行记录</div>
+                  )}
                 </div>
               </div>
             </aside>
@@ -8242,7 +8352,7 @@ function ActionItemRow({
   onUndoAction: (itemId: string) => Promise<void>;
 }) {
   const isStreamingCommand =
-    item.toolName === 'command_run' &&
+    (item.toolName === 'command_run' || item.toolName === 'delegate_subagent') &&
     item.state === 'running' &&
     Boolean(item.outputText);
   const [userOpenOverride, setUserOpenOverride] = React.useState<boolean | null>(null);
@@ -8250,6 +8360,12 @@ function ActionItemRow({
   const outputRef = React.useRef<HTMLPreElement | null>(null);
   const stickyBottomRef = React.useRef(true);
   const programmaticOutputScrollRef = React.useRef(false);
+
+  React.useEffect(() => {
+    if (highlighted) {
+      setUserOpenOverride(true);
+    }
+  }, [highlighted]);
 
   React.useEffect(() => {
     if (!wasStreamingRef.current && isStreamingCommand) {
@@ -8294,7 +8410,10 @@ function ActionItemRow({
   const undoneSuffix = item.undone ? ' · 已撤销' : '';
   const actionTitle = `${stateLabel} · ${item.verb} ${item.targetLabel}${checkSuffix}${undoneSuffix}`;
   const showOutputPre = Boolean(
-    item.outputText && (!item.diffPreview || item.toolName === 'command_run'),
+    item.outputText &&
+      (!item.diffPreview ||
+        item.toolName === 'command_run' ||
+        item.toolName === 'delegate_subagent'),
   );
   const showUndoButton = Boolean(
     canUndo && item.undoToken && !item.undone && item.state === 'succeeded',
@@ -8355,6 +8474,7 @@ function ActionItemRow({
             <pre
               ref={outputRef}
               className="sudex-cmd-output sk-scroll"
+              data-wrap={item.toolName === 'delegate_subagent' ? 'true' : undefined}
               onScroll={handleOutputScroll}
               data-testid="sudex-action-output"
             >
@@ -8468,6 +8588,7 @@ function ConversationItemRow({
   onOpenFileRef,
   onForkFromTurn,
   onRespondApproval,
+  onRespondUserInput,
   onUndoAction,
   onUndoTurn,
   onContinueBudgetTurn,
@@ -8502,6 +8623,11 @@ function ConversationItemRow({
     approvalId: string,
     decision: ApprovalChoice,
     planDigest: string,
+  ) => Promise<void>;
+  onRespondUserInput: (
+    requestId: string,
+    answers: UserQuestionAnswer[],
+    skipped: boolean,
   ) => Promise<void>;
   onUndoAction: (itemId: string) => Promise<void>;
   onUndoTurn: (turnId: string) => Promise<void>;
@@ -8955,6 +9081,18 @@ function ConversationItemRow({
     );
   }
 
+  if (item.kind === 'userInputRequest') {
+    return (
+      <UserInputRequestCard
+        item={item}
+        highlighted={highlighted}
+        isTurnRunning={isTurnRunning}
+        busy={approvingId === item.requestId}
+        onSubmit={onRespondUserInput}
+      />
+    );
+  }
+
   if (item.kind === 'modelSwitch') {
     return (
       <div
@@ -9020,3 +9158,217 @@ function ConversationItemRow({
     </div>
   );
 }
+
+function UserInputRequestCard({
+  item,
+  highlighted,
+  isTurnRunning,
+  busy,
+  onSubmit,
+}: {
+  item: Extract<ConversationItem, { kind: 'userInputRequest' }>;
+  highlighted: boolean;
+  isTurnRunning: boolean;
+  busy: boolean;
+  onSubmit: (
+    requestId: string,
+    answers: UserQuestionAnswer[],
+    skipped: boolean,
+  ) => Promise<void>;
+}) {
+  const [selectedMap, setSelectedMap] = React.useState<Record<string, string[]>>(() => {
+    const init: Record<string, string[]> = {};
+    for (const q of item.questions) {
+      if (!q.multiSelect && q.options.length > 0) {
+        const rec = q.options.find(
+          (o) => o.label.includes('推荐') || /recommended/i.test(o.label),
+        );
+        init[q.id] = [rec ? rec.label : q.options[0]!.label];
+      } else {
+        init[q.id] = [];
+      }
+    }
+    return init;
+  });
+  const [customMap, setCustomMap] = React.useState<Record<string, string>>({});
+
+  if (item.skipped) {
+    return (
+      <div
+        className="sudex-item-wrap sudex-approval-receipt"
+        data-sudex-item-id={item.id}
+        data-highlighted={highlighted ? 'true' : undefined}
+        data-testid="sudex-ask-user-receipt"
+      >
+        <Badge tone="neutral">已跳过提问</Badge>
+        <span className="sudex-approval-receipt-text">
+          {`${item.title}（已交由 SuDex 自行决策）`}
+        </span>
+      </div>
+    );
+  }
+
+  if (item.answers && item.answers.length > 0) {
+    const summaryText = item.answers
+      .flatMap((a) => [
+        ...a.selectedOptions,
+        ...(a.customText && a.customText.trim() ? [`补充：${a.customText.trim()}`] : []),
+      ])
+      .join(' · ');
+    return (
+      <div
+        className="sudex-item-wrap sudex-approval-receipt"
+        data-sudex-item-id={item.id}
+        data-highlighted={highlighted ? 'true' : undefined}
+        data-testid="sudex-ask-user-receipt"
+      >
+        <Badge tone="positive">已确认选项</Badge>
+        <span className="sudex-approval-receipt-text">
+          {summaryText ? `${item.title}：${summaryText}` : item.title}
+        </span>
+      </div>
+    );
+  }
+
+  if (item.cancelled || !isTurnRunning) {
+    return (
+      <div
+        className="sudex-item-wrap sudex-approval-receipt"
+        data-sudex-item-id={item.id}
+        data-highlighted={highlighted ? 'true' : undefined}
+        data-testid="sudex-ask-user-receipt"
+      >
+        <Badge tone="neutral">已取消</Badge>
+        <span className="sudex-approval-receipt-text">{item.title}</span>
+      </div>
+    );
+  }
+
+  const toggleOption = (q: AskUserQuestion, label: string) => {
+    setSelectedMap((prev) => {
+      const cur = prev[q.id] ?? [];
+      if (q.multiSelect) {
+        const next = cur.includes(label)
+          ? cur.filter((v) => v !== label)
+          : [...cur, label];
+        return { ...prev, [q.id]: next };
+      }
+      return { ...prev, [q.id]: [label] };
+    });
+  };
+
+  const handleConfirm = () => {
+    const answers: UserQuestionAnswer[] = item.questions.map((q) => {
+      const sel = selectedMap[q.id] ?? [];
+      const custom = (customMap[q.id] ?? '').trim();
+      return {
+        questionId: q.id,
+        selectedOptions: sel,
+        customText: custom ? custom : null,
+      };
+    });
+    void onSubmit(item.requestId, answers, false);
+  };
+
+  return (
+    <div
+      className="sudex-item-wrap"
+      data-sudex-item-id={item.id}
+      data-highlighted={highlighted ? 'true' : undefined}
+      data-testid="sudex-ask-user-card"
+    >
+      <div className="sudex-ask-card">
+        <div className="sudex-ask-head">
+          <span className="sudex-ask-title">{item.title}</span>
+          <Badge tone="info">{`共 ${item.questions.length} 题`}</Badge>
+        </div>
+
+        <div className="sudex-ask-question-list">
+          {item.questions.map((q, qIdx) => {
+            const selected = selectedMap[q.id] ?? [];
+            return (
+              <div
+                key={q.id}
+                className="sudex-ask-question-block"
+                data-testid={`sudex-ask-question-${qIdx}`}
+              >
+                <div className="sudex-ask-question-title-row">
+                  {q.header ? (
+                    <span className="sudex-ask-q-header-pill">{q.header}</span>
+                  ) : null}
+                  <span className="sudex-ask-q-mode-hint">
+                    {q.multiSelect ? '可多选' : '单选'}
+                  </span>
+                </div>
+                <div className="sudex-ask-q-text">{q.question}</div>
+                <div className="sudex-ask-options">
+                  {q.options.map((opt, oIdx) => {
+                    const isSelected = selected.includes(opt.label);
+                    return (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        className="sudex-ask-option-btn"
+                        data-selected={isSelected ? 'true' : undefined}
+                        disabled={busy}
+                        onClick={() => toggleOption(q, opt.label)}
+                        data-testid={`sudex-ask-opt-${qIdx}-${oIdx}`}
+                      >
+                        <span
+                          className="sudex-ask-option-indicator"
+                          data-multi={q.multiSelect ? 'true' : undefined}
+                          aria-hidden="true"
+                        >
+                          {isSelected ? <Check size={10} strokeWidth={2.6} /> : null}
+                        </span>
+                        <span className="sudex-ask-option-copy">
+                          <span className="sudex-ask-option-label">{opt.label}</span>
+                          {opt.description ? (
+                            <span className="sudex-ask-option-desc">{opt.description}</span>
+                          ) : null}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <input
+                  type="text"
+                  className="sudex-ask-custom-input"
+                  placeholder="补充说明或其他要求（可选）…"
+                  disabled={busy}
+                  value={customMap[q.id] ?? ''}
+                  onChange={(e) =>
+                    setCustomMap((prev) => ({ ...prev, [q.id]: e.target.value }))
+                  }
+                  data-testid={`sudex-ask-custom-${qIdx}`}
+                />
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="sudex-ask-footer">
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            onClick={() => void onSubmit(item.requestId, [], true)}
+            data-testid="sudex-ask-skip-btn"
+          >
+            跳过（交由 SuDex 决定）
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            loading={busy}
+            onClick={handleConfirm}
+            data-testid="sudex-ask-submit-btn"
+          >
+            提交确认
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+

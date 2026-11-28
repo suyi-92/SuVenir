@@ -11,6 +11,7 @@ pub mod shared_providers;
 pub mod skills;
 pub mod spill;
 pub mod sse;
+pub mod subagent;
 pub mod tools;
 
 use crate::attachments::{AttachmentStore, MAX_ATTACHMENTS_PER_TURN};
@@ -49,6 +50,10 @@ use crate::spill::{
     execute_builtin_tool_output_read, prepare_builtin_tool_output_read, tool_output_read_spec,
     SpillStore,
 };
+use crate::subagent::{
+    ask_user_spec, delegate_subagent_spec, format_ask_user_tool_output, parse_ask_user_arguments,
+    prepare_builtin_ask_user, prepare_builtin_subagent,
+};
 use crate::tools::{
     ExecutionPermit, NoopToolProvider, OutputChunkSink, PreparedAction, ToolCallRequest,
     ToolExecutionOutput, ToolProvider, ToolSpec,
@@ -67,12 +72,13 @@ use sudex_protocol::{
     ImportCodexConfigResult, ImportCodexMcpResult, InboxDeliveryMode, McpApprovalPolicy,
     McpServerProfile, McpServerTestResult, McpToolInfo, McpTransportKind, ModelSelection,
     NoticeTone, OperationState, PromptPreset, PromptsOverview, ProviderProfile, ProviderTestResult,
-    QueuedPromptItem, ReadFilePreviewInput, ReasoningEffort, RespondApprovalInput, RevertFileInput,
-    RevertFileResult, RuntimeEvent, RuntimeEventPayload, SaveMcpServerInput, SavePromptPresetInput,
-    SaveProviderInput, SelectModelInput, SelectModelResult, SetWorkspaceInput, SkillEntry,
-    SkillsOverview, StartTurnInput, StartTurnOutcome, TestProviderDraftInput, ThreadSnapshot,
-    ThreadSummary, TodoItem, TodoStatus, TurnRecord, TurnStatus, UndoActionInput, UndoTurnInput,
-    UndoTurnResult, UpdateThreadSettingsInput, WorkspaceInfo,
+    QueuedPromptItem, ReadFilePreviewInput, ReasoningEffort, RespondApprovalInput,
+    RespondUserInput, RevertFileInput, RevertFileResult, RuntimeEvent, RuntimeEventPayload,
+    SaveMcpServerInput, SavePromptPresetInput, SaveProviderInput, SelectModelInput,
+    SelectModelResult, SetWorkspaceInput, SkillEntry, SkillsOverview, StartTurnInput,
+    StartTurnOutcome, TestProviderDraftInput, ThreadSnapshot, ThreadSummary, TodoItem, TodoStatus,
+    TurnRecord, TurnStatus, UndoActionInput, UndoTurnInput, UndoTurnResult,
+    UpdateThreadSettingsInput, WorkspaceInfo,
 };
 use tokio::sync::{broadcast, oneshot, watch, Notify};
 
@@ -98,6 +104,8 @@ enum ToolDispatchRoute {
     BuiltinSkillRead,
     BuiltinToolOutputRead,
     BuiltinTodoWrite,
+    BuiltinSubagent,
+    BuiltinAskUser,
     ExternalMcp {
         server: McpServerRecord,
         tool: McpToolInfo,
@@ -248,6 +256,12 @@ struct PendingApprovalGate {
     tx: oneshot::Sender<ApprovalChoice>,
 }
 
+struct PendingUserInputGate {
+    item_id: String,
+    request_id: String,
+    tx: oneshot::Sender<RespondUserInput>,
+}
+
 struct ActiveTurnState {
     turn_id: String,
     provider_id: String,
@@ -259,6 +273,13 @@ struct ActiveTurnState {
     live_reasoning: Arc<Mutex<String>>,
     live_action_output: Arc<Mutex<Option<(String, String)>>>,
     pending_approval: Option<PendingApprovalGate>,
+    pending_user_input: Option<PendingUserInputGate>,
+}
+
+impl ActiveTurnState {
+    fn has_pending_interaction(&self) -> bool {
+        self.pending_approval.is_some() || self.pending_user_input.is_some()
+    }
 }
 
 /// Unified coordination lock holding both persistent SQLite store and in-memory
@@ -297,7 +318,7 @@ impl RuntimeCoordState {
     fn pending_approval_thread_ids(&self) -> HashSet<String> {
         self.running_turns
             .iter()
-            .filter(|(_, st)| st.pending_approval.is_some())
+            .filter(|(_, st)| st.has_pending_interaction())
             .map(|(tid, _)| tid.clone())
             .collect()
     }
@@ -1717,7 +1738,7 @@ impl SuDexRuntime {
             guard.store.set_thread_pinned(&input.thread_id, input.pinned)?;
             let active_st = guard.running_turns.get(&input.thread_id);
             let running_turn_id = active_st.map(|s| s.turn_id.clone());
-            let has_pending_approval = active_st.is_some_and(|s| s.pending_approval.is_some());
+            let has_pending_approval = active_st.is_some_and(|s| s.has_pending_interaction());
             guard
                 .store
                 .get_thread_summary_ext(&input.thread_id, running_turn_id, has_pending_approval)?
@@ -2335,6 +2356,7 @@ impl SuDexRuntime {
                     live_reasoning: Arc::clone(&live_reasoning),
                     live_action_output: Arc::clone(&live_action_output),
                     pending_approval: None,
+                    pending_user_input: None,
                 },
             );
 
@@ -2536,7 +2558,7 @@ impl SuDexRuntime {
             let queued_list = guard.store.enqueue_prompt_item(&queued_item)?;
             let active_state = guard.running_turns.get(&input.thread_id);
             let running_tid = active_state.map(|s| s.turn_id.clone());
-            let has_app = active_state.is_some_and(|s| s.pending_approval.is_some());
+            let has_app = active_state.is_some_and(|s| s.has_pending_interaction());
             let summary_opt =
                 guard
                     .store
@@ -2593,7 +2615,7 @@ impl SuDexRuntime {
                 .cancel_queued_prompt(&input.thread_id, &input.queue_id)?;
             let active_state = guard.running_turns.get(&input.thread_id);
             let running_tid = active_state.map(|s| s.turn_id.clone());
-            let has_app = active_state.is_some_and(|s| s.pending_approval.is_some());
+            let has_app = active_state.is_some_and(|s| s.has_pending_interaction());
             let summary_opt =
                 guard
                     .store
@@ -2753,7 +2775,7 @@ impl SuDexRuntime {
                 let q_rem = guard.store.list_queued_prompts(thread_id).unwrap_or_default();
                 let active_st = guard.running_turns.get(thread_id);
                 let r_tid = active_st.map(|s| s.turn_id.clone());
-                let has_app = active_st.is_some_and(|s| s.pending_approval.is_some());
+                let has_app = active_st.is_some_and(|s| s.has_pending_interaction());
                 let sum = guard
                     .store
                     .get_thread_summary_ext(thread_id, r_tid, has_app)
@@ -2990,6 +3012,88 @@ impl SuDexRuntime {
             snapshot.latest_seq = ev.seq;
         }
         let _ = gate.tx.send(input.decision);
+        Ok(snapshot)
+    }
+
+    pub fn respond_user_input(&self, input: RespondUserInput) -> Result<ThreadSnapshot, String> {
+        let sys_instructions = self.compose_system_instructions();
+        let (gate, updated_item_opt, cleared_summary_opt, mut snapshot) = {
+            let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let Some(active) = guard.running_turns.get_mut(&input.thread_id) else {
+                return Err("当前对话没有正在等待回答的问题".into());
+            };
+            let Some(pending) = active.pending_user_input.as_ref() else {
+                return Err("该提问请求不存在或已提交".into());
+            };
+            if pending.request_id != input.request_id {
+                return Err("提问请求标识不匹配或已过期".into());
+            }
+
+            let running_tid_now = active.turn_id.clone();
+            let gate = active.pending_user_input.take().unwrap();
+            let still_pending = active.has_pending_interaction();
+
+            let mut updated_item_opt = None;
+            if let Some(snap_before) = guard
+                .store
+                .load_snapshot(&input.thread_id, self.current_seq())?
+            {
+                for mut item in snap_before.items {
+                    if let ConversationItem::UserInputRequest {
+                        ref id,
+                        ref mut answers,
+                        ref mut skipped,
+                        ..
+                    } = item
+                    {
+                        if *id == gate.item_id {
+                            *skipped = input.skipped;
+                            *answers = if input.skipped {
+                                None
+                            } else {
+                                Some(input.answers.clone())
+                            };
+                            guard.store.upsert_item(&input.thread_id, &item)?;
+                            updated_item_opt = Some(item);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            let cleared_summary_opt = guard
+                .store
+                .get_thread_summary_ext(&input.thread_id, Some(running_tid_now), still_pending)
+                .ok()
+                .flatten();
+            let snapshot = guard
+                .load_snapshot_with_live_overlay(
+                    &input.thread_id,
+                    self.current_seq(),
+                    self.tools.as_ref(),
+                    self.secrets.as_ref(),
+                    sys_instructions.as_deref(),
+                )?
+                .ok_or_else(|| format!("未找到对话：{}", input.thread_id))?;
+            (gate, updated_item_opt, cleared_summary_opt, snapshot)
+        };
+        hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
+
+        if let Some(updated_item) = updated_item_opt {
+            let ev = self.emit_event(
+                &input.thread_id,
+                RuntimeEventPayload::ItemUpserted { item: updated_item },
+            );
+            snapshot.latest_seq = ev.seq;
+        }
+        if let Some(summary) = cleared_summary_opt {
+            let ev = self.emit_event(
+                &input.thread_id,
+                RuntimeEventPayload::ThreadSummaryUpdated { summary },
+            );
+            snapshot.latest_seq = ev.seq;
+        }
+        let _ = gate.tx.send(input);
         Ok(snapshot)
     }
 
@@ -4528,7 +4632,10 @@ impl SuDexRuntime {
                         // mutating or approval-gated calls act as strict sequential barriers.
                         let total_tool_calls = res.tool_calls;
                         let can_peek_parallel_name = |name: &str| -> bool {
-                            if name == "skill_read" || name == "tool_output_read" {
+                            if name == "skill_read"
+                                || name == "tool_output_read"
+                                || name == "delegate_subagent"
+                            {
                                 return true;
                             }
                             if name.starts_with("mcp__") {
@@ -4550,8 +4657,10 @@ impl SuDexRuntime {
                                 }
                                 match route {
                                     ToolDispatchRoute::BuiltinSkillRead
-                                    | ToolDispatchRoute::BuiltinToolOutputRead => true,
-                                    ToolDispatchRoute::BuiltinTodoWrite => false,
+                                    | ToolDispatchRoute::BuiltinToolOutputRead
+                                    | ToolDispatchRoute::BuiltinSubagent => true,
+                                    ToolDispatchRoute::BuiltinTodoWrite
+                                    | ToolDispatchRoute::BuiltinAskUser => false,
                                     ToolDispatchRoute::ExternalMcp { tool, .. } => {
                                         tool.read_only_hint && !tool.destructive_hint
                                     }
@@ -4568,7 +4677,9 @@ impl SuDexRuntime {
                                 let allowed = match route {
                                     ToolDispatchRoute::BuiltinSkillRead
                                     | ToolDispatchRoute::BuiltinToolOutputRead
-                                    | ToolDispatchRoute::BuiltinTodoWrite => true,
+                                    | ToolDispatchRoute::BuiltinTodoWrite
+                                    | ToolDispatchRoute::BuiltinSubagent
+                                    | ToolDispatchRoute::BuiltinAskUser => true,
                                     ToolDispatchRoute::ExternalMcp { server, tool } => {
                                         !mcp_tool_requires_approval(server, tool)
                                             && tool.read_only_hint
@@ -4582,7 +4693,7 @@ impl SuDexRuntime {
                                     Ok(())
                                 } else {
                                     Err(format!(
-                                        "安全拦截（规划只读模式）：当前处于 Plan 只读模式，运行时已硬性禁止调用 `{tool_name}` 等写文件、运行命令或非只读工具。请仅使用只读工具与 `todo_write` 输出实施方案，待用户点击「确认方案并切换执行」后再落地修改。"
+                                        "安全拦截（规划只读模式）：当前处于 Plan 只读模式，运行时已硬性禁止调用 `{tool_name}` 等写文件、运行命令或非只读工具。请仅使用只读工具、`delegate_subagent`、`ask_user` 与 `todo_write` 输出实施方案，待用户点击「确认方案并切换执行」后再落地修改。"
                                     ))
                                 }
                             };
@@ -4637,6 +4748,12 @@ impl SuDexRuntime {
                             } else if tc.name == "todo_write" {
                                 let prep = prepare_builtin_todo_write(&req);
                                 (ToolDispatchRoute::BuiltinTodoWrite, prep)
+                            } else if tc.name == "delegate_subagent" {
+                                let prep = prepare_builtin_subagent(&req);
+                                (ToolDispatchRoute::BuiltinSubagent, prep)
+                            } else if tc.name == "ask_user" {
+                                let prep = prepare_builtin_ask_user(&req);
+                                (ToolDispatchRoute::BuiltinAskUser, prep)
                             } else if tc.name.starts_with("mcp__") {
                                 match resolve_round_mcp_tool(
                                     &round_mcp_map,
@@ -4739,6 +4856,11 @@ impl SuDexRuntime {
                                                         self.spills.as_ref(),
                                                         &next_req,
                                                     ),
+                                                )
+                                            } else if next_tc.name == "delegate_subagent" {
+                                                (
+                                                    ToolDispatchRoute::BuiltinSubagent,
+                                                    prepare_builtin_subagent(&next_req),
                                                 )
                                             } else if next_tc.name.starts_with("mcp__") {
                                                 match resolve_round_mcp_tool(
@@ -4871,12 +4993,18 @@ impl SuDexRuntime {
                                             MAX_PARALLEL_READONLY_TOOLS,
                                         ));
                                         let skills_arc = Arc::new(round_skills.clone());
+                                        let provider_arc = Arc::new(provider.clone());
                                         let mut join_set = tokio::task::JoinSet::new();
 
                                         for entry in batch {
                                             let rt_task = Arc::clone(&self);
                                             let sem_task = Arc::clone(&sem);
                                             let skills_task = Arc::clone(&skills_arc);
+                                            let prov_task = Arc::clone(&provider_arc);
+                                            let mdl_task = model_id.clone();
+                                            let seg_task = segment_id.clone();
+                                            let ws_task = turn_workspace_root.clone();
+                                            let eff_task = reasoning_effort;
                                             let mut task_cancel = cancel_rx.clone();
                                             let th_task = thread_id.clone();
                                             let turn_task = turn_id.clone();
@@ -4934,8 +5062,60 @@ impl SuDexRuntime {
                                                                 &entry.req,
                                                             )
                                                         }
-                                                        ToolDispatchRoute::BuiltinTodoWrite => {
-                                                            Err("todo_write 不参与只读并行批次".into())
+                                                        ToolDispatchRoute::BuiltinSubagent => {
+                                                            let par_accum = Arc::new(Mutex::new(String::new()));
+                                                            let rt_emit = Arc::clone(&rt_task);
+                                                            let th_emit = th_task.clone();
+                                                            let tn_emit = turn_task.clone();
+                                                            let item_emit = entry.action_item_id.clone();
+                                                            let par_sink: OutputChunkSink = Arc::new(move |chunk: &str| {
+                                                                if chunk.is_empty() {
+                                                                    return;
+                                                                }
+                                                                let payload = {
+                                                                    let Ok(mut acc) = par_accum.lock() else {
+                                                                        return;
+                                                                    };
+                                                                    let appended = append_bounded_utf8_in_place(
+                                                                        &mut acc,
+                                                                        chunk,
+                                                                        MAX_ACTION_OUTPUT_TEXT_BYTES,
+                                                                    );
+                                                                    if appended.is_empty() {
+                                                                        None
+                                                                    } else {
+                                                                        Some((appended.to_string(), acc.clone()))
+                                                                    }
+                                                                };
+                                                                if let Some((delta, output_text)) = payload {
+                                                                    rt_emit.emit_event(
+                                                                        &th_emit,
+                                                                        RuntimeEventPayload::ActionOutputDelta {
+                                                                            turn_id: tn_emit.clone(),
+                                                                            item_id: item_emit.clone(),
+                                                                            delta,
+                                                                            output_text,
+                                                                        },
+                                                                    );
+                                                                }
+                                                            });
+                                                            rt_task
+                                                                .execute_builtin_subagent(
+                                                                    &prov_task,
+                                                                    &mdl_task,
+                                                                    &seg_task,
+                                                                    eff_task,
+                                                                    ws_task.as_deref(),
+                                                                    &skills_task,
+                                                                    &entry.req,
+                                                                    &mut task_cancel,
+                                                                    Some(par_sink),
+                                                                )
+                                                                .await
+                                                        }
+                                                        ToolDispatchRoute::BuiltinTodoWrite
+                                                        | ToolDispatchRoute::BuiltinAskUser => {
+                                                            Err("该内置工具不参与只读并行批次".into())
                                                         }
                                                         ToolDispatchRoute::ExternalMcp {
                                                             ref server,
@@ -5321,6 +5501,282 @@ impl SuDexRuntime {
                                                 }
                                                 ApprovalMode::ConfirmWrites | ApprovalMode::PlanOnly => false,
                                             };
+
+                                    if matches!(dispatch_route, ToolDispatchRoute::BuiltinAskUser) {
+                                        let (q_title, questions) =
+                                            match parse_ask_user_arguments(&tc.arguments) {
+                                                Ok(parsed) => parsed,
+                                                Err(err) => {
+                                                    let failed_action = ConversationItem::Action {
+                                                        id: action_item_id,
+                                                        turn_id: turn_id.clone(),
+                                                        assistant_item_id: Some(
+                                                            step_assistant_id.clone(),
+                                                        ),
+                                                        tool_call_id: tc.call_id,
+                                                        tool_name: Some(tc.name),
+                                                        arguments_json: Some(args_json_str),
+                                                        verb: "提问确认".into(),
+                                                        target_label: "参数校验失败".into(),
+                                                        detail: Some(err.clone()),
+                                                        output_text: Some(format!(
+                                                            "ask_user 参数无效：{err}"
+                                                        )),
+                                                        diff_preview: None,
+                                                        exit_code: None,
+                                                        state: ActionState::Failed,
+                                                        operation_id: None,
+                                                        artifact_ref: None,
+                                                        undo_token: None,
+                                                        undone: false,
+                                                        created_at: action_created_at,
+                                                    };
+                                                    if let Ok(mut guard) = self.state.lock() {
+                                                        let _ = guard
+                                                            .store
+                                                            .upsert_item(&thread_id, &failed_action);
+                                                    }
+                                                    self.emit_event(
+                                                        &thread_id,
+                                                        RuntimeEventPayload::ItemUpserted {
+                                                            item: failed_action,
+                                                        },
+                                                    );
+                                                    continue;
+                                                }
+                                            };
+
+                                        let req_item_id = self.next_id("item");
+                                        let request_id = self.next_id("ask");
+                                        let req_created_at = action_created_at + 1;
+                                        let (ask_tx, ask_rx) = oneshot::channel();
+
+                                        let awaiting_action = ConversationItem::Action {
+                                            id: action_item_id.clone(),
+                                            turn_id: turn_id.clone(),
+                                            assistant_item_id: Some(step_assistant_id.clone()),
+                                            tool_call_id: tc.call_id.clone(),
+                                            tool_name: Some(tc.name.clone()),
+                                            arguments_json: Some(args_json_str.clone()),
+                                            verb: prepared.verb.clone(),
+                                            target_label: q_title.clone(),
+                                            detail: prepared.detail.clone(),
+                                            output_text: None,
+                                            diff_preview: None,
+                                            exit_code: None,
+                                            state: ActionState::AwaitingApproval,
+                                            operation_id: Some(op_id.clone()),
+                                            artifact_ref: None,
+                                            undo_token: None,
+                                            undone: false,
+                                            created_at: action_created_at,
+                                        };
+                                        let user_req_item = ConversationItem::UserInputRequest {
+                                            id: req_item_id.clone(),
+                                            turn_id: turn_id.clone(),
+                                            request_id: request_id.clone(),
+                                            title: q_title.clone(),
+                                            questions: questions.clone(),
+                                            answers: None,
+                                            skipped: false,
+                                            cancelled: false,
+                                            created_at: req_created_at,
+                                        };
+
+                                        let pending_summary_opt = {
+                                            let mut guard = match self.state.lock() {
+                                                Ok(g) => g,
+                                                Err(_) => break 'turn_loop,
+                                            };
+                                            let _ = guard
+                                                .store
+                                                .upsert_item(&thread_id, &awaiting_action);
+                                            let _ = guard
+                                                .store
+                                                .upsert_item(&thread_id, &user_req_item);
+                                            if let Some(active) =
+                                                guard.running_turns.get_mut(&thread_id)
+                                            {
+                                                active.pending_user_input =
+                                                    Some(PendingUserInputGate {
+                                                        item_id: req_item_id.clone(),
+                                                        request_id: request_id.clone(),
+                                                        tx: ask_tx,
+                                                    });
+                                            }
+                                            guard
+                                                .store
+                                                .get_thread_summary_ext(
+                                                    &thread_id,
+                                                    Some(turn_id.clone()),
+                                                    true,
+                                                )
+                                                .ok()
+                                                .flatten()
+                                        };
+                                        self.emit_event(
+                                            &thread_id,
+                                            RuntimeEventPayload::ItemUpserted {
+                                                item: awaiting_action,
+                                            },
+                                        );
+                                        self.emit_event(
+                                            &thread_id,
+                                            RuntimeEventPayload::ItemUpserted {
+                                                item: user_req_item,
+                                            },
+                                        );
+                                        if let Some(summary) = pending_summary_opt {
+                                            self.emit_event(
+                                                &thread_id,
+                                                RuntimeEventPayload::ThreadSummaryUpdated {
+                                                    summary,
+                                                },
+                                            );
+                                        }
+
+                                        let ask_outcome = tokio::select! {
+                                            _ = wait_turn_cancelled(&mut cancel_rx) => None,
+                                            res_ans = ask_rx => res_ans.ok(),
+                                        };
+
+                                        match ask_outcome {
+                                            None => {
+                                                let cancelled_req =
+                                                    ConversationItem::UserInputRequest {
+                                                        id: req_item_id,
+                                                        turn_id: turn_id.clone(),
+                                                        request_id,
+                                                        title: q_title.clone(),
+                                                        questions,
+                                                        answers: None,
+                                                        skipped: false,
+                                                        cancelled: true,
+                                                        created_at: req_created_at,
+                                                    };
+                                                let cancelled_action = ConversationItem::Action {
+                                                    id: action_item_id,
+                                                    turn_id: turn_id.clone(),
+                                                    assistant_item_id: Some(
+                                                        step_assistant_id.clone(),
+                                                    ),
+                                                    tool_call_id: tc.call_id,
+                                                    tool_name: Some(tc.name),
+                                                    arguments_json: Some(args_json_str),
+                                                    verb: prepared.verb,
+                                                    target_label: q_title,
+                                                    detail: Some(
+                                                        "用户已停止轮次，待回答问题已取消".into(),
+                                                    ),
+                                                    output_text: Some("提问已取消".into()),
+                                                    diff_preview: None,
+                                                    exit_code: None,
+                                                    state: ActionState::Cancelled,
+                                                    operation_id: Some(op_id),
+                                                    artifact_ref: None,
+                                                    undo_token: None,
+                                                    undone: false,
+                                                    created_at: action_created_at,
+                                                };
+                                                if let Ok(mut guard) = self.state.lock() {
+                                                    if let Some(active) =
+                                                        guard.running_turns.get_mut(&thread_id)
+                                                    {
+                                                        active.pending_user_input = None;
+                                                    }
+                                                    let _ = guard
+                                                        .store
+                                                        .upsert_item(&thread_id, &cancelled_req);
+                                                    let _ = guard
+                                                        .store
+                                                        .upsert_item(&thread_id, &cancelled_action);
+                                                }
+                                                self.emit_event(
+                                                    &thread_id,
+                                                    RuntimeEventPayload::ItemUpserted {
+                                                        item: cancelled_req,
+                                                    },
+                                                );
+                                                self.emit_event(
+                                                    &thread_id,
+                                                    RuntimeEventPayload::ItemUpserted {
+                                                        item: cancelled_action,
+                                                    },
+                                                );
+                                                self.cancel_remaining_tool_calls(
+                                                    &thread_id,
+                                                    &turn_id,
+                                                    &step_assistant_id,
+                                                    remaining_after_this,
+                                                );
+                                                let updated_turn_opt = self
+                                                    .state
+                                                    .lock()
+                                                    .ok()
+                                                    .and_then(|g| {
+                                                        g.store
+                                                            .update_turn(
+                                                                &turn_id,
+                                                                TurnStatus::Cancelled,
+                                                                Some("用户已停止生成"),
+                                                                Some(now_millis()),
+                                                            )
+                                                            .ok()
+                                                    });
+                                                if let Some(updated_turn) = updated_turn_opt {
+                                                    self.emit_event(
+                                                        &thread_id,
+                                                        RuntimeEventPayload::TurnUpdated {
+                                                            turn: updated_turn,
+                                                        },
+                                                    );
+                                                }
+                                                break 'turn_loop;
+                                            }
+                                            Some(user_resp) => {
+                                                let (formatted_out, detail_summary) =
+                                                    format_ask_user_tool_output(
+                                                        &questions,
+                                                        &user_resp.answers,
+                                                        user_resp.skipped,
+                                                    );
+                                                let answered_action = ConversationItem::Action {
+                                                    id: action_item_id,
+                                                    turn_id: turn_id.clone(),
+                                                    assistant_item_id: Some(
+                                                        step_assistant_id.clone(),
+                                                    ),
+                                                    tool_call_id: tc.call_id,
+                                                    tool_name: Some(tc.name),
+                                                    arguments_json: Some(args_json_str),
+                                                    verb: prepared.verb,
+                                                    target_label: q_title,
+                                                    detail: Some(detail_summary),
+                                                    output_text: Some(formatted_out),
+                                                    diff_preview: None,
+                                                    exit_code: Some(0),
+                                                    state: ActionState::Succeeded,
+                                                    operation_id: Some(op_id),
+                                                    artifact_ref: None,
+                                                    undo_token: None,
+                                                    undone: false,
+                                                    created_at: action_created_at,
+                                                };
+                                                if let Ok(mut guard) = self.state.lock() {
+                                                    let _ = guard
+                                                        .store
+                                                        .upsert_item(&thread_id, &answered_action);
+                                                }
+                                                self.emit_event(
+                                                    &thread_id,
+                                                    RuntimeEventPayload::ItemUpserted {
+                                                        item: answered_action,
+                                                    },
+                                                );
+                                                continue;
+                                            }
+                                        }
+                                    }
 
                                     if prepared.requires_approval
                                         && !already_approved_for_thread
@@ -5736,6 +6192,23 @@ impl SuDexRuntime {
                                         }
                                         ToolDispatchRoute::BuiltinTodoWrite => {
                                             self.execute_builtin_todo_write(&thread_id, &req)
+                                        }
+                                        ToolDispatchRoute::BuiltinSubagent => {
+                                            self.execute_builtin_subagent(
+                                                &provider,
+                                                &model_id,
+                                                &segment_id,
+                                                reasoning_effort,
+                                                turn_workspace_root.as_deref(),
+                                                &round_skills,
+                                                &req,
+                                                &mut cancel_rx,
+                                                Some(Arc::clone(&chunk_sink)),
+                                            )
+                                            .await
+                                        }
+                                        ToolDispatchRoute::BuiltinAskUser => {
+                                            Err("ask_user 已由前置交互门禁处理".into())
                                         }
                                         ToolDispatchRoute::ExternalMcp {
                                             ref server,
@@ -7297,6 +7770,20 @@ impl SuDexRuntime {
         {
             tool_specs.push(todo_write_spec());
         }
+        if tool_specs
+            .iter()
+            .any(|t| self.tools.is_read_only_tool_name(&t.name))
+            && !tool_specs.iter().any(|t| t.name == "delegate_subagent")
+        {
+            tool_specs.push(delegate_subagent_spec());
+        }
+        if (!tool_specs.is_empty()
+            || !enabled_mcp_servers.is_empty()
+            || approval_mode == ApprovalMode::PlanOnly)
+            && !tool_specs.iter().any(|t| t.name == "ask_user")
+        {
+            tool_specs.push(ask_user_spec());
+        }
         if !enabled_skills.is_empty() && !tool_specs.iter().any(|t| t.name == "skill_read") {
             tool_specs.push(ToolSpec {
                 name: "skill_read".into(),
@@ -7380,6 +7867,8 @@ impl SuDexRuntime {
                 if t.name == "skill_read"
                     || t.name == "tool_output_read"
                     || t.name == "todo_write"
+                    || t.name == "delegate_subagent"
+                    || t.name == "ask_user"
                 {
                     return true;
                 }
@@ -7395,7 +7884,8 @@ impl SuDexRuntime {
             sections.push(
                 "[当前会话模式：规划只读模式 (Plan Mode)]\n\
                  - 当前会话处于严格只读规划阶段：禁止修改任何文件或执行终端命令。\n\
-                 - 请先使用只读工具（如 `workspace_list`、`workspace_search`、`file_read`）核对真实代码与行号，并调用 `todo_write` 更新结构化实施步骤清单。\n\
+                 - 请先使用只读工具（如 `workspace_list`、`workspace_search`、`file_read`）或并行调用 `delegate_subagent`（`explore` / `review`）核对真实代码与行号。\n\
+                 - 若需求边界或方案路线存在关键取舍，请调用 `ask_user` 弹出结构化选项卡片请用户确认，并调用 `todo_write` 更新实施步骤清单。\n\
                  - 请给出清晰的实施方案（涉及文件、关键改动点、风险与验证方式），供用户确认后一键切换至执行模式落地。"
                     .to_string(),
             );
@@ -13813,5 +14303,283 @@ mod tests {
             .unwrap();
         assert_eq!(scoped_hits.hits.len(), 1);
         assert_eq!(scoped_hits.hits[0].thread_id, th_id);
+    }
+
+    #[tokio::test]
+    async fn batch4_parallel_isolated_subagents_and_ask_user_interactive_gate_work_in_plan_mode() {
+        use crate::credentials::MemorySecretStore;
+        use sudex_protocol::{ModelOption, UserQuestionAnswer, WireProtocol};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let ws_dir = tmp.path().join("ws_b4");
+        std::fs::create_dir_all(ws_dir.join("src")).unwrap();
+        std::fs::write(ws_dir.join("src/a.rs"), "pub fn core_gate() -> bool { true }\n").unwrap();
+        let db_path = tmp.path().join("batch4.sqlite3");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let srv = tokio::spawn(async move {
+            async fn recv_json(listener: &tokio::net::TcpListener) -> (tokio::net::TcpStream, String) {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::with_capacity(16_384);
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let n = sock.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(hdr_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let body_start = hdr_end + 4;
+                        let hdr = String::from_utf8_lossy(&buf[..hdr_end]);
+                        let content_len = hdr
+                            .lines()
+                            .find_map(|l| {
+                                let lower = l.to_ascii_lowercase();
+                                lower
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= body_start + content_len {
+                            let body =
+                                String::from_utf8_lossy(&buf[body_start..body_start + content_len])
+                                    .to_string();
+                            return (sock, body);
+                        }
+                    }
+                }
+                (sock, String::from_utf8_lossy(&buf).to_string())
+            }
+
+            async fn reply_sse(mut sock: tokio::net::TcpStream, sse_body: &str) {
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{sse_body}"
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+                let _ = sock.shutdown().await;
+            }
+
+            // Request 1 (Parent Round 0 in PlanOnly): verify delegate_subagent + ask_user exposed, emit 2 parallel delegate_subagent calls!
+            let (s1, b1) = recv_json(&listener).await;
+            assert!(b1.contains("delegate_subagent"), "PlanOnly must expose delegate_subagent");
+            assert!(b1.contains("ask_user"), "PlanOnly must expose ask_user");
+            assert!(!b1.contains("\"name\":\"file_edit\""), "PlanOnly must strip file_edit");
+            assert!(b1.contains("prompt_cache_key"), "Responses must carry prompt_cache_key");
+            let sse1 = concat!(
+                "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_s1\",\"call_id\":\"cs1\",\"type\":\"function_call\",\"name\":\"delegate_subagent\",\"arguments\":\"{\\\"role\\\":\\\"explore\\\",\\\"title\\\":\\\"探索核心门禁\\\",\\\"prompt\\\":\\\"搜索 core_gate\\\"}\"}}\n\n",
+                "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_s2\",\"call_id\":\"cs2\",\"type\":\"function_call\",\"name\":\"delegate_subagent\",\"arguments\":\"{\\\"role\\\":\\\"review\\\",\\\"title\\\":\\\"审查边界安全\\\",\\\"prompt\\\":\\\"审查 src/a.rs\\\"}\"}}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_p0\"}}\n\n"
+            );
+            reply_sse(s1, sse1).await;
+
+            // Requests 2 & 3 (2 concurrent subagents — order may arrive in either order!)
+            for _ in 0..2 {
+                let (sub_sock, sub_body) = recv_json(&listener).await;
+                // Subagent tool list MUST NOT include recursive `delegate_subagent`, `ask_user`, or `file_edit`!
+                let parsed: serde_json::Value = serde_json::from_str(&sub_body).unwrap();
+                let tool_names: Vec<&str> = parsed["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|t| t["name"].as_str())
+                    .collect();
+                assert!(tool_names.contains(&"workspace_search"));
+                assert!(!tool_names.contains(&"delegate_subagent"));
+                assert!(!tool_names.contains(&"ask_user"));
+                assert!(!tool_names.contains(&"file_edit"));
+
+                let is_explore = sub_body.contains("探索核心门禁");
+                if is_explore {
+                    // Explore subagent calls `workspace_search` first!
+                    let sse_sub_step1 = concat!(
+                        "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_sub1\",\"call_id\":\"csub1\",\"type\":\"function_call\",\"name\":\"workspace_search\",\"arguments\":\"{\\\"query\\\":\\\"core_gate\\\"}\"}}\n\n",
+                        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_sub_e1\"}}\n\n"
+                    );
+                    reply_sse(sub_sock, sse_sub_step1).await;
+                } else {
+                    let sse_rev = concat!(
+                        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"审查结论：核心门禁无竞态风险。\"}\n\n",
+                        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_sub_r1\",\"usage\":{\"input_tokens\":300,\"output_tokens\":40}}}\n\n"
+                    );
+                    reply_sse(sub_sock, sse_rev).await;
+                }
+            }
+
+            // Request 4 (Explore subagent Round 1 after `workspace_search` tool output)
+            let (s_exp2, b_exp2) = recv_json(&listener).await;
+            assert!(b_exp2.contains("function_call_output"));
+            let sse_exp2 = concat!(
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"探索结论：已定位 src/a.rs:1 的 core_gate。\"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_sub_e2\",\"usage\":{\"input_tokens\":450,\"input_tokens_details\":{\"cached_tokens\":320},\"output_tokens\":50}}}\n\n"
+            );
+            reply_sse(s_exp2, sse_exp2).await;
+
+            // Request 5 (Parent Round 1: receives both subagent reports, now calls `ask_user`!)
+            let (s_p1, b_p1) = recv_json(&listener).await;
+            assert!(b_p1.contains("探索结论：已定位 src/a.rs:1"));
+            assert!(b_p1.contains("审查结论：核心门禁无竞态风险"));
+            let ask_args = serde_json::json!({
+                "title": "确认缓存回退方案",
+                "questions": [
+                    {
+                        "id": "q1",
+                        "header": "回退策略",
+                        "question": "遇到未知参数是否自动剥离重试？",
+                        "options": [
+                            { "label": "自动剥离重试（推荐）", "description": "兼容三方中转" },
+                            { "label": "严格报错", "description": "不自动降级" }
+                        ]
+                    }
+                ]
+            })
+            .to_string();
+            let ask_escaped = ask_args.replace('\\', "\\\\").replace('"', "\\\"");
+            let sse_ask = format!(
+                "data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"fc_ask\",\"call_id\":\"cask1\",\"type\":\"function_call\",\"name\":\"ask_user\",\"arguments\":\"{ask_escaped}\"}}}}\n\n\
+                 data: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"r_p1\"}}}}\n\n"
+            );
+            reply_sse(s_p1, &sse_ask).await;
+
+            // Request 6 (Parent Round 2: receives user's structured answer and completes turn!)
+            let (s_p2, b_p2) = recv_json(&listener).await;
+            assert!(b_p2.contains("自动剥离重试（推荐）"));
+            assert!(b_p2.contains("优先兼容 CodexExecutor"));
+            let sse_done = concat!(
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"已综合子智能体报告与你的选项生成最终方案。\"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_p2\"}}\n\n"
+            );
+            reply_sse(s_p2, sse_done).await;
+        });
+
+        let tools = Arc::new(Batch3FsToolProvider::new(ws_dir.clone()));
+        let rt = SuDexRuntime::open(
+            &db_path,
+            Arc::new(MemorySecretStore::new()),
+            tools as Arc<dyn ToolProvider>,
+        )
+        .unwrap();
+
+        rt.save_provider(SaveProviderInput {
+            id: Some("local-b4".into()),
+            name: "Local B4".into(),
+            protocol: WireProtocol::OpenAiResponses,
+            endpoint: format!("http://{addr}/v1/responses"),
+            api_key: None,
+            clear_api_key: false,
+            models: vec![ModelOption {
+                id: "gpt-6.2-sol".into(),
+                label: "GPT-6.2 Sol".into(),
+            }],
+            default_model: "gpt-6.2-sol".into(),
+            capabilities: None,
+        })
+        .unwrap();
+
+        let th = rt
+            .create_thread(CreateThreadInput {
+                title: Some("Batch4 子代理与提问测试".into()),
+                workspace_root: Some(ws_dir.to_string_lossy().to_string()),
+                provider_id: Some("local-b4".into()),
+                model_id: Some("gpt-6.2-sol".into()),
+                approval_mode: Some(ApprovalMode::PlanOnly),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let StartTurnOutcome::Started { turn, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: th.id.clone(),
+                client_command_id: "b4-cmd-1".into(),
+                text: "分析并确认缓存方案".into(),
+                approval_mode: Some(ApprovalMode::PlanOnly),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!("expected turn started")
+        };
+
+        // Wait until `UserInputRequest` appears in snapshot and thread summary marks `has_pending_approval = true`
+        let mut found_req_id = None;
+        for _ in 0..80 {
+            let snap = rt.open_thread(&th.id).unwrap();
+            for it in &snap.items {
+                if let ConversationItem::UserInputRequest {
+                    request_id,
+                    answers,
+                    ..
+                } = it
+                {
+                    if answers.is_none() {
+                        found_req_id = Some(request_id.clone());
+                        break;
+                    }
+                }
+            }
+            if found_req_id.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let req_id = found_req_id.expect("expected pending UserInputRequest item");
+        let summaries = rt.list_threads().unwrap();
+        let th_sum = summaries.iter().find(|s| s.id == th.id).unwrap();
+        assert!(
+            th_sum.has_pending_approval,
+            "ThreadSummary must flag pending interaction while awaiting ask_user"
+        );
+
+        // Submit structured user answer
+        let updated_snap = rt
+            .respond_user_input(RespondUserInput {
+                thread_id: th.id.clone(),
+                request_id: req_id,
+                answers: vec![UserQuestionAnswer {
+                    question_id: "q1".into(),
+                    selected_options: vec!["自动剥离重试（推荐）".into()],
+                    custom_text: Some("优先兼容 CodexExecutor".into()),
+                }],
+                skipped: false,
+            })
+            .unwrap();
+        assert!(updated_snap.items.iter().any(|it| matches!(
+            it,
+            ConversationItem::UserInputRequest {
+                answers: Some(ans),
+                skipped: false,
+                ..
+            } if ans.len() == 1
+        )));
+
+        let final_turn = rt.wait_for_turn(&turn.id).await.unwrap();
+        assert_eq!(final_turn.status, TurnStatus::Completed);
+
+        let final_snap = rt.open_thread(&th.id).unwrap();
+        // Parent snapshot must have the 2 `delegate_subagent` actions + 1 `ask_user` action,
+        // and ZERO leaked subagent internal `workspace_search` actions!
+        let sub_actions: Vec<&ConversationItem> = final_snap
+            .items
+            .iter()
+            .filter(|it| matches!(it, ConversationItem::Action { tool_name: Some(tn), state: ActionState::Succeeded, .. } if tn == "delegate_subagent"))
+            .collect();
+        assert_eq!(sub_actions.len(), 2, "both parallel subagents must succeed");
+        let leaked_sub_search = final_snap.items.iter().any(|it| {
+            matches!(
+                it,
+                ConversationItem::Action {
+                    tool_name: Some(tn),
+                    ..
+                } if tn == "workspace_search"
+            )
+        });
+        assert!(
+            !leaked_sub_search,
+            "subagent internal workspace_search must stay isolated from parent transcript!"
+        );
+
+        srv.await.unwrap();
     }
 }

@@ -28,7 +28,7 @@ use sudex_runtime::tools::{
 use tokio::sync::watch;
 
 const MAX_LIST_ITEMS: usize = 200;
-const MAX_SEARCH_FILES_SCANNED: usize = 2000;
+const MAX_SEARCH_FILES_SCANNED: usize = 50_000;
 const MAX_SEARCH_FILE_BYTES: u64 = 512 * 1024;
 const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_READ_LINES: usize = 400;
@@ -941,7 +941,7 @@ impl LocalCodingToolProvider {
                     }
 
                     let wrapped_ps = format!(
-                        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n{command}"
+                        "$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n{command}"
                     );
                     let ps_args = vec![
                         "-NoLogo".to_string(),
@@ -2514,182 +2514,88 @@ fn execute_workspace_search(
         load_gitignore_rules(workspace_root, target_path)
     };
 
-    let mut files_scanned = 0usize;
-    let mut total_hits = 0usize;
-    let mut matches_out: Vec<String> = Vec::new();
     let mut hit_scan_cap = false;
-    let mut hit_result_cap = false;
     let query_lower = opts.query.to_lowercase();
 
     #[allow(clippy::too_many_arguments)]
-    fn search_file(
+    fn collect_candidate_files(
         ws_root: &Path,
-        file_path: &Path,
+        dir_or_file: &Path,
+        is_root_file: bool,
         opts: &WorkspaceSearchOptions<'_>,
-        compiled_regex: Option<&regex::Regex>,
         compiled_glob: Option<&glob::Pattern>,
         gitignore_rules: &[GitignoreRule],
-        query_lower: &str,
-        files_scanned: &mut usize,
-        total_hits: &mut usize,
-        matches_out: &mut Vec<String>,
+        candidates: &mut Vec<(String, PathBuf)>,
         hit_scan_cap: &mut bool,
-        hit_result_cap: &mut bool,
     ) {
-        if *files_scanned >= MAX_SEARCH_FILES_SCANNED {
+        if candidates.len() >= MAX_SEARCH_FILES_SCANNED {
             *hit_scan_cap = true;
             return;
         }
-        if *total_hits >= opts.max_results {
-            *hit_result_cap = true;
-            return;
-        }
-        if !opts.extensions.is_empty() {
-            let ext = file_path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.to_ascii_lowercase())
-                .unwrap_or_default();
-            if !opts.extensions.contains(&ext) {
+        let check_single_file = |f_path: &Path,
+                                 candidates: &mut Vec<(String, PathBuf)>,
+                                 hit_scan_cap: &mut bool| {
+            if candidates.len() >= MAX_SEARCH_FILES_SCANNED {
+                *hit_scan_cap = true;
                 return;
             }
-        }
-        let Ok(meta) = std::fs::metadata(file_path) else {
-            return;
-        };
-        if !meta.is_file() || meta.len() > MAX_SEARCH_FILE_BYTES {
-            return;
-        }
-        let Ok(rel) = resolve_workspace_path(
-            ws_root,
-            Some(&file_path.to_string_lossy()),
-            false,
-            AccessMode::Read,
-        ) else {
-            return;
-        };
-        if !opts.include_ignored && is_ignored_by_rules(&rel.rel_posix, false, gitignore_rules) {
-            return;
-        }
-        if let Some(gpat) = compiled_glob {
-            let fname = rel.rel_posix.rsplit('/').next().unwrap_or(&rel.rel_posix);
-            let glob_str = gpat.as_str();
-            let glob_ok = if glob_str.contains('/') {
-                gpat.matches(&rel.rel_posix)
-            } else {
-                gpat.matches(fname) || gpat.matches(&rel.rel_posix)
+            if !opts.extensions.is_empty() {
+                let ext = f_path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if !opts.extensions.contains(&ext) {
+                    return;
+                }
+            }
+            let Ok(meta) = std::fs::metadata(f_path) else {
+                return;
             };
-            if !glob_ok {
+            if !meta.is_file() || meta.len() > MAX_SEARCH_FILE_BYTES {
                 return;
             }
-        }
-        let Ok(bytes) = std::fs::read(file_path) else {
-            return;
-        };
-        if is_probably_binary(&bytes) {
-            return;
-        }
-        let Ok(content) = std::str::from_utf8(&bytes) else {
-            return;
-        };
-        *files_scanned += 1;
-
-        let all_lines: Vec<&str> = content.lines().collect();
-        let mut matched_indices: Vec<usize> = Vec::new();
-        for (idx, line) in all_lines.iter().enumerate() {
-            let matched = if let Some(re) = compiled_regex {
-                re.is_match(line)
-            } else if opts.case_sensitive {
-                line.contains(opts.query)
-            } else {
-                line.to_lowercase().contains(query_lower)
+            let Ok(rel) = resolve_workspace_path(
+                ws_root,
+                Some(&f_path.to_string_lossy()),
+                false,
+                AccessMode::Read,
+            ) else {
+                return;
             };
-            if matched {
-                matched_indices.push(idx);
-                *total_hits += 1;
-                if *total_hits >= opts.max_results {
-                    *hit_result_cap = true;
-                    break;
+            if !opts.include_ignored && is_ignored_by_rules(&rel.rel_posix, false, gitignore_rules)
+            {
+                return;
+            }
+            if let Some(gpat) = compiled_glob {
+                let fname = rel.rel_posix.rsplit('/').next().unwrap_or(&rel.rel_posix);
+                let glob_str = gpat.as_str();
+                let glob_ok = if glob_str.contains('/') {
+                    gpat.matches(&rel.rel_posix)
+                } else {
+                    gpat.matches(fname) || gpat.matches(&rel.rel_posix)
+                };
+                if !glob_ok {
+                    return;
                 }
             }
-        }
+            candidates.push((rel.rel_posix, f_path.to_path_buf()));
+        };
 
-        if matched_indices.is_empty() {
+        if is_root_file {
+            check_single_file(dir_or_file, candidates, hit_scan_cap);
             return;
         }
 
-        if opts.context_lines == 0 {
-            for idx in matched_indices {
-                let snippet: String = all_lines[idx].trim().chars().take(200).collect();
-                matches_out.push(format!("{}:{}: {}", rel.rel_posix, idx + 1, snippet));
-            }
-        } else {
-            let matched_set: std::collections::HashSet<usize> =
-                matched_indices.iter().copied().collect();
-            let mut windows: Vec<(usize, usize)> = Vec::new();
-            for &idx in &matched_indices {
-                let s = idx.saturating_sub(opts.context_lines);
-                let e = (idx + opts.context_lines).min(all_lines.len().saturating_sub(1));
-                if let Some(last) = windows.last_mut() {
-                    if s <= last.1 + 1 {
-                        last.1 = last.1.max(e);
-                        continue;
-                    }
-                }
-                windows.push((s, e));
-            }
-            for (w_idx, (s, e)) in windows.into_iter().enumerate() {
-                if w_idx > 0 {
-                    matches_out.push("--".to_string());
-                }
-                for line_idx in s..=e {
-                    let snippet: String = all_lines[line_idx].trim_end().chars().take(200).collect();
-                    if matched_set.contains(&line_idx) {
-                        matches_out.push(format!("{}:{}: {}", rel.rel_posix, line_idx + 1, snippet));
-                    } else {
-                        matches_out.push(format!("{}:{}- {}", rel.rel_posix, line_idx + 1, snippet));
-                    }
-                }
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn walk_search(
-        ws_root: &Path,
-        dir: &Path,
-        opts: &WorkspaceSearchOptions<'_>,
-        compiled_regex: Option<&regex::Regex>,
-        compiled_glob: Option<&glob::Pattern>,
-        gitignore_rules: &[GitignoreRule],
-        query_lower: &str,
-        files_scanned: &mut usize,
-        total_hits: &mut usize,
-        matches_out: &mut Vec<String>,
-        hit_scan_cap: &mut bool,
-        hit_result_cap: &mut bool,
-    ) {
-        if *files_scanned >= MAX_SEARCH_FILES_SCANNED {
-            *hit_scan_cap = true;
-            return;
-        }
-        if *total_hits >= opts.max_results {
-            *hit_result_cap = true;
-            return;
-        }
-        let Ok(rd) = std::fs::read_dir(dir) else {
+        let Ok(rd) = std::fs::read_dir(dir_or_file) else {
             return;
         };
         let mut entries: Vec<std::fs::DirEntry> = rd.filter_map(|e| e.ok()).collect();
         entries.sort_by_key(|e| e.file_name().to_string_lossy().to_ascii_lowercase());
 
         for entry in entries {
-            if *files_scanned >= MAX_SEARCH_FILES_SCANNED {
+            if candidates.len() >= MAX_SEARCH_FILES_SCANNED {
                 *hit_scan_cap = true;
-                return;
-            }
-            if *total_hits >= opts.max_results {
-                *hit_result_cap = true;
                 return;
             }
             let Ok(ft) = entry.file_type() else {
@@ -2716,69 +2622,273 @@ fn execute_workspace_search(
                         }
                     }
                 }
-                walk_search(
+                collect_candidate_files(
                     ws_root,
                     &path,
+                    false,
                     opts,
-                    compiled_regex,
                     compiled_glob,
                     gitignore_rules,
-                    query_lower,
-                    files_scanned,
-                    total_hits,
-                    matches_out,
+                    candidates,
                     hit_scan_cap,
-                    hit_result_cap,
                 );
             } else if ft.is_file() {
-                search_file(
-                    ws_root,
-                    &path,
-                    opts,
-                    compiled_regex,
-                    compiled_glob,
-                    gitignore_rules,
-                    query_lower,
-                    files_scanned,
-                    total_hits,
-                    matches_out,
-                    hit_scan_cap,
-                    hit_result_cap,
-                );
+                check_single_file(&path, candidates, hit_scan_cap);
             }
         }
     }
 
-    if target_path.is_file() {
-        search_file(
-            workspace_root,
-            target_path,
-            &opts,
-            compiled_regex.as_ref(),
-            compiled_glob.as_ref(),
-            &gitignore_rules,
-            &query_lower,
-            &mut files_scanned,
-            &mut total_hits,
-            &mut matches_out,
-            &mut hit_scan_cap,
-            &mut hit_result_cap,
-        );
+    struct FileScanOutcome {
+        scanned_text_file: bool,
+        hit_count: usize,
+        lines_out: Vec<String>,
+    }
+
+    fn scan_single_file(
+        rel_posix: &str,
+        file_path: &Path,
+        opts: &WorkspaceSearchOptions<'_>,
+        compiled_regex: Option<&regex::Regex>,
+        query_lower: &str,
+        max_hits_for_file: usize,
+    ) -> FileScanOutcome {
+        use std::io::Read;
+        let Ok(mut file) = std::fs::File::open(file_path) else {
+            return FileScanOutcome {
+                scanned_text_file: false,
+                hit_count: 0,
+                lines_out: Vec::new(),
+            };
+        };
+        let mut sniff = [0u8; 8192];
+        let Ok(n_sniff) = file.read(&mut sniff) else {
+            return FileScanOutcome {
+                scanned_text_file: false,
+                hit_count: 0,
+                lines_out: Vec::new(),
+            };
+        };
+        if n_sniff == 0 {
+            return FileScanOutcome {
+                scanned_text_file: true,
+                hit_count: 0,
+                lines_out: Vec::new(),
+            };
+        }
+        if is_probably_binary(&sniff[..n_sniff]) {
+            return FileScanOutcome {
+                scanned_text_file: false,
+                hit_count: 0,
+                lines_out: Vec::new(),
+            };
+        }
+        let mut bytes = Vec::with_capacity(n_sniff + 4096);
+        bytes.extend_from_slice(&sniff[..n_sniff]);
+        if n_sniff == sniff.len() && file.read_to_end(&mut bytes).is_err() {
+            return FileScanOutcome {
+                scanned_text_file: false,
+                hit_count: 0,
+                lines_out: Vec::new(),
+            };
+        }
+        let Ok(content) = std::str::from_utf8(&bytes) else {
+            return FileScanOutcome {
+                scanned_text_file: false,
+                hit_count: 0,
+                lines_out: Vec::new(),
+            };
+        };
+
+        let all_lines: Vec<&str> = content.lines().collect();
+        let mut matched_indices: Vec<usize> = Vec::new();
+        for (idx, line) in all_lines.iter().enumerate() {
+            let matched = if let Some(re) = compiled_regex {
+                re.is_match(line)
+            } else if opts.case_sensitive {
+                line.contains(opts.query)
+            } else {
+                line.to_lowercase().contains(query_lower)
+            };
+            if matched {
+                matched_indices.push(idx);
+                if matched_indices.len() >= max_hits_for_file {
+                    break;
+                }
+            }
+        }
+        if matched_indices.is_empty() {
+            return FileScanOutcome {
+                scanned_text_file: true,
+                hit_count: 0,
+                lines_out: Vec::new(),
+            };
+        }
+
+        let mut lines_out = Vec::new();
+        if opts.context_lines == 0 {
+            for &idx in &matched_indices {
+                let snippet: String = all_lines[idx].trim().chars().take(200).collect();
+                lines_out.push(format!("{rel_posix}:{}: {snippet}", idx + 1));
+            }
+        } else {
+            let matched_set: std::collections::HashSet<usize> =
+                matched_indices.iter().copied().collect();
+            let mut windows: Vec<(usize, usize)> = Vec::new();
+            for &idx in &matched_indices {
+                let s = idx.saturating_sub(opts.context_lines);
+                let e = (idx + opts.context_lines).min(all_lines.len().saturating_sub(1));
+                if let Some(last) = windows.last_mut() {
+                    if s <= last.1 + 1 {
+                        last.1 = last.1.max(e);
+                        continue;
+                    }
+                }
+                windows.push((s, e));
+            }
+            for (w_idx, (s, e)) in windows.into_iter().enumerate() {
+                if w_idx > 0 {
+                    lines_out.push("--".to_string());
+                }
+                for line_idx in s..=e {
+                    let snippet: String =
+                        all_lines[line_idx].trim_end().chars().take(200).collect();
+                    if matched_set.contains(&line_idx) {
+                        lines_out.push(format!("{rel_posix}:{}: {snippet}", line_idx + 1));
+                    } else {
+                        lines_out.push(format!("{rel_posix}:{}- {snippet}", line_idx + 1));
+                    }
+                }
+            }
+        }
+
+        FileScanOutcome {
+            scanned_text_file: true,
+            hit_count: matched_indices.len(),
+            lines_out,
+        }
+    }
+
+    let mut candidates: Vec<(String, PathBuf)> = Vec::new();
+    collect_candidate_files(
+        workspace_root,
+        target_path,
+        target_path.is_file(),
+        &opts,
+        compiled_glob.as_ref(),
+        &gitignore_rules,
+        &mut candidates,
+        &mut hit_scan_cap,
+    );
+
+    let mut files_scanned = 0usize;
+    let mut total_hits = 0usize;
+    let mut matches_out: Vec<String> = Vec::new();
+    let mut hit_result_cap = false;
+
+    if candidates.len() <= 32 {
+        for (rel_posix, path) in &candidates {
+            if total_hits >= opts.max_results {
+                hit_result_cap = true;
+                break;
+            }
+            let remain = opts.max_results - total_hits;
+            let out = scan_single_file(
+                rel_posix,
+                path,
+                &opts,
+                compiled_regex.as_ref(),
+                &query_lower,
+                remain,
+            );
+            if out.scanned_text_file {
+                files_scanned += 1;
+            }
+            if out.hit_count > 0 {
+                total_hits += out.hit_count;
+                matches_out.extend(out.lines_out);
+                if total_hits >= opts.max_results {
+                    hit_result_cap = true;
+                    break;
+                }
+            }
+        }
     } else {
-        walk_search(
-            workspace_root,
-            target_path,
-            &opts,
-            compiled_regex.as_ref(),
-            compiled_glob.as_ref(),
-            &gitignore_rules,
-            &query_lower,
-            &mut files_scanned,
-            &mut total_hits,
-            &mut matches_out,
-            &mut hit_scan_cap,
-            &mut hit_result_cap,
-        );
+        use std::sync::atomic::AtomicUsize;
+        let worker_count = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, 8))
+            .unwrap_or(4)
+            .min(candidates.len());
+        let next_idx = AtomicUsize::new(0);
+        let approx_hits = AtomicUsize::new(0);
+        let results: Mutex<Vec<(usize, FileScanOutcome)>> =
+            Mutex::new(Vec::with_capacity(candidates.len()));
+        let regex_ref = compiled_regex.as_ref();
+        let query_lower_ref = query_lower.as_str();
+        let opts_ref = &opts;
+        let cand_slice = candidates.as_slice();
+
+        std::thread::scope(|s| {
+            for _ in 0..worker_count {
+                s.spawn(|| {
+                    let mut local_batch = Vec::new();
+                    loop {
+                        if approx_hits.load(Ordering::Relaxed) >= opts_ref.max_results.saturating_mul(2) {
+                            break;
+                        }
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        if idx >= cand_slice.len() {
+                            break;
+                        }
+                        let (ref rel_posix, ref path) = cand_slice[idx];
+                        let out = scan_single_file(
+                            rel_posix,
+                            path,
+                            opts_ref,
+                            regex_ref,
+                            query_lower_ref,
+                            opts_ref.max_results,
+                        );
+                        if out.hit_count > 0 {
+                            approx_hits.fetch_add(out.hit_count, Ordering::Relaxed);
+                        }
+                        local_batch.push((idx, out));
+                    }
+                    if !local_batch.is_empty() {
+                        if let Ok(mut guard) = results.lock() {
+                            guard.extend(local_batch);
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut collected = results.into_inner().unwrap_or_default();
+        collected.sort_by_key(|(idx, _)| *idx);
+        for (_, out) in collected {
+            if total_hits >= opts.max_results {
+                hit_result_cap = true;
+                break;
+            }
+            if out.scanned_text_file {
+                files_scanned += 1;
+            }
+            if out.hit_count > 0 {
+                let remain = opts.max_results - total_hits;
+                if out.hit_count <= remain {
+                    total_hits += out.hit_count;
+                    matches_out.extend(out.lines_out);
+                } else {
+                    if opts.context_lines == 0 {
+                        matches_out.extend(out.lines_out.into_iter().take(remain));
+                    } else {
+                        matches_out.extend(out.lines_out);
+                    }
+                    total_hits = opts.max_results;
+                    hit_result_cap = true;
+                    break;
+                }
+            }
+        }
     }
 
     let mut output = if matches_out.is_empty() {
@@ -3423,5 +3533,60 @@ mod tests {
             .unwrap();
         let restored = std::fs::read_to_string(&alpha_path).unwrap();
         assert!(restored.contains("let target_val = 42;"));
+    }
+
+    #[test]
+    fn batch4_parallel_workspace_search_and_mixed_utf8_acp_process_decoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        // Create 64 source files (> 32 threshold) to exercise multi-threaded `std::thread::scope` pool
+        for idx in 0..64 {
+            let p = src.join(format!("mod_{idx:03}.rs"));
+            let body = if idx % 10 == 0 {
+                format!("pub fn target_needle_{idx:03}() -> usize {{ {idx} }}\n")
+            } else {
+                format!("pub fn helper_{idx:03}() -> usize {{ {idx} }}\n")
+            };
+            std::fs::write(&p, body).unwrap();
+        }
+
+        let (out, scanned, hits) = execute_workspace_search(
+            dir.path(),
+            dir.path(),
+            WorkspaceSearchOptions {
+                query: "target_needle_",
+                is_regex: false,
+                case_sensitive: true,
+                glob_pattern: Some("*.rs"),
+                extensions: &[],
+                context_lines: 0,
+                include_ignored: false,
+                max_results: 50,
+            },
+        )
+        .unwrap();
+        assert_eq!(scanned, 64);
+        assert_eq!(hits, 7);
+        let match_lines: Vec<&str> = out
+            .lines()
+            .take_while(|l| !l.starts_with("---"))
+            .collect();
+        assert_eq!(match_lines.len(), 7);
+        // Deterministic sorted file order (`mod_000.rs` .. `mod_060.rs`)
+        assert!(match_lines[0].starts_with("src/mod_000.rs:1:"));
+        assert!(match_lines[6].starts_with("src/mod_060.rs:1:"));
+
+        // Mixed UTF-8 + non-UTF-8 line decoding never produces replacement character on valid UTF-8 lines
+        let mut mixed = b"UTF8_LINE: \xE4\xB8\xAD\xE6\x96\x87\xE6\xAD\xA3\xE5\xB8\xB8\n".to_vec();
+        // Append GBK/CP936 bytes for "测试" (`0xB2 0xE2 0xCA 0xD4`) + newline
+        mixed.extend_from_slice(&[0xB2, 0xE2, 0xCA, 0xD4, b'\n']);
+        let decoded = crate::process::decode_process_bytes_smart(&mixed);
+        assert!(decoded.contains("UTF8_LINE: 中文正常"));
+        #[cfg(windows)]
+        assert!(
+            !decoded.contains('\u{FFFD}'),
+            "Windows ACP fallback must decode DBCS bytes without replacement characters: {decoded}"
+        );
     }
 }

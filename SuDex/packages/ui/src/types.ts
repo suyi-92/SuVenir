@@ -220,6 +220,32 @@ export interface RespondApprovalInput {
   expectedPlanDigest?: string | null;
 }
 
+export interface AskUserOption {
+  label: string;
+  description?: string | null;
+}
+
+export interface AskUserQuestion {
+  id: string;
+  header?: string | null;
+  question: string;
+  options: AskUserOption[];
+  multiSelect?: boolean;
+}
+
+export interface UserQuestionAnswer {
+  questionId: string;
+  selectedOptions: string[];
+  customText?: string | null;
+}
+
+export interface RespondUserInput {
+  threadId: string;
+  requestId: string;
+  answers: UserQuestionAnswer[];
+  skipped?: boolean;
+}
+
 export interface ImageAttachmentInput {
   name: string;
   mimeType: string;
@@ -346,6 +372,18 @@ export type ConversationItem =
       planDigest: string;
       diffPreview?: string | null;
       decision: ApprovalChoice | null;
+      cancelled?: boolean;
+      createdAt: number;
+    }
+  | {
+      kind: 'userInputRequest';
+      id: string;
+      turnId: string;
+      requestId: string;
+      title: string;
+      questions: AskUserQuestion[];
+      answers?: UserQuestionAnswer[] | null;
+      skipped?: boolean;
       cancelled?: boolean;
       createdAt: number;
     }
@@ -797,6 +835,7 @@ export interface SuDexClient {
   forkThread?(input: ForkThreadInput): Promise<ThreadSnapshot>;
   interruptTurn(threadId: string): Promise<ThreadSnapshot>;
   respondApproval(input: RespondApprovalInput): Promise<ThreadSnapshot>;
+  respondUserInput?(input: RespondUserInput): Promise<ThreadSnapshot>;
   getWorkspace?(): Promise<WorkspaceInfo>;
   setWorkspace?(input: SetWorkspaceInput): Promise<WorkspaceInfo>;
   pickWorkspaceFolder?(): Promise<string | null>;

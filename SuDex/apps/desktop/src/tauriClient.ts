@@ -24,6 +24,7 @@ import {
   type ProviderTestResult,
   type ReadFilePreviewInput,
   type RespondApprovalInput,
+  type RespondUserInput,
   type RevertFileInput,
   type RevertFileResult,
   type RuntimeEvent,
@@ -99,6 +100,9 @@ export function createTauriSuDexClient(): SuDexClient {
     },
     respondApproval(input: RespondApprovalInput) {
       return invoke<ThreadSnapshot>('sudex_respond_approval', { input });
+    },
+    respondUserInput(input: RespondUserInput) {
+      return invoke<ThreadSnapshot>('sudex_respond_user_input', { input });
     },
     getWorkspace() {
       return invoke<WorkspaceInfo>('sudex_get_workspace');

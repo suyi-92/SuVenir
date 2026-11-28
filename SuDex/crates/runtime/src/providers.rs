@@ -622,6 +622,14 @@ fn strip_rejected_optional_fields(
 
     match protocol {
         WireProtocol::OpenAiResponses => {
+            if obj.contains_key("prompt_cache_key")
+                && (lower.contains("prompt_cache_key")
+                    || lower.contains("cache_key")
+                    || lower.contains("extra_forbidden"))
+            {
+                obj.remove("prompt_cache_key");
+                changed = true;
+            }
             if obj.contains_key("service_tier")
                 && (lower.contains("service_tier")
                     || lower.contains("service tier")
@@ -680,6 +688,15 @@ fn strip_rejected_optional_fields(
                 obj.remove("include");
                 changed = true;
             }
+            if !changed
+                && obj.contains_key("prompt_cache_key")
+                && (lower.contains("unsupported parameter")
+                    || lower.contains("unknown parameter")
+                    || lower.contains("unrecognized"))
+            {
+                obj.remove("prompt_cache_key");
+                changed = true;
+            }
         }
         WireProtocol::OpenAiChatCompletions => {
             let generic_param_reject = lower.contains("unsupported")
@@ -688,6 +705,14 @@ fn strip_rejected_optional_fields(
                 || lower.contains("extra_forbidden")
                 || lower.contains("extra inputs");
 
+            if obj.contains_key("prompt_cache_key")
+                && (lower.contains("prompt_cache_key")
+                    || lower.contains("cache_key")
+                    || generic_param_reject)
+            {
+                obj.remove("prompt_cache_key");
+                changed = true;
+            }
             if obj.contains_key("service_tier")
                 && (lower.contains("service_tier")
                     || lower.contains("service tier")
@@ -754,6 +779,17 @@ fn strip_rejected_optional_fields(
                     changed = true;
                 }
             }
+            if lower.contains("reasoning_content") {
+                if let Some(msgs) = obj.get_mut("messages").and_then(Value::as_array_mut) {
+                    for m in msgs.iter_mut() {
+                        if let Some(m_obj) = m.as_object_mut() {
+                            if m_obj.remove("reasoning_content").is_some() {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
             if lower.contains("developer") || lower.contains("role") {
                 if let Some(msgs) = obj.get_mut("messages").and_then(Value::as_array_mut) {
                     for m in msgs.iter_mut() {
@@ -766,6 +802,44 @@ fn strip_rejected_optional_fields(
             }
         }
         WireProtocol::AnthropicMessages => {
+            if lower.contains("cache_control")
+                || lower.contains("ephemeral")
+                || (lower.contains("system") && obj.get("system").is_some_and(Value::is_array))
+            {
+                if let Some(sys_arr) = obj.get("system").and_then(Value::as_array).cloned() {
+                    let joined: String = sys_arr
+                        .iter()
+                        .filter_map(|b| b.get("text").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    if !joined.is_empty() {
+                        obj.insert("system".to_string(), json!(joined));
+                        changed = true;
+                    }
+                }
+                if let Some(tools_arr) = obj.get_mut("tools").and_then(Value::as_array_mut) {
+                    for t in tools_arr.iter_mut() {
+                        if let Some(t_obj) = t.as_object_mut() {
+                            if t_obj.remove("cache_control").is_some() {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                if let Some(msgs_arr) = obj.get_mut("messages").and_then(Value::as_array_mut) {
+                    for m in msgs_arr.iter_mut() {
+                        if let Some(blocks) = m.get_mut("content").and_then(Value::as_array_mut) {
+                            for b in blocks.iter_mut() {
+                                if let Some(b_obj) = b.as_object_mut() {
+                                    if b_obj.remove("cache_control").is_some() {
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if obj.contains_key("output_config")
                 && (lower.contains("output_config")
                     || lower.contains("effort")
@@ -3295,6 +3369,60 @@ mod tests {
         .unwrap();
         assert_eq!(s2["max_tokens"], 4096);
         assert!(s2.get("max_completion_tokens").is_none());
+
+        // Batch 4: prompt_cache_key, reasoning_content, and Anthropic cache_control 400 fallback
+        let resp_with_cache = json!({
+            "model": "gpt-6.2-sol",
+            "stream": true,
+            "store": false,
+            "prompt_cache_key": "sdx-1234567890abcdef1234567890ab",
+            "input": []
+        });
+        let stripped_ck = strip_rejected_optional_fields(
+            WireProtocol::OpenAiResponses,
+            &resp_with_cache,
+            "Unknown parameter: 'prompt_cache_key'",
+        )
+        .unwrap();
+        assert!(stripped_ck.get("prompt_cache_key").is_none());
+        assert_eq!(stripped_ck["store"], false);
+
+        let chat_with_rc = json!({
+            "model": "custom-chat",
+            "stream": true,
+            "prompt_cache_key": "sdx-1234567890abcdef1234567890ab",
+            "messages": [
+                { "role": "assistant", "content": "ok", "reasoning_content": "thought" }
+            ]
+        });
+        let stripped_rc = strip_rejected_optional_fields(
+            WireProtocol::OpenAiChatCompletions,
+            &chat_with_rc,
+            "Extra inputs are not permitted: prompt_cache_key, reasoning_content",
+        )
+        .unwrap();
+        assert!(stripped_rc.get("prompt_cache_key").is_none());
+        assert!(stripped_rc["messages"][0].get("reasoning_content").is_none());
+
+        let ant_with_cc = json!({
+            "model": "claude-sonnet-4-6",
+            "stream": true,
+            "system": [{ "type": "text", "text": "sys", "cache_control": { "type": "ephemeral" } }],
+            "tools": [{ "name": "file_read", "cache_control": { "type": "ephemeral" } }],
+            "messages": [{
+                "role": "user",
+                "content": [{ "type": "text", "text": "hi", "cache_control": { "type": "ephemeral" } }]
+            }]
+        });
+        let stripped_ant = strip_rejected_optional_fields(
+            WireProtocol::AnthropicMessages,
+            &ant_with_cc,
+            "Invalid field: cache_control is not supported by this proxy",
+        )
+        .unwrap();
+        assert_eq!(stripped_ant["system"], "sys");
+        assert!(stripped_ant["tools"][0].get("cache_control").is_none());
+        assert!(stripped_ant["messages"][0]["content"][0].get("cache_control").is_none());
     }
 
     #[test]
