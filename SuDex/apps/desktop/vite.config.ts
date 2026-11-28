@@ -28,6 +28,17 @@ export default defineConfig({
           if (id.includes('/SuKit/') || id.includes('\\SuKit\\')) {
             return 'sukit';
           }
+          if (id.includes('mockClient')) {
+            return 'mock-client';
+          }
+          if (
+            id.includes('GitWorkingTreePane') ||
+            id.includes('ArtifactPreviewPane') ||
+            id.includes('DiffSplitView') ||
+            id.includes('codeHighlight')
+          ) {
+            return 'code-diff';
+          }
           return undefined;
         },
       },

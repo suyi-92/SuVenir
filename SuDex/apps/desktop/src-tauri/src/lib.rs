@@ -4,16 +4,19 @@ use std::sync::Arc;
 use window_state::WindowStateManager;
 use sudex_local_tools::LocalCodingToolProvider;
 use sudex_protocol::{
-    CancelQueuedPromptInput, CompactThreadInput, CompactThreadResult, CreateThreadInput,
-    EnqueuePromptInput, FetchModelsResult, FetchProviderModelsInput, FilePreviewResult,
-    ForkThreadInput, HistoryOverview, HistorySearchResult, ImageAttachmentInput,
-    ImportCodexConfigResult, ImportCodexMcpResult, IsolateThreadWorktreeInput, McpServerProfile,
-    McpServerTestResult, PromptsOverview, ProviderProfile, ProviderTestResult, ReadFilePreviewInput,
-    RespondApprovalInput, RespondUserInput, RevertFileInput, RevertFileResult, RuntimeEvent,
-    SaveMcpServerInput, SavePromptPresetInput, SaveProviderInput, SelectModelInput,
-    SelectModelResult, SetThreadPinnedInput, SetWorkspaceInput, SkillsOverview, StartTurnInput,
-    StartTurnOutcome, TestProviderDraftInput, ThreadSnapshot, ThreadSummary, UndoActionInput,
-    UndoTurnInput, UndoTurnResult, UpdateThreadSettingsInput, WorkspaceInfo,
+    AllowedPrefixesOverview, BackgroundProcessInfo, CancelQueuedPromptInput, CompactThreadInput,
+    CompactThreadResult, CreateThreadInput, EnqueuePromptInput, FetchModelsResult,
+    FetchProviderModelsInput, FilePreviewResult, ForkThreadInput, GitCommitInput, GitCommitResult,
+    GitWorkingTreeOverview, HistoryOverview, HistorySearchResult, ImageAttachmentInput,
+    ImportCodexConfigResult, ImportCodexMcpResult, InspectGitWorkingTreeInput,
+    IsolateThreadWorktreeInput, McpServerProfile, McpServerTestResult, MergeThreadWorktreeInput,
+    MergeThreadWorktreeResult, PromptsOverview, ProviderProfile, ProviderTestResult,
+    ReadFilePreviewInput, RespondApprovalInput, RespondUserInput, RevertFileInput,
+    RevertFileResult, RuntimeEvent, SaveMcpServerInput, SavePromptPresetInput, SaveProviderInput,
+    SelectModelInput, SelectModelResult, SetThreadPinnedInput, SetWorkspaceInput, SkillsOverview,
+    StartTurnInput, StartTurnOutcome, StopBackgroundProcessInput, TestProviderDraftInput,
+    ThreadSnapshot, ThreadSummary, UndoActionInput, UndoTurnInput, UndoTurnResult,
+    UpdateAllowedPrefixInput, UpdateThreadSettingsInput, WorkspaceInfo, WorkspaceScopeInput,
 };
 use sudex_runtime::attachments::{
     validate_and_encode_image_bytes, MAX_ATTACHMENTS_PER_TURN, MAX_IMAGE_ATTACHMENT_BYTES,
@@ -464,6 +467,78 @@ fn sudex_import_codex_mcp(
     runtime.import_codex_mcp()
 }
 
+#[tauri::command]
+fn sudex_inspect_git_working_tree(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: InspectGitWorkingTreeInput,
+) -> Result<GitWorkingTreeOverview, String> {
+    runtime.inspect_git_working_tree(input)
+}
+
+#[tauri::command]
+fn sudex_commit_git_changes(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: GitCommitInput,
+) -> Result<GitCommitResult, String> {
+    runtime.commit_git_changes(input)
+}
+
+#[tauri::command]
+fn sudex_merge_thread_worktree(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: MergeThreadWorktreeInput,
+) -> Result<MergeThreadWorktreeResult, String> {
+    runtime.merge_thread_worktree(input)
+}
+
+#[tauri::command]
+fn sudex_list_allowed_command_prefixes(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: WorkspaceScopeInput,
+) -> Result<AllowedPrefixesOverview, String> {
+    runtime.list_allowed_command_prefixes(input)
+}
+
+#[tauri::command]
+fn sudex_add_allowed_command_prefix(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: UpdateAllowedPrefixInput,
+) -> Result<AllowedPrefixesOverview, String> {
+    runtime.add_allowed_command_prefix(input)
+}
+
+#[tauri::command]
+fn sudex_remove_allowed_command_prefix(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: UpdateAllowedPrefixInput,
+) -> Result<AllowedPrefixesOverview, String> {
+    runtime.remove_allowed_command_prefix(input)
+}
+
+#[tauri::command]
+fn sudex_clear_allowed_command_prefixes(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: WorkspaceScopeInput,
+) -> Result<AllowedPrefixesOverview, String> {
+    runtime.clear_allowed_command_prefixes(input)
+}
+
+#[tauri::command]
+fn sudex_list_background_processes(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: WorkspaceScopeInput,
+) -> Result<Vec<BackgroundProcessInfo>, String> {
+    runtime.list_background_processes(input)
+}
+
+#[tauri::command]
+async fn sudex_stop_background_process(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: StopBackgroundProcessInput,
+) -> Result<BackgroundProcessInfo, String> {
+    runtime.stop_background_process(input).await
+}
+
 pub fn run() {
     let app = tauri::Builder::default()
         .on_window_event(|window, event| {
@@ -604,6 +679,15 @@ pub fn run() {
             sudex_delete_mcp_server,
             sudex_test_mcp_server,
             sudex_import_codex_mcp,
+            sudex_inspect_git_working_tree,
+            sudex_commit_git_changes,
+            sudex_merge_thread_worktree,
+            sudex_list_allowed_command_prefixes,
+            sudex_add_allowed_command_prefix,
+            sudex_remove_allowed_command_prefix,
+            sudex_clear_allowed_command_prefixes,
+            sudex_list_background_processes,
+            sudex_stop_background_process,
         ])
         .build(tauri::generate_context!())
         .expect("error while building SuDex application");

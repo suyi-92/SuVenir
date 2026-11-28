@@ -132,10 +132,14 @@ function DesktopShell({ client }: { client: SuDexClient }) {
 
   const [threads, setThreads] = React.useState<ThreadSummary[]>([]);
   const [activeThreadId, setActiveThreadId] = React.useState<string | null>(null);
+  const [unreadThreadIds, setUnreadThreadIds] = React.useState<string[]>([]);
+  const prevRunningTurnMapRef = React.useRef<Map<string, string | null>>(new Map());
   const [draftSessionSeq, setDraftSessionSeq] = React.useState<number>(0);
   const activeThreadIdRef = React.useRef<string | null>(activeThreadId);
   activeThreadIdRef.current = activeThreadId;
   const [activeView, setActiveView] = React.useState<SuDexView>('chat');
+  const activeViewRef = React.useRef<SuDexView>(activeView);
+  activeViewRef.current = activeView;
   const [activeSettingsTab, setActiveSettingsTab] = React.useState<SettingsTabKey>('models');
   const [activeCustomizeTab, setActiveCustomizeTab] = React.useState<CustomizeTabKey>('mcp');
   const [settingsSearchQuery, setSettingsSearchQuery] = React.useState('');
@@ -308,14 +312,51 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     }
   }, []);
 
+  const syncThreadCompletionTransitions = React.useCallback((list: ThreadSummary[]) => {
+    const newlyCompletedIds: string[] = [];
+    for (const th of list) {
+      const hadPrev = prevRunningTurnMapRef.current.has(th.id);
+      const prevRunning = prevRunningTurnMapRef.current.get(th.id) ?? null;
+      const nextRunning = th.runningTurnId ?? null;
+      prevRunningTurnMapRef.current.set(th.id, nextRunning);
+      const isViewingNow =
+        activeViewRef.current === 'chat' && activeThreadIdRef.current === th.id;
+      if (
+        hadPrev &&
+        prevRunning !== null &&
+        nextRunning === null &&
+        !isViewingNow &&
+        th.lastTurnStatus === 'completed'
+      ) {
+        newlyCompletedIds.push(th.id);
+      }
+    }
+    if (newlyCompletedIds.length > 0) {
+      setUnreadThreadIds((prev) => {
+        const merged = new Set(prev);
+        for (const id of newlyCompletedIds) merged.add(id);
+        return [...merged];
+      });
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (activeView === 'chat' && activeThreadId) {
+      setUnreadThreadIds((prev) =>
+        prev.includes(activeThreadId) ? prev.filter((id) => id !== activeThreadId) : prev,
+      );
+    }
+  }, [activeThreadId, activeView]);
+
   const refreshThreads = React.useCallback(async () => {
     try {
       const list = await client.listThreads();
+      syncThreadCompletionTransitions(list);
       setThreads(list);
     } catch {
       // Handled inside SuDexPanel notice
     }
-  }, [client]);
+  }, [client, syncThreadCompletionTransitions]);
 
   const handleThreadsChanged = React.useCallback(() => {
     void refreshThreads();
@@ -343,6 +384,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
           setWsDraftPath(ev.payload.workspace.rootPath ?? '');
         } else if (ev.payload.type === 'threadSummaryUpdated') {
           const updatedSummary = ev.payload.summary;
+          syncThreadCompletionTransitions([updatedSummary]);
           setThreads((prev) => {
             const idx = prev.findIndex((t) => t.id === updatedSummary.id);
             if (idx >= 0) {
@@ -793,12 +835,21 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         </span>
       );
     }
+    const isUnread = unreadThreadIds.includes(th.id);
     if (th.worktreeBranch) {
       return (
         <span
           className="sudex-rail-status-inline"
           title={`独立 Worktree 分支：${th.worktreeBranch}`}
         >
+          {isUnread ? (
+            <span
+              className="sudex-rail-status-dot"
+              data-status="unread"
+              data-testid="sudex-rail-unread-dot"
+              aria-label="后台已完成未读"
+            />
+          ) : null}
           <span className="sudex-rail-wt-pill" data-testid="sudex-rail-worktree-pill">
             WT
           </span>
@@ -806,8 +857,31 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         </span>
       );
     }
+    if (isUnread) {
+      return (
+        <span className="sudex-rail-status-inline" title="后台执行已完成">
+          <span
+            className="sudex-rail-status-dot"
+            data-status="unread"
+            data-testid="sudex-rail-unread-dot"
+            aria-label="后台已完成未读"
+          />
+          <span className="sudex-rail-time">{formatCompactTime(th.updatedAt)}</span>
+        </span>
+      );
+    }
     return <span className="sudex-rail-time">{formatCompactTime(th.updatedAt)}</span>;
-  }, []);
+  }, [unreadThreadIds]);
+
+  const pendingCrossApprovalThreads = React.useMemo(
+    () =>
+      threads.filter(
+        (th) =>
+          Boolean(th.hasPendingApproval) &&
+          (activeView !== 'chat' || th.id !== activeThreadId),
+      ),
+    [activeThreadId, activeView, threads],
+  );
 
   const renderWorkspacePopover = (placement: 'rail' | 'topbar') => {
     if (!client.setWorkspace) return null;
@@ -2213,6 +2287,34 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         ) : null}
 
         <div className="sudex-workspace-stage" data-testid="sudex-workspace-frame">
+          {pendingCrossApprovalThreads.length > 0 ? (
+            <div
+              className="sudex-cross-approval-banner"
+              role="status"
+              data-testid="sudex-cross-thread-approval-banner"
+            >
+              <div className="sudex-cross-approval-copy">
+                <span
+                  className="sudex-rail-status-dot"
+                  data-status="approval"
+                  aria-hidden="true"
+                />
+                <span className="sudex-cross-approval-text">
+                  {pendingCrossApprovalThreads.length === 1
+                    ? `后台对话「${pendingCrossApprovalThreads[0]!.title}」正在等待审批确认`
+                    : `有 ${pendingCrossApprovalThreads.length} 个后台对话等待审批确认（含「${pendingCrossApprovalThreads[0]!.title}」）`}
+                </span>
+              </div>
+              <Button
+                variant="secondary"
+                size="xs"
+                onClick={() => void handleSelectRailThread(pendingCrossApprovalThreads[0]!)}
+                data-testid="sudex-cross-thread-approval-jump"
+              >
+                前往处理
+              </Button>
+            </div>
+          ) : null}
           <SuDexPanel
             client={client}
             presentation="workspace"

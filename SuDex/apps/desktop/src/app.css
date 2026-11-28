@@ -849,6 +849,11 @@
   background: var(--sk-danger);
 }
 
+.sudex-rail-status-dot[data-status="unread"] {
+  background: var(--sk-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--sk-accent) 20%, transparent);
+}
+
 .sudex-rail-spinner {
   display: inline-block;
   width: 11px;
@@ -977,7 +982,41 @@
   min-width: 0;
   min-height: 0;
   display: flex;
+  flex-direction: column;
   background: var(--sk-bg-canvas);
+}
+
+.sudex-workspace-stage > .sudex-panel {
+  flex: 1;
+  min-height: 0;
+}
+
+.sudex-cross-approval-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--sk-warning) 28%, var(--sk-border));
+  background: color-mix(in srgb, var(--sk-warning) 9%, var(--sk-bg-surface));
+  flex: none;
+  min-width: 0;
+}
+
+.sudex-cross-approval-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sudex-cross-approval-text {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--sk-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 360px Sidebar Preview Stage */

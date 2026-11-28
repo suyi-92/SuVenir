@@ -11,6 +11,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use sudex_protocol::BackgroundProcessInfo;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::{oneshot, watch, Notify};
@@ -100,6 +101,17 @@ impl BgProcessState {
         let slice = self.ring_buf[safe_start..].to_string();
         self.read_cursor = total;
         (slice, false)
+    }
+
+    fn peek_recent_output(&self, max_bytes: usize) -> String {
+        if self.ring_buf.len() <= max_bytes {
+            return self.ring_buf.clone();
+        }
+        let mut start = self.ring_buf.len() - max_bytes;
+        while start < self.ring_buf.len() && !self.ring_buf.is_char_boundary(start) {
+            start += 1;
+        }
+        format!("...[早期输出已省略]\n{}", &self.ring_buf[start..])
     }
 }
 
@@ -510,6 +522,56 @@ impl BackgroundProcessRegistry {
             ));
         }
         Ok(entry)
+    }
+
+    fn snapshot_entry(entry: &BgHandleEntry) -> BackgroundProcessInfo {
+        let (status, recent_output) = match entry.state.lock() {
+            Ok(g) => (g.status, g.peek_recent_output(16 * 1024)),
+            Err(_) => (BgProcessStatus::Stopped, String::new()),
+        };
+        BackgroundProcessInfo {
+            handle_id: entry.handle_id.clone(),
+            pid: entry.pid,
+            command: entry.command.clone(),
+            label: entry.label.clone(),
+            cwd: entry.cwd_rel.clone(),
+            status: status.as_str().to_string(),
+            exit_code: status.exit_code(),
+            elapsed_ms: entry.started_at.elapsed().as_millis() as u64,
+            recent_output,
+        }
+    }
+
+    pub fn list_workspace_processes(&self, workspace_root: &Path) -> Vec<BackgroundProcessInfo> {
+        let entries: Vec<Arc<BgHandleEntry>> = match self.handles.lock() {
+            Ok(guard) => guard
+                .values()
+                .filter(|e| e.workspace_root == workspace_root)
+                .cloned()
+                .collect(),
+            Err(_) => return Vec::new(),
+        };
+        let mut list: Vec<BackgroundProcessInfo> =
+            entries.iter().map(|e| Self::snapshot_entry(e)).collect();
+        list.sort_by(|a, b| {
+            let a_run = a.status == "running";
+            let b_run = b.status == "running";
+            b_run
+                .cmp(&a_run)
+                .then_with(|| a.elapsed_ms.cmp(&b.elapsed_ms))
+                .then_with(|| a.handle_id.cmp(&b.handle_id))
+        });
+        list
+    }
+
+    pub async fn stop_workspace_process(
+        &self,
+        workspace_root: &Path,
+        handle_id: &str,
+    ) -> Result<BackgroundProcessInfo, String> {
+        let entry = self.lookup_workspace_handle(workspace_root, handle_id)?;
+        let _ = self.stop_process(workspace_root, handle_id).await?;
+        Ok(Self::snapshot_entry(&entry))
     }
 
     pub fn shutdown_all(&self) {

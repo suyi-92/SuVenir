@@ -65,21 +65,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sudex_protocol::{
-    ActionState, ApprovalChoice, ApprovalMode, CancelQueuedPromptInput, CompactThreadInput,
-    CompactThreadResult, ConversationItem, CreateThreadInput, EnqueuePromptInput,
-    FetchModelsResult, FetchProviderModelsInput, FileChangeSource, FileNetDiffEntry,
-    FilePreviewResult, ForkThreadInput, HistoryOverview, HistorySearchResult, ImageAttachmentMeta,
-    ImportCodexConfigResult, ImportCodexMcpResult, InboxDeliveryMode, IsolateThreadWorktreeInput,
-    McpApprovalPolicy, McpServerProfile, McpServerTestResult, McpToolInfo, McpTransportKind,
-    ModelSelection, NoticeTone, OperationState, PromptPreset, PromptsOverview, ProviderProfile,
-    ProviderTestResult,
-    QueuedPromptItem, ReadFilePreviewInput, ReasoningEffort, RespondApprovalInput,
-    RespondUserInput, RevertFileInput, RevertFileResult, RuntimeEvent, RuntimeEventPayload,
-    SaveMcpServerInput, SavePromptPresetInput, SaveProviderInput, SelectModelInput,
-    SelectModelResult, SetWorkspaceInput, SkillEntry, SkillsOverview, StartTurnInput,
-    StartTurnOutcome, TestProviderDraftInput, ThreadSnapshot, ThreadSummary, TodoItem, TodoStatus,
-    TurnRecord, TurnStatus, UndoActionInput, UndoTurnInput, UndoTurnResult,
-    UpdateThreadSettingsInput, WorkspaceInfo,
+    ActionState, AllowedPrefixesOverview, ApprovalChoice, ApprovalMode, BackgroundProcessInfo,
+    CancelQueuedPromptInput, CompactThreadInput, CompactThreadResult, ConversationItem,
+    CreateThreadInput, EnqueuePromptInput, FetchModelsResult, FetchProviderModelsInput,
+    FileChangeSource, FileNetDiffEntry, FilePreviewResult, ForkThreadInput, GitCommitInput,
+    GitCommitResult, GitWorkingTreeOverview, HistoryOverview, HistorySearchResult,
+    ImageAttachmentMeta, ImportCodexConfigResult, ImportCodexMcpResult, InboxDeliveryMode,
+    InspectGitWorkingTreeInput, IsolateThreadWorktreeInput, McpApprovalPolicy, McpServerProfile,
+    McpServerTestResult, McpToolInfo, McpTransportKind, MergeThreadWorktreeInput,
+    MergeThreadWorktreeResult, ModelSelection, NoticeTone, OperationState, PromptPreset,
+    PromptsOverview, ProviderProfile, ProviderTestResult, QueuedPromptItem, ReadFilePreviewInput,
+    ReasoningEffort, RespondApprovalInput, RespondUserInput, RevertFileInput, RevertFileResult,
+    RuntimeEvent, RuntimeEventPayload, SaveMcpServerInput, SavePromptPresetInput,
+    SaveProviderInput, SelectModelInput, SelectModelResult, SetWorkspaceInput, SkillEntry,
+    SkillsOverview, StartTurnInput, StartTurnOutcome, StopBackgroundProcessInput,
+    TestProviderDraftInput, ThreadSnapshot, ThreadSummary, TodoItem, TodoStatus, TurnRecord,
+    TurnStatus, UndoActionInput, UndoTurnInput, UndoTurnResult, UpdateAllowedPrefixInput,
+    UpdateThreadSettingsInput, WorkspaceInfo, WorkspaceScopeInput,
 };
 use tokio::sync::{broadcast, oneshot, watch, Notify};
 
@@ -1796,6 +1798,331 @@ impl SuDexRuntime {
         Ok(snapshot)
     }
 
+    fn resolve_scope_workspace_and_worktree(
+        &self,
+        thread_id: Option<&str>,
+        explicit_workspace_root: Option<&str>,
+    ) -> Result<(Option<String>, Option<String>, Option<String>), String> {
+        if let Some(tid) = thread_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let row = guard
+                .store
+                .get_thread_row(tid)?
+                .ok_or_else(|| format!("未找到会话：{tid}"))?;
+            let ws = row
+                .workspace_root
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    explicit_workspace_root
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .or_else(|| self.tools.workspace_info().root_path);
+            return Ok((ws, row.worktree_branch, row.worktree_base_root));
+        }
+        let ws = explicit_workspace_root
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| self.tools.workspace_info().root_path);
+        Ok((ws, None, None))
+    }
+
+    pub fn inspect_git_working_tree(
+        &self,
+        input: InspectGitWorkingTreeInput,
+    ) -> Result<GitWorkingTreeOverview, String> {
+        let (ws_root, wt_branch, wt_base) = self.resolve_scope_workspace_and_worktree(
+            input.thread_id.as_deref(),
+            input.workspace_root.as_deref(),
+        )?;
+        self.tools.inspect_git_working_tree(
+            ws_root.as_deref(),
+            wt_branch.as_deref(),
+            wt_base.as_deref(),
+        )
+    }
+
+    pub fn commit_git_changes(&self, input: GitCommitInput) -> Result<GitCommitResult, String> {
+        if let Some(tid) = input.thread_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            if guard.running_turns.contains_key(tid) {
+                return Err("当前对话正在运行中，请等待本轮结束后再提交本地改动".into());
+            }
+        }
+        let (ws_root, wt_branch, wt_base) = self.resolve_scope_workspace_and_worktree(
+            input.thread_id.as_deref(),
+            input.workspace_root.as_deref(),
+        )?;
+        let mut res = self.tools.commit_git_changes(
+            ws_root.as_deref(),
+            &input.paths,
+            &input.message,
+        )?;
+        if wt_branch.is_some() || wt_base.is_some() {
+            if let Ok(updated_overview) = self.tools.inspect_git_working_tree(
+                ws_root.as_deref(),
+                wt_branch.as_deref(),
+                wt_base.as_deref(),
+            ) {
+                res.overview = updated_overview;
+            }
+        }
+
+        if let Some(tid) = input.thread_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let emitted_opt = {
+                if let Ok(mut guard) = self.state.lock() {
+                    if guard.store.get_thread_row(tid).ok().flatten().is_some() {
+                        let notice = ConversationItem::SystemNotice {
+                            id: self.next_id("item"),
+                            turn_id: None,
+                            tone: NoticeTone::Info,
+                            text: res.summary.clone(),
+                            created_at: now_millis(),
+                        };
+                        let _ = guard.store.upsert_item(tid, &notice);
+                        let summary_opt = guard.store.get_thread_summary(tid, None).ok().flatten();
+                        Some((notice, summary_opt))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some((notice, summary_opt)) = emitted_opt {
+                self.emit_event(tid, RuntimeEventPayload::ItemUpserted { item: notice });
+                if let Some(summary) = summary_opt {
+                    self.emit_event(
+                        tid,
+                        RuntimeEventPayload::ThreadSummaryUpdated { summary },
+                    );
+                }
+            }
+        }
+        Ok(res)
+    }
+
+    pub fn merge_thread_worktree(
+        &self,
+        input: MergeThreadWorktreeInput,
+    ) -> Result<MergeThreadWorktreeResult, String> {
+        let _busy_guard = self.acquire_thread_busy_guard(
+            &input.thread_id,
+            "当前对话正在运行或等待审批，请等待完成后再合入独立 Worktree",
+        )?;
+
+        let (wt_root, wt_branch, base_root) = {
+            let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let row = guard
+                .store
+                .get_thread_row(&input.thread_id)?
+                .ok_or_else(|| format!("未找到会话：{}", input.thread_id))?;
+            let wt_branch = row.worktree_branch.ok_or_else(|| {
+                "当前会话未开启独立 Git Worktree 隔离，无需执行分支合入".to_string()
+            })?;
+            let base_root = row.worktree_base_root.ok_or_else(|| {
+                "缺少独立 Worktree 原主项目路径记录，无法自动合入".to_string()
+            })?;
+            let wt_root = row.workspace_root.ok_or_else(|| {
+                "当前会话缺少独立 Worktree 目录绑定".to_string()
+            })?;
+            let shared_count = guard
+                .store
+                .count_threads_using_workspace_root(&wt_root)
+                .unwrap_or(1);
+            if shared_count > 1 {
+                return Err(format!(
+                    "当前独立 Worktree 目录仍被 {} 个分叉会话共享使用，请先处理或删除关联分叉会话后再执行合入回收",
+                    shared_count
+                ));
+            }
+            (wt_root, wt_branch, base_root)
+        };
+
+        let outcome = self.tools.merge_managed_worktree(
+            &base_root,
+            &wt_root,
+            &wt_branch,
+            input.commit_message.as_deref(),
+        )?;
+        let base_norm = history::normalize_workspace_path_display(&base_root);
+        let sys_instructions = self.compose_system_instructions_for(Some(&base_norm));
+
+        let (notice_item, summary, mut snapshot) = {
+            let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let now_ms = now_millis();
+            guard.store.clear_thread_worktree_to_base(
+                &input.thread_id,
+                &base_norm,
+                now_ms,
+            )?;
+            let notice_item = ConversationItem::SystemNotice {
+                id: self.next_id("item"),
+                turn_id: None,
+                tone: NoticeTone::Info,
+                text: outcome.detail.clone(),
+                created_at: now_ms,
+            };
+            guard.store.upsert_item(&input.thread_id, &notice_item)?;
+            let summary = guard
+                .store
+                .get_thread_summary(&input.thread_id, None)?
+                .ok_or_else(|| "合入 Worktree 后读取会话摘要失败".to_string())?;
+            let mut snap = guard
+                .store
+                .load_snapshot(&input.thread_id, self.current_seq())?
+                .ok_or_else(|| "合入 Worktree 后加载会话快照失败".to_string())?;
+            guard.populate_snapshot_metadata(
+                &mut snap,
+                self.tools.as_ref(),
+                self.secrets.as_ref(),
+                sys_instructions.as_deref(),
+            );
+            (notice_item, summary, snap)
+        };
+        drop(_busy_guard);
+        hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
+
+        self.emit_event(
+            &input.thread_id,
+            RuntimeEventPayload::ItemUpserted { item: notice_item },
+        );
+        let ev = self.emit_event(
+            &input.thread_id,
+            RuntimeEventPayload::ThreadSummaryUpdated { summary },
+        );
+        snapshot.latest_seq = ev.seq;
+
+        Ok(MergeThreadWorktreeResult {
+            merged_branch: outcome.merged_branch,
+            target_branch: outcome.target_branch,
+            merged_commits: outcome.merged_commits,
+            removed_worktree: outcome.removed_worktree,
+            detail: outcome.detail,
+            snapshot,
+        })
+    }
+
+    pub fn list_allowed_command_prefixes(
+        &self,
+        input: WorkspaceScopeInput,
+    ) -> Result<AllowedPrefixesOverview, String> {
+        let (ws_root, _, wt_base) = self.resolve_scope_workspace_and_worktree(
+            input.thread_id.as_deref(),
+            input.workspace_root.as_deref(),
+        )?;
+        let prefixes = self.allowed_prefixes_for_workspace(ws_root.as_deref(), wt_base.as_deref());
+        let display_ws = wt_base.or(ws_root);
+        Ok(AllowedPrefixesOverview {
+            workspace_root: display_ws,
+            prefixes,
+        })
+    }
+
+    pub fn add_allowed_command_prefix(
+        &self,
+        input: UpdateAllowedPrefixInput,
+    ) -> Result<AllowedPrefixesOverview, String> {
+        let (ws_root, _, wt_base) = self.resolve_scope_workspace_and_worktree(
+            input.thread_id.as_deref(),
+            input.workspace_root.as_deref(),
+        )?;
+        let canonical = self.tools.normalize_command_prefix_rule(&input.prefix)?;
+        self.record_allowed_command_prefix(ws_root.as_deref(), wt_base.as_deref(), &canonical)?;
+        let prefixes = self.allowed_prefixes_for_workspace(ws_root.as_deref(), wt_base.as_deref());
+        Ok(AllowedPrefixesOverview {
+            workspace_root: wt_base.or(ws_root),
+            prefixes,
+        })
+    }
+
+    pub fn remove_allowed_command_prefix(
+        &self,
+        input: UpdateAllowedPrefixInput,
+    ) -> Result<AllowedPrefixesOverview, String> {
+        let target = input.prefix.trim();
+        let (ws_root, _, wt_base) = self.resolve_scope_workspace_and_worktree(
+            input.thread_id.as_deref(),
+            input.workspace_root.as_deref(),
+        )?;
+        let keys = Self::workspace_prefix_keys(ws_root.as_deref(), wt_base.as_deref());
+        if !keys.is_empty() && !target.is_empty() {
+            let mut ext = self
+                .extensions
+                .lock()
+                .map_err(|_| "扩展配置存储锁异常".to_string())?;
+            ext.update_and_persist(|data| {
+                for k in &keys {
+                    if let Some(list) = data.allowed_command_prefixes.get_mut(k) {
+                        list.retain(|item| !item.eq_ignore_ascii_case(target));
+                        if list.is_empty() {
+                            data.allowed_command_prefixes.remove(k);
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        let prefixes = self.allowed_prefixes_for_workspace(ws_root.as_deref(), wt_base.as_deref());
+        Ok(AllowedPrefixesOverview {
+            workspace_root: wt_base.or(ws_root),
+            prefixes,
+        })
+    }
+
+    pub fn clear_allowed_command_prefixes(
+        &self,
+        input: WorkspaceScopeInput,
+    ) -> Result<AllowedPrefixesOverview, String> {
+        let (ws_root, _, wt_base) = self.resolve_scope_workspace_and_worktree(
+            input.thread_id.as_deref(),
+            input.workspace_root.as_deref(),
+        )?;
+        let keys = Self::workspace_prefix_keys(ws_root.as_deref(), wt_base.as_deref());
+        if !keys.is_empty() {
+            let mut ext = self
+                .extensions
+                .lock()
+                .map_err(|_| "扩展配置存储锁异常".to_string())?;
+            ext.update_and_persist(|data| {
+                for k in &keys {
+                    data.allowed_command_prefixes.remove(k);
+                }
+                Ok(())
+            })?;
+        }
+        Ok(AllowedPrefixesOverview {
+            workspace_root: wt_base.or(ws_root),
+            prefixes: Vec::new(),
+        })
+    }
+
+    pub fn list_background_processes(
+        &self,
+        input: WorkspaceScopeInput,
+    ) -> Result<Vec<BackgroundProcessInfo>, String> {
+        let (ws_root, _, _) = self.resolve_scope_workspace_and_worktree(
+            input.thread_id.as_deref(),
+            input.workspace_root.as_deref(),
+        )?;
+        self.tools.list_background_processes(ws_root.as_deref())
+    }
+
+    pub async fn stop_background_process(
+        &self,
+        input: StopBackgroundProcessInput,
+    ) -> Result<BackgroundProcessInfo, String> {
+        let (ws_root, _, _) = self.resolve_scope_workspace_and_worktree(
+            input.thread_id.as_deref(),
+            input.workspace_root.as_deref(),
+        )?;
+        self.tools
+            .stop_background_process(ws_root.as_deref(), &input.handle_id)
+            .await
+    }
+
     pub fn update_thread_settings(
         &self,
         input: UpdateThreadSettingsInput,
@@ -2162,6 +2489,8 @@ impl SuDexRuntime {
             saved_attachments.push(meta);
         }
 
+        let clean_pinned_skills = sanitize_pinned_skill_tokens(&input.pinned_skills);
+
         self.start_turn_with_saved_attachments(
             input.thread_id,
             cmd_id.to_string(),
@@ -2170,8 +2499,79 @@ impl SuDexRuntime {
             input.reasoning_effort,
             input.approval_mode,
             clean_refs,
+            clean_pinned_skills,
             saved_attachments,
         )
+    }
+
+    fn resolve_direct_skills_for_turn(
+        &self,
+        workspace_root: Option<&str>,
+        explicit_tokens: &[String],
+        prompt_text: &str,
+    ) -> (Vec<String>, Vec<String>) {
+        let inline_tokens = extract_inline_skill_tokens(prompt_text);
+        if explicit_tokens.is_empty() && inline_tokens.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        let disabled_ids: Vec<String> = self
+            .extensions
+            .lock()
+            .ok()
+            .map(|mut ext| {
+                ext.sync_from_disk_graceful();
+                ext.data.disabled_skill_ids.clone()
+            })
+            .unwrap_or_default();
+        let bundle = self.scan_skills_bundle_for(workspace_root, &disabled_ids);
+        let enabled_skills: Vec<&SkillEntry> = bundle
+            .overview
+            .skills
+            .iter()
+            .filter(|s| s.enabled)
+            .collect();
+        if enabled_skills.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+
+        let mut matched_names: Vec<String> = Vec::new();
+        let mut blocks: Vec<String> = Vec::new();
+        let mut seen_ids: HashSet<String> = HashSet::new();
+
+        for tok in explicit_tokens.iter().chain(inline_tokens.iter()) {
+            if seen_ids.len() >= 4 {
+                break;
+            }
+            let clean = tok.trim().trim_start_matches('$').trim();
+            if clean.is_empty() {
+                continue;
+            }
+            let lower = clean.to_lowercase();
+            let found = enabled_skills.iter().copied().find(|sk| {
+                sk.id.eq_ignore_ascii_case(clean)
+                    || sk.name.eq_ignore_ascii_case(clean)
+                    || sk
+                        .id
+                        .split_once(':')
+                        .is_some_and(|(_, slug)| slug.eq_ignore_ascii_case(&lower))
+            });
+            let Some(skill) = found else {
+                continue;
+            };
+            if !seen_ids.insert(skill.id.clone()) {
+                continue;
+            }
+            if let Ok((_, _, content)) =
+                read_enabled_skill_file(&bundle.overview.skills, &skill.id, Some("SKILL.md"))
+            {
+                matched_names.push(skill.name.clone());
+                blocks.push(format!(
+                    "[显式启用技能: ${} (id={}) — 已直注完整 SKILL.md，无需重复调用 `skill_read` 读取主文件]\n{}",
+                    skill.name, skill.id, content
+                ));
+            }
+        }
+        (matched_names, blocks)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2184,6 +2584,7 @@ impl SuDexRuntime {
         reasoning_effort_in: Option<ReasoningEffort>,
         approval_mode_in: Option<ApprovalMode>,
         clean_refs: Vec<String>,
+        clean_pinned_skills: Vec<String>,
         saved_attachments: Vec<ImageAttachmentMeta>,
     ) -> Result<StartTurnOutcome, String> {
         let input = StartTurnInput {
@@ -2194,6 +2595,7 @@ impl SuDexRuntime {
             reasoning_effort: reasoning_effort_in,
             approval_mode: approval_mode_in,
             referenced_files: clean_refs.clone(),
+            pinned_skills: clean_pinned_skills.clone(),
             attachments: Vec::new(),
         };
         let prompt_text = input.text.trim();
@@ -2223,7 +2625,7 @@ impl SuDexRuntime {
         };
 
         let mut resolved_ref_paths: Vec<String> = Vec::with_capacity(clean_refs.len());
-        let mut ref_context_blocks: Vec<String> = Vec::with_capacity(clean_refs.len());
+        let mut ref_context_blocks: Vec<String> = Vec::with_capacity(clean_refs.len() + 2);
         for rel in &clean_refs {
             let (norm_rel, excerpt) = self
                 .tools
@@ -2233,6 +2635,52 @@ impl SuDexRuntime {
                 ref_context_blocks.push(format!("[引用文件: {norm_rel}]\n{excerpt}"));
             }
         }
+
+        // Built-in `/review` and `/init` slash command workflow injection + `$skill` direct Round-0 context
+        let mut workflow_label_override: Option<String> = None;
+        if let Some(review_extra) = parse_slash_command_arg(prompt_text, "/review") {
+            workflow_label_override = Some("Git 代码审查 (/review)".into());
+            let git_snapshot = self
+                .tools
+                .build_git_review_context(turn_workspace_root.as_deref())
+                .unwrap_or_else(|err| {
+                    format!("[Git 状态提示：{err}，请直接通过只读工具检查工作区近期改动代码]")
+                });
+            let extra_note = if review_extra.is_empty() {
+                String::new()
+            } else {
+                format!("\n- 用户附加审查关注点：{review_extra}")
+            };
+            ref_context_blocks.push(format!(
+                "[内置工作流指令: /review 结构化代码审查]\n\
+                 请对当前工作区的改动执行严谨的工程级 Code Review（审查期间保持只读，不要擅自改写文件）：\n\
+                 1. 结合下方自动采集的 Git Unified Diff 快照，必要时调用 `file_read` / `workspace_search` 核对上下文调用链、并发锁序、边界条件与资源释放。\n\
+                 2. 按严重级别 `P0`（阻断/崩溃/安全越界/数据损坏）、`P1`（逻辑错误/竞态/兼容性缺陷）、`P2`（性能/可维护性隐患）、`P3`（细节打磨）输出发现项。\n\
+                 3. 每条问题必须标明精确可点击源码定位（格式 `path/to/file.ext:line`），说明触发条件与具体修复建议；若未发现实质性缺陷，请明确说明通过审查及已核验范围。{extra_note}\n\n\
+                 {git_snapshot}"
+            ));
+        } else if let Some(init_extra) = parse_slash_command_arg(prompt_text, "/init") {
+            workflow_label_override = Some("项目规范初始化 (/init)".into());
+            let extra_note = if init_extra.is_empty() {
+                String::new()
+            } else {
+                format!("\n- 用户补充说明：{init_extra}")
+            };
+            ref_context_blocks.push(format!(
+                "[内置工作流指令: /init 生成或更新项目 AGENTS.md]\n\
+                 请梳理当前工作区工程结构并生成或更新根目录 `AGENTS.md` 开发约定文档：\n\
+                 1. 先按最小必要范围使用 `workspace_list` 与 `file_read` 读取顶层配置与说明（如 `package.json`、`Cargo.toml`、`README.md` 及已有 `AGENTS.md`），严禁无差别全量扫描。\n\
+                 2. 提炼清晰的目录职责边界、核心构建/类型检查/测试验证命令、架构约束与安全红线。\n\
+                 3. 通过 `file_edit` 创建或更新 `AGENTS.md`，保持条理精炼、准确可执行。{extra_note}"
+            ));
+        }
+
+        let (matched_skill_names, skill_context_blocks) = self.resolve_direct_skills_for_turn(
+            turn_workspace_root.as_deref(),
+            &clean_pinned_skills,
+            prompt_text,
+        );
+        ref_context_blocks.extend(skill_context_blocks);
 
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let live_text = Arc::new(Mutex::new(String::new()));
@@ -2417,14 +2865,24 @@ impl SuDexRuntime {
                 finished_at: None,
             };
 
-            let clean_context_label = input
+            let base_context_label = input
                 .context_label
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(str::to_string);
+                .map(str::to_string)
+                .or(workflow_label_override);
+            let clean_context_label = merge_context_label_with_skills(
+                base_context_label,
+                &matched_skill_names,
+            );
             let mut turn_context_sections: Vec<String> = Vec::new();
-            if let Some(ref ctx_lbl) = clean_context_label {
+            if let Some(ref ctx_lbl) = input
+                .context_label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 if let Some(resolved_ctx) = self.tools.resolve_turn_context(ctx_lbl) {
                     if !resolved_ctx.trim().is_empty() {
                         turn_context_sections.push(resolved_ctx);
@@ -2663,6 +3121,8 @@ impl SuDexRuntime {
             )
         };
 
+        let clean_pinned_skills = sanitize_pinned_skill_tokens(&input.pinned_skills);
+
         if !is_running {
             match self.start_turn_with_saved_attachments(
                 input.thread_id.clone(),
@@ -2672,6 +3132,7 @@ impl SuDexRuntime {
                 None,
                 None,
                 clean_refs,
+                clean_pinned_skills,
                 saved_attachments,
             )? {
                 StartTurnOutcome::Started { snapshot, .. }
@@ -2705,6 +3166,7 @@ impl SuDexRuntime {
             mode: input.mode,
             text: prompt_text.to_string(),
             referenced_files: normalized_refs,
+            pinned_skills: clean_pinned_skills,
             attachments: saved_attachments,
             created_at: now_millis(),
         };
@@ -2896,11 +3358,21 @@ impl SuDexRuntime {
                     extra_ref_blocks.push(format!("[引用文件: {norm_rel}]\n{excerpt}"));
                 }
             }
+            let (steer_skill_names, steer_skill_blocks) = self.resolve_direct_skills_for_turn(
+                turn_workspace_root,
+                &q.pinned_skills,
+                &q.text,
+            );
+            extra_ref_blocks.extend(steer_skill_blocks);
+            let steer_ctx_label = merge_context_label_with_skills(
+                Some("中途纠偏".into()),
+                &steer_skill_names,
+            );
             let mut user_item = ConversationItem::UserMessage {
                 id: self.next_id("item"),
                 turn_id: turn_id.to_string(),
                 text: q.text,
-                context_label: Some("中途纠偏".into()),
+                context_label: steer_ctx_label,
                 referenced_files: valid_refs,
                 attachments: q.attachments,
                 created_at: now_millis(),
@@ -7288,6 +7760,7 @@ impl SuDexRuntime {
                 None,
                 None,
                 fu.referenced_files,
+                fu.pinned_skills,
                 fu.attachments,
             );
         }
@@ -8682,7 +9155,115 @@ fn format_model_label(providers: &[ProviderProfile], provider_id: &str, model_id
     }
 }
 
+fn sanitize_pinned_skill_tokens(raw_list: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in raw_list {
+        let clean = item.trim().trim_start_matches('$').trim();
+        if clean.is_empty() {
+            continue;
+        }
+        let lower = clean.to_lowercase();
+        if seen.insert(lower) {
+            out.push(clean.to_string());
+            if out.len() >= 4 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn extract_inline_skill_tokens(prompt_text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let chars: Vec<char> = prompt_text.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '$' {
+            let prev_ok = i == 0
+                || chars[i - 1].is_whitespace()
+                || matches!(chars[i - 1], '(' | '[' | '{' | ',' | '，' | '。' | '：' | ':' | '"' | '\'');
+            if prev_ok && i + 1 < chars.len() && chars[i + 1].is_ascii_alphabetic() {
+                let start = i + 1;
+                let mut end = start;
+                while end < chars.len()
+                    && (chars[end].is_ascii_alphanumeric() || matches!(chars[end], '-' | '_' | ':'))
+                {
+                    end += 1;
+                }
+                let tok: String = chars[start..end].iter().collect();
+                let lower = tok.to_ascii_lowercase();
+                if seen.insert(lower) {
+                    out.push(tok);
+                    if out.len() >= 6 {
+                        break;
+                    }
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn parse_slash_command_arg<'a>(prompt_text: &'a str, cmd: &str) -> Option<&'a str> {
+    let trimmed = prompt_text.trim();
+    if trimmed == cmd {
+        return Some("");
+    }
+    let rest = trimmed.strip_prefix(cmd)?;
+    let first = rest.chars().next()?;
+    if first.is_whitespace() {
+        Some(rest.trim())
+    } else {
+        None
+    }
+}
+
+fn merge_context_label_with_skills(
+    base: Option<String>,
+    skill_names: &[String],
+) -> Option<String> {
+    if skill_names.is_empty() {
+        return base;
+    }
+    let tags = skill_names
+        .iter()
+        .map(|n| format!("${n}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    match base {
+        Some(existing) if !existing.trim().is_empty() => {
+            if existing.contains(&tags) {
+                Some(existing)
+            } else {
+                Some(format!("{existing} · 技能 {tags}"))
+            }
+        }
+        _ => Some(format!("技能 {tags}")),
+    }
+}
+
 fn derive_thread_title(prompt: &str) -> String {
+    if let Some(extra) = parse_slash_command_arg(prompt, "/review") {
+        return if extra.is_empty() {
+            "代码审查 (/review)".to_string()
+        } else {
+            let clipped: String = extra.chars().take(18).collect();
+            format!("代码审查 · {clipped}")
+        };
+    }
+    if let Some(extra) = parse_slash_command_arg(prompt, "/init") {
+        return if extra.is_empty() {
+            "初始化项目规范 (/init)".to_string()
+        } else {
+            let clipped: String = extra.chars().take(16).collect();
+            format!("初始化规范 · {clipped}")
+        };
+    }
     let first_line = prompt
         .lines()
         .map(str::trim)

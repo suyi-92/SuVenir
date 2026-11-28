@@ -2117,6 +2117,8 @@ pub struct QueuedPromptItem {
     pub text: String,
     #[serde(default)]
     pub referenced_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_skills: Vec<String>,
     #[serde(default)]
     pub attachments: Vec<ImageAttachmentMeta>,
     pub created_at: i64,
@@ -2132,6 +2134,8 @@ pub struct EnqueuePromptInput {
     pub text: String,
     #[serde(default)]
     pub referenced_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_skills: Vec<String>,
     #[serde(default)]
     pub attachments: Vec<ImageAttachmentInput>,
 }
@@ -2468,6 +2472,8 @@ pub struct StartTurnInput {
     pub approval_mode: Option<ApprovalMode>,
     #[serde(default)]
     pub referenced_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_skills: Vec<String>,
     #[serde(default)]
     pub attachments: Vec<ImageAttachmentInput>,
 }
@@ -2834,6 +2840,180 @@ pub struct ImportCodexMcpResult {
     pub skipped_notices: Vec<String>,
     #[serde(default)]
     pub message: String,
+}
+
+// ---------------------------------------------------------------------------
+// Batch 6: Real Git Working Tree, Worktree Merge, Prefix Policy & Bg Process DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GitFileStatusKind {
+    #[default]
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+    Untracked,
+    Conflicted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitWorkingTreeFile {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_path: Option<String>,
+    pub status: GitFileStatusKind,
+    pub staged: bool,
+    pub unstaged: bool,
+    #[serde(default)]
+    pub added_lines: u32,
+    #[serde(default)]
+    pub removed_lines: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unified_diff: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitWorkingTreeOverview {
+    pub is_git_repo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    #[serde(default)]
+    pub ahead_of_base: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_base_root: Option<String>,
+    #[serde(default)]
+    pub files: Vec<GitWorkingTreeFile>,
+    #[serde(default)]
+    pub total_added: u32,
+    #[serde(default)]
+    pub total_removed: u32,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectGitWorkingTreeInput {
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCommitInput {
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCommitResult {
+    pub commit_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub committed_files: usize,
+    pub summary: String,
+    pub overview: GitWorkingTreeOverview,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeMergeOutcome {
+    pub merged_branch: String,
+    pub target_branch: String,
+    pub merged_commits: u32,
+    pub removed_worktree: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeThreadWorktreeInput {
+    pub thread_id: String,
+    #[serde(default)]
+    pub commit_message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeThreadWorktreeResult {
+    pub merged_branch: String,
+    pub target_branch: String,
+    pub merged_commits: u32,
+    pub removed_worktree: bool,
+    pub detail: String,
+    pub snapshot: ThreadSnapshot,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceScopeInput {
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AllowedPrefixesOverview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
+    #[serde(default)]
+    pub prefixes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateAllowedPrefixInput {
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
+    pub prefix: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundProcessInfo {
+    pub handle_id: String,
+    pub pid: u32,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub cwd: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    pub elapsed_ms: u64,
+    pub recent_output: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopBackgroundProcessInput {
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
+    pub handle_id: String,
 }
 
 #[cfg(test)]

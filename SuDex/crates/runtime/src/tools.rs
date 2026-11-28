@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use sudex_protocol::{FilePreviewResult, OperationState, WorkspaceInfo};
+use sudex_protocol::{
+    BackgroundProcessInfo, FilePreviewResult, GitCommitResult, GitWorkingTreeOverview,
+    OperationState, WorkspaceInfo, WorktreeMergeOutcome,
+};
 use tokio::sync::watch;
 
 pub type OutputChunkSink = Arc<dyn Fn(&str) + Send + Sync>;
@@ -335,6 +338,57 @@ pub trait ToolProvider: Send + Sync {
         _branch_name: &str,
     ) -> Result<bool, String> {
         Ok(false)
+    }
+
+    fn inspect_git_working_tree(
+        &self,
+        _workspace_root: Option<&str>,
+        _worktree_branch: Option<&str>,
+        _worktree_base_root: Option<&str>,
+    ) -> Result<GitWorkingTreeOverview, String> {
+        Ok(GitWorkingTreeOverview::default())
+    }
+
+    fn build_git_review_context(&self, _workspace_root: Option<&str>) -> Result<String, String> {
+        Err("当前工具提供方不支持读取本地 Git 仓库变更".into())
+    }
+
+    fn commit_git_changes(
+        &self,
+        _workspace_root: Option<&str>,
+        _paths: &[String],
+        _message: &str,
+    ) -> Result<GitCommitResult, String> {
+        Err("当前工具提供方不支持执行本地 Git 提交".into())
+    }
+
+    fn merge_managed_worktree(
+        &self,
+        _base_root: &str,
+        _worktree_path: &str,
+        _branch_name: &str,
+        _commit_message: Option<&str>,
+    ) -> Result<WorktreeMergeOutcome, String> {
+        Err("当前工具提供方不支持合入受管 Git Worktree".into())
+    }
+
+    fn normalize_command_prefix_rule(&self, _raw: &str) -> Result<String, String> {
+        Err("当前工具提供方不支持校验安全命令前缀".into())
+    }
+
+    fn list_background_processes(
+        &self,
+        _workspace_root: Option<&str>,
+    ) -> Result<Vec<BackgroundProcessInfo>, String> {
+        Ok(Vec::new())
+    }
+
+    fn stop_background_process<'a>(
+        &'a self,
+        _workspace_root: Option<&'a str>,
+        _handle_id: &'a str,
+    ) -> BoxToolFuture<'a, BackgroundProcessInfo> {
+        Box::pin(async { Err("当前工具提供方不支持停止受管后台进程".into()) })
     }
 
     fn shutdown_background_processes(&self) {}

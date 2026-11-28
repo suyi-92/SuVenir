@@ -7,6 +7,7 @@ export * from './codeHighlight.tsx';
 export * from './markdown.tsx';
 export * from './panel/DiffSplitView.tsx';
 export * from './panel/ArtifactPreviewPane.tsx';
+export * from './panel/GitWorkingTreePane.tsx';
 export * from './mockClient.ts';
 export * from './workspacePath.ts';
 export * from './SuDexPanel.tsx';

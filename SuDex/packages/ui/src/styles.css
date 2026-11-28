@@ -5091,6 +5091,209 @@
   overflow-x: auto;
 }
 
+/* Batch 6: Git Working Tree Pane, Worktree Merge Card, $Skill Chips, Prefix Allowlist & Live Bg Process Inspector */
+.sudex-git-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sudex-git-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--sk-radius-md);
+  border: 1px solid var(--sk-border-subtle);
+  background: var(--sk-bg-subtle);
+  min-width: 0;
+}
+
+.sudex-git-branch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--sk-font-mono);
+  font-size: 11.5px;
+  font-weight: 560;
+  color: var(--sk-fg);
+}
+
+.sudex-worktree-merge-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--sk-radius-lg);
+  border: 1px solid color-mix(in srgb, var(--sk-accent) 32%, var(--sk-border));
+  background: color-mix(in srgb, var(--sk-accent) 7%, var(--sk-bg-surface));
+  min-width: 0;
+}
+
+.sudex-worktree-merge-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.sudex-worktree-merge-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 580;
+  color: var(--sk-accent-fg);
+}
+
+.sudex-git-commit-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: var(--sk-radius-lg);
+  border: 1px solid var(--sk-border);
+  background: var(--sk-bg-surface);
+  min-width: 0;
+}
+
+.sudex-git-commit-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sudex-git-commit-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sudex-git-file-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.sudex-git-file-check-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 160px;
+}
+
+.sudex-skill-chip {
+  border-color: color-mix(in srgb, var(--sk-accent) 34%, var(--sk-border));
+  background: color-mix(in srgb, var(--sk-accent) 9%, var(--sk-bg-surface));
+  color: var(--sk-accent-fg);
+}
+
+.sudex-header-wt-btn {
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.sudex-header-wt-btn:hover {
+  background: color-mix(in srgb, var(--sk-accent) 15%, var(--sk-bg-surface));
+  border-color: color-mix(in srgb, var(--sk-accent) 45%, var(--sk-border));
+}
+
+.sudex-prefix-allowlist-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--sk-border-subtle);
+  min-width: 0;
+}
+
+.sudex-prefix-allowlist-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sudex-prefix-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sudex-prefix-input-field {
+  flex: 1;
+  min-width: 0;
+}
+
+.sudex-prefix-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sudex-prefix-pill {
+  font-family: var(--sk-font-mono);
+}
+
+.sudex-inspector-bg-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 2px 3px 2px 6px;
+  border-radius: 7px;
+  transition: background-color 100ms ease;
+  min-width: 0;
+}
+
+.sudex-inspector-bg-row:hover {
+  background: var(--sk-bg-hover);
+}
+
+.sudex-inspector-bg-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  padding: 4px 2px;
+  border: none;
+  background: transparent;
+  color: var(--sk-fg);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.sudex-inspector-bg-main svg {
+  color: var(--sk-accent-fg);
+  flex: none;
+}
+
+.sudex-inspector-bg-ended {
+  font-size: 10.5px;
+  color: var(--sk-fg-muted);
+  padding-right: 4px;
+  flex: none;
+}
+
+
 
 
 

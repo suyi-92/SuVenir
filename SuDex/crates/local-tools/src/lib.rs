@@ -8,7 +8,9 @@ pub mod worktree;
 
 use crate::bg_process::BackgroundProcessRegistry;
 use crate::diff::generate_unified_diff;
-use crate::execpolicy::{command_matches_allowed_prefix, extract_safe_command_prefix};
+use crate::execpolicy::{
+    command_matches_allowed_prefix, extract_safe_command_prefix, normalize_prefix_rule,
+};
 use crate::path_guard::{
     check_command_cwd_safety, resolve_workspace_path, strip_verbatim_prefix, AccessMode,
 };
@@ -17,8 +19,12 @@ use crate::sukit::{
     build_sukit_context_output, execute_sukit_check, locate_sukit_checker, locate_sukit_skill,
 };
 use crate::worktree::{
+    build_git_review_context as build_git_review_context_impl,
     cleanup_managed_worktree as cleanup_managed_worktree_impl,
+    commit_git_changes as commit_git_changes_impl,
     create_managed_worktree as create_managed_worktree_impl, detect_git_repo_and_branch,
+    inspect_git_working_tree as inspect_git_working_tree_impl,
+    merge_managed_worktree as merge_managed_worktree_impl,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -28,7 +34,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use sudex_protocol::{FilePreviewLine, FilePreviewResult, OperationState, WorkspaceInfo};
+use sudex_protocol::{
+    BackgroundProcessInfo, FilePreviewLine, FilePreviewResult, GitCommitResult,
+    GitWorkingTreeOverview, OperationState, WorkspaceInfo, WorktreeMergeOutcome,
+};
 use sudex_runtime::tools::{
     BoxToolFuture, ExecutionPermit, OutputChunkSink, PreparedAction, RecordedFileEdit,
     ToolCallRequest, ToolExecutionOutput, ToolProvider, ToolSpec, UndoEditResult,
@@ -1600,6 +1609,76 @@ impl ToolProvider for LocalCodingToolProvider {
         branch_name: &str,
     ) -> Result<bool, String> {
         cleanup_managed_worktree_impl(base_root, worktree_path, branch_name)
+    }
+
+    fn inspect_git_working_tree(
+        &self,
+        workspace_root: Option<&str>,
+        worktree_branch: Option<&str>,
+        worktree_base_root: Option<&str>,
+    ) -> Result<GitWorkingTreeOverview, String> {
+        let Ok(root) = self.resolve_call_workspace_root(workspace_root) else {
+            return Ok(GitWorkingTreeOverview::default());
+        };
+        inspect_git_working_tree_impl(
+            &strip_verbatim_prefix(&root),
+            worktree_branch,
+            worktree_base_root,
+        )
+    }
+
+    fn build_git_review_context(&self, workspace_root: Option<&str>) -> Result<String, String> {
+        let root = self.resolve_call_workspace_root(workspace_root)?;
+        build_git_review_context_impl(&strip_verbatim_prefix(&root))
+    }
+
+    fn commit_git_changes(
+        &self,
+        workspace_root: Option<&str>,
+        paths: &[String],
+        message: &str,
+    ) -> Result<GitCommitResult, String> {
+        let root = self.resolve_call_workspace_root(workspace_root)?;
+        commit_git_changes_impl(&strip_verbatim_prefix(&root), paths, message)
+    }
+
+    fn merge_managed_worktree(
+        &self,
+        base_root: &str,
+        worktree_path: &str,
+        branch_name: &str,
+        commit_message: Option<&str>,
+    ) -> Result<WorktreeMergeOutcome, String> {
+        merge_managed_worktree_impl(base_root, worktree_path, branch_name, commit_message)
+    }
+
+    fn normalize_command_prefix_rule(&self, raw: &str) -> Result<String, String> {
+        normalize_prefix_rule(raw).ok_or_else(|| {
+            "仅支持单条无管道/无重定向/无破坏性参数的常规研发验证命令前缀（如 `cargo test`、`npm run verify`、`git status`、`python -m pytest`）".to_string()
+        })
+    }
+
+    fn list_background_processes(
+        &self,
+        workspace_root: Option<&str>,
+    ) -> Result<Vec<BackgroundProcessInfo>, String> {
+        let Ok(root) = self.resolve_call_workspace_root(workspace_root) else {
+            return Ok(Vec::new());
+        };
+        Ok(self.bg_processes.list_workspace_processes(&root))
+    }
+
+    fn stop_background_process<'a>(
+        &'a self,
+        workspace_root: Option<&'a str>,
+        handle_id: &'a str,
+    ) -> BoxToolFuture<'a, BackgroundProcessInfo> {
+        Box::pin(async move {
+            let root = self.resolve_call_workspace_root(workspace_root)?;
+            self.bg_processes
+                .stop_workspace_process(&root, handle_id)
+                .await
+        })
     }
 
     fn shutdown_background_processes(&self) {

@@ -3,6 +3,8 @@ import { listen } from '@tauri-apps/api/event';
 import {
   createInMemorySuDexClient,
   createReplayEventSequencer,
+  type AllowedPrefixesOverview,
+  type BackgroundProcessInfo,
   type CancelQueuedPromptInput,
   type CompactThreadInput,
   type CompactThreadResult,
@@ -12,14 +14,20 @@ import {
   type FetchProviderModelsInput,
   type FilePreviewResult,
   type ForkThreadInput,
+  type GitCommitInput,
+  type GitCommitResult,
+  type GitWorkingTreeOverview,
   type HistoryOverview,
   type HistorySearchResult,
   type ImageAttachmentInput,
   type ImportCodexConfigResult,
   type ImportCodexMcpResult,
+  type InspectGitWorkingTreeInput,
   type IsolateThreadWorktreeInput,
   type McpServerProfile,
   type McpServerTestResult,
+  type MergeThreadWorktreeInput,
+  type MergeThreadWorktreeResult,
   type PromptsOverview,
   type ProviderProfile,
   type ProviderTestResult,
@@ -39,6 +47,7 @@ import {
   type SkillsOverview,
   type StartTurnInput,
   type StartTurnOutcome,
+  type StopBackgroundProcessInput,
   type SubscribeOptions,
   type SuDexClient,
   type TestProviderDraftInput,
@@ -47,8 +56,10 @@ import {
   type UndoActionInput,
   type UndoTurnInput,
   type UndoTurnResult,
+  type UpdateAllowedPrefixInput,
   type UpdateThreadSettingsInput,
   type WorkspaceInfo,
+  type WorkspaceScopeInput,
 } from '@sudex/ui';
 
 export function isTauriEnvironment(): boolean {
@@ -98,6 +109,33 @@ export function createTauriSuDexClient(): SuDexClient {
     },
     isolateThreadWorktree(input: IsolateThreadWorktreeInput) {
       return invoke<ThreadSnapshot>('sudex_isolate_thread_worktree', { input });
+    },
+    mergeThreadWorktree(input: MergeThreadWorktreeInput) {
+      return invoke<MergeThreadWorktreeResult>('sudex_merge_thread_worktree', { input });
+    },
+    inspectGitWorkingTree(input: InspectGitWorkingTreeInput = {}) {
+      return invoke<GitWorkingTreeOverview>('sudex_inspect_git_working_tree', { input });
+    },
+    commitGitChanges(input: GitCommitInput) {
+      return invoke<GitCommitResult>('sudex_commit_git_changes', { input });
+    },
+    listAllowedCommandPrefixes(input: WorkspaceScopeInput = {}) {
+      return invoke<AllowedPrefixesOverview>('sudex_list_allowed_command_prefixes', { input });
+    },
+    addAllowedCommandPrefix(input: UpdateAllowedPrefixInput) {
+      return invoke<AllowedPrefixesOverview>('sudex_add_allowed_command_prefix', { input });
+    },
+    removeAllowedCommandPrefix(input: UpdateAllowedPrefixInput) {
+      return invoke<AllowedPrefixesOverview>('sudex_remove_allowed_command_prefix', { input });
+    },
+    clearAllowedCommandPrefixes(input: WorkspaceScopeInput = {}) {
+      return invoke<AllowedPrefixesOverview>('sudex_clear_allowed_command_prefixes', { input });
+    },
+    listBackgroundProcesses(input: WorkspaceScopeInput = {}) {
+      return invoke<BackgroundProcessInfo[]>('sudex_list_background_processes', { input });
+    },
+    stopBackgroundProcess(input: StopBackgroundProcessInput) {
+      return invoke<BackgroundProcessInfo>('sudex_stop_background_process', { input });
     },
     interruptTurn(threadId: string) {
       return invoke<ThreadSnapshot>('sudex_interrupt_turn', { threadId });

@@ -1074,6 +1074,26 @@ impl HistoryStore {
         Ok(())
     }
 
+    pub fn clear_thread_worktree_to_base(
+        &self,
+        thread_id: &str,
+        base_workspace_root: &str,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE threads
+                 SET workspace_root = ?1,
+                     worktree_branch = NULL,
+                     worktree_base_root = NULL,
+                     updated_at = MAX(updated_at, ?2)
+                 WHERE id = ?3",
+                params![base_workspace_root, now_ms, thread_id],
+            )
+            .map_err(|e| format!("还原会话主项目工作区绑定失败：{e}"))?;
+        Ok(())
+    }
+
     pub fn count_threads_using_workspace_root(&self, workspace_root: &str) -> Result<usize, String> {
         let count: i64 = self
             .conn

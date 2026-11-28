@@ -6,9 +6,11 @@ import {
   normalizeWorkspaceKey,
 } from './workspacePath.ts';
 import type {
+  AllowedPrefixesOverview,
   ApprovalChoice,
   ApprovalMode,
   AskUserQuestion,
+  BackgroundProcessInfo,
   CancelQueuedPromptInput,
   CompactThreadInput,
   CompactThreadResult,
@@ -22,6 +24,11 @@ import type {
   FileNetDiffEntry,
   FilePreviewResult,
   ForkThreadInput,
+  GitCommitInput,
+  GitCommitResult,
+  GitFileStatusKind,
+  GitWorkingTreeFile,
+  GitWorkingTreeOverview,
   HistoryGroup,
   HistoryOverview,
   HistorySearchHit,
@@ -31,10 +38,13 @@ import type {
   ImportCodexConfigResult,
   ImportCodexMcpResult,
   InboxDeliveryMode,
+  InspectGitWorkingTreeInput,
   IsolateThreadWorktreeInput,
   McpServerProfile,
   McpServerTestResult,
   McpToolInfo,
+  MergeThreadWorktreeInput,
+  MergeThreadWorktreeResult,
   ModelOption,
   ModelSelection,
   PerModelCapability,
@@ -62,6 +72,7 @@ import type {
   SkillsOverview,
   StartTurnInput,
   StartTurnOutcome,
+  StopBackgroundProcessInput,
   SubscribeOptions,
   SuDexClient,
   TestProviderDraftInput,
@@ -72,9 +83,11 @@ import type {
   UndoActionInput,
   UndoTurnInput,
   UndoTurnResult,
+  UpdateAllowedPrefixInput,
   UpdateThreadSettingsInput,
   UserQuestionAnswer,
   WorkspaceInfo,
+  WorkspaceScopeInput,
 } from './types.ts';
 
 export interface MockClientOptions {
@@ -536,6 +549,9 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
 
   const threads = new Map<string, InternalThread>();
   const mockFiles = new Map<string, string>(Object.entries(INITIAL_MOCK_FILES));
+  const committedBaselineFiles = new Map<string, string>(Object.entries(INITIAL_MOCK_FILES));
+  const worktreeAheadMap = new Map<string, number>();
+  const mockBgProcesses = new Map<string, BackgroundProcessInfo>();
   const failOnceTriggered = new Set<string>();
   const runningTimers = new Map<string, { turnId: string; cancel: () => void }>();
   const pendingApprovals = new Map<
@@ -1117,12 +1133,18 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       queuedPrompts: structuredClone(t.queuedPrompts),
     });
     for (const s of steers) {
+      const matchedSteerSkills = resolveMockSkillLabels(s.pinnedSkills, s.text);
+      const steerCtxParts: string[] = [];
+      if (s.contextLabel?.trim()) steerCtxParts.push(s.contextLabel.trim());
+      if (matchedSteerSkills.length > 0) {
+        steerCtxParts.push(`技能 ${matchedSteerSkills.map((n) => `$${n}`).join(' ')}`);
+      }
       const steerUserItem: ConversationItem = {
         kind: 'userMessage',
         id: nextId('item'),
         turnId,
         text: s.text,
-        contextLabel: s.contextLabel ?? null,
+        contextLabel: steerCtxParts.length > 0 ? steerCtxParts.join(' · ') : null,
         referencedFiles: s.referencedFiles ?? [],
         attachments: s.attachments ?? [],
         createdAt: Date.now(),
@@ -1163,6 +1185,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           reasoningEffort: next.reasoningEffort ?? null,
           approvalMode: next.approvalMode ?? null,
           referencedFiles: next.referencedFiles ?? [],
+          pinnedSkills: next.pinnedSkills ?? [],
           attachments: rebuiltAttachments,
         })
         .catch(() => {});
@@ -1174,6 +1197,204 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
     if (!p) return modelId;
     const m = p.models.find((opt) => opt.id === modelId);
     return `${p.name} · ${m ? m.label : modelId}`;
+  }
+
+  function isMockSecretPath(relPath: string): boolean {
+    const lower = relPath.trim().replace(/\\/g, '/').toLowerCase();
+    const base = lower.split('/').pop() ?? lower;
+    if (
+      base === '.env' ||
+      (base.startsWith('.env.') &&
+        base !== '.env.example' &&
+        base !== '.env.sample' &&
+        base !== '.env.template')
+    ) {
+      return true;
+    }
+    return (
+      base === 'id_rsa' ||
+      base === 'id_ed25519' ||
+      base === 'credentials.json' ||
+      base.endsWith('.pem') ||
+      base.endsWith('.key') ||
+      base.endsWith('.pfx')
+    );
+  }
+
+  function normalizeMockPrefixRule(raw: string): string {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      throw new Error('命令前缀白名单不能为空');
+    }
+    if (/[;&|><`\r\n]|\$\(/.test(trimmed)) {
+      throw new Error(
+        '安全拦截：命令前缀禁止包含管道、重定向、命令链接符（&& / || / ; / |）或子命令替换',
+      );
+    }
+    const tokens = trimmed.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) {
+      throw new Error('命令前缀白名单不能为空');
+    }
+    const prog = tokens[0]!.replace(/\.(exe|cmd|bat)$/i, '').toLowerCase();
+    if (
+      ['powershell', 'pwsh', 'cmd', 'bash', 'sh', 'zsh', 'rm', 'del', 'Remove-Item'.toLowerCase()].includes(
+        prog,
+      )
+    ) {
+      throw new Error(`安全拦截：禁止将高危解释器或删除命令 \`${tokens[0]}\` 加入自动放行白名单`);
+    }
+    if (
+      (prog === 'npm' || prog === 'pnpm' || prog === 'yarn') &&
+      tokens[1]?.toLowerCase() === 'run' &&
+      tokens[2]
+    ) {
+      return `${prog} run ${tokens[2]}`;
+    }
+    if (tokens.length >= 2 && !tokens[1]!.startsWith('-')) {
+      return `${prog} ${tokens[1]}`;
+    }
+    return prog;
+  }
+
+  function resolveMockWorkspaceScope(
+    threadId?: string | null,
+    workspaceRoot?: string | null,
+  ): {
+    thread: InternalThread | null;
+    effectiveWs: string | null;
+    baseWs: string | null;
+    wsKey: string;
+  } {
+    const t = threadId ? (threads.get(threadId) ?? null) : null;
+    const effectiveWs =
+      normalizeWorkspaceDisplayPath(workspaceRoot) ||
+      t?.workspaceRoot ||
+      workspaceInfo.rootPath ||
+      null;
+    const baseWs = t?.worktreeBaseRoot || effectiveWs;
+    const wsKey = normalizeWorkspaceKey(baseWs) ?? '__global__';
+    return { thread: t, effectiveWs, baseWs, wsKey };
+  }
+
+  function buildMockGitOverview(
+    threadId?: string | null,
+    workspaceRoot?: string | null,
+  ): GitWorkingTreeOverview {
+    const { thread: t, effectiveWs, baseWs } = resolveMockWorkspaceScope(
+      threadId,
+      workspaceRoot,
+    );
+    if (!effectiveWs) {
+      return {
+        isGitRepo: false,
+        workspaceRoot: null,
+        branch: null,
+        baseBranch: null,
+        aheadOfBase: 0,
+        worktreeBranch: null,
+        worktreeBaseRoot: null,
+        files: [],
+        totalAdded: 0,
+        totalRemoved: 0,
+        truncated: false,
+      };
+    }
+
+    const allPaths = new Set<string>([
+      ...committedBaselineFiles.keys(),
+      ...mockFiles.keys(),
+    ]);
+    const sortedPaths = [...allPaths].sort((a, b) => a.localeCompare(b));
+    const files: GitWorkingTreeFile[] = [];
+    let totalAdded = 0;
+    let totalRemoved = 0;
+
+    for (const path of sortedPaths) {
+      const baseContent = committedBaselineFiles.get(path);
+      const liveContent = mockFiles.get(path);
+      if (baseContent === liveContent) continue;
+
+      let status: GitFileStatusKind = 'modified';
+      if (baseContent === undefined && liveContent !== undefined) {
+        status = 'untracked';
+      } else if (baseContent !== undefined && liveContent === undefined) {
+        status = 'deleted';
+      }
+
+      if (isMockSecretPath(path)) {
+        files.push({
+          path,
+          origPath: null,
+          status,
+          staged: false,
+          unstaged: true,
+          addedLines: 0,
+          removedLines: 0,
+          unifiedDiff: `# 敏感凭据文件 \`${path}\` 已隐藏明文 Diff 预览（安全脱敏保护）`,
+        });
+        continue;
+      }
+
+      const diff = buildSimpleMockDiff(path, baseContent ?? '', liveContent ?? '');
+      totalAdded += diff.addedLines;
+      totalRemoved += diff.removedLines;
+      files.push({
+        path,
+        origPath: null,
+        status,
+        staged: false,
+        unstaged: true,
+        addedLines: diff.addedLines,
+        removedLines: diff.removedLines,
+        unifiedDiff: diff.unifiedDiff,
+      });
+    }
+
+    const wtBranch = t?.worktreeBranch ?? null;
+    const wtBase = t?.worktreeBaseRoot ?? (wtBranch ? baseWs : null);
+    const aheadOfBase = wtBranch && t ? (worktreeAheadMap.get(t.id) ?? 0) : 0;
+
+    return {
+      isGitRepo: true,
+      workspaceRoot: effectiveWs,
+      branch: wtBranch || workspaceInfo.gitBranch || 'main',
+      baseBranch: wtBranch ? workspaceInfo.gitBranch || 'main' : null,
+      aheadOfBase,
+      worktreeBranch: wtBranch,
+      worktreeBaseRoot: wtBase,
+      files,
+      totalAdded,
+      totalRemoved,
+      truncated: false,
+    };
+  }
+
+  function resolveMockSkillLabels(
+    pinnedSkills: string[] | undefined,
+    promptText: string,
+  ): string[] {
+    const inlineMatches = Array.from(promptText.matchAll(/(?:^|\s)\$([A-Za-z0-9_-]+)/g)).map(
+      (m) => m[1]!,
+    );
+    const requested = [...(pinnedSkills ?? []), ...inlineMatches]
+      .map((s) => s.trim().replace(/^\$/, ''))
+      .filter(Boolean);
+    if (requested.length === 0) return [];
+    const enabled = buildMockSkillsOverview().skills.filter((s) => s.enabled);
+    const matched: string[] = [];
+    for (const tok of requested) {
+      const lower = tok.toLowerCase();
+      const found = enabled.find(
+        (sk) =>
+          sk.id.toLowerCase() === lower ||
+          sk.name.toLowerCase() === lower ||
+          sk.id.split(':')[1]?.toLowerCase() === lower,
+      );
+      if (found && !matched.includes(found.name)) {
+        matched.push(found.name);
+      }
+    }
+    return matched;
   }
 
   const clientApi: SuDexClient = {
@@ -1543,13 +1764,36 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       }
 
       const now = Date.now();
+      const isSlashReview = text === '/review' || text.startsWith('/review ');
+      const isSlashInit = text === '/init' || text.startsWith('/init ');
       if (t.items.filter((it) => it.kind !== 'systemNotice').length === 0 && t.title === '新对话') {
-        const firstLine = (text || `图片 · ${savedAttachments[0]?.name ?? '附件'}`).split('\n')[0].trim();
-        t.title = firstLine.length > 26 ? `${firstLine.slice(0, 26)}…` : firstLine;
+        if (isSlashReview) {
+          const extra = text.slice('/review'.length).trim();
+          t.title = extra ? `代码审查 · ${extra.slice(0, 18)}` : '代码审查 · 当前工作树变更';
+        } else if (isSlashInit) {
+          t.title = '初始化项目 AGENTS.md';
+        } else {
+          const firstLine = (text || `图片 · ${savedAttachments[0]?.name ?? '附件'}`).split('\n')[0].trim();
+          t.title = firstLine.length > 26 ? `${firstLine.slice(0, 26)}…` : firstLine;
+        }
       }
       if (provider.isLocalLoopback) {
         t.hasLocalHistory = true;
       }
+
+      const matchedSkills = resolveMockSkillLabels(input.pinnedSkills, text);
+      const ctxParts: string[] = [];
+      if (input.contextLabel?.trim()) {
+        ctxParts.push(input.contextLabel.trim());
+      } else if (isSlashReview) {
+        ctxParts.push('Git 代码审查 (/review)');
+      } else if (isSlashInit) {
+        ctxParts.push('项目规范初始化 (/init)');
+      }
+      if (matchedSkills.length > 0) {
+        ctxParts.push(`技能 ${matchedSkills.map((n) => `$${n}`).join(' ')}`);
+      }
+      const effectiveUserContextLabel = ctxParts.length > 0 ? ctxParts.join(' · ') : null;
 
       const turn: TurnRecord = {
         id: nextId('turn'),
@@ -1569,7 +1813,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         id: nextId('item'),
         turnId: turn.id,
         text,
-        contextLabel: input.contextLabel ?? null,
+        contextLabel: effectiveUserContextLabel,
         referencedFiles,
         attachments: savedAttachments,
         createdAt: now,
@@ -1620,6 +1864,139 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           emit(t.id, { type: 'itemUpserted', item: swItem });
         }
       };
+
+      if (isSlashReview || isSlashInit || text.includes('[bg-dev]') || text.includes('[git-dirty]')) {
+        const runBatch6Flow = () => {
+          if (cancelled) return;
+          const firstAsst = t.items.find(
+            (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
+              it.kind === 'assistantMessage' && it.id === assistantId,
+          );
+          if (text.includes('[git-dirty]')) {
+            mockFiles.set(
+              'src/SessionLatencyHint.tsx',
+              [
+                'import React from "react";',
+                'import { Badge } from "@sukit/primitives";',
+                '',
+                'export function SessionLatencyHint({ latencyMs }: { latencyMs: number }) {',
+                '  return <Badge tone="positive">{`延迟 ${latencyMs} ms`}</Badge>;',
+                '}',
+              ].join('\n'),
+            );
+            mockFiles.set(
+              'scripts/verify-release.ps1',
+              'Write-Host "SuDex release check passed"\n',
+            );
+            mockFiles.set('.env.local', 'OPENAI_API_KEY=sk-secret-do-not-commit\n');
+          }
+          if (text.includes('[bg-dev]')) {
+            const handleId = nextId('bg');
+            const bgProc: BackgroundProcessInfo = {
+              handleId,
+              pid: 28410 + mockBgProcesses.size,
+              command: 'npm run dev -- --port 5190',
+              label: 'dev-preview',
+              cwd: t.workspaceRoot ?? workspaceInfo.rootPath ?? '.',
+              status: 'running',
+              exitCode: null,
+              elapsedMs: 1240,
+              recentOutput:
+                'VITE v6.2.0 ready in 184 ms\n➜ Local: http://127.0.0.1:5190/\n[hmr] connected and watching workspace files…',
+            };
+            mockBgProcesses.set(handleId, bgProc);
+            const bgAct: ConversationItem = {
+              kind: 'action',
+              id: nextId('item'),
+              turnId: turn.id,
+              assistantItemId: assistantId,
+              toolCallId: nextId('call'),
+              toolName: 'command_bg_start',
+              argumentsJson: JSON.stringify({
+                command: bgProc.command,
+                label: bgProc.label,
+              }),
+              verb: '启动后台进程',
+              targetLabel: `dev-preview (${bgProc.handleId})`,
+              detail: `PID ${bgProc.pid} · 运行中`,
+              outputText: bgProc.recentOutput,
+              diffPreview: null,
+              exitCode: 0,
+              state: 'succeeded',
+              operationId: nextId('op'),
+              artifactRef: bgProc.handleId,
+              createdAt: Date.now(),
+            };
+            t.items.push(bgAct);
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(bgAct) });
+          }
+
+          if (firstAsst) {
+            const gitOv = buildMockGitOverview(t.id, t.workspaceRoot);
+            const skillBanner =
+              matchedSkills.length > 0
+                ? `\n> 已在首轮直接注入技能规范：${matchedSkills.map((s) => `\`$${s}\``).join('、')}（零额外工具轮次开销）\n`
+                : '';
+            if (isSlashReview) {
+              firstAsst.text = [
+                '### 代码审查结论 (`/review`)',
+                skillBanner,
+                `- **扫描范围**：分支 \`${gitOv.branch ?? 'main'}\` 下共 **${gitOv.files.length}** 个工作树变更文件（\`+${gitOv.totalAdded} / -${gitOv.totalRemoved}\`）。`,
+                '- **`P2` 边界建议**：请核对 `src/SessionLatencyHint.tsx:5` 在高频流式刷新下的属性稳定性，避免不必要的重渲染。',
+                '- **`P0 / P1` 阻断项**：未检出空指针、越界写盘或凭据泄露风险（敏感 `.env*` 已自动脱敏隔离）。',
+              ]
+                .filter(Boolean)
+                .join('\n');
+            } else if (isSlashInit) {
+              firstAsst.text = [
+                '### 项目规范初始化完成 (`/init`)',
+                skillBanner,
+                '- 已按最小必要范围梳理工程目录职责边界、构建测试门禁与安全约定，可直接审阅并落地至根目录 `AGENTS.md`。',
+              ]
+                .filter(Boolean)
+                .join('\n');
+            } else if (text.includes('[bg-dev]')) {
+              firstAsst.text =
+                '已在受管进程组启动开发预览服务 `dev-preview`，可在右侧检查器「后台进程」卡片查看实时日志或一键停止。';
+            } else {
+              firstAsst.text =
+                '已在工作树产生多文件变更（含未跟踪脚本与受保护 `.env.local`），可打开右侧变更抽屉「Git 工作树」分栏勾选提交或合入主分支。';
+            }
+            firstAsst.streaming = false;
+            firstAsst.usage = {
+              inputTokens: 480,
+              cacheReadTokens: 1420,
+              outputTokens: 195,
+              ttftMs: 95,
+              durationMs: 420,
+            };
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(firstAsst) });
+          }
+          turn.status = 'completed';
+          turn.finishedAt = Date.now();
+          t.updatedAt = turn.finishedAt;
+          runningTimers.delete(t.id);
+          emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+          finalizePendingSwitch();
+          emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+          drainNextFollowUpIfIdle(t);
+        };
+
+        runningTimers.set(t.id, {
+          turnId: turn.id,
+          cancel: () => {
+            cancelled = true;
+            if (timerId !== null) clearTimeout(timerId);
+            runningTimers.delete(t.id);
+          },
+        });
+        timerId = setTimeout(runBatch6Flow, Math.max(15, chunkDelayMs));
+        return {
+          status: 'started',
+          turn: { ...turn },
+          snapshot: toSnapshot(t),
+        };
+      }
 
       if (
         text.includes('[cmd-prefix]') ||
@@ -3447,6 +3824,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           reasoningEffort: input.reasoningEffort ?? null,
           approvalMode: input.approvalMode ?? null,
           referencedFiles: input.referencedFiles ?? [],
+          pinnedSkills: input.pinnedSkills ?? [],
           attachments: rawAttachments,
         });
         if (out.status === 'destinationConsentRequired') {
@@ -3461,6 +3839,10 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         .map((p) => p.trim())
         .filter(Boolean)
         .slice(0, 6);
+      const pinnedSkills = (input.pinnedSkills ?? [])
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 4);
       const savedAttachments = parseMockAttachments(rawAttachments);
       const mode: InboxDeliveryMode = input.mode === 'steer' ? 'steer' : 'followUp';
       const item: QueuedPromptItem = {
@@ -3471,6 +3853,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         text,
         contextLabel: input.contextLabel ?? null,
         referencedFiles,
+        pinnedSkills,
         attachments: savedAttachments,
         reasoningEffort: input.reasoningEffort ?? null,
         approvalMode: input.approvalMode ?? null,
@@ -3679,6 +4062,241 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       emit(t.id, { type: 'itemUpserted', item: structuredClone(notice) });
       emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
       return toSnapshot(t);
+    },
+
+    async inspectGitWorkingTree(
+      input: InspectGitWorkingTreeInput = {},
+    ): Promise<GitWorkingTreeOverview> {
+      return structuredClone(buildMockGitOverview(input.threadId, input.workspaceRoot));
+    },
+
+    async commitGitChanges(input: GitCommitInput): Promise<GitCommitResult> {
+      const cleanMsg = input.message.trim();
+      if (!cleanMsg) {
+        throw new Error('Git 提交说明不能为空');
+      }
+      const cleanPaths = (input.paths ?? [])
+        .map((p) => p.trim().replace(/\\/g, '/'))
+        .filter(Boolean);
+      if (cleanPaths.length === 0) {
+        throw new Error('请至少勾选 1 个需要提交的变更文件');
+      }
+      for (const p of cleanPaths) {
+        if (isMockSecretPath(p)) {
+          throw new Error(`安全拦截：禁止提交敏感凭据文件 \`${p}\``);
+        }
+      }
+      const { thread: t, effectiveWs } = resolveMockWorkspaceScope(
+        input.threadId,
+        input.workspaceRoot,
+      );
+      if (!effectiveWs) {
+        throw new Error('当前未绑定 Git 工作区目录');
+      }
+
+      let committedCount = 0;
+      for (const p of cleanPaths) {
+        const live = mockFiles.get(p);
+        const base = committedBaselineFiles.get(p);
+        if (live === base) continue;
+        if (live === undefined) {
+          committedBaselineFiles.delete(p);
+        } else {
+          committedBaselineFiles.set(p, live);
+        }
+        committedCount += 1;
+      }
+      if (committedCount === 0) {
+        throw new Error('所选文件无未提交改动');
+      }
+
+      if (t?.worktreeBranch) {
+        worktreeAheadMap.set(t.id, (worktreeAheadMap.get(t.id) ?? 0) + 1);
+      }
+      const sha = Math.random().toString(16).slice(2, 9).padEnd(7, 'a');
+      const branch = t?.worktreeBranch || workspaceInfo.gitBranch || 'main';
+      const summary = `已在分支 \`${branch}\` 完成本地提交 \`${sha}\`（共 ${committedCount} 个文件）：${cleanMsg}`;
+
+      if (t) {
+        const notice: ConversationItem = {
+          kind: 'systemNotice',
+          id: nextId('item'),
+          turnId: null,
+          tone: 'info',
+          text: summary,
+          createdAt: Date.now(),
+        };
+        t.items.push(notice);
+        t.updatedAt = notice.createdAt;
+        emit(t.id, { type: 'itemUpserted', item: structuredClone(notice) });
+        emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+      }
+
+      return {
+        commitSha: sha,
+        branch,
+        committedFiles: committedCount,
+        summary,
+        overview: buildMockGitOverview(input.threadId, input.workspaceRoot),
+      };
+    },
+
+    async mergeThreadWorktree(
+      input: MergeThreadWorktreeInput,
+    ): Promise<MergeThreadWorktreeResult> {
+      const t = threads.get(input.threadId);
+      if (!t) throw new Error(`未找到会话：${input.threadId}`);
+      if (runningTimers.has(t.id)) {
+        throw new Error('当前会话正在运行中，请等待完成后再合入分支');
+      }
+      if (!t.worktreeBranch || !t.worktreeBaseRoot) {
+        throw new Error('当前会话未启用独立 Git Worktree 分支');
+      }
+
+      const ovBefore = buildMockGitOverview(t.id, t.workspaceRoot);
+      const committable = ovBefore.files.filter((f) => !isMockSecretPath(f.path));
+      if (committable.length > 0) {
+        const autoMsg = input.commitMessage?.trim();
+        if (!autoMsg) {
+          throw new Error(
+            '独立 Worktree 中仍有未提交改动，请先填写提交说明或勾选提交后再合入主分支',
+          );
+        }
+        await clientApi.commitGitChanges!({
+          threadId: t.id,
+          paths: committable.map((f) => f.path),
+          message: autoMsg,
+        });
+      }
+
+      const mergedCommits = Math.max(1, worktreeAheadMap.get(t.id) ?? 1);
+      const mergedBranch = t.worktreeBranch;
+      const targetBranch = workspaceInfo.gitBranch || 'main';
+      const baseRoot = t.worktreeBaseRoot;
+
+      t.workspaceRoot = baseRoot;
+      t.worktreeBranch = null;
+      t.worktreeBaseRoot = null;
+      worktreeAheadMap.delete(t.id);
+
+      const detail = `已将独立分支 \`${mergedBranch}\`（${mergedCommits} 个提交）合入 \`${targetBranch}\`，并安全回收临时 Worktree 目录。`;
+      const notice: ConversationItem = {
+        kind: 'systemNotice',
+        id: nextId('item'),
+        turnId: null,
+        tone: 'info',
+        text: detail,
+        createdAt: Date.now(),
+      };
+      t.items.push(notice);
+      t.updatedAt = notice.createdAt;
+      emit(t.id, { type: 'itemUpserted', item: structuredClone(notice) });
+      emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+
+      return {
+        mergedBranch,
+        targetBranch,
+        mergedCommits,
+        removedWorktree: true,
+        detail,
+        snapshot: toSnapshot(t),
+      };
+    },
+
+    async listAllowedCommandPrefixes(
+      input: WorkspaceScopeInput = {},
+    ): Promise<AllowedPrefixesOverview> {
+      const { baseWs, wsKey } = resolveMockWorkspaceScope(
+        input.threadId,
+        input.workspaceRoot,
+      );
+      const set = allowedCommandPrefixes.get(wsKey);
+      return {
+        workspaceRoot: baseWs,
+        prefixes: set ? [...set].sort((a, b) => a.localeCompare(b)) : [],
+      };
+    },
+
+    async addAllowedCommandPrefix(
+      input: UpdateAllowedPrefixInput,
+    ): Promise<AllowedPrefixesOverview> {
+      const canonical = normalizeMockPrefixRule(input.prefix);
+      const { baseWs, wsKey } = resolveMockWorkspaceScope(
+        input.threadId,
+        input.workspaceRoot,
+      );
+      let set = allowedCommandPrefixes.get(wsKey);
+      if (!set) {
+        set = new Set<string>();
+        allowedCommandPrefixes.set(wsKey, set);
+      }
+      set.add(canonical);
+      return {
+        workspaceRoot: baseWs,
+        prefixes: [...set].sort((a, b) => a.localeCompare(b)),
+      };
+    },
+
+    async removeAllowedCommandPrefix(
+      input: UpdateAllowedPrefixInput,
+    ): Promise<AllowedPrefixesOverview> {
+      const target = input.prefix.trim().toLowerCase();
+      const { baseWs, wsKey } = resolveMockWorkspaceScope(
+        input.threadId,
+        input.workspaceRoot,
+      );
+      const set = allowedCommandPrefixes.get(wsKey);
+      if (set) {
+        for (const item of [...set]) {
+          if (item.toLowerCase() === target) {
+            set.delete(item);
+          }
+        }
+      }
+      return {
+        workspaceRoot: baseWs,
+        prefixes: set ? [...set].sort((a, b) => a.localeCompare(b)) : [],
+      };
+    },
+
+    async clearAllowedCommandPrefixes(
+      input: WorkspaceScopeInput = {},
+    ): Promise<AllowedPrefixesOverview> {
+      const { baseWs, wsKey } = resolveMockWorkspaceScope(
+        input.threadId,
+        input.workspaceRoot,
+      );
+      allowedCommandPrefixes.delete(wsKey);
+      return {
+        workspaceRoot: baseWs,
+        prefixes: [],
+      };
+    },
+
+    async listBackgroundProcesses(
+      input: WorkspaceScopeInput = {},
+    ): Promise<BackgroundProcessInfo[]> {
+      const { effectiveWs } = resolveMockWorkspaceScope(
+        input.threadId,
+        input.workspaceRoot,
+      );
+      const key = normalizeWorkspaceKey(effectiveWs);
+      return [...mockBgProcesses.values()]
+        .filter((p) => !key || normalizeWorkspaceKey(p.cwd) === key)
+        .map((p) => structuredClone(p));
+    },
+
+    async stopBackgroundProcess(
+      input: StopBackgroundProcessInput,
+    ): Promise<BackgroundProcessInfo> {
+      const proc = mockBgProcesses.get(input.handleId);
+      if (!proc) {
+        throw new Error(`未找到后台进程句柄：${input.handleId}`);
+      }
+      proc.status = 'stopped';
+      proc.exitCode = -1;
+      proc.recentOutput = `${proc.recentOutput}\n[SuDex] 进程已由用户手动终止。`;
+      return structuredClone(proc);
     },
 
     async interruptTurn(threadId: string): Promise<ThreadSnapshot> {

@@ -443,6 +443,7 @@ export interface QueuedPromptItem {
   text: string;
   contextLabel?: string | null;
   referencedFiles?: string[];
+  pinnedSkills?: string[];
   attachments?: ImageAttachmentMeta[];
   reasoningEffort?: ReasoningEffort | null;
   approvalMode?: ApprovalMode | null;
@@ -458,6 +459,7 @@ export interface EnqueuePromptInput {
   reasoningEffort?: ReasoningEffort | null;
   approvalMode?: ApprovalMode | null;
   referencedFiles?: string[];
+  pinnedSkills?: string[];
   attachments?: ImageAttachmentInput[];
 }
 
@@ -591,6 +593,7 @@ export interface StartTurnInput {
   reasoningEffort?: ReasoningEffort | null;
   approvalMode?: ApprovalMode | null;
   referencedFiles?: string[];
+  pinnedSkills?: string[];
   attachments?: ImageAttachmentInput[];
 }
 
@@ -831,6 +834,107 @@ export interface ImportCodexMcpResult {
   message: string;
 }
 
+export type GitFileStatusKind =
+  | 'modified'
+  | 'added'
+  | 'deleted'
+  | 'renamed'
+  | 'untracked'
+  | 'conflicted';
+
+export interface GitWorkingTreeFile {
+  path: string;
+  origPath?: string | null;
+  status: GitFileStatusKind;
+  staged: boolean;
+  unstaged: boolean;
+  addedLines: number;
+  removedLines: number;
+  unifiedDiff?: string | null;
+}
+
+export interface GitWorkingTreeOverview {
+  isGitRepo: boolean;
+  workspaceRoot?: string | null;
+  branch?: string | null;
+  baseBranch?: string | null;
+  aheadOfBase: number;
+  worktreeBranch?: string | null;
+  worktreeBaseRoot?: string | null;
+  files: GitWorkingTreeFile[];
+  totalAdded: number;
+  totalRemoved: number;
+  truncated: boolean;
+}
+
+export interface InspectGitWorkingTreeInput {
+  threadId?: string | null;
+  workspaceRoot?: string | null;
+}
+
+export interface GitCommitInput {
+  threadId?: string | null;
+  workspaceRoot?: string | null;
+  paths: string[];
+  message: string;
+}
+
+export interface GitCommitResult {
+  commitSha: string;
+  branch?: string | null;
+  committedFiles: number;
+  summary: string;
+  overview: GitWorkingTreeOverview;
+}
+
+export interface MergeThreadWorktreeInput {
+  threadId: string;
+  commitMessage?: string | null;
+}
+
+export interface MergeThreadWorktreeResult {
+  mergedBranch: string;
+  targetBranch: string;
+  mergedCommits: number;
+  removedWorktree: boolean;
+  detail: string;
+  snapshot: ThreadSnapshot;
+}
+
+export interface WorkspaceScopeInput {
+  threadId?: string | null;
+  workspaceRoot?: string | null;
+}
+
+export interface AllowedPrefixesOverview {
+  workspaceRoot?: string | null;
+  prefixes: string[];
+}
+
+export interface UpdateAllowedPrefixInput {
+  threadId?: string | null;
+  workspaceRoot?: string | null;
+  prefix: string;
+}
+
+export interface BackgroundProcessInfo {
+  handleId: string;
+  pid: number;
+  command: string;
+  label?: string | null;
+  cwd: string;
+  status: string;
+  exitCode?: number | null;
+  elapsedMs: number;
+  recentOutput: string;
+}
+
+export interface StopBackgroundProcessInput {
+  threadId?: string | null;
+  workspaceRoot?: string | null;
+  handleId: string;
+}
+
 export interface SubscribeOptions {
   afterSeq?: number;
   threadId?: string;
@@ -850,6 +954,15 @@ export interface SuDexClient {
   cancelQueuedPrompt?(input: CancelQueuedPromptInput): Promise<ThreadSnapshot>;
   forkThread?(input: ForkThreadInput): Promise<ThreadSnapshot>;
   isolateThreadWorktree?(input: IsolateThreadWorktreeInput): Promise<ThreadSnapshot>;
+  mergeThreadWorktree?(input: MergeThreadWorktreeInput): Promise<MergeThreadWorktreeResult>;
+  inspectGitWorkingTree?(input?: InspectGitWorkingTreeInput): Promise<GitWorkingTreeOverview>;
+  commitGitChanges?(input: GitCommitInput): Promise<GitCommitResult>;
+  listAllowedCommandPrefixes?(input?: WorkspaceScopeInput): Promise<AllowedPrefixesOverview>;
+  addAllowedCommandPrefix?(input: UpdateAllowedPrefixInput): Promise<AllowedPrefixesOverview>;
+  removeAllowedCommandPrefix?(input: UpdateAllowedPrefixInput): Promise<AllowedPrefixesOverview>;
+  clearAllowedCommandPrefixes?(input?: WorkspaceScopeInput): Promise<AllowedPrefixesOverview>;
+  listBackgroundProcesses?(input?: WorkspaceScopeInput): Promise<BackgroundProcessInfo[]>;
+  stopBackgroundProcess?(input: StopBackgroundProcessInput): Promise<BackgroundProcessInfo>;
   interruptTurn(threadId: string): Promise<ThreadSnapshot>;
   respondApproval(input: RespondApprovalInput): Promise<ThreadSnapshot>;
   respondUserInput?(input: RespondUserInput): Promise<ThreadSnapshot>;
