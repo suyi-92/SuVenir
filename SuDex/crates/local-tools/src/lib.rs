@@ -1412,6 +1412,147 @@ impl LocalCodingToolProvider {
     }
 }
 
+fn build_referenced_directory_summary(
+    ws_root: &Path,
+    dir_full_path: &Path,
+    norm_dir_with_slash: &str,
+) -> Result<String, String> {
+    const MAX_DIR_SUMMARY_ENTRIES: usize = 60;
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!(
+        "[目录结构摘要: {norm_dir_with_slash}（遍历深度 ≤ 2，自动跳过构建缓存与敏感路径）]"
+    ));
+
+    let mut total_files = 0usize;
+    let mut total_subdirs = 0usize;
+    let mut truncated = false;
+
+    let rd = std::fs::read_dir(dir_full_path)
+        .map_err(|e| format!("读取引用目录失败 ({norm_dir_with_slash})：{e}"))?;
+    let mut top_entries: Vec<std::fs::DirEntry> = rd.filter_map(|e| e.ok()).collect();
+    top_entries.sort_by_key(|e| {
+        let is_file = e.file_type().map(|ft| !ft.is_dir()).unwrap_or(true);
+        (is_file, e.file_name().to_string_lossy().to_ascii_lowercase())
+    });
+
+    'outer: for entry in top_entries {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let entry_path = entry.path();
+        if ft.is_dir() {
+            if should_skip_dir_name(&name)
+                || name.eq_ignore_ascii_case(".ssh")
+                || name.eq_ignore_ascii_case(".gnupg")
+            {
+                continue;
+            }
+            let Ok(rel_sub) = resolve_workspace_path(
+                ws_root,
+                Some(&entry_path.to_string_lossy()),
+                false,
+                AccessMode::Read,
+            ) else {
+                continue;
+            };
+            if is_forbidden_reference_path(&rel_sub.rel_posix) {
+                continue;
+            }
+            if lines.len() >= MAX_DIR_SUMMARY_ENTRIES + 1 {
+                truncated = true;
+                break;
+            }
+            total_subdirs += 1;
+            lines.push(format!("- {name}/"));
+
+            if let Ok(sub_rd) = std::fs::read_dir(&entry_path) {
+                let mut child_entries: Vec<std::fs::DirEntry> =
+                    sub_rd.filter_map(|e| e.ok()).collect();
+                child_entries.sort_by_key(|e| {
+                    let is_file = e.file_type().map(|t| !t.is_dir()).unwrap_or(true);
+                    (is_file, e.file_name().to_string_lossy().to_ascii_lowercase())
+                });
+                for child in child_entries {
+                    let Ok(cft) = child.file_type() else {
+                        continue;
+                    };
+                    if cft.is_symlink() {
+                        continue;
+                    }
+                    let cname = child.file_name().to_string_lossy().into_owned();
+                    let cpath = child.path();
+                    if cft.is_dir() {
+                        if should_skip_dir_name(&cname)
+                            || cname.eq_ignore_ascii_case(".ssh")
+                            || cname.eq_ignore_ascii_case(".gnupg")
+                        {
+                            continue;
+                        }
+                        if lines.len() >= MAX_DIR_SUMMARY_ENTRIES + 1 {
+                            truncated = true;
+                            break 'outer;
+                        }
+                        total_subdirs += 1;
+                        lines.push(format!("  - {cname}/"));
+                    } else if cft.is_file() {
+                        let Ok(rel_c) = resolve_workspace_path(
+                            ws_root,
+                            Some(&cpath.to_string_lossy()),
+                            false,
+                            AccessMode::Read,
+                        ) else {
+                            continue;
+                        };
+                        if is_forbidden_reference_path(&rel_c.rel_posix) {
+                            continue;
+                        }
+                        if lines.len() >= MAX_DIR_SUMMARY_ENTRIES + 1 {
+                            truncated = true;
+                            break 'outer;
+                        }
+                        let sz = std::fs::metadata(&cpath).map(|m| m.len()).unwrap_or(0);
+                        total_files += 1;
+                        lines.push(format!("  - {cname} ({sz} B)"));
+                    }
+                }
+            }
+        } else if ft.is_file() {
+            let Ok(rel_f) = resolve_workspace_path(
+                ws_root,
+                Some(&entry_path.to_string_lossy()),
+                false,
+                AccessMode::Read,
+            ) else {
+                continue;
+            };
+            if is_forbidden_reference_path(&rel_f.rel_posix) {
+                continue;
+            }
+            if lines.len() >= MAX_DIR_SUMMARY_ENTRIES + 1 {
+                truncated = true;
+                break;
+            }
+            let sz = std::fs::metadata(&entry_path).map(|m| m.len()).unwrap_or(0);
+            total_files += 1;
+            lines.push(format!("- {name} ({sz} B)"));
+        }
+    }
+
+    if total_files == 0 && total_subdirs == 0 {
+        lines.push("（目录为空或无可展示普通源码条目）".into());
+    } else {
+        lines.push(format!(
+            "[汇总：已列出 {total_subdirs} 个子目录、{total_files} 个文件{}；如需读取具体源码请调用 file_read]",
+            if truncated { "（超出 60 项上限已截断）" } else { "" }
+        ));
+    }
+    Ok(lines.join("\n"))
+}
+
 impl ToolProvider for LocalCodingToolProvider {
     fn system_instructions(&self) -> Option<String> {
         self.system_instructions_for(None)
@@ -1719,6 +1860,39 @@ impl ToolProvider for LocalCodingToolProvider {
                         && !name.eq_ignore_ascii_case(".ssh")
                         && !name.eq_ignore_ascii_case(".gnupg")
                     {
+                        if depth <= 4 {
+                            if let Ok(rel_dir) = resolve_workspace_path(
+                                ws_root,
+                                Some(&path.to_string_lossy()),
+                                false,
+                                AccessMode::Read,
+                            ) {
+                                if !is_forbidden_reference_path(&rel_dir.rel_posix) {
+                                    let dir_with_slash =
+                                        format!("{}/", rel_dir.rel_posix.trim_end_matches('/'));
+                                    let dir_lower = dir_with_slash.to_ascii_lowercase();
+                                    let dir_name_lower = name.to_ascii_lowercase();
+                                    let clean_needle = needle.trim_end_matches('/');
+                                    if needle.is_empty() {
+                                        if depth <= 1 {
+                                            out.push((1, dir_with_slash));
+                                        }
+                                    } else if needle.ends_with('/') && dir_lower.starts_with(needle) {
+                                        out.push((0, dir_with_slash));
+                                    } else if !clean_needle.is_empty()
+                                        && dir_name_lower == clean_needle
+                                    {
+                                        out.push((0, dir_with_slash));
+                                    } else if !clean_needle.is_empty()
+                                        && dir_name_lower.starts_with(clean_needle)
+                                    {
+                                        out.push((1, dir_with_slash));
+                                    } else if dir_lower.contains(needle) {
+                                        out.push((2, dir_with_slash));
+                                    }
+                                }
+                            }
+                        }
                         walk_files(ws_root, &path, depth + 1, needle, scanned, out);
                     }
                     continue;
@@ -1771,8 +1945,12 @@ impl ToolProvider for LocalCodingToolProvider {
         rel_path: &str,
     ) -> Result<(String, String), String> {
         let root = self.resolve_call_workspace_root(workspace_root)?;
-        reject_lexical_symlinks_under_root(&root, rel_path)?;
-        let resolved = resolve_workspace_path(&root, Some(rel_path), false, AccessMode::Read)?;
+        let trimmed_rel = rel_path.trim().trim_end_matches(['/', '\\']);
+        if trimmed_rel.is_empty() || trimmed_rel == "." {
+            return Err("安全拦截：请指定工作区内的具体文件或子目录路径".into());
+        }
+        reject_lexical_symlinks_under_root(&root, trimmed_rel)?;
+        let resolved = resolve_workspace_path(&root, Some(trimmed_rel), false, AccessMode::Read)?;
         if is_forbidden_reference_path(&resolved.rel_posix) {
             return Err(format!(
                 "安全拦截：禁止通过 @文件 引用敏感或封存路径 ({})",
@@ -1780,9 +1958,14 @@ impl ToolProvider for LocalCodingToolProvider {
             ));
         }
         let meta = std::fs::metadata(&resolved.full_path)
-            .map_err(|e| format!("无法读取引用文件元数据 ({})：{e}", resolved.rel_posix))?;
+            .map_err(|e| format!("无法读取引用路径元数据 ({})：{e}", resolved.rel_posix))?;
+        if meta.is_dir() {
+            let norm_dir = format!("{}/", resolved.rel_posix.trim_end_matches('/'));
+            let summary = build_referenced_directory_summary(&root, &resolved.full_path, &norm_dir)?;
+            return Ok((norm_dir, summary));
+        }
         if !meta.is_file() {
-            return Err(format!("引用目标不是普通文件：{}", resolved.rel_posix));
+            return Err(format!("引用目标不是普通文件或子目录：{}", resolved.rel_posix));
         }
         if meta.len() > MAX_READ_FILE_BYTES {
             return Err(format!(

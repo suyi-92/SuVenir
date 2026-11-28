@@ -527,6 +527,7 @@ impl SuDexRuntime {
             context_label: None,
             referenced_files: Vec::new(),
             attachments: Vec::new(),
+            text_attachments: Vec::new(),
             created_at: now_millis(),
         }];
         let mut sub_continuations: Vec<StoredContinuation> = Vec::new();
@@ -551,6 +552,7 @@ impl SuDexRuntime {
                     context_label: None,
                     referenced_files: Vec::new(),
                     attachments: Vec::new(),
+                    text_attachments: Vec::new(),
                     created_at: now_millis(),
                 });
             }

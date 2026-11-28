@@ -167,6 +167,21 @@ export interface SetThreadPinnedInput {
   pinned: boolean;
 }
 
+export interface RenameThreadInput {
+  threadId: string;
+  title: string;
+}
+
+export interface ExportMarkdownInput {
+  suggestedFilename: string;
+  content: string;
+}
+
+export interface ExportMarkdownResult {
+  saved: boolean;
+  savedPath?: string | null;
+}
+
 export interface ModelSelection {
   providerId: string;
   modelId: string;
@@ -266,6 +281,20 @@ export interface ImageAttachmentMeta {
   previewDataUrl?: string | null;
 }
 
+export interface TextAttachmentInput {
+  name: string;
+  content: string;
+}
+
+export interface TextAttachmentMeta {
+  id: string;
+  name: string;
+  byteLen: number;
+  lineCount: number;
+  previewSnippet: string;
+  spillId?: string | null;
+}
+
 export interface StepUsageStats {
   inputTokens: number;
   cacheReadTokens?: number;
@@ -331,6 +360,7 @@ export type ConversationItem =
       contextLabel: string | null;
       referencedFiles?: string[];
       attachments?: ImageAttachmentMeta[];
+      textAttachments?: TextAttachmentMeta[];
       createdAt: number;
     }
   | {
@@ -446,6 +476,7 @@ export interface QueuedPromptItem {
   referencedFiles?: string[];
   pinnedSkills?: string[];
   attachments?: ImageAttachmentMeta[];
+  textAttachments?: TextAttachmentMeta[];
   reasoningEffort?: ReasoningEffort | null;
   approvalMode?: ApprovalMode | null;
   createdAt: number;
@@ -462,6 +493,7 @@ export interface EnqueuePromptInput {
   referencedFiles?: string[];
   pinnedSkills?: string[];
   attachments?: ImageAttachmentInput[];
+  textAttachments?: TextAttachmentInput[];
 }
 
 export interface CancelQueuedPromptInput {
@@ -596,6 +628,7 @@ export interface StartTurnInput {
   referencedFiles?: string[];
   pinnedSkills?: string[];
   attachments?: ImageAttachmentInput[];
+  textAttachments?: TextAttachmentInput[];
 }
 
 export type StartTurnOutcome =
@@ -983,6 +1016,7 @@ export interface SuDexClient {
   openThread(threadId: string): Promise<ThreadSnapshot>;
   deleteThread(threadId: string): Promise<void>;
   setThreadPinned?(input: SetThreadPinnedInput): Promise<ThreadSummary>;
+  renameThread?(input: RenameThreadInput): Promise<ThreadSummary>;
   startTurn(input: StartTurnInput): Promise<StartTurnOutcome>;
   enqueuePrompt?(input: EnqueuePromptInput): Promise<ThreadSnapshot>;
   cancelQueuedPrompt?(input: CancelQueuedPromptInput): Promise<ThreadSnapshot>;
@@ -1005,6 +1039,8 @@ export interface SuDexClient {
   pickWorkspaceFolder?(): Promise<string | null>;
   listWorkspaceFiles?(query: string, limit?: number): Promise<string[]>;
   pickImageFiles?(): Promise<ImageAttachmentInput[]>;
+  pickTextFiles?(): Promise<TextAttachmentInput[]>;
+  exportMarkdownFile?(input: ExportMarkdownInput): Promise<ExportMarkdownResult>;
   compactThread?(input: CompactThreadInput): Promise<CompactThreadResult>;
   undoActionEdit?(input: UndoActionInput): Promise<ThreadSnapshot>;
   revertFile?(input: RevertFileInput): Promise<RevertFileResult>;

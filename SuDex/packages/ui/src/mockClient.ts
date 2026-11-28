@@ -20,6 +20,8 @@ import type {
   ConversationItem,
   CreateThreadInput,
   EnqueuePromptInput,
+  ExportMarkdownInput,
+  ExportMarkdownResult,
   FetchModelsResult,
   FetchProviderModelsInput,
   FileChangeSource,
@@ -59,6 +61,7 @@ import type {
   QueuedPromptItem,
   ReadFilePreviewInput,
   ReasoningEffort,
+  RenameThreadInput,
   RespondApprovalInput,
   RespondUserInput,
   RevertFileInput,
@@ -80,6 +83,8 @@ import type {
   SubscribeOptions,
   SuDexClient,
   TestProviderDraftInput,
+  TextAttachmentInput,
+  TextAttachmentMeta,
   ThreadSnapshot,
   ThreadSummary,
   TodoItem,
@@ -106,6 +111,9 @@ const SAMPLE_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 const MOCK_WORKSPACE_FILES: readonly string[] = [
+  'src/',
+  'packages/ui/src/',
+  'crates/runtime/',
   'src/App.tsx',
   'src/SessionLatencyHint.tsx',
   'packages/ui/src/SuDexPanel.tsx',
@@ -924,6 +932,9 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         for (const att of it.attachments ?? []) {
           itemTok += 1024 + estimateMockTokens(att.name);
         }
+        for (const tatt of it.textAttachments ?? []) {
+          itemTok += Math.min(3000, Math.ceil(tatt.byteLen / 4)) + estimateMockTokens(tatt.name);
+        }
       } else if (it.kind === 'assistantMessage' && it.text.trim()) {
         activeMessageCount += 1;
         itemTok += estimateMockTokens(it.text) + 6;
@@ -1131,6 +1142,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
     };
   }
 
+  const mockTextAttachmentContents = new Map<string, string>();
+
   function parseMockAttachments(rawAttachments: ImageAttachmentInput[]): ImageAttachmentMeta[] {
     if (rawAttachments.length > 4) throw new Error('单轮最多附加 4 张图片');
     const allowedMimes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
@@ -1148,6 +1161,51 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         mimeType: mime,
         byteLen: Math.floor((rawB64.length * 3) / 4),
         previewDataUrl: `data:${mime};base64,${rawB64}`,
+      };
+    });
+  }
+
+  function parseMockTextAttachments(
+    rawTextAttachments: TextAttachmentInput[],
+  ): TextAttachmentMeta[] {
+    if (rawTextAttachments.length > 4) {
+      throw new Error('单轮最多附加 4 个文本或日志文件');
+    }
+    return rawTextAttachments.map((item, idx) => {
+      const cleanName = (item.name || `attachment-${idx + 1}.txt`)
+        .trim()
+        .replace(/\\/g, '/')
+        .split('/')
+        .pop()
+        ?.trim() ?? '';
+      if (!cleanName) {
+        throw new Error('附加的文本文件名称不能为空');
+      }
+      if (isMockSecretPath(cleanName)) {
+        throw new Error(`安全拦截：禁止附加疑似密钥或敏感凭据文件「${cleanName}」`);
+      }
+      if (item.content.includes('\0')) {
+        throw new Error(`安全拒绝：文件「${cleanName}」包含二进制数据，仅支持纯文本与日志文件`);
+      }
+      const normalized = item.content.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+      const byteLen = new TextEncoder().encode(normalized).length;
+      if (byteLen === 0) {
+        throw new Error(`附加的文本文件「${cleanName}」内容为空`);
+      }
+      if (byteLen > 512 * 1024) {
+        throw new Error(`文本附件「${cleanName}」体积超出 512 KiB 安全上限`);
+      }
+      const lineCount = Math.max(1, normalized.split('\n').length);
+      const id = `tatt-${Date.now()}-${idx}`;
+      const spillId = byteLen > 12 * 1024 ? `txtatt-${computeMockHash(`${cleanName}\n${normalized}`).slice(0, 20)}` : null;
+      mockTextAttachmentContents.set(id, normalized);
+      return {
+        id,
+        name: cleanName,
+        byteLen,
+        lineCount,
+        previewSnippet: normalized.slice(0, 240),
+        spillId,
       };
     });
   }
@@ -1176,6 +1234,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         contextLabel: steerCtxParts.length > 0 ? steerCtxParts.join(' · ') : null,
         referencedFiles: s.referencedFiles ?? [],
         attachments: s.attachments ?? [],
+        textAttachments: s.textAttachments ?? [],
         createdAt: Date.now(),
       };
       t.items.push(steerUserItem);
@@ -1203,6 +1262,12 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       mimeType: att.mimeType,
       base64Data: att.previewDataUrl?.split(';base64,')[1] ?? '',
     }));
+    const rebuiltTextAttachments: TextAttachmentInput[] = (next.textAttachments ?? []).map(
+      (ta) => ({
+        name: ta.name,
+        content: mockTextAttachmentContents.get(ta.id) ?? ta.previewSnippet,
+      }),
+    );
     setTimeout(() => {
       if (runningTimers.has(t.id) || !threads.has(t.id)) return;
       void clientApi
@@ -1216,6 +1281,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           referencedFiles: next.referencedFiles ?? [],
           pinnedSkills: next.pinnedSkills ?? [],
           attachments: rebuiltAttachments,
+          textAttachments: rebuiltTextAttachments,
         })
         .catch(() => {});
     }, 15);
@@ -1643,6 +1709,24 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       return summary;
     },
 
+    async renameThread(input: RenameThreadInput): Promise<ThreadSummary> {
+      const t = threads.get(input.threadId);
+      if (!t) throw new Error(`未找到会话：${input.threadId}`);
+      const cleanTitle = input.title
+        .replace(/[\x00-\x1F\x7F]/g, ' ')
+        .trim()
+        .replace(/\s+/g, ' ')
+        .slice(0, 80);
+      if (!cleanTitle) {
+        throw new Error('会话标题不能为空');
+      }
+      t.title = cleanTitle;
+      t.updatedAt = Date.now();
+      const summary = toSummary(t);
+      emit(t.id, { type: 'threadSummaryUpdated', summary });
+      return summary;
+    },
+
     async selectModel(input: SelectModelInput): Promise<SelectModelResult> {
       const t = threads.get(input.threadId);
       if (!t) throw new Error(`未找到会话：${input.threadId}`);
@@ -1742,12 +1826,16 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       if (!t) throw new Error(`未找到会话：${input.threadId}`);
       const text = input.text.trim();
       const rawAttachments = input.attachments ?? [];
-      if (!text && rawAttachments.length === 0) throw new Error('发送内容不能为空');
+      const rawTextAttachments = input.textAttachments ?? [];
+      if (!text && rawAttachments.length === 0 && rawTextAttachments.length === 0) {
+        throw new Error('发送内容不能为空');
+      }
       const referencedFiles = (input.referencedFiles ?? [])
         .map((p) => p.trim())
         .filter(Boolean)
         .slice(0, 6);
       const savedAttachments = parseMockAttachments(rawAttachments);
+      const savedTextAttachments = parseMockTextAttachments(rawTextAttachments);
 
       const existing = t.turns.find((tr) => tr.clientCommandId === input.clientCommandId);
       if (existing) {
@@ -1802,7 +1890,12 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         } else if (isSlashInit) {
           t.title = '初始化项目 AGENTS.md';
         } else {
-          const firstLine = (text || `图片 · ${savedAttachments[0]?.name ?? '附件'}`).split('\n')[0].trim();
+          const fallbackName = savedAttachments[0]
+            ? `图片 · ${savedAttachments[0].name}`
+            : savedTextAttachments[0]
+              ? `日志 · ${savedTextAttachments[0].name}`
+              : '新对话';
+          const firstLine = (text || fallbackName).split('\n')[0]!.trim();
           t.title = firstLine.length > 26 ? `${firstLine.slice(0, 26)}…` : firstLine;
         }
       }
@@ -1845,6 +1938,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         contextLabel: effectiveUserContextLabel,
         referencedFiles,
         attachments: savedAttachments,
+        textAttachments: savedTextAttachments.length > 0 ? savedTextAttachments : undefined,
         createdAt: now,
       };
       const assistantId = nextId('item');
@@ -1893,6 +1987,113 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           emit(t.id, { type: 'itemUpserted', item: swItem });
         }
       };
+
+      if (text.includes('[retry-429]') || text.includes('[auto-compact]')) {
+        const runBatch8ResilienceFlow = async () => {
+          if (cancelled) return;
+          if (text.includes('[auto-compact]')) {
+            const beforeItemsCount = Math.max(2, t.items.length - 2);
+            t.compactionCutoffIndex = Math.max(0, t.items.length - 2);
+            t.compactionSummary = `自动阈值压缩摘要：已归纳此前 ${beforeItemsCount} 条历史上下文事实，原对话记录在本地无损保留。`;
+            const autoCompactNotice: ConversationItem = {
+              kind: 'systemNotice',
+              id: nextId('item'),
+              turnId: turn.id,
+              tone: 'info',
+              text: `上下文已达 90% 自动压缩水位线，已自动提炼此前 ${beforeItemsCount} 条历史摘要并将窗口占比收敛至安全区间。`,
+              createdAt: Date.now(),
+            };
+            t.items.push(autoCompactNotice);
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(autoCompactNotice) });
+          }
+
+          if (text.includes('[retry-429]')) {
+            const retryNoticeId = nextId('item');
+            const retryNotice: ConversationItem = {
+              kind: 'systemNotice',
+              id: retryNoticeId,
+              turnId: turn.id,
+              tone: 'warning',
+              text: '上游服务瞬态繁忙（HTTP 429 频率限流），将在 350ms 后自动进行第 1/3 次重连…',
+              createdAt: Date.now(),
+            };
+            t.items.push(retryNotice);
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(retryNotice) });
+            await new Promise((r) => setTimeout(r, Math.max(30, chunkDelayMs * 2)));
+            if (cancelled) return;
+            retryNotice.tone = 'info';
+            retryNotice.text = '上游瞬态抖动已恢复（第 1 次重试成功），继续生成回复';
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(retryNotice) });
+          }
+
+          const target = t.items.find(
+            (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
+              it.kind === 'assistantMessage' && it.id === assistantId,
+          );
+          if (target) {
+            const dirRefs = referencedFiles.filter((r) => r.endsWith('/'));
+            const textAttNote =
+              savedTextAttachments.length > 0
+                ? `\n- **文本附件**：已解析 ${savedTextAttachments.map((a) => `\`${a.name}\` (${a.lineCount} 行${a.spillId ? `, spill_id=${a.spillId}` : ''})`).join('、')}。`
+                : '';
+            const dirNote =
+              dirRefs.length > 0
+                ? `\n- **目录结构摘要**：已注入 ${dirRefs.map((d) => `\`@${d}\``).join('、')} 的受界两层目录树。`
+                : '';
+            target.text = [
+              '### 长程韧性自愈验证完成',
+              text.includes('[retry-429]')
+                ? '- **瞬态限流退避重连**：检测到上游 `HTTP 429` 后自动按 `Retry-After` 退避并在第 1 次重连恢复流式输出。'
+                : '',
+              text.includes('[auto-compact]')
+                ? '- **自动阈值压缩**：已在步前达到 90% 水位线时无感完成历史摘要收敛。'
+                : '',
+              textAttNote,
+              dirNote,
+            ]
+              .filter(Boolean)
+              .join('\n');
+            target.streaming = false;
+            target.usage = {
+              inputTokens: 410,
+              cacheReadTokens: 1360,
+              outputTokens: 142,
+              ttftMs: 42,
+              durationMs: 220,
+            };
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(target) });
+          }
+          turn.status = 'completed';
+          turn.finishedAt = Date.now();
+          t.updatedAt = turn.finishedAt;
+          runningTimers.delete(t.id);
+          emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+          finalizePendingSwitch();
+          emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+          drainNextFollowUpIfIdle(t);
+        };
+
+        runningTimers.set(t.id, {
+          turnId: turn.id,
+          cancel: () => {
+            cancelled = true;
+            if (timerId !== null) clearTimeout(timerId);
+            turn.status = 'cancelled';
+            turn.error = '用户已停止生成';
+            turn.finishedAt = Date.now();
+            t.updatedAt = turn.finishedAt;
+            runningTimers.delete(t.id);
+            emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+            emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+          },
+        });
+        timerId = setTimeout(() => void runBatch8ResilienceFlow(), Math.max(15, chunkDelayMs));
+        return {
+          status: 'started',
+          turn: { ...turn },
+          snapshot: toSnapshot(t),
+        };
+      }
 
       if (isSlashReview || isSlashInit || text.includes('[bg-dev]') || text.includes('[git-dirty]')) {
         const runBatch6Flow = () => {
@@ -4060,7 +4261,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       if (!t) throw new Error(`未找到会话：${input.threadId}`);
       const text = input.text.trim();
       const rawAttachments = input.attachments ?? [];
-      if (!text && rawAttachments.length === 0) {
+      const rawTextAttachments = input.textAttachments ?? [];
+      if (!text && rawAttachments.length === 0 && rawTextAttachments.length === 0) {
         throw new Error('发送内容不能为空');
       }
       if (!runningTimers.has(t.id)) {
@@ -4074,6 +4276,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           referencedFiles: input.referencedFiles ?? [],
           pinnedSkills: input.pinnedSkills ?? [],
           attachments: rawAttachments,
+          textAttachments: rawTextAttachments,
         });
         if (out.status === 'destinationConsentRequired') {
           throw new Error(`需要确认发送至外部服务商「${out.providerName}」（${out.endpoint}）`);
@@ -4092,6 +4295,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         .filter(Boolean)
         .slice(0, 4);
       const savedAttachments = parseMockAttachments(rawAttachments);
+      const savedTextAttachments = parseMockTextAttachments(rawTextAttachments);
       const mode: InboxDeliveryMode = input.mode === 'steer' ? 'steer' : 'followUp';
       const item: QueuedPromptItem = {
         id: nextId('queue'),
@@ -4103,6 +4307,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         referencedFiles,
         pinnedSkills,
         attachments: savedAttachments,
+        textAttachments: savedTextAttachments.length > 0 ? savedTextAttachments : undefined,
         reasoningEffort: input.reasoningEffort ?? null,
         approvalMode: input.approvalMode ?? null,
         createdAt: Date.now(),
@@ -4647,17 +4852,28 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
     },
 
     async listWorkspaceFiles(query: string, limit = 20): Promise<string[]> {
-      const needle = query.trim().toLowerCase();
+      const needle = query.trim().replace(/\\/g, '/').toLowerCase();
       const maxOut = Math.min(30, Math.max(1, limit));
       const matched = MOCK_WORKSPACE_FILES.filter((p) =>
         needle ? p.toLowerCase().includes(needle) : true,
       );
       matched.sort((a, b) => {
-        const aName = a.split('/').pop()?.toLowerCase() ?? a;
-        const bName = b.split('/').pop()?.toLowerCase() ?? b;
-        const aRank = needle && aName.startsWith(needle) ? 0 : needle && aName.includes(needle) ? 1 : 2;
-        const bRank = needle && bName.startsWith(needle) ? 0 : needle && bName.includes(needle) ? 1 : 2;
-        return aRank - bRank || a.localeCompare(b);
+        const rankEntry = (entry: string) => {
+          const lower = entry.toLowerCase();
+          const isDir = entry.endsWith('/');
+          const clean = isDir ? entry.slice(0, -1) : entry;
+          const cleanLower = clean.toLowerCase();
+          const base = clean.split('/').pop()?.toLowerCase() ?? cleanLower;
+          if (!needle) return isDir ? 1 : 0;
+          if (lower === needle || cleanLower === needle) return 0;
+          if (isDir && (needle.endsWith('/') || needle === base)) {
+            return lower.startsWith(needle) ? 1 : 2;
+          }
+          if (!isDir && base.startsWith(needle)) return 1;
+          if (!isDir && base.includes(needle)) return 2;
+          return isDir ? 3 : 4;
+        };
+        return rankEntry(a) - rankEntry(b) || a.length - b.length || a.localeCompare(b);
       });
       return matched.slice(0, maxOut);
     },
@@ -4670,6 +4886,32 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           base64Data: SAMPLE_PNG_BASE64,
         },
       ];
+    },
+
+    async pickTextFiles(): Promise<TextAttachmentInput[]> {
+      return [
+        {
+          name: 'panic-backtrace.log',
+          content: [
+            '[2026-11-28T19:42:08Z ERROR sudex_runtime] upstream gateway transient 503',
+            'thread "tokio-runtime-worker" survived via retry #1 (backoff=350ms)',
+            'at crates/runtime/src/providers.rs:584',
+          ].join('\n'),
+        },
+      ];
+    },
+
+    async exportMarkdownFile(input: ExportMarkdownInput): Promise<ExportMarkdownResult> {
+      const safeName =
+        input.suggestedFilename
+          .replace(/[<>:"/\\|?*\x00-\x1F]/g, '-')
+          .trim() || 'sudex-session.md';
+      const finalName = safeName.toLowerCase().endsWith('.md') ? safeName : `${safeName}.md`;
+      const savedPath = `D:\\SuMeshing\\SuVenir\\SuDex\\exports\\${finalName}`;
+      return {
+        saved: true,
+        savedPath,
+      };
     },
 
     async compactThread(input: CompactThreadInput): Promise<CompactThreadResult> {

@@ -12,6 +12,8 @@ import {
   type CompactThreadResult,
   type CreateThreadInput,
   type EnqueuePromptInput,
+  type ExportMarkdownInput,
+  type ExportMarkdownResult,
   type FetchModelsResult,
   type FetchProviderModelsInput,
   type FilePreviewResult,
@@ -36,6 +38,7 @@ import {
   type ProviderProfile,
   type ProviderTestResult,
   type ReadFilePreviewInput,
+  type RenameThreadInput,
   type RespondApprovalInput,
   type RespondUserInput,
   type RevertFileInput,
@@ -55,6 +58,7 @@ import {
   type SubscribeOptions,
   type SuDexClient,
   type TestProviderDraftInput,
+  type TextAttachmentInput,
   type ThreadSnapshot,
   type ThreadSummary,
   type UndoActionInput,
@@ -98,6 +102,9 @@ export function createTauriSuDexClient(): SuDexClient {
     },
     setThreadPinned(input: SetThreadPinnedInput) {
       return invoke<ThreadSummary>('sudex_set_thread_pinned', { input });
+    },
+    renameThread(input: RenameThreadInput) {
+      return invoke<ThreadSummary>('sudex_rename_thread', { input });
     },
     startTurn(input: StartTurnInput) {
       return invoke<StartTurnOutcome>('sudex_start_turn', { input });
@@ -164,6 +171,12 @@ export function createTauriSuDexClient(): SuDexClient {
     },
     pickImageFiles() {
       return invoke<ImageAttachmentInput[]>('sudex_pick_image_files');
+    },
+    pickTextFiles() {
+      return invoke<TextAttachmentInput[]>('sudex_pick_text_files');
+    },
+    exportMarkdownFile(input: ExportMarkdownInput) {
+      return invoke<ExportMarkdownResult>('sudex_export_markdown_file', { input });
     },
     compactThread(input: CompactThreadInput) {
       return invoke<CompactThreadResult>('sudex_compact_thread', { input });

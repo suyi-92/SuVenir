@@ -334,7 +334,7 @@ pub fn execute_builtin_tool_output_read(
 }
 
 fn is_valid_spill_id(id: &str) -> bool {
-    id.starts_with("spill-")
+    (id.starts_with("spill-") || id.starts_with("txtatt-"))
         && id.len() >= 10
         && id.len() <= 128
         && id

@@ -38,7 +38,9 @@ use crate::mcp::{
 };
 use crate::providers::{
     fetch_models_from_endpoint_with_fallback, probe_endpoint_with_fallback,
-    stream_provider_response_with_reasoning_and_fallback, CompletedToolCall, StreamTermination,
+    stream_provider_response_with_options_and_retry,
+    stream_provider_response_with_reasoning_and_fallback, CompletedToolCall, StreamProviderOptions,
+    StreamTermination,
 };
 use crate::shared_providers::{
     providers_differ_from_defaults, SharedProvidersTracker, SharedReadError,
@@ -78,11 +80,12 @@ use sudex_protocol::{
     McpToolInfo, McpTransportKind, MergeThreadWorktreeInput, MergeThreadWorktreeResult,
     ModelSelection, NoticeTone, OperationState, PreviewFileApplyInput, PreviewFileApplyResult,
     PromptPreset, PromptsOverview, ProviderProfile, ProviderTestResult, QueuedPromptItem,
-    ReadFilePreviewInput, ReasoningEffort, RespondApprovalInput, RespondUserInput, RevertFileInput,
-    RevertFileResult, RuntimeEvent, RuntimeEventPayload, SaveMcpServerInput, SavePromptPresetInput,
-    SaveProviderInput, SelectModelInput, SelectModelResult, SetWorkspaceInput, SkillEntry,
-    SkillsOverview, StartTurnInput, StartTurnOutcome, StopBackgroundProcessInput,
-    TestProviderDraftInput, ThreadSnapshot, ThreadSummary, TodoItem, TodoStatus, TurnRecord,
+    ReadFilePreviewInput, ReasoningEffort, RenameThreadInput, RespondApprovalInput,
+    RespondUserInput, RevertFileInput, RevertFileResult, RuntimeEvent, RuntimeEventPayload,
+    SaveMcpServerInput, SavePromptPresetInput, SaveProviderInput, SelectModelInput,
+    SelectModelResult, SetWorkspaceInput, SkillEntry, SkillsOverview, StartTurnInput,
+    StartTurnOutcome, StopBackgroundProcessInput, TestProviderDraftInput, TextAttachmentInput,
+    TextAttachmentMeta, ThreadSnapshot, ThreadSummary, TodoItem, TodoStatus, TurnRecord,
     TurnStatus, UndoActionInput, UndoTurnInput, UndoTurnResult, UpdateAllowedPrefixInput,
     UpdateThreadSettingsInput, WorkspaceInfo, WorkspaceScopeInput,
 };
@@ -97,7 +100,39 @@ const ACTION_DELTA_THROTTLE_MS: u64 = 50;
 const ACTION_DELTA_THROTTLE_BYTES: usize = 1024;
 const COMPACTION_MODEL_TIMEOUT_SECS: u64 = 20;
 const AUTO_COMPACT_PRESSURE_PERCENT: u8 = 90;
-const MAX_PARALLEL_READONLY_TOOLS: usize = 4;
+pub const MAX_PARALLEL_READONLY_TOOLS: usize = 6;
+pub const MAX_TEXT_ATTACHMENTS_PER_TURN: usize = 4;
+pub const MAX_TEXT_ATTACHMENT_BYTES: usize = 512 * 1024;
+const INLINE_TEXT_ATTACHMENT_BYTES: usize = 12 * 1024;
+const TEXT_ATTACHMENT_HEAD_BYTES: usize = 6 * 1024;
+const TEXT_ATTACHMENT_TAIL_BYTES: usize = 4 * 1024;
+
+pub fn is_forbidden_text_attachment_filename(name: &str) -> bool {
+    let trimmed = name.trim().replace('\\', "/");
+    let base = trimmed.rsplit('/').next().unwrap_or(&trimmed).trim();
+    if base.is_empty() {
+        return true;
+    }
+    let lower = base.to_ascii_lowercase();
+    lower == ".env"
+        || lower.starts_with(".env.")
+        || lower == ".envrc"
+        || lower.starts_with(".env_")
+        || lower.starts_with(".env-")
+        || lower.ends_with(".pem")
+        || lower.ends_with(".key")
+        || lower.ends_with(".pfx")
+        || lower.ends_with(".p12")
+        || lower.ends_with(".kdbx")
+        || lower.starts_with("id_rsa")
+        || lower.starts_with("id_ed25519")
+        || lower.starts_with("id_ecdsa")
+        || lower == "credentials.json"
+        || lower == "secrets.json"
+        || lower == ".npmrc"
+        || lower == ".netrc"
+        || lower == ".pypirc"
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AutoCompactTrigger {
@@ -606,6 +641,7 @@ pub struct SuDexRuntime {
     http_h1: reqwest::Client,
     http_loopback: reqwest::Client,
     allow_loopback_web_fetch_for_tests: AtomicBool,
+    retry_base_backoff_ms_for_tests: AtomicU64,
     seq_counter: AtomicU64,
     id_counter: AtomicU64,
     event_ring: Mutex<VecDeque<RuntimeEvent>>,
@@ -788,6 +824,7 @@ impl SuDexRuntime {
             http_h1,
             http_loopback,
             allow_loopback_web_fetch_for_tests: AtomicBool::new(false),
+            retry_base_backoff_ms_for_tests: AtomicU64::new(0),
             seq_counter: AtomicU64::new(0),
             id_counter: AtomicU64::new(1),
             event_ring: Mutex::new(VecDeque::with_capacity(EVENT_RING_CAPACITY)),
@@ -799,6 +836,129 @@ impl SuDexRuntime {
     pub fn set_allow_loopback_web_fetch_for_tests(&self, allow: bool) {
         self.allow_loopback_web_fetch_for_tests
             .store(allow, Ordering::Release);
+    }
+
+    pub fn set_retry_base_backoff_ms_for_tests(&self, backoff_ms: u64) {
+        self.retry_base_backoff_ms_for_tests
+            .store(backoff_ms, Ordering::Release);
+    }
+
+    fn persist_and_prepare_text_attachments(
+        &self,
+        inputs: &[TextAttachmentInput],
+    ) -> Result<Vec<TextAttachmentMeta>, String> {
+        if inputs.len() > MAX_TEXT_ATTACHMENTS_PER_TURN {
+            return Err(format!(
+                "单轮最多附加 {MAX_TEXT_ATTACHMENTS_PER_TURN} 个文本或日志文件，请移除多余附件后再发送"
+            ));
+        }
+        let mut out = Vec::with_capacity(inputs.len());
+        for item in inputs {
+            let clean_name = item
+                .name
+                .trim()
+                .replace('\\', "/")
+                .rsplit('/')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(120)
+                .collect::<String>();
+            if clean_name.is_empty() {
+                return Err("附加的文本文件名称不能为空".into());
+            }
+            if is_forbidden_text_attachment_filename(&clean_name) {
+                return Err(format!(
+                    "安全拦截：禁止附加疑似密钥或敏感凭据文件「{clean_name}」"
+                ));
+            }
+            if item.content.contains('\0') {
+                return Err(format!(
+                    "安全拒绝：文件「{clean_name}」包含二进制 NUL 字节，仅支持纯文本与日志文件"
+                ));
+            }
+            let normalized = item
+                .content
+                .strip_prefix('\u{FEFF}')
+                .unwrap_or(&item.content)
+                .replace("\r\n", "\n");
+            let byte_len = normalized.len();
+            if byte_len == 0 {
+                return Err(format!("附加的文本文件「{clean_name}」内容为空"));
+            }
+            if byte_len > MAX_TEXT_ATTACHMENT_BYTES {
+                return Err(format!(
+                    "文本附件「{clean_name}」体积超出 512 KiB 安全上限，请截取关键报错段落或通过工作区文件读取"
+                ));
+            }
+            let line_count = normalized.lines().count().max(1);
+            let mut hasher = Sha256::new();
+            hasher.update(clean_name.as_bytes());
+            hasher.update(b"\n");
+            hasher.update(normalized.as_bytes());
+            let hex = format!("{:x}", hasher.finalize());
+            let spill_id = format!("txtatt-{}", &hex[..20]);
+            let persisted_spill = if self.spills.write_full(&spill_id, &normalized).is_ok() {
+                Some(spill_id)
+            } else {
+                None
+            };
+            let preview_snippet: String = normalized.chars().take(240).collect();
+            out.push(TextAttachmentMeta {
+                id: format!("tatt-{}", &hex[..16]),
+                name: clean_name,
+                byte_len,
+                line_count,
+                preview_snippet,
+                spill_id: persisted_spill,
+            });
+        }
+        Ok(out)
+    }
+
+    fn build_text_attachment_context_block(&self, meta: &TextAttachmentMeta) -> String {
+        let loaded = meta
+            .spill_id
+            .as_deref()
+            .and_then(|sid| self.spills.load_full(sid).ok());
+        let body = loaded.as_deref().unwrap_or(&meta.preview_snippet);
+        if body.len() <= INLINE_TEXT_ATTACHMENT_BYTES {
+            return format!(
+                "[附加文本文件: {} ({} 行, {} B)]\n{}",
+                meta.name, meta.line_count, meta.byte_len, body
+            );
+        }
+        let mut head_end = TEXT_ATTACHMENT_HEAD_BYTES.min(body.len());
+        while head_end > 0 && !body.is_char_boundary(head_end) {
+            head_end -= 1;
+        }
+        let mut tail_start = body.len().saturating_sub(TEXT_ATTACHMENT_TAIL_BYTES);
+        while tail_start < body.len() && !body.is_char_boundary(tail_start) {
+            tail_start += 1;
+        }
+        let head = &body[..head_end];
+        let tail = if tail_start > head_end {
+            &body[tail_start..]
+        } else {
+            ""
+        };
+        match meta.spill_id.as_deref() {
+            Some(sid) => format!(
+                "[附加大日志文件: {} (共 {} 行 / {} 字节) | spill_id={sid}]\n\
+                 提示：为保护上下文窗口，此处仅内联首尾关键片段；如需检索中段堆栈或按行分页查看完整日志，请直接调用只读工具 `tool_output_read`(spill_id=\"{sid}\", query=\"...\" 或 start_line=..., end_line=...)。\n\
+                 --- [开头片段] ---\n{head}\n\
+                 --- [中间已折叠，可通过 tool_output_read({sid}) 按需读取] ---\n\
+                 --- [末尾片段] ---\n{tail}",
+                meta.name, meta.line_count, meta.byte_len
+            ),
+            None => format!(
+                "[附加大日志文件: {} (共 {} 行 / {} 字节)]\n\
+                 --- [开头片段] ---\n{head}\n--- [中间省略] ---\n--- [末尾片段] ---\n{tail}",
+                meta.name, meta.line_count, meta.byte_len
+            ),
+        }
     }
 
     fn http_for_endpoint(&self, endpoint: &str) -> &reqwest::Client {
@@ -2228,6 +2388,45 @@ impl SuDexRuntime {
         Ok(summary)
     }
 
+    pub fn rename_thread(&self, input: RenameThreadInput) -> Result<ThreadSummary, String> {
+        let normalized: String = input
+            .title
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let clean_title: String = normalized.chars().take(80).collect();
+        if clean_title.trim().is_empty() {
+            return Err("会话标题不能为空".into());
+        }
+
+        let summary = {
+            let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            if guard.store.get_thread_row(&input.thread_id)?.is_none() {
+                return Err(format!("未找到会话：{}", input.thread_id));
+            }
+            guard
+                .store
+                .update_thread_title(&input.thread_id, &clean_title, now_millis())?;
+            let active_st = guard.running_turns.get(&input.thread_id);
+            let running_turn_id = active_st.map(|s| s.turn_id.clone());
+            let has_pending_approval = active_st.is_some_and(|s| s.has_pending_interaction());
+            guard
+                .store
+                .get_thread_summary_ext(&input.thread_id, running_turn_id, has_pending_approval)?
+                .ok_or_else(|| "重命名会话后读取摘要失败".to_string())?
+        };
+        self.emit_event(
+            &input.thread_id,
+            RuntimeEventPayload::ThreadSummaryUpdated {
+                summary: summary.clone(),
+            },
+        );
+        Ok(summary)
+    }
+
     pub fn open_thread(&self, thread_id: &str) -> Result<ThreadSnapshot, String> {
         let sys_instructions = self.compose_system_instructions();
         let mut snapshot = {
@@ -2462,7 +2661,10 @@ impl SuDexRuntime {
         input: StartTurnInput,
     ) -> Result<StartTurnOutcome, String> {
         let prompt_text = input.text.trim();
-        if prompt_text.is_empty() && input.attachments.is_empty() {
+        if prompt_text.is_empty()
+            && input.attachments.is_empty()
+            && input.text_attachments.is_empty()
+        {
             return Err("发送内容不能为空".into());
         }
         let cmd_id = input.client_command_id.trim();
@@ -2489,16 +2691,18 @@ impl SuDexRuntime {
         }
         if clean_refs.len() > MAX_REFERENCED_FILES_PER_TURN {
             return Err(format!(
-                "单轮最多只能引用 {MAX_REFERENCED_FILES_PER_TURN} 个工作区文件"
+                "单轮最多只能引用 {MAX_REFERENCED_FILES_PER_TURN} 个工作区文件或目录"
             ));
         }
 
-        // Validate & persist image attachments outside the SQLite lock (zero base64 inside SQLite!)
+        // Validate & persist image & text attachments outside the SQLite lock
         let mut saved_attachments = Vec::with_capacity(input.attachments.len());
         for att_in in &input.attachments {
             let meta = self.attachments.save_image(att_in)?;
             saved_attachments.push(meta);
         }
+        let saved_text_attachments =
+            self.persist_and_prepare_text_attachments(&input.text_attachments)?;
 
         let clean_pinned_skills = sanitize_pinned_skill_tokens(&input.pinned_skills);
 
@@ -2512,6 +2716,7 @@ impl SuDexRuntime {
             clean_refs,
             clean_pinned_skills,
             saved_attachments,
+            saved_text_attachments,
         )
     }
 
@@ -2597,6 +2802,7 @@ impl SuDexRuntime {
         clean_refs: Vec<String>,
         clean_pinned_skills: Vec<String>,
         saved_attachments: Vec<ImageAttachmentMeta>,
+        saved_text_attachments: Vec<TextAttachmentMeta>,
     ) -> Result<StartTurnOutcome, String> {
         let input = StartTurnInput {
             thread_id: thread_id_in,
@@ -2608,6 +2814,7 @@ impl SuDexRuntime {
             referenced_files: clean_refs.clone(),
             pinned_skills: clean_pinned_skills.clone(),
             attachments: Vec::new(),
+            text_attachments: Vec::new(),
         };
         let prompt_text = input.text.trim();
         let cmd_id = input.client_command_id.trim();
@@ -2636,15 +2843,24 @@ impl SuDexRuntime {
         };
 
         let mut resolved_ref_paths: Vec<String> = Vec::with_capacity(clean_refs.len());
-        let mut ref_context_blocks: Vec<String> = Vec::with_capacity(clean_refs.len() + 2);
+        let mut ref_context_blocks: Vec<String> =
+            Vec::with_capacity(clean_refs.len() + saved_text_attachments.len() + 2);
         for rel in &clean_refs {
             let (norm_rel, excerpt) = self
                 .tools
                 .resolve_referenced_file_in(turn_workspace_root.as_deref(), rel)?;
             if !resolved_ref_paths.contains(&norm_rel) {
+                let kind_label = if norm_rel.ends_with('/') {
+                    "引用目录"
+                } else {
+                    "引用文件"
+                };
                 resolved_ref_paths.push(norm_rel.clone());
-                ref_context_blocks.push(format!("[引用文件: {norm_rel}]\n{excerpt}"));
+                ref_context_blocks.push(format!("[{kind_label}: {norm_rel}]\n{excerpt}"));
             }
+        }
+        for tatt in &saved_text_attachments {
+            ref_context_blocks.push(self.build_text_attachment_context_block(tatt));
         }
 
         // Built-in `/review` and `/init` slash command workflow injection + `$skill` direct Round-0 context
@@ -2851,6 +3067,8 @@ impl SuDexRuntime {
                         derive_thread_title(prompt_text)
                     } else if let Some(first_img) = saved_attachments.first() {
                         derive_thread_title(&format!("图片 · {}", first_img.name))
+                    } else if let Some(first_txt) = saved_text_attachments.first() {
+                        derive_thread_title(&format!("日志 · {}", first_txt.name))
                     } else {
                         "新对话".to_string()
                     })
@@ -2911,6 +3129,7 @@ impl SuDexRuntime {
                 context_label: clean_context_label,
                 referenced_files: resolved_ref_paths,
                 attachments: saved_attachments,
+                text_attachments: saved_text_attachments,
                 created_at: now_ms,
             };
 
@@ -3064,7 +3283,10 @@ impl SuDexRuntime {
         input: EnqueuePromptInput,
     ) -> Result<ThreadSnapshot, String> {
         let prompt_text = input.text.trim();
-        if prompt_text.is_empty() && input.attachments.is_empty() {
+        if prompt_text.is_empty()
+            && input.attachments.is_empty()
+            && input.text_attachments.is_empty()
+        {
             return Err("补充或排队内容不能为空".into());
         }
         let cmd_id = input.client_command_id.trim();
@@ -3087,7 +3309,7 @@ impl SuDexRuntime {
         }
         if clean_refs.len() > MAX_REFERENCED_FILES_PER_TURN {
             return Err(format!(
-                "单条消息最多引用 {MAX_REFERENCED_FILES_PER_TURN} 个工作区文件"
+                "单条消息最多引用 {MAX_REFERENCED_FILES_PER_TURN} 个工作区文件或目录"
             ));
         }
 
@@ -3096,6 +3318,8 @@ impl SuDexRuntime {
             let meta = self.attachments.save_image(att_in)?;
             saved_attachments.push(meta);
         }
+        let saved_text_attachments =
+            self.persist_and_prepare_text_attachments(&input.text_attachments)?;
 
         // Check whether the thread currently has an active running turn; if the turn already
         // finished right before this call arrived, seamlessly start a normal turn immediately!
@@ -3145,6 +3369,7 @@ impl SuDexRuntime {
                 clean_refs,
                 clean_pinned_skills,
                 saved_attachments,
+                saved_text_attachments,
             )? {
                 StartTurnOutcome::Started { snapshot, .. }
                 | StartTurnOutcome::Deduplicated { snapshot, .. } => return Ok(snapshot),
@@ -3179,6 +3404,7 @@ impl SuDexRuntime {
             referenced_files: normalized_refs,
             pinned_skills: clean_pinned_skills,
             attachments: saved_attachments,
+            text_attachments: saved_text_attachments,
             created_at: now_millis(),
         };
 
@@ -3365,9 +3591,17 @@ impl SuDexRuntime {
                 if let Ok((norm_rel, excerpt)) =
                     self.tools.resolve_referenced_file_in(turn_workspace_root, rel)
                 {
+                    let kind_label = if norm_rel.ends_with('/') {
+                        "引用目录"
+                    } else {
+                        "引用文件"
+                    };
                     valid_refs.push(norm_rel.clone());
-                    extra_ref_blocks.push(format!("[引用文件: {norm_rel}]\n{excerpt}"));
+                    extra_ref_blocks.push(format!("[{kind_label}: {norm_rel}]\n{excerpt}"));
                 }
+            }
+            for tatt in &q.text_attachments {
+                extra_ref_blocks.push(self.build_text_attachment_context_block(tatt));
             }
             let (steer_skill_names, steer_skill_blocks) = self.resolve_direct_skills_for_turn(
                 turn_workspace_root,
@@ -3386,6 +3620,7 @@ impl SuDexRuntime {
                 context_label: steer_ctx_label,
                 referenced_files: valid_refs,
                 attachments: q.attachments,
+                text_attachments: q.text_attachments,
                 created_at: now_millis(),
             };
             if let Ok(mut guard) = self.state.lock() {
@@ -4082,6 +4317,7 @@ impl SuDexRuntime {
                     context_label: None,
                     referenced_files: Vec::new(),
                     attachments: Vec::new(),
+                    text_attachments: Vec::new(),
                     created_at: now_millis(),
                 };
                 let compact_sys = "你是负责上下文无损压缩的工程记录员。仅基于给定历史事实提炼工作摘要，不得编造文件或结论，不调用任何工具。";
@@ -4341,6 +4577,7 @@ impl SuDexRuntime {
                 context_label: None,
                 referenced_files: Vec::new(),
                 attachments: Vec::new(),
+                text_attachments: Vec::new(),
                 created_at: now_millis(),
             };
             let compact_sys = "你是负责上下文无损压缩的工程记录员。仅基于给定历史事实提炼工作摘要，不得编造文件或结论，不调用任何工具。";
@@ -5423,12 +5660,20 @@ impl SuDexRuntime {
 
                 let delta_item_id = step_assistant_id.clone();
                 let reasoning_item_id = step_assistant_id.clone();
-                let candidate_outcome = stream_provider_response_with_reasoning_and_fallback(
+                let mut stream_options = StreamProviderOptions::default();
+                let test_backoff_ms = self.retry_base_backoff_ms_for_tests.load(Ordering::Acquire);
+                if test_backoff_ms > 0 {
+                    stream_options.base_backoff_ms = test_backoff_ms;
+                }
+                let mut retry_notice_id: Option<String> = None;
+                let mut retry_count: u32 = 0;
+                let candidate_outcome = stream_provider_response_with_options_and_retry(
                     self.http_for(&provider),
                     self.http_fallback_for(&provider),
                     &provider,
                     api_key.as_deref().map(String::as_str),
                     &compiled.body,
+                    stream_options,
                     &mut cancel_rx,
                     |delta| {
                         if let Ok(mut buf) = live_text.lock() {
@@ -5458,8 +5703,57 @@ impl SuDexRuntime {
                             },
                         );
                     },
+                    |attempt, max_retries, delay_ms, reason| {
+                        retry_count = attempt;
+                        let nid = retry_notice_id
+                            .get_or_insert_with(|| self.next_id("item"))
+                            .clone();
+                        let wait_label = if delay_ms >= 1000 {
+                            format!("{:.1}s", (delay_ms as f64) / 1000.0)
+                        } else {
+                            format!("{delay_ms}ms")
+                        };
+                        let notice = ConversationItem::SystemNotice {
+                            id: nid,
+                            turn_id: Some(turn_id.clone()),
+                            tone: NoticeTone::Warning,
+                            text: format!(
+                                "上游服务瞬态繁忙（{reason}），将在 {wait_label} 后自动进行第 {attempt}/{max_retries} 次重连…"
+                            ),
+                            created_at: now_millis(),
+                        };
+                        if let Ok(mut guard) = self.state.lock() {
+                            let _ = guard.store.upsert_item(&thread_id, &notice);
+                        }
+                        self.emit_event(&thread_id, RuntimeEventPayload::ItemUpserted { item: notice });
+                    },
                 )
                 .await;
+
+                if retry_count > 0 {
+                    if let (Some(nid), Ok(ref res)) = (retry_notice_id.as_ref(), &candidate_outcome) {
+                        if res.termination == StreamTermination::Completed {
+                            let recovered_notice = ConversationItem::SystemNotice {
+                                id: nid.clone(),
+                                turn_id: Some(turn_id.clone()),
+                                tone: NoticeTone::Info,
+                                text: format!(
+                                    "上游瞬态抖动已恢复（第 {retry_count} 次重试成功），继续生成回复"
+                                ),
+                                created_at: now_millis(),
+                            };
+                            if let Ok(mut guard) = self.state.lock() {
+                                let _ = guard.store.upsert_item(&thread_id, &recovered_notice);
+                            }
+                            self.emit_event(
+                                &thread_id,
+                                RuntimeEventPayload::ItemUpserted {
+                                    item: recovered_notice,
+                                },
+                            );
+                        }
+                    }
+                }
 
                 // 2. Reactive overflow self-healing: if upstream rejected the request due to context length
                 //    before any delta was streamed, compact once and retry this step seamlessly.
@@ -8062,6 +8356,7 @@ impl SuDexRuntime {
                 fu.referenced_files,
                 fu.pinned_skills,
                 fu.attachments,
+                fu.text_attachments,
             );
         }
     }
@@ -9685,6 +9980,7 @@ fn build_deterministic_compaction_summary(
                 text,
                 referenced_files,
                 attachments,
+                text_attachments,
                 ..
             } => {
                 let brief: String = text
@@ -9702,6 +9998,9 @@ fn build_deterministic_compaction_summary(
                 }
                 if !attachments.is_empty() {
                     entry.push_str(&format!("（附图片 {} 张）", attachments.len()));
+                }
+                if !text_attachments.is_empty() {
+                    entry.push_str(&format!("（附文本 {} 份）", text_attachments.len()));
                 }
                 if !entry.trim().is_empty() && goals.len() < 6 {
                     goals.push(format!("- {entry}"));
@@ -10683,6 +10982,7 @@ mod tests {
                     context_label: None,
                     referenced_files: Vec::new(),
                     attachments: Vec::new(),
+                    text_attachments: Vec::new(),
                     created_at: 10_010,
                 },
             )

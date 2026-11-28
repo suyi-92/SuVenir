@@ -17,8 +17,10 @@ SuDex 是基于 Rust + Tauri v2 + SuKit v2 构建的 Windows 原生多协议智�
   - 内置只读上下文隔离的 `delegate_subagent`（`explore` / `review`）、结构化澄清卡片 `ask_user_question`、大于 `16 KiB` 工具输出自动落盘按行翻阅 `SpillStore` / `tool_output_read`。
   - `command_run` 支持 Windows Job Object + `CREATE_NO_WINDOW` 受管子进程树、流式终端输出、后台常驻服务脱离运行与右侧栏实时日志查看及一键终止。
   - 内置只读 `web_fetch` 网页文档提取，强制 `https://`、DNS 解析结果全量公网 IP 校验与固定（拦截环回、私网、云元数据 `169.254.169.254` 及 IPv4-mapped IPv6 重绑定）并按域名粒度发起内联授权。
-- **三协议原生续接、Token 缓存账单与高频键盘工作流**：
+- **三协议原生续接、长程韧性自愈与高频键盘工作流**：
   - 原生适配 OpenAI Responses（`/v1/responses`）、Anthropic Messages（`/v1/messages`）与 OpenAI Chat Completions 兼容接口；`items` 与 `provider_continuations` 物理分表，同会话跨模型切换自动轮换 `segment_id` 安全降级。
+  - 长程运行韧性：达到有效窗口 `90%` 水位线自动触发无损摘要压缩（`Auto-Compact`），上游返回 `context_length_exceeded` 时同轮自动压缩并无感重发；瞬态 `429` / `502` / `503` / `504` 与网关连接抖动支持解析 `Retry-After` 指数退避自动重连（上限 3 次，等待期间点击停止毫秒级立即中断）；同拍只读工具批次最高 `6` 路并发执行并按确定性顺序入库。
+  - 多源输入与日常会话管理：支持纯文本/报错日志拖拽与选择附加（硬拦截 `.env`/私钥，`> 12 KiB` 大日志自动落盘 `SpillStore` 折叠首尾并支持 `tool_output_read` 按行检索）、`@目录/` 两层受界目录树摘要引用、会话内联重命名（同步更新 FTS5 全文检索索引）及会话导出为本地 `.md` 文件。
   - 支持 API 真实 Token 锚定、KV 缓存命中率、预估费用与缓存节省金额核算（支持网关自定义计费倍率及本地回环免计费识别）。
   - 内置 `Ctrl+K` 全局命令面板、`Ctrl+F` 会话内全文查找（自动展开折叠执行组定位匹配项）、`Ctrl+H` SQLite FTS5 `trigram` + 中文 1～2 字短词毫秒级历史秒搜，以及沙箱化 HTML / SVG / GFM 表格产物预览。
 - **双宿主严格隔离与 SuKit v2 零债务边界**：

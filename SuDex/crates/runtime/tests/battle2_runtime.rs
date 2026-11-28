@@ -997,6 +997,7 @@ fn stale_undo_token_is_stripped_from_snapshot_and_missing_images_emit_placeholde
             byte_len: 128,
             preview_data_url: None,
         }],
+        text_attachments: Vec::new(),
         created_at: 2000,
     };
     let dummy_provider = sudex_protocol::ProviderProfile {

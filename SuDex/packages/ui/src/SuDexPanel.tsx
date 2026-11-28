@@ -11,9 +11,11 @@ import {
   Command,
   Copy,
   CornerDownRight,
+  Download,
   Eye,
   FileCode2,
   FileDiff,
+  FileText,
   Folder,
   FolderOpen,
   GitBranch,
@@ -133,6 +135,8 @@ import type {
   ReasoningEffort,
   RuntimeEvent,
   SkillEntry,
+  TextAttachmentInput,
+  TextAttachmentMeta,
   UserQuestionAnswer,
   SkillsOverview,
   SuDexClient,
@@ -558,8 +562,75 @@ const ALLOWED_IMAGE_MIMES = new Set([
 ]);
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGES_PER_TURN = 4;
+const MAX_TEXT_ATTACHMENTS_PER_TURN = 4;
+const MAX_TEXT_ATTACHMENT_BYTES = 512 * 1024;
 const MAX_REFERENCED_FILES = 6;
 const TRANSCRIPT_WINDOW_SIZE = 60;
+
+function isForbiddenTextAttachmentName(rawName: string): boolean {
+  const base = (rawName.trim().replace(/\\/g, '/').split('/').pop() ?? '').trim().toLowerCase();
+  if (!base) return true;
+  if (
+    base === '.env' ||
+    base === '.envrc' ||
+    base.startsWith('.env_') ||
+    (base.startsWith('.env.') &&
+      base !== '.env.example' &&
+      base !== '.env.sample' &&
+      base !== '.env.template')
+  ) {
+    return true;
+  }
+  return (
+    base === 'id_rsa' ||
+    base.startsWith('id_rsa.') ||
+    base === 'id_ed25519' ||
+    base.startsWith('id_ed25519.') ||
+    base === 'id_ecdsa' ||
+    base === 'credentials.json' ||
+    base === 'auth.json' ||
+    base === '.npmrc' ||
+    base === '.pypirc' ||
+    base === '.netrc' ||
+    base.endsWith('.pem') ||
+    base.endsWith('.key') ||
+    base.endsWith('.pfx') ||
+    base.endsWith('.p12')
+  );
+}
+
+function formatByteSizeShort(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
+function buildThreadMarkdownDocument(snap: ThreadSnapshot): string {
+  const lines: string[] = [`# ${snap.title || 'SuDex 会话'}`, ''];
+  for (const it of snap.items) {
+    if (it.kind === 'userMessage') {
+      lines.push('## 用户', '');
+      const metaParts: string[] = [];
+      if (it.referencedFiles && it.referencedFiles.length > 0) {
+        metaParts.push(`引用：${it.referencedFiles.map((r) => `\`@${r}\``).join(' ')}`);
+      }
+      if (it.textAttachments && it.textAttachments.length > 0) {
+        metaParts.push(
+          `文本附件：${it.textAttachments.map((a) => `\`${a.name}\` (${a.lineCount} 行)`).join('、')}`,
+        );
+      }
+      if (metaParts.length > 0) {
+        lines.push(`> ${metaParts.join(' · ')}`, '');
+      }
+      if (it.text.trim()) {
+        lines.push(it.text, '');
+      }
+    } else if (it.kind === 'assistantMessage' && it.text.trim()) {
+      lines.push(`## SuDex (${it.modelId})`, '', it.text, '');
+    }
+  }
+  return lines.join('\n').trim();
+}
 
 interface SlashCommandDef {
   command: string;
@@ -581,11 +652,18 @@ interface PendingImageAttachment extends ImageAttachmentInput {
   previewDataUrl: string;
 }
 
+interface PendingTextAttachment extends TextAttachmentInput {
+  id: string;
+  byteLen: number;
+  lineCount: number;
+}
+
 interface SessionDraftEntry {
   text: string;
   referencedFiles: string[];
   pinnedSkills: string[];
   pendingImages: PendingImageAttachment[];
+  pendingTextFiles?: PendingTextAttachment[];
 }
 
 function buildSessionDraftKey(
@@ -1409,6 +1487,10 @@ export function SuDexPanel({
   const [referencedFiles, setReferencedFiles] = React.useState<string[]>([]);
   const [pinnedSkills, setPinnedSkills] = React.useState<string[]>([]);
   const [pendingImages, setPendingImages] = React.useState<PendingImageAttachment[]>([]);
+  const [pendingTextFiles, setPendingTextFiles] = React.useState<PendingTextAttachment[]>([]);
+  const hiddenTextInputRef = React.useRef<HTMLInputElement | null>(null);
+  const [editingHeaderTitle, setEditingHeaderTitle] = React.useState(false);
+  const [headerTitleDraft, setHeaderTitleDraft] = React.useState('');
   const sessionDraftsRef = React.useRef<Map<string, SessionDraftEntry>>(new Map());
   const activeDraftKeyRef = React.useRef<string>(
     buildSessionDraftKey(controlledThreadId ?? null, defaultWorkspaceRoot),
@@ -1418,12 +1500,14 @@ export function SuDexPanel({
     referencedFiles: [],
     pinnedSkills: [],
     pendingImages: [],
+    pendingTextFiles: [],
   });
   liveDraftEntryRef.current = {
     text: draft,
     referencedFiles,
     pinnedSkills,
     pendingImages,
+    pendingTextFiles,
   };
   sessionDraftsRef.current.set(activeDraftKeyRef.current, liveDraftEntryRef.current);
 
@@ -1442,6 +1526,7 @@ export function SuDexPanel({
       setReferencedFiles(saved?.referencedFiles ? [...saved.referencedFiles] : []);
       setPinnedSkills(saved?.pinnedSkills ? [...saved.pinnedSkills] : []);
       setPendingImages(saved?.pendingImages ? [...saved.pendingImages] : []);
+      setPendingTextFiles(saved?.pendingTextFiles ? [...saved.pendingTextFiles] : []);
       setComposerCursor(null);
       setMentionItems([]);
       setMentionDismissed(false);
@@ -1510,6 +1595,7 @@ export function SuDexPanel({
     queuedReferencedFiles?: string[];
     queuedPinnedSkills?: string[];
     queuedAttachments?: ImageAttachmentInput[];
+    queuedTextAttachments?: TextAttachmentInput[];
   } | null>(null);
 
   // Scroll & follow state
@@ -1685,6 +1771,7 @@ export function SuDexPanel({
     setSelectedArtifactId(null);
     setSelectedBgLogArtifact(null);
     setShowAllTranscript(false);
+    setEditingHeaderTitle(false);
     setThreadFindOpen(false);
     setThreadFindQuery('');
     setThreadFindActiveIdx(0);
@@ -2913,6 +3000,136 @@ export function SuDexPanel({
     [pendingImages.length, toast],
   );
 
+  const appendValidatedTextInputs = React.useCallback(
+    (items: TextAttachmentInput[]) => {
+      if (items.length === 0) return;
+      const remaining = MAX_TEXT_ATTACHMENTS_PER_TURN - pendingTextFiles.length;
+      if (remaining <= 0) {
+        toast(`单轮最多附加 ${MAX_TEXT_ATTACHMENTS_PER_TURN} 个文本或日志文件`, {
+          tone: 'neutral',
+        });
+        return;
+      }
+      const accepted: PendingTextAttachment[] = [];
+      for (const raw of items.slice(0, remaining)) {
+        const cleanName = (raw.name.trim().replace(/\\/g, '/').split('/').pop() ?? '').trim();
+        if (!cleanName) continue;
+        if (isForbiddenTextAttachmentName(cleanName)) {
+          toast(`安全拦截：禁止附加疑似密钥或敏感凭据文件「${cleanName}」`, {
+            tone: 'danger',
+          });
+          continue;
+        }
+        if (raw.content.includes('\0')) {
+          toast(`安全拒绝：文件「${cleanName}」包含二进制数据，仅支持纯文本与日志文件`, {
+            tone: 'danger',
+          });
+          continue;
+        }
+        const normalized = raw.content.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+        const byteLen = new TextEncoder().encode(normalized).length;
+        if (byteLen <= 0 || byteLen > MAX_TEXT_ATTACHMENT_BYTES) {
+          toast(`文本文件「${cleanName}」为空或超过 512 KiB 安全上限`, {
+            tone: 'warning',
+          });
+          continue;
+        }
+        accepted.push({
+          id: `txt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          name: cleanName,
+          content: normalized,
+          byteLen,
+          lineCount: Math.max(1, normalized.split('\n').length),
+        });
+      }
+      if (items.length > remaining) {
+        toast(`单轮最多附加 ${MAX_TEXT_ATTACHMENTS_PER_TURN} 个文本或日志文件，超出部分已忽略`, {
+          tone: 'neutral',
+        });
+      }
+      if (accepted.length > 0) {
+        setPendingTextFiles((prev) => [...prev, ...accepted].slice(0, MAX_TEXT_ATTACHMENTS_PER_TURN));
+      }
+    },
+    [pendingTextFiles.length, toast],
+  );
+
+  const ingestTextFiles = React.useCallback(
+    async (files: File[], sourceLabel: string) => {
+      if (files.length === 0) return;
+      const remaining = MAX_TEXT_ATTACHMENTS_PER_TURN - pendingTextFiles.length;
+      if (remaining <= 0) {
+        toast(`单轮最多附加 ${MAX_TEXT_ATTACHMENTS_PER_TURN} 个文本或日志文件`, {
+          tone: 'neutral',
+        });
+        return;
+      }
+      const collected: TextAttachmentInput[] = [];
+      for (const file of files.slice(0, remaining)) {
+        const cleanName = (file.name || 'attachment.txt').trim();
+        if (isForbiddenTextAttachmentName(cleanName)) {
+          toast(`安全拦截：禁止附加疑似密钥或敏感凭据文件「${cleanName}」`, {
+            tone: 'danger',
+          });
+          continue;
+        }
+        if (file.size <= 0 || file.size > MAX_TEXT_ATTACHMENT_BYTES) {
+          toast(`文本文件「${cleanName}」为空或超过 512 KiB 上限`, {
+            tone: 'warning',
+          });
+          continue;
+        }
+        try {
+          const buf = await file.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          if (bytes.includes(0)) {
+            toast(`安全拒绝：文件「${cleanName}」包含二进制数据，仅支持纯文本与日志文件`, {
+              tone: 'danger',
+            });
+            continue;
+          }
+          const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+          collected.push({ name: cleanName, content: decoded });
+        } catch {
+          toast(`无法将「${cleanName}」按 UTF-8 纯文本读取（${sourceLabel}）`, {
+            tone: 'warning',
+          });
+        }
+      }
+      if (files.length > remaining) {
+        toast(`已达到单轮最多 ${MAX_TEXT_ATTACHMENTS_PER_TURN} 个文本文件上限`, {
+          tone: 'neutral',
+        });
+      }
+      appendValidatedTextInputs(collected);
+    },
+    [appendValidatedTextInputs, pendingTextFiles.length, toast],
+  );
+
+  const handlePickTextFiles = React.useCallback(async () => {
+    if (pendingTextFiles.length >= MAX_TEXT_ATTACHMENTS_PER_TURN) {
+      toast(`单轮最多附加 ${MAX_TEXT_ATTACHMENTS_PER_TURN} 个文本或日志文件`, {
+        tone: 'neutral',
+      });
+      return;
+    }
+    if (client.pickTextFiles) {
+      try {
+        const picked = await client.pickTextFiles();
+        if (picked && picked.length > 0) {
+          appendValidatedTextInputs(picked);
+        }
+      } catch (err) {
+        setStatusBanner({
+          tone: 'danger',
+          text: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+    hiddenTextInputRef.current?.click();
+  }, [appendValidatedTextInputs, client, pendingTextFiles.length, toast]);
+
   const handleComposerPaste = React.useCallback(
     (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
       const clipboard = e.clipboardData;
@@ -2957,12 +3174,19 @@ export function SuDexPanel({
       setIsDraggingImages(false);
       const dt = e.dataTransfer;
       if (!dt || !dt.files || dt.files.length === 0) return;
-      const imageFiles = Array.from(dt.files).filter((f) => f.type.startsWith('image/'));
-      if (imageFiles.length === 0) return;
+      const allFiles = Array.from(dt.files);
+      const imageFiles = allFiles.filter((f) => f.type.startsWith('image/'));
+      const textFiles = allFiles.filter((f) => !f.type.startsWith('image/'));
+      if (imageFiles.length === 0 && textFiles.length === 0) return;
       e.preventDefault();
-      void ingestImageFiles(imageFiles, '拖拽图片');
+      if (imageFiles.length > 0) {
+        void ingestImageFiles(imageFiles, '拖拽图片');
+      }
+      if (textFiles.length > 0) {
+        void ingestTextFiles(textFiles, '拖拽文本文件');
+      }
     },
-    [ingestImageFiles],
+    [ingestImageFiles, ingestTextFiles],
   );
 
   // Slash command matching (single line starting with '/' before any space, including custom prompt presets)
@@ -2974,6 +3198,7 @@ export function SuDexPanel({
       isAwaitingApproval ||
       compacting ||
       pendingImages.length > 0 ||
+      pendingTextFiles.length > 0 ||
       !draft.startsWith('/') ||
       draft.includes('\n') ||
       draft.includes(' ')
@@ -3011,6 +3236,7 @@ export function SuDexPanel({
     isAwaitingApproval,
     isStreaming,
     pendingImages.length,
+    pendingTextFiles.length,
     promptsOverview?.presets,
     slashDismissed,
     view,
@@ -3235,6 +3461,7 @@ export function SuDexPanel({
         referencedFilesOverride?: string[];
         pinnedSkillsOverride?: string[];
         attachmentsOverride?: ImageAttachmentInput[];
+        textAttachmentsOverride?: TextAttachmentInput[];
         skipSlashCheck?: boolean;
         approvalModeOverride?: ApprovalMode;
       },
@@ -3289,6 +3516,7 @@ export function SuDexPanel({
         referencedFilesOverride?: string[];
         pinnedSkillsOverride?: string[];
         attachmentsOverride?: ImageAttachmentInput[];
+        textAttachmentsOverride?: TextAttachmentInput[];
         skipSlashCheck?: boolean;
         approvalModeOverride?: ApprovalMode;
       },
@@ -3304,8 +3532,16 @@ export function SuDexPanel({
           mimeType,
           base64Data,
         }));
+      const textAttachmentsToSend: TextAttachmentInput[] =
+        options?.textAttachmentsOverride ??
+        pendingTextFiles.map(({ name, content }) => ({ name, content }));
 
-      if (!options?.skipSlashCheck && attachmentsToSend.length === 0 && trimmed.startsWith('/')) {
+      if (
+        !options?.skipSlashCheck &&
+        attachmentsToSend.length === 0 &&
+        textAttachmentsToSend.length === 0 &&
+        trimmed.startsWith('/')
+      ) {
         const lower = trimmed.toLowerCase();
         if (lower === '/new' || lower === '/clear') {
           await executeSlashCommand(lower);
@@ -3325,7 +3561,7 @@ export function SuDexPanel({
         }
       }
 
-      if (!trimmed && attachmentsToSend.length === 0) return;
+      if (!trimmed && attachmentsToSend.length === 0 && textAttachmentsToSend.length === 0) return;
       setStatusBanner(null);
 
       const commandId =
@@ -3384,6 +3620,8 @@ export function SuDexPanel({
           referencedFiles: refsToSend.length > 0 ? refsToSend : undefined,
           pinnedSkills: skillsToSend.length > 0 ? skillsToSend : undefined,
           attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
+          textAttachments:
+            textAttachmentsToSend.length > 0 ? textAttachmentsToSend : undefined,
         });
 
         onThreadsChangedRef.current?.();
@@ -3402,6 +3640,7 @@ export function SuDexPanel({
             queuedReferencedFiles: refsToSend,
             queuedPinnedSkills: skillsToSend,
             queuedAttachments: attachmentsToSend,
+            queuedTextAttachments: textAttachmentsToSend,
           });
           return;
         }
@@ -3414,6 +3653,7 @@ export function SuDexPanel({
           setReferencedFiles([]);
           setPinnedSkills([]);
           setPendingImages([]);
+          setPendingTextFiles([]);
           setMentionItems([]);
         }
         setUserPausedFollow(false);
@@ -3449,6 +3689,7 @@ export function SuDexPanel({
       fastMode,
       onActiveThreadChange,
       pendingImages,
+      pendingTextFiles,
       pinnedSkills,
       referencedFiles,
       scrollToBottomImmediate,
@@ -3475,6 +3716,7 @@ export function SuDexPanel({
         referencedFilesOverride: queued.queuedReferencedFiles,
         pinnedSkillsOverride: queued.queuedPinnedSkills,
         attachmentsOverride: queued.queuedAttachments,
+        textAttachmentsOverride: queued.queuedTextAttachments,
         skipSlashCheck: true,
       });
     } catch (err) {
@@ -3500,7 +3742,10 @@ export function SuDexPanel({
           base64Data,
         }),
       );
-      if (!trimmed && attachmentsToSend.length === 0) return;
+      const textAttachmentsToSend: TextAttachmentInput[] = pendingTextFiles.map(
+        ({ name, content }) => ({ name, content }),
+      );
+      if (!trimmed && attachmentsToSend.length === 0 && textAttachmentsToSend.length === 0) return;
       const targetThreadId = snapshot.id;
       const commandId = `qcmd-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const refsToSend = [...referencedFiles];
@@ -3515,6 +3760,8 @@ export function SuDexPanel({
           referencedFiles: refsToSend.length > 0 ? refsToSend : undefined,
           pinnedSkills: skillsToSend.length > 0 ? skillsToSend : undefined,
           attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
+          textAttachments:
+            textAttachmentsToSend.length > 0 ? textAttachmentsToSend : undefined,
         });
         onThreadsChangedRef.current?.();
         if (activeThreadIdRef.current === targetThreadId) {
@@ -3524,6 +3771,7 @@ export function SuDexPanel({
           setReferencedFiles([]);
           setPinnedSkills([]);
           setPendingImages([]);
+          setPendingTextFiles([]);
           setMentionItems([]);
           latestSeqRef.current = Math.max(latestSeqRef.current, nextSnap.latestSeq);
           setSnapshot(nextSnap);
@@ -3537,7 +3785,7 @@ export function SuDexPanel({
         }
       }
     },
-    [client, draft, pendingImages, pinnedSkills, referencedFiles, snapshot, toast],
+    [client, draft, pendingImages, pendingTextFiles, pinnedSkills, referencedFiles, snapshot, toast],
   );
 
   const handleCancelQueuedItem = React.useCallback(
@@ -4259,7 +4507,9 @@ export function SuDexPanel({
     scrollToBottomImmediate();
   }, [scrollToBottomImmediate]);
 
-  const canSendDraft = Boolean(draft.trim() || pendingImages.length > 0);
+  const canSendDraft = Boolean(
+    draft.trim() || pendingImages.length > 0 || pendingTextFiles.length > 0,
+  );
 
   const handleComposerKeyDown = React.useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -5397,20 +5647,60 @@ export function SuDexPanel({
     });
   }, []);
 
+  const headerRenameOpenedAtRef = React.useRef(0);
+  const headerTitleInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  const startEditingHeaderTitle = React.useCallback(() => {
+    if (!snapshot || !client.renameThread) return;
+    headerRenameOpenedAtRef.current = performance.now();
+    setCommandPaletteOpen(false);
+    setView('chat');
+    setHeaderTitleDraft(snapshot.title || '');
+    setEditingHeaderTitle(true);
+    window.setTimeout(() => {
+      const el = headerTitleInputRef.current;
+      if (el && document.activeElement !== el) {
+        el.focus();
+      }
+    }, 35);
+  }, [client.renameThread, setView, snapshot]);
+
+  const commitHeaderTitleRename = React.useCallback(
+    async (rawDraft: string) => {
+      setEditingHeaderTitle(false);
+      if (!snapshot || !client.renameThread) return;
+      const clean = rawDraft.trim().replace(/\s+/g, ' ');
+      if (!clean || clean === snapshot.title) return;
+      const targetId = snapshot.id;
+      try {
+        const updated = await client.renameThread({
+          threadId: targetId,
+          title: clean,
+        });
+        if (activeThreadIdRef.current === targetId) {
+          setSnapshot((prev) =>
+            prev && prev.id === targetId
+              ? { ...prev, title: updated.title, updatedAt: updated.updatedAt }
+              : prev,
+          );
+        }
+        onThreadsChangedRef.current?.();
+        toast('已更新会话标题', { tone: 'positive' });
+      } catch (err) {
+        toast(`重命名失败：${err instanceof Error ? err.message : String(err)}`, {
+          tone: 'danger',
+        });
+      }
+    },
+    [client, snapshot, toast],
+  );
+
   const handleExportThreadMarkdown = React.useCallback(() => {
     if (!snapshot || snapshot.items.length === 0) {
       toast('当前会话暂无可导出内容', { tone: 'neutral' });
       return;
     }
-    const lines: string[] = [`# ${snapshot.title || 'SuDex 会话'}`, ''];
-    for (const it of snapshot.items) {
-      if (it.kind === 'userMessage') {
-        lines.push('## 用户', '', it.text, '');
-      } else if (it.kind === 'assistantMessage' && it.text.trim()) {
-        lines.push(`## SuDex (${it.modelId})`, '', it.text, '');
-      }
-    }
-    const md = lines.join('\n').trim();
+    const md = buildThreadMarkdownDocument(snapshot);
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       void navigator.clipboard
         .writeText(md)
@@ -5422,6 +5712,52 @@ export function SuDexPanel({
         });
     }
   }, [snapshot, toast]);
+
+  const handleExportMarkdownFile = React.useCallback(async () => {
+    if (!snapshot || snapshot.items.length === 0) {
+      toast('当前会话暂无可导出内容', { tone: 'neutral' });
+      return;
+    }
+    const md = buildThreadMarkdownDocument(snapshot);
+    const rawTitle = (snapshot.title || 'sudex-session')
+      .replace(/[<>:"/\\|?*\x00-\x1F]/g, '-')
+      .trim()
+      .slice(0, 48);
+    const suggestedFilename = `${rawTitle || 'sudex-session'}.md`;
+    if (client.exportMarkdownFile) {
+      try {
+        const res = await client.exportMarkdownFile({
+          suggestedFilename,
+          content: md,
+        });
+        if (res.saved) {
+          toast(
+            res.savedPath
+              ? `已导出 Markdown 文件至 ${res.savedPath}`
+              : `已导出 Markdown 文件 ${suggestedFilename}`,
+            { tone: 'positive' },
+          );
+        }
+      } catch (err) {
+        toast(`导出文件失败：${err instanceof Error ? err.message : String(err)}`, {
+          tone: 'danger',
+        });
+      }
+      return;
+    }
+    if (typeof document !== 'undefined' && typeof Blob !== 'undefined') {
+      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = suggestedFilename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      toast(`已下载会话文件 ${suggestedFilename}`, { tone: 'positive' });
+    }
+  }, [client, snapshot, toast]);
 
   const handleQuickCreateOutput = React.useCallback(() => {
     const latest = threadArtifacts[0];
@@ -5797,7 +6133,10 @@ export function SuDexPanel({
       let matched = false;
       let hasReasoningMatch = false;
       if (item.kind === 'userMessage') {
-        const hay = `${item.text}\n${item.contextLabel ?? ''}\n${(item.referencedFiles ?? []).join(' ')}`.toLowerCase();
+        const textAttHay = (item.textAttachments ?? [])
+          .map((a) => `${a.name}\n${a.previewSnippet}`)
+          .join('\n');
+        const hay = `${item.text}\n${item.contextLabel ?? ''}\n${(item.referencedFiles ?? []).join(' ')}\n${textAttHay}`.toLowerCase();
         matched = hay.includes(needle);
       } else if (item.kind === 'assistantMessage') {
         if (item.reasoningText && item.reasoningText.toLowerCase().includes(needle)) {
@@ -5940,11 +6279,31 @@ export function SuDexPanel({
         onSelect: () => handleCompactThread(),
       });
     }
+    if (snapshot && client.renameThread) {
+      list.push({
+        id: 'rename-thread',
+        group: '会话与工作流',
+        label: '重命名当前会话',
+        hint: '修改当前对话标题并同步更新历史全文检索索引',
+        keywords: 'rename title 重命名 标题 修改',
+        icon: <SquarePen size={14} strokeWidth={1.8} />,
+        onSelect: startEditingHeaderTitle,
+      });
+    }
     if (snapshot && snapshot.items.length > 0) {
+      list.push({
+        id: 'export-markdown-file',
+        group: '会话与工作流',
+        label: '导出当前会话为 Markdown 文件…',
+        hint: '将整段问答与引用摘要保存为本地 .md 文件',
+        keywords: 'export save file markdown 导出 保存 文件 md',
+        icon: <Download size={14} strokeWidth={1.8} />,
+        onSelect: () => handleExportMarkdownFile(),
+      });
       list.push({
         id: 'export-markdown',
         group: '会话与工作流',
-        label: '导出当前会话 Markdown',
+        label: '复制当前会话 Markdown',
         hint: '复制整段问答记录至系统剪贴板',
         keywords: 'export markdown copy 导出 复制',
         icon: <Share size={14} strokeWidth={1.8} />,
@@ -6067,6 +6426,7 @@ export function SuDexPanel({
     client.compactThread,
     client.inspectGitWorkingTree,
     client.isolateThreadWorktree,
+    client.renameThread,
     commandPaletteOpen,
     compacting,
     effectiveReasoningEffort,
@@ -6075,6 +6435,7 @@ export function SuDexPanel({
     gitFileCount,
     groupedModelSections,
     handleCompactThread,
+    handleExportMarkdownFile,
     handleExportThreadMarkdown,
     handleNewThread,
     handleOpenSettingsForProvider,
@@ -6090,6 +6451,7 @@ export function SuDexPanel({
     setThemeMode,
     setView,
     snapshot,
+    startEditingHeaderTitle,
     supportsApprovalModeToggle,
     themeMode,
     threadProjectRoot,
@@ -6099,6 +6461,21 @@ export function SuDexPanel({
 
   const renderComposerFrame = () => (
     <div className="sudex-composer-frame">
+      <input
+        ref={hiddenTextInputRef}
+        type="file"
+        multiple
+        hidden
+        accept=".log,.txt,.md,.json,.jsonl,.diff,.patch,.csv,.toml,.yaml,.yml,.xml,.ini,.conf,.rs,.ts,.tsx,.js,.py,.ps1,.sh,.sql,.html,.css"
+        onChange={(e) => {
+          const files = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = '';
+          if (files.length > 0) {
+            void ingestTextFiles(files, '选择文本文件');
+          }
+        }}
+        data-testid="sudex-hidden-text-file-input"
+      />
       {userPausedFollow && !isEmptyHero ? (
         <div className="sudex-follow-pill" data-testid="sudex-JumpToLatest">
           <Tooltip content="回到最新" side="top">
@@ -6183,6 +6560,7 @@ export function SuDexPanel({
         >
           {mentionItems.map((relPath, idx) => {
             const isActive = idx === Math.min(mentionActiveIdx, mentionItems.length - 1);
+            const isDirEntry = relPath.endsWith('/');
             return (
               <div
                 key={relPath}
@@ -6194,7 +6572,13 @@ export function SuDexPanel({
                 <NavItem
                   compact
                   active={isActive}
-                  leading={<FileCode2 size={13} strokeWidth={1.7} />}
+                  leading={
+                    isDirEntry ? (
+                      <Folder size={13} strokeWidth={1.75} />
+                    ) : (
+                      <FileCode2 size={13} strokeWidth={1.7} />
+                    )
+                  }
                   label={relPath}
                   onClick={() => selectMentionFile(relPath)}
                   data-testid={`sudex-mention-item-${idx}`}
@@ -6321,6 +6705,9 @@ export function SuDexPanel({
               (qItem.attachments?.length ?? 0) > 0
                 ? `${qItem.attachments!.length} 图`
                 : '',
+              (qItem.textAttachments?.length ?? 0) > 0
+                ? `${qItem.textAttachments!.length} 文`
+                : '',
             ]
               .filter(Boolean)
               .join(' · ');
@@ -6335,7 +6722,8 @@ export function SuDexPanel({
                   {qItem.mode === 'steer' ? '下一步纠偏' : '排队下一轮'}
                 </span>
                 <span className="sudex-queue-text">
-                  {qItem.text || '（图片附件）'}
+                  {qItem.text ||
+                    ((qItem.attachments?.length ?? 0) > 0 ? '（图片附件）' : '（文本附件）')}
                 </span>
                 {extraMeta ? <span className="sudex-queue-meta">{extraMeta}</span> : null}
                 <div className="sudex-queue-actions">
@@ -6380,7 +6768,10 @@ export function SuDexPanel({
         <ComposerCard
           className="sudex-composer-card"
           header={
-            referencedFiles.length > 0 || pinnedSkills.length > 0 || pendingImages.length > 0 ? (
+            referencedFiles.length > 0 ||
+            pinnedSkills.length > 0 ||
+            pendingImages.length > 0 ||
+            pendingTextFiles.length > 0 ? (
               <Stack gap={2} style={{ width: '100%' }}>
                 {pendingImages.length > 0 &&
                 activeModelCaps &&
@@ -6420,8 +6811,12 @@ export function SuDexPanel({
                         <span
                           key={relPath}
                           className="sudex-ref-chip"
+                          data-dir={relPath.endsWith('/') ? 'true' : undefined}
                           data-testid="sudex-ref-file-chip"
                         >
+                          {relPath.endsWith('/') ? (
+                            <Folder size={11.5} strokeWidth={1.8} aria-hidden="true" />
+                          ) : null}
                           <span className="sudex-ref-chip-label">{`@${relPath}`}</span>
                           <Tooltip content={`移除引用 ${relPath}`}>
                             <IconButton
@@ -6437,6 +6832,38 @@ export function SuDexPanel({
                         </span>
                       ))}
                     </Inline>
+                  </div>
+                ) : null}
+
+                {pendingTextFiles.length > 0 ? (
+                  <div
+                    className="sudex-pending-text-files"
+                    data-testid="sudex-pending-text-files"
+                  >
+                    {pendingTextFiles.map((tf) => (
+                      <div
+                        key={tf.id}
+                        className="sudex-text-file-chip"
+                        data-testid="sudex-text-file-chip"
+                      >
+                        <FileText size={13} strokeWidth={1.75} aria-hidden="true" />
+                        <span className="sudex-text-file-chip-name">{tf.name}</span>
+                        <span className="sudex-text-file-chip-meta">
+                          {`${tf.lineCount} 行 · ${formatByteSizeShort(tf.byteLen)}`}
+                        </span>
+                        <Tooltip content={`移除文件 ${tf.name}`}>
+                          <IconButton
+                            icon={<X size={12} strokeWidth={1.8} />}
+                            label={`移除文件 ${tf.name}`}
+                            variant="ghost"
+                            size="xs"
+                            onClick={() =>
+                              setPendingTextFiles((prev) => prev.filter((item) => item.id !== tf.id))
+                            }
+                          />
+                        </Tooltip>
+                      </div>
+                    ))}
                   </div>
                 ) : null}
 
@@ -6475,83 +6902,87 @@ export function SuDexPanel({
           }
           footerLeft={
             <div className="sudex-composer-left-bar">
-              {client.pickImageFiles ||
-              client.listWorkspaceFiles ||
-              enabledSkillEntries.length > 0 ? (
-                <DropdownMenu
-                  side="top"
-                  align="start"
-                  tooltip="附加图片、引用文件或直注技能"
-                  trigger={
-                    <IconButton
-                      icon={<Plus size={15} strokeWidth={1.85} />}
-                      label="附加图片、引用文件或直注技能"
-                      variant="ghost"
-                      size="xs"
-                      className="sudex-composer-attach-btn"
-                      disabled={
-                        compacting ||
-                        ((isStreaming || isAwaitingApproval) && !client.enqueuePrompt)
-                      }
-                      data-testid="sudex-attach-menu"
-                    />
-                  }
-                  items={[
-                    ...(client.pickImageFiles
-                      ? [
-                          {
-                            id: 'attach-pick-image',
-                            label: '附加图片…（PNG / JPEG / WebP / GIF）',
-                            icon: <FileCode2 size={14} strokeWidth={1.7} />,
-                            onSelect: () => {
-                              void handlePickImages();
-                            },
+              <DropdownMenu
+                side="top"
+                align="start"
+                tooltip="附加图片/日志、引用文件目录或直注技能"
+                trigger={
+                  <IconButton
+                    icon={<Plus size={15} strokeWidth={1.85} />}
+                    label="附加图片/日志、引用文件目录或直注技能"
+                    variant="ghost"
+                    size="xs"
+                    className="sudex-composer-attach-btn"
+                    disabled={
+                      compacting ||
+                      ((isStreaming || isAwaitingApproval) && !client.enqueuePrompt)
+                    }
+                    data-testid="sudex-attach-menu"
+                  />
+                }
+                items={[
+                  ...(client.pickImageFiles
+                    ? [
+                        {
+                          id: 'attach-pick-image',
+                          label: '附加图片…（PNG / JPEG / WebP / GIF）',
+                          icon: <FileCode2 size={14} strokeWidth={1.7} />,
+                          onSelect: () => {
+                            void handlePickImages();
                           },
-                        ]
-                      : []),
-                    ...(client.listWorkspaceFiles
-                      ? [
-                          {
-                            id: 'attach-mention-file',
-                            label: '引用工作区文件 (@)',
-                            icon: <Code2 size={14} strokeWidth={1.7} />,
-                            onSelect: () => {
-                              setMentionDismissed(false);
-                              setDraft((prev) => {
-                                const next =
-                                  !prev || prev.endsWith(' ') || prev.endsWith('\n')
-                                    ? `${prev}@`
-                                    : `${prev} @`;
-                                setComposerCursor(next.length);
-                                return next;
-                              });
-                            },
+                        },
+                      ]
+                    : []),
+                  {
+                    id: 'attach-pick-text',
+                    label: '附加文本或日志文件…（.log / .txt / 源码）',
+                    icon: <FileText size={14} strokeWidth={1.7} />,
+                    onSelect: () => {
+                      void handlePickTextFiles();
+                    },
+                  },
+                  ...(client.listWorkspaceFiles
+                    ? [
+                        {
+                          id: 'attach-mention-file',
+                          label: '引用工作区文件或目录 (@)',
+                          icon: <Code2 size={14} strokeWidth={1.7} />,
+                          onSelect: () => {
+                            setMentionDismissed(false);
+                            setDraft((prev) => {
+                              const next =
+                                !prev || prev.endsWith(' ') || prev.endsWith('\n')
+                                  ? `${prev}@`
+                                  : `${prev} @`;
+                              setComposerCursor(next.length);
+                              return next;
+                            });
                           },
-                        ]
-                      : []),
-                    ...(enabledSkillEntries.length > 0
-                      ? [
-                          {
-                            id: 'attach-pin-skill',
-                            label: '直注技能规范 ($)',
-                            icon: <Sparkles size={14} strokeWidth={1.75} />,
-                            onSelect: () => {
-                              setSkillDismissed(false);
-                              setDraft((prev) => {
-                                const next =
-                                  !prev || prev.endsWith(' ') || prev.endsWith('\n')
-                                    ? `${prev}$`
-                                    : `${prev} $`;
-                                setComposerCursor(next.length);
-                                return next;
-                              });
-                            },
+                        },
+                      ]
+                    : []),
+                  ...(enabledSkillEntries.length > 0
+                    ? [
+                        {
+                          id: 'attach-pin-skill',
+                          label: '直注技能规范 ($)',
+                          icon: <Sparkles size={14} strokeWidth={1.75} />,
+                          onSelect: () => {
+                            setSkillDismissed(false);
+                            setDraft((prev) => {
+                              const next =
+                                !prev || prev.endsWith(' ') || prev.endsWith('\n')
+                                  ? `${prev}$`
+                                  : `${prev} $`;
+                              setComposerCursor(next.length);
+                              return next;
+                            });
                           },
-                        ]
-                      : []),
-                  ]}
-                />
-              ) : null}
+                        },
+                      ]
+                    : []),
+                ]}
+              />
               {supportsApprovalModeToggle ? (
                 <Popover
                   open={approvalPopoverOpen}
@@ -6927,6 +7358,13 @@ export function SuDexPanel({
                           </span>
                         </div>
                       </div>
+                    </div>
+
+                    <div
+                      className="sudex-usage-autocompact-row"
+                      data-testid="sudex-usage-autocompact-note"
+                    >
+                      {`自动阈值压缩 · 达 ${activeModelCaps?.autoCompactPercent ?? 90}% 水位线或窗口超限时自动无损收敛`}
                     </div>
 
                     {displayContextUsage.hasCompactionSummary ? (
@@ -7305,12 +7743,65 @@ export function SuDexPanel({
                     </span>
                   </>
                 ) : null}
-                <div
-                  className="sudex-header-title"
-                  data-muted={view === 'chat' && isEmptyHero ? 'true' : undefined}
-                >
-                  {headerTitle}
-                </div>
+                {view === 'chat' && snapshot && editingHeaderTitle ? (
+                  <input
+                    ref={headerTitleInputRef}
+                    type="text"
+                    className="sudex-header-title-input"
+                    aria-label="编辑当前会话标题"
+                    value={headerTitleDraft}
+                    autoFocus
+                    maxLength={80}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    onChange={(e) => setHeaderTitleDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        void commitHeaderTitleRename(headerTitleDraft);
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setEditingHeaderTitle(false);
+                      }
+                    }}
+                    onBlur={() => {
+                      if (performance.now() - headerRenameOpenedAtRef.current < 220) {
+                        requestAnimationFrame(() => {
+                          headerTitleInputRef.current?.focus();
+                        });
+                        return;
+                      }
+                      void commitHeaderTitleRename(headerTitleDraft);
+                    }}
+                    data-testid="sudex-header-title-input"
+                  />
+                ) : (
+                  <div
+                    className="sudex-header-title"
+                    data-muted={view === 'chat' && isEmptyHero ? 'true' : undefined}
+                    data-editable={
+                      view === 'chat' && snapshot && client.renameThread ? 'true' : undefined
+                    }
+                    title={
+                      view === 'chat' && snapshot && client.renameThread
+                        ? '双击重命名当前会话'
+                        : undefined
+                    }
+                    onDoubleClick={
+                      view === 'chat' && snapshot && client.renameThread
+                        ? (e) => {
+                            e.stopPropagation();
+                            startEditingHeaderTitle();
+                          }
+                        : undefined
+                    }
+                    data-testid="sudex-header-title"
+                  >
+                    {headerTitle}
+                  </div>
+                )}
                 {view === 'chat' && snapshot?.worktreeBranch ? (
                   <Tooltip
                     content={`独立 Git Worktree 分支：${snapshot.worktreeBranch}（点击审阅与合入主分支）`}
@@ -7371,6 +7862,16 @@ export function SuDexPanel({
                       icon: <Search size={14} strokeWidth={1.7} />,
                       onSelect: openThreadFindBar,
                     },
+                    ...(snapshot && client.renameThread
+                      ? [
+                          {
+                            id: 'header-rename-thread',
+                            label: '重命名当前会话…',
+                            icon: <SquarePen size={14} strokeWidth={1.7} />,
+                            onSelect: startEditingHeaderTitle,
+                          },
+                        ]
+                      : []),
                     ...(client.compactThread
                       ? [
                           {
@@ -7385,8 +7886,16 @@ export function SuDexPanel({
                         ]
                       : []),
                     {
+                      id: 'header-export-md-file',
+                      label: '导出会话为 Markdown 文件…',
+                      icon: <Download size={14} strokeWidth={1.7} />,
+                      onSelect: () => {
+                        void handleExportMarkdownFile();
+                      },
+                    },
+                    {
                       id: 'header-export-md',
-                      label: '导出会话 Markdown',
+                      label: '复制会话 Markdown',
                       icon: <Share size={14} strokeWidth={1.7} />,
                       onSelect: handleExportThreadMarkdown,
                     },
@@ -9002,6 +9511,7 @@ function ConversationItemRow({
   if (item.kind === 'userMessage') {
     const refs = item.referencedFiles ?? [];
     const attachments = item.attachments ?? [];
+    const textAttachments = item.textAttachments ?? [];
     return (
       <div
         className="sudex-item-wrap sudex-item-user"
@@ -9030,6 +9540,22 @@ function ConversationItemRow({
                   <span key={rel} className="sudex-user-ref-pill">{`@${rel}`}</span>
                 ))}
               </Inline>
+            </div>
+          ) : null}
+          {textAttachments.length > 0 ? (
+            <div
+              className="sudex-user-text-attachments"
+              data-testid="sudex-user-text-attachments"
+            >
+              {textAttachments.map((tatt) => (
+                <div key={tatt.id} className="sudex-user-text-attachment-card">
+                  <FileText size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span className="sudex-user-text-attachment-name">{tatt.name}</span>
+                  <span className="sudex-user-text-attachment-meta">
+                    {`${tatt.lineCount} 行 · ${formatByteSizeShort(tatt.byteLen)}${tatt.byteLen > 12 * 1024 ? ' · 大日志折叠' : ''}`}
+                  </span>
+                </div>
+              ))}
             </div>
           ) : null}
           {attachments.length > 0 ? (

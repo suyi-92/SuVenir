@@ -6,16 +6,17 @@ use sudex_local_tools::LocalCodingToolProvider;
 use sudex_protocol::{
     AllowedPrefixesOverview, ApplyFileContentInput, ApplyFileContentResult, BackgroundProcessInfo,
     CancelQueuedPromptInput, CompactThreadInput, CompactThreadResult, CreateThreadInput,
-    EnqueuePromptInput, FetchModelsResult, FetchProviderModelsInput, FilePreviewResult,
-    ForkThreadInput, GitCommitInput, GitCommitResult, GitWorkingTreeOverview, HistoryOverview,
-    HistorySearchResult, ImageAttachmentInput, ImportCodexConfigResult, ImportCodexMcpResult,
-    InspectGitWorkingTreeInput, IsolateThreadWorktreeInput, McpServerProfile, McpServerTestResult,
-    MergeThreadWorktreeInput, MergeThreadWorktreeResult, PreviewFileApplyInput,
-    PreviewFileApplyResult, PromptsOverview, ProviderProfile, ProviderTestResult,
-    ReadFilePreviewInput, RespondApprovalInput, RespondUserInput, RevertFileInput,
-    RevertFileResult, RuntimeEvent, SaveMcpServerInput, SavePromptPresetInput, SaveProviderInput,
-    SelectModelInput, SelectModelResult, SetThreadPinnedInput, SetWorkspaceInput, SkillsOverview,
-    StartTurnInput, StartTurnOutcome, StopBackgroundProcessInput, TestProviderDraftInput,
+    EnqueuePromptInput, ExportMarkdownInput, ExportMarkdownResult, FetchModelsResult,
+    FetchProviderModelsInput, FilePreviewResult, ForkThreadInput, GitCommitInput, GitCommitResult,
+    GitWorkingTreeOverview, HistoryOverview, HistorySearchResult, ImageAttachmentInput,
+    ImportCodexConfigResult, ImportCodexMcpResult, InspectGitWorkingTreeInput,
+    IsolateThreadWorktreeInput, McpServerProfile, McpServerTestResult, MergeThreadWorktreeInput,
+    MergeThreadWorktreeResult, PreviewFileApplyInput, PreviewFileApplyResult, PromptsOverview,
+    ProviderProfile, ProviderTestResult, ReadFilePreviewInput, RenameThreadInput,
+    RespondApprovalInput, RespondUserInput, RevertFileInput, RevertFileResult, RuntimeEvent,
+    SaveMcpServerInput, SavePromptPresetInput, SaveProviderInput, SelectModelInput,
+    SelectModelResult, SetThreadPinnedInput, SetWorkspaceInput, SkillsOverview, StartTurnInput,
+    StartTurnOutcome, StopBackgroundProcessInput, TestProviderDraftInput, TextAttachmentInput,
     ThreadSnapshot, ThreadSummary, UndoActionInput, UndoTurnInput, UndoTurnResult,
     UpdateAllowedPrefixInput, UpdateThreadSettingsInput, WorkspaceInfo, WorkspaceScopeInput,
 };
@@ -24,7 +25,10 @@ use sudex_runtime::attachments::{
 };
 use sudex_runtime::credentials::SecretStore;
 use sudex_runtime::skills::default_global_skill_roots;
-use sudex_runtime::{SuDexRuntime, SuDexRuntimeConfig};
+use sudex_runtime::{
+    is_forbidden_text_attachment_filename, SuDexRuntime, SuDexRuntimeConfig,
+    MAX_TEXT_ATTACHMENTS_PER_TURN, MAX_TEXT_ATTACHMENT_BYTES,
+};
 use tauri::{Emitter, Manager, RunEvent, State};
 
 #[cfg(windows)]
@@ -86,6 +90,14 @@ fn sudex_set_thread_pinned(
     input: SetThreadPinnedInput,
 ) -> Result<ThreadSummary, String> {
     runtime.set_thread_pinned(input)
+}
+
+#[tauri::command]
+fn sudex_rename_thread(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: RenameThreadInput,
+) -> Result<ThreadSummary, String> {
+    runtime.rename_thread(input)
 }
 
 #[tauri::command]
@@ -315,6 +327,115 @@ async fn sudex_pick_image_files(
     })
     .await
     .map_err(|e| format!("打开系统图片选择对话框失败：{e}"))?
+}
+
+#[tauri::command]
+async fn sudex_pick_text_files(
+    window: tauri::WebviewWindow,
+) -> Result<Vec<TextAttachmentInput>, String> {
+    let picker = rfd::FileDialog::new()
+        .set_parent(&window)
+        .set_title("选择文本或日志文件（单次最多 4 个，单文件 ≤ 512 KiB）")
+        .add_filter(
+            "文本与日志文件",
+            &[
+                "log", "txt", "md", "json", "jsonl", "diff", "patch", "csv", "toml", "yaml",
+                "yml", "xml", "ini", "conf", "rs", "ts", "tsx", "js", "py", "ps1", "sh", "sql",
+                "html", "css",
+            ],
+        );
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(paths) = picker.pick_files() else {
+            return Ok(Vec::new());
+        };
+        if paths.len() > MAX_TEXT_ATTACHMENTS_PER_TURN {
+            return Err(format!(
+                "单次最多选择 {MAX_TEXT_ATTACHMENTS_PER_TURN} 个文本或日志文件，请重新选择"
+            ));
+        }
+        let mut results = Vec::with_capacity(paths.len());
+        for path in paths {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("attachment.txt")
+                .to_string();
+            if is_forbidden_text_attachment_filename(&name) {
+                return Err(format!(
+                    "安全拦截：禁止附加疑似密钥或敏感凭据文件「{name}」"
+                ));
+            }
+            let meta = std::fs::metadata(&path)
+                .map_err(|e| format!("读取文本附件元数据失败（{name}）：{e}"))?;
+            if meta.len() == 0 {
+                return Err(format!("文件「{name}」为空，已跳过上传"));
+            }
+            if meta.len() > MAX_TEXT_ATTACHMENT_BYTES as u64 {
+                return Err(format!(
+                    "文件「{name}」超过 512 KiB 安全上限，请截取关键段落后再附加"
+                ));
+            }
+            let bytes = std::fs::read(&path)
+                .map_err(|e| format!("读取文本文件失败（{name}）：{e}"))?;
+            if bytes.contains(&0) {
+                return Err(format!(
+                    "安全拒绝：文件「{name}」包含二进制数据，仅支持纯文本与日志文件"
+                ));
+            }
+            let content = std::str::from_utf8(&bytes)
+                .map_err(|_| format!("文件「{name}」不是有效 UTF-8 编码文本"))?
+                .to_string();
+            results.push(TextAttachmentInput { name, content });
+        }
+        Ok(results)
+    })
+    .await
+    .map_err(|e| format!("打开系统文本文件选择对话框失败：{e}"))?
+}
+
+#[tauri::command]
+async fn sudex_export_markdown_file(
+    window: tauri::WebviewWindow,
+    input: ExportMarkdownInput,
+) -> Result<ExportMarkdownResult, String> {
+    let raw_name = input.suggested_filename.trim();
+    let mut safe_name: String = raw_name
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '-',
+            ch if ch.is_control() => ' ',
+            ch => ch,
+        })
+        .collect::<String>()
+        .trim()
+        .to_string();
+    if safe_name.is_empty() {
+        safe_name = "sudex-session.md".to_string();
+    } else if !safe_name.to_ascii_lowercase().ends_with(".md") {
+        safe_name.push_str(".md");
+    }
+    let content = input.content;
+    let saver = rfd::FileDialog::new()
+        .set_parent(&window)
+        .set_title("导出会话为 Markdown 文件")
+        .add_filter("Markdown 文档", &["md"])
+        .set_file_name(&safe_name);
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(target_path) = saver.save_file() else {
+            return Ok(ExportMarkdownResult {
+                saved: false,
+                saved_path: None,
+            });
+        };
+        std::fs::write(&target_path, content.as_bytes())
+            .map_err(|e| format!("写入导出文件失败（{}）：{e}", target_path.display()))?;
+        Ok(ExportMarkdownResult {
+            saved: true,
+            saved_path: Some(target_path.to_string_lossy().to_string()),
+        })
+    })
+    .await
+    .map_err(|e| format!("打开系统保存文件对话框失败：{e}"))?
 }
 
 #[tauri::command]
@@ -656,6 +777,7 @@ pub fn run() {
             sudex_open_thread,
             sudex_delete_thread,
             sudex_set_thread_pinned,
+            sudex_rename_thread,
             sudex_start_turn,
             sudex_enqueue_prompt,
             sudex_cancel_queued_prompt,
@@ -680,6 +802,8 @@ pub fn run() {
             sudex_compact_thread,
             sudex_list_workspace_files,
             sudex_pick_image_files,
+            sudex_pick_text_files,
+            sudex_export_markdown_file,
             sudex_undo_action_edit,
             sudex_revert_file,
             sudex_undo_turn_edits,

@@ -170,6 +170,8 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   const [railProjectOnlyFilter, setRailProjectOnlyFilter] = React.useState(false);
   const [railFilterOpen, setRailFilterOpen] = React.useState(false);
   const [railFilterQuery, setRailFilterQuery] = React.useState('');
+  const [renamingRailThreadId, setRenamingRailThreadId] = React.useState<string | null>(null);
+  const [renamingRailDraft, setRenamingRailDraft] = React.useState('');
   const [extensionsCount, setExtensionsCount] = React.useState<number>(0);
   const [workspace, setWorkspace] = React.useState<WorkspaceInfo>(EMPTY_WORKSPACE);
   const [wsPopoverOpen, setWsPopoverOpen] = React.useState(false);
@@ -729,6 +731,29 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     [activeThreadId, client, refreshThreads, toast],
   );
 
+  const railRenameOpenedAtRef = React.useRef(0);
+  const railRenameInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  const commitRailRename = React.useCallback(
+    async (th: ThreadSummary, rawDraft: string) => {
+      const clean = rawDraft.trim().replace(/\s+/g, ' ');
+      setRenamingRailThreadId(null);
+      if (!clean || clean === th.title || !client.renameThread) {
+        return;
+      }
+      try {
+        const updated = await client.renameThread({ threadId: th.id, title: clean });
+        setThreads((prev) => prev.map((item) => (item.id === th.id ? updated : item)));
+        await refreshThreads();
+      } catch (err) {
+        toast(`重命名会话失败：${err instanceof Error ? err.message : String(err)}`, {
+          tone: 'danger',
+        });
+      }
+    },
+    [client, refreshThreads, toast],
+  );
+
   const syncWorkspaceForThread = React.useCallback(
     async (threadWorkspaceRoot: string | null | undefined, reqSeq: number) => {
       const targetRoot = normalizeWorkspaceDisplayPath(threadWorkspaceRoot) || null;
@@ -1236,10 +1261,31 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   const renderRailThreadItem = (th: ThreadSummary, inPinnedGroup = false) => {
     const isActive = activeView === 'chat' && th.id === activeThreadId;
     const isPinned = Boolean(th.pinned) || pinnedSet.has(th.id);
+    const isRenaming = renamingRailThreadId === th.id;
     return (
       <ContextMenu
         key={inPinnedGroup ? `pin-${th.id}` : th.id}
         items={[
+          ...(client.renameThread
+            ? [
+                {
+                  id: 'rename-thread',
+                  label: '重命名对话',
+                  icon: <SquarePen size={13} strokeWidth={1.7} />,
+                  onSelect: () => {
+                    railRenameOpenedAtRef.current = performance.now();
+                    setRenamingRailDraft(th.title);
+                    setRenamingRailThreadId(th.id);
+                    window.setTimeout(() => {
+                      const el = railRenameInputRef.current;
+                      if (el && document.activeElement !== el) {
+                        el.focus();
+                      }
+                    }, 35);
+                  },
+                },
+              ]
+            : []),
           {
             id: 'pin-thread',
             label: isPinned ? '取消置顶' : '置顶对话',
@@ -1260,31 +1306,69 @@ function DesktopShell({ client }: { client: SuDexClient }) {
           data-active={isActive ? 'true' : undefined}
           data-pinned={isPinned ? 'true' : undefined}
         >
-          <NavItem
-            compact
-            active={isActive}
-            label={th.title}
-            trailing={renderRailThreadTrailing(th)}
-            onClick={() => void handleSelectRailThread(th)}
-            data-testid={
-              inPinnedGroup ? `sudex-rail-pinned-thread-${th.id}` : `sudex-rail-thread-${th.id}`
-            }
-          />
-          <Tooltip content={isPinned ? '取消置顶' : '置顶对话'} side="top">
-            <button
-              type="button"
-              className="sudex-rail-pin-btn"
-              data-pinned={isPinned ? 'true' : undefined}
-              aria-label={isPinned ? `取消置顶 ${th.title}` : `置顶对话 ${th.title}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                void togglePinThread(th);
-              }}
-              data-testid={inPinnedGroup ? `sudex-rail-unpin-${th.id}` : `sudex-rail-pin-${th.id}`}
-            >
-              <Pin size={12} strokeWidth={1.85} />
-            </button>
-          </Tooltip>
+          {isRenaming ? (
+            <div className="sudex-rail-rename-wrap">
+              <input
+                ref={railRenameInputRef}
+                type="text"
+                className="sudex-rail-rename-input"
+                aria-label="重命名对话标题"
+                value={renamingRailDraft}
+                autoFocus
+                maxLength={80}
+                onChange={(e) => setRenamingRailDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void commitRailRename(th, renamingRailDraft);
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setRenamingRailThreadId(null);
+                  }
+                }}
+                onBlur={() => {
+                  if (performance.now() - railRenameOpenedAtRef.current < 220) {
+                    requestAnimationFrame(() => {
+                      railRenameInputRef.current?.focus();
+                    });
+                    return;
+                  }
+                  void commitRailRename(th, renamingRailDraft);
+                }}
+                data-testid="sudex-rail-rename-input"
+              />
+            </div>
+          ) : (
+            <>
+              <NavItem
+                compact
+                active={isActive}
+                label={th.title}
+                trailing={renderRailThreadTrailing(th)}
+                onClick={() => void handleSelectRailThread(th)}
+                data-testid={
+                  inPinnedGroup ? `sudex-rail-pinned-thread-${th.id}` : `sudex-rail-thread-${th.id}`
+                }
+              />
+              <Tooltip content={isPinned ? '取消置顶' : '置顶对话'} side="top">
+                <button
+                  type="button"
+                  className="sudex-rail-pin-btn"
+                  data-pinned={isPinned ? 'true' : undefined}
+                  aria-label={isPinned ? `取消置顶 ${th.title}` : `置顶对话 ${th.title}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void togglePinThread(th);
+                  }}
+                  data-testid={inPinnedGroup ? `sudex-rail-unpin-${th.id}` : `sudex-rail-pin-${th.id}`}
+                >
+                  <Pin size={12} strokeWidth={1.85} />
+                </button>
+              </Tooltip>
+            </>
+          )}
         </div>
       </ContextMenu>
     );

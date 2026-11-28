@@ -5592,8 +5592,139 @@
   color: var(--sk-fg-muted);
 }
 
+/* Batch 8: Text/Log Attachment Chips, @Dir Summary Chips, Auto-Compact Threshold & Inline Rename */
+.sudex-pending-text-files {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
 
+.sudex-text-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 26px;
+  padding: 0 4px 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--sk-border);
+  background: var(--sk-bg-subtle);
+  color: var(--sk-fg);
+  font-size: 12px;
+  min-width: 0;
+}
 
+.sudex-text-file-chip > svg {
+  color: var(--sk-accent-fg);
+  flex: none;
+}
 
+.sudex-text-file-chip-name {
+  font-weight: 530;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
+.sudex-text-file-chip-meta {
+  font-family: var(--sk-font-mono);
+  font-size: 10.5px;
+  color: var(--sk-fg-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.sudex-user-text-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.sudex-user-text-attachment-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--sk-border-subtle);
+  background: var(--sk-bg-surface);
+  font-size: 12px;
+  color: var(--sk-fg);
+}
+
+.sudex-user-text-attachment-card > svg {
+  color: var(--sk-accent-fg);
+  flex: none;
+}
+
+.sudex-user-text-attachment-name {
+  font-weight: 540;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sudex-user-text-attachment-meta {
+  font-family: var(--sk-font-mono);
+  font-size: 10.5px;
+  color: var(--sk-fg-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.sudex-usage-autocompact-row {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--sk-fg-muted);
+  padding: 2px 2px 0;
+}
+
+.sudex-header-title[data-editable="true"] {
+  cursor: text;
+  border-radius: 5px;
+  padding: 1px 4px;
+  margin-inline: -4px;
+  transition: background-color 90ms ease;
+}
+
+.sudex-header-title[data-editable="true"]:hover {
+  background: var(--sk-bg-hover);
+}
+
+.sudex-header-title-input {
+  min-width: 120px;
+  max-width: min(340px, 46vw);
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--sk-accent);
+  background: var(--sk-bg-surface);
+  color: var(--sk-fg);
+  font-size: 13px;
+  font-weight: 560;
+  outline: none;
+}
+
+.sudex-rail-rename-wrap {
+  width: 100%;
+  padding: 2px 4px;
+}
+
+.sudex-rail-rename-input {
+  width: 100%;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--sk-accent);
+  background: var(--sk-bg-surface);
+  color: var(--sk-fg);
+  font-size: 12.5px;
+  outline: none;
+}
 

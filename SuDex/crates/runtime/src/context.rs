@@ -58,6 +58,7 @@ fn estimate_single_item_tokens(
             context_label,
             referenced_files,
             attachments,
+            text_attachments,
             ..
         } => {
             let mut t = u64::from(estimate_text_tokens(text)) + 6;
@@ -75,6 +76,9 @@ fn estimate_single_item_tokens(
             for att in attachments {
                 t += u64::from(ESTIMATED_TOKENS_PER_IMAGE);
                 t += u64::from(estimate_text_tokens(&att.name));
+            }
+            for tatt in text_attachments {
+                t += u64::from(estimate_text_tokens(&tatt.name)) + 6;
             }
             (t, 1)
         }
@@ -371,6 +375,7 @@ pub fn compute_portable_history_hash(items: &[ConversationItem]) -> String {
                 context_label,
                 referenced_files,
                 attachments,
+                text_attachments,
                 ..
             } => {
                 hasher.update(b"U:");
@@ -382,6 +387,10 @@ pub fn compute_portable_history_hash(items: &[ConversationItem]) -> String {
                 hasher.update(b":");
                 for rf in referenced_files {
                     hasher.update(rf.as_bytes());
+                    hasher.update(b",");
+                }
+                for tatt in text_attachments {
+                    hasher.update(tatt.id.as_bytes());
                     hasher.update(b",");
                 }
                 hasher.update(b":");
@@ -2451,6 +2460,7 @@ mod tests {
                 context_label: None,
                 referenced_files: Vec::new(),
                 attachments: Vec::new(),
+                text_attachments: Vec::new(),
                 created_at: 2,
             },
             ConversationItem::AssistantMessage {
@@ -2472,6 +2482,7 @@ mod tests {
                 context_label: None,
                 referenced_files: Vec::new(),
                 attachments: Vec::new(),
+                text_attachments: Vec::new(),
                 created_at: 4,
             },
             ConversationItem::AssistantMessage {
@@ -2515,6 +2526,7 @@ mod tests {
             context_label: None,
             referenced_files: Vec::new(),
             attachments: Vec::new(),
+            text_attachments: Vec::new(),
             created_at: 7,
         }];
 
@@ -2552,6 +2564,7 @@ mod tests {
                 context_label: None,
                 referenced_files: Vec::new(),
                 attachments: Vec::new(),
+                text_attachments: Vec::new(),
                 created_at: 1,
             },
             ConversationItem::AssistantMessage {
@@ -2706,6 +2719,7 @@ mod tests {
             context_label: None,
             referenced_files: Vec::new(),
             attachments: Vec::new(),
+            text_attachments: Vec::new(),
             created_at: 6,
         }];
         let mut seg2_turns = HashSet::new();
@@ -2745,6 +2759,7 @@ mod tests {
                 context_label: None,
                 referenced_files: Vec::new(),
                 attachments: Vec::new(),
+                text_attachments: Vec::new(),
                 created_at: 1,
             },
             ConversationItem::AssistantMessage {
@@ -2965,6 +2980,7 @@ mod tests {
                 context_label: None,
                 referenced_files: Vec::new(),
                 attachments: Vec::new(),
+                text_attachments: Vec::new(),
                 created_at: 1,
             },
             ConversationItem::AssistantMessage {
@@ -3171,6 +3187,7 @@ mod tests {
                 context_label: None,
                 referenced_files: Vec::new(),
                 attachments: Vec::new(),
+                text_attachments: Vec::new(),
                 created_at: 1,
             },
             ConversationItem::AssistantMessage {
@@ -3193,6 +3210,7 @@ mod tests {
             context_label: None,
             referenced_files: Vec::new(),
             attachments: Vec::new(),
+            text_attachments: Vec::new(),
             created_at: 3,
         }];
 
@@ -3317,6 +3335,7 @@ mod tests {
                 context_label: None,
                 referenced_files: Vec::new(),
                 attachments: Vec::new(),
+                text_attachments: Vec::new(),
                 created_at: 1,
             },
             ConversationItem::AssistantMessage {
@@ -3338,6 +3357,7 @@ mod tests {
                 context_label: None,
                 referenced_files: Vec::new(),
                 attachments: Vec::new(),
+                text_attachments: Vec::new(),
                 created_at: 3,
             },
             ConversationItem::AssistantMessage {
@@ -3359,6 +3379,7 @@ mod tests {
                 context_label: None,
                 referenced_files: Vec::new(),
                 attachments: Vec::new(),
+                text_attachments: Vec::new(),
                 created_at: 5,
             },
         ];
@@ -3393,6 +3414,7 @@ mod tests {
                 byte_len: 128,
                 preview_data_url: None,
             }],
+            text_attachments: Vec::new(),
             created_at: 10,
         }];
         let mut turn_ctxs = HashMap::new();
@@ -3561,6 +3583,7 @@ mod tests {
             context_label: None,
             referenced_files: Vec::new(),
             attachments: Vec::new(),
+            text_attachments: Vec::new(),
             created_at: 1,
         };
 
@@ -3649,6 +3672,7 @@ mod tests {
                 context_label: None,
                 referenced_files: Vec::new(),
                 attachments: Vec::new(),
+                text_attachments: Vec::new(),
                 created_at: 3,
             },
         ];
@@ -3697,6 +3721,7 @@ mod tests {
             context_label: None,
             referenced_files: Vec::new(),
             attachments: Vec::new(),
+            text_attachments: Vec::new(),
             created_at: 1,
         }];
 
@@ -4049,6 +4074,7 @@ mod tests {
             context_label: None,
             referenced_files: Vec::new(),
             attachments: Vec::new(),
+            text_attachments: Vec::new(),
             created_at: 1,
         };
         let r1 = compile_provider_request_full(
@@ -4163,6 +4189,7 @@ mod tests {
             context_label: None,
             referenced_files: Vec::new(),
             attachments: Vec::new(),
+            text_attachments: Vec::new(),
             created_at: 3,
         };
         let prior_ds = vec![u1.clone(), a1];
@@ -4220,6 +4247,7 @@ mod tests {
                 context_label: None,
                 referenced_files: Vec::new(),
                 attachments: Vec::new(),
+                text_attachments: Vec::new(),
                 created_at: idx as i64,
             });
             let aid = format!("a-{idx}");

@@ -1826,6 +1826,26 @@ pub struct ImageAttachmentMeta {
     pub preview_data_url: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextAttachmentInput {
+    pub name: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextAttachmentMeta {
+    pub id: String,
+    pub name: String,
+    pub byte_len: usize,
+    pub line_count: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preview_snippet: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spill_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StepUsageStats {
@@ -1915,6 +1935,8 @@ pub enum ConversationItem {
         referenced_files: Vec<String>,
         #[serde(default)]
         attachments: Vec<ImageAttachmentMeta>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        text_attachments: Vec<TextAttachmentMeta>,
         created_at: i64,
     },
     AssistantMessage {
@@ -2142,6 +2164,8 @@ pub struct QueuedPromptItem {
     pub pinned_skills: Vec<String>,
     #[serde(default)]
     pub attachments: Vec<ImageAttachmentMeta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_attachments: Vec<TextAttachmentMeta>,
     pub created_at: i64,
 }
 
@@ -2159,6 +2183,8 @@ pub struct EnqueuePromptInput {
     pub pinned_skills: Vec<String>,
     #[serde(default)]
     pub attachments: Vec<ImageAttachmentInput>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_attachments: Vec<TextAttachmentInput>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2497,6 +2523,8 @@ pub struct StartTurnInput {
     pub pinned_skills: Vec<String>,
     #[serde(default)]
     pub attachments: Vec<ImageAttachmentInput>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_attachments: Vec<TextAttachmentInput>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3081,6 +3109,32 @@ pub struct ApplyFileContentResult {
     pub removed_lines: u32,
     pub detail: String,
     pub snapshot: ThreadSnapshot,
+}
+
+// ---------------------------------------------------------------------------
+// Batch 8: Session Rename & Local Markdown File Export DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameThreadInput {
+    pub thread_id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportMarkdownInput {
+    pub suggested_filename: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportMarkdownResult {
+    pub saved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_path: Option<String>,
 }
 
 #[cfg(test)]

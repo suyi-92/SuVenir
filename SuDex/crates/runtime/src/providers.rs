@@ -12,7 +12,8 @@ use tokio::sync::watch;
 
 pub const MAX_TOOL_ARGS_BYTES: usize = 512 * 1024;
 pub const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
-pub const DEFAULT_MAX_PROVIDER_RETRIES: u32 = 2;
+pub const DEFAULT_MAX_PROVIDER_RETRIES: u32 = 3;
+pub const DEFAULT_RETRY_BASE_BACKOFF_MS: u64 = 350;
 const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
 const MAX_MODELS_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PROBE_SNIFF_BYTES: usize = 8 * 1024;
@@ -21,6 +22,7 @@ const MAX_PROBE_SNIFF_BYTES: usize = 8 * 1024;
 pub struct StreamProviderOptions {
     pub stream_idle_timeout: Duration,
     pub max_retries: u32,
+    pub base_backoff_ms: u64,
 }
 
 impl Default for StreamProviderOptions {
@@ -28,6 +30,7 @@ impl Default for StreamProviderOptions {
         Self {
             stream_idle_timeout: DEFAULT_STREAM_IDLE_TIMEOUT,
             max_retries: DEFAULT_MAX_PROVIDER_RETRIES,
+            base_backoff_ms: DEFAULT_RETRY_BASE_BACKOFF_MS,
         }
     }
 }
@@ -557,13 +560,13 @@ fn prepare_streaming_request_body(protocol: WireProtocol, original: &Value) -> V
     original.clone()
 }
 
-fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+pub(crate) fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
     if let Some(ms_hdr) = headers
         .get("retry-after-ms")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<u64>().ok())
     {
-        return Some(ms_hdr.clamp(50, 15_000));
+        return Some(ms_hdr.clamp(10, 15_000));
     }
     let raw = headers
         .get(reqwest::header::RETRY_AFTER)
@@ -572,10 +575,23 @@ fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
     if let Ok(secs) = raw.parse::<f64>() {
         if secs.is_finite() && secs >= 0.0 {
             let ms = (secs * 1000.0).round() as u64;
-            return Some(ms.clamp(50, 15_000));
+            return Some(ms.clamp(10, 15_000));
         }
     }
     None
+}
+
+fn compute_retry_delay_ms(base_ms: u64, attempt: u32, retry_after_ms: Option<u64>) -> u64 {
+    if let Some(explicit_ms) = retry_after_ms {
+        return explicit_ms.clamp(10, 15_000);
+    }
+    let clamped_base = base_ms.max(10);
+    let exp = clamped_base
+        .saturating_mul(1u64 << attempt.min(6))
+        .min(8_000);
+    let jitter_cap = (clamped_base / 4).max(1);
+    let jitter = ((u64::from(attempt) + 1) * 53) % jitter_cap;
+    exp.saturating_add(jitter).min(15_000)
 }
 
 fn is_retryable_http_status(status: reqwest::StatusCode, body_brief: &str) -> bool {
@@ -1716,12 +1732,45 @@ pub async fn stream_provider_response_with_options<FText, FReason>(
     request_body: &Value,
     options: StreamProviderOptions,
     cancel_rx: &mut watch::Receiver<bool>,
-    mut on_text_delta: FText,
-    mut on_reasoning_delta: FReason,
+    on_text_delta: FText,
+    on_reasoning_delta: FReason,
 ) -> Result<ProviderStreamResult, String>
 where
     FText: FnMut(&str),
     FReason: FnMut(&str),
+{
+    stream_provider_response_with_options_and_retry(
+        http,
+        http_fallback,
+        provider,
+        api_key,
+        request_body,
+        options,
+        cancel_rx,
+        on_text_delta,
+        on_reasoning_delta,
+        |_, _, _, _| {},
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn stream_provider_response_with_options_and_retry<FText, FReason, FRetry>(
+    http: &reqwest::Client,
+    http_fallback: Option<&reqwest::Client>,
+    provider: &ProviderProfile,
+    api_key: Option<&str>,
+    request_body: &Value,
+    options: StreamProviderOptions,
+    cancel_rx: &mut watch::Receiver<bool>,
+    mut on_text_delta: FText,
+    mut on_reasoning_delta: FReason,
+    mut on_retry: FRetry,
+) -> Result<ProviderStreamResult, String>
+where
+    FText: FnMut(&str),
+    FReason: FnMut(&str),
+    FRetry: FnMut(u32, u32, u64, &str),
 {
     let resolved = resolve_request_url(&provider.endpoint, provider.protocol)?;
     let trimmed_key = api_key.map(str::trim).filter(|s| !s.is_empty());
@@ -1795,8 +1844,12 @@ where
                             let formatted = format_network_error("POST", &resolved.display_url, e2);
                             if attempt < options.max_retries && !err.is_connect() {
                                 last_retryable_http_err = Some(formatted);
-                                let backoff = Duration::from_millis((300u64 << attempt).min(4_000));
-                                if sleep_cancellable(backoff, cancel_rx).await {
+                                let delay_ms =
+                                    compute_retry_delay_ms(options.base_backoff_ms, attempt, None);
+                                on_retry(attempt + 1, options.max_retries, delay_ms, "网络连接抖动");
+                                if sleep_cancellable(Duration::from_millis(delay_ms), cancel_rx)
+                                    .await
+                                {
                                     return Ok(make_cancelled());
                                 }
                                 continue;
@@ -1813,8 +1866,10 @@ where
                         let formatted = format_network_error("POST", &resolved.display_url, err);
                         if attempt < options.max_retries && !is_conn {
                             last_retryable_http_err = Some(formatted);
-                            let backoff = Duration::from_millis((300u64 << attempt).min(4_000));
-                            if sleep_cancellable(backoff, cancel_rx).await {
+                            let delay_ms =
+                                compute_retry_delay_ms(options.base_backoff_ms, attempt, None);
+                            on_retry(attempt + 1, options.max_retries, delay_ms, "网络连接抖动");
+                            if sleep_cancellable(Duration::from_millis(delay_ms), cancel_rx).await {
                                 return Ok(make_cancelled());
                             }
                             continue;
@@ -1876,7 +1931,14 @@ where
             );
             if attempt < options.max_retries && is_retryable_http_status(status, &brief) {
                 last_retryable_http_err = Some(formatted);
-                let delay_ms = retry_after_ms.unwrap_or_else(|| (300u64 << attempt).min(4_000));
+                let delay_ms =
+                    compute_retry_delay_ms(options.base_backoff_ms, attempt, retry_after_ms);
+                let reason_lbl = match status.as_u16() {
+                    429 => "HTTP 429 频率限流".to_string(),
+                    502 | 503 | 504 | 529 => format!("HTTP {} 网关瞬态繁忙", status.as_u16()),
+                    code => format!("HTTP {code} 服务瞬态异常"),
+                };
+                on_retry(attempt + 1, options.max_retries, delay_ms, &reason_lbl);
                 if sleep_cancellable(Duration::from_millis(delay_ms), cancel_rx).await {
                     return Ok(make_cancelled());
                 }
@@ -1924,8 +1986,10 @@ where
                     if is_empty && !emitted_non_stream.get() {
                         if attempt < options.max_retries {
                             saw_empty_completed = true;
-                            let backoff = Duration::from_millis((300u64 << attempt).min(4_000));
-                            if sleep_cancellable(backoff, cancel_rx).await {
+                            let delay_ms =
+                                compute_retry_delay_ms(options.base_backoff_ms, attempt, None);
+                            on_retry(attempt + 1, options.max_retries, delay_ms, "上游返回空响应");
+                            if sleep_cancellable(Duration::from_millis(delay_ms), cancel_rx).await {
                                 return Ok(make_cancelled());
                             }
                             continue;
@@ -2059,8 +2123,9 @@ where
         }
 
         if retry_this_attempt {
-            let backoff = Duration::from_millis((300u64 << attempt).min(4_000));
-            if sleep_cancellable(backoff, cancel_rx).await {
+            let delay_ms = compute_retry_delay_ms(options.base_backoff_ms, attempt, None);
+            on_retry(attempt + 1, options.max_retries, delay_ms, "首包前流式连接中断");
+            if sleep_cancellable(Duration::from_millis(delay_ms), cancel_rx).await {
                 return Ok(make_cancelled());
             }
             continue;
@@ -2102,8 +2167,9 @@ where
         {
             if attempt < options.max_retries {
                 saw_empty_completed = true;
-                let backoff = Duration::from_millis((300u64 << attempt).min(4_000));
-                if sleep_cancellable(backoff, cancel_rx).await {
+                let delay_ms = compute_retry_delay_ms(options.base_backoff_ms, attempt, None);
+                on_retry(attempt + 1, options.max_retries, delay_ms, "上游返回空流");
+                if sleep_cancellable(Duration::from_millis(delay_ms), cancel_rx).await {
                     return Ok(make_cancelled());
                 }
                 continue;
@@ -3578,6 +3644,7 @@ mod tests {
             StreamProviderOptions {
                 stream_idle_timeout: Duration::from_millis(120),
                 max_retries: 2,
+                ..Default::default()
             },
             &mut cancel_rx,
             |d| streamed_text.push_str(d),
@@ -3608,6 +3675,7 @@ mod tests {
             StreamProviderOptions {
                 stream_idle_timeout: Duration::from_millis(100),
                 max_retries: 0,
+                ..Default::default()
             },
             &mut cancel_rx,
             |_| {},
