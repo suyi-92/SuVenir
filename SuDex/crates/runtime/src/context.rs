@@ -12,6 +12,12 @@ use sudex_protocol::{
 pub const ADAPTER_VERSION: &str = "sudex-adapter-v1";
 pub const DEFAULT_RESPONSES_INSTRUCTIONS: &str =
     "你是 SuDex，安静、准确、务实的桌面智能助手。";
+pub const ULTRA_ORCHESTRATION_INSTRUCTIONS: &str = "\
+[Ultra 深度编排模式（Proactive Decomposition & Parallel Verification）]\n\
+当前会话处于最高阶 Ultra 编排档位。面对复杂工程任务、跨模块重构或疑难排查时，请主动执行以下高阶策略：\n\
+1. 主动拆解与维护清单：先剖析任务边界与依赖关系；涉及多步骤实现或跨文件改动时，主动调用 `todo_write` 建立并实时推进结构化执行计划。\n\
+2. 并行批量取证：需要检索或读取多个独立目录、源码与配置时，在同一轮工具调用中并行批量发起只读工具（如 `workspace_search`、`file_read`、`workspace_list`），并行收敛上下文而非逐个串行试探。\n\
+3. 多维交叉核验与闭环验证：修改前核对上下游引用与边界条件，拒绝局部臆测；落盘修改后主动运行针对性检查、编译或测试验证，确保交付结果完整自洽。";
 const ESTIMATED_TOKENS_PER_IMAGE: u32 = 1024;
 
 pub type AttachmentLoader<'a> = dyn Fn(&str) -> Option<(String, String)> + 'a;
@@ -834,6 +840,12 @@ fn resolve_wire_effort_spelling(compat: &ProviderCompatConfig, effort: Reasoning
     {
         return mapped.to_string();
     }
+    // Align with `codex-rs`: `Ultra` is a client-level proactive orchestration tier whose
+    // underlying OpenAI `/v1/responses` & `/v1/chat/completions` wire effort is `"max"`
+    // (unless explicitly overridden via `compat.effort_wire_map["ultra"]` above).
+    if effort == ReasoningEffort::Ultra {
+        return resolve_wire_effort_spelling(compat, ReasoningEffort::Max);
+    }
     key.to_string()
 }
 
@@ -1139,7 +1151,16 @@ pub fn compile_provider_request_full(
                 })
             }));
 
-    let clean_system = system_instructions.map(str::trim).filter(|s| !s.is_empty());
+    let base_system = system_instructions.map(str::trim).filter(|s| !s.is_empty());
+    let ultra_composed_system = if reasoning_effort == ReasoningEffort::Ultra {
+        Some(match base_system {
+            Some(sys) => format!("{sys}\n\n{ULTRA_ORCHESTRATION_INSTRUCTIONS}"),
+            None => format!("{DEFAULT_RESPONSES_INSTRUCTIONS}\n\n{ULTRA_ORCHESTRATION_INSTRUCTIONS}"),
+        })
+    } else {
+        None
+    };
+    let clean_system = ultra_composed_system.as_deref().or(base_system);
 
     match provider.protocol {
         WireProtocol::OpenAiResponses => compile_openai_responses(
@@ -3523,7 +3544,46 @@ mod tests {
             None,
             ReasoningEffort::Ultra,
         );
-        assert_eq!(astra_ultra.body["reasoning"]["effort"], "ultra");
+        assert_eq!(astra_ultra.body["reasoning"]["effort"], "max");
+        assert!(
+            astra_ultra.body["instructions"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Ultra 深度编排模式"),
+            "Ultra must inject proactive orchestration instructions while mapping wire effort to max"
+        );
+        assert!(
+            !astra_max.body["instructions"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Ultra 深度编排模式"),
+            "Standard Max must not inject Ultra proactive orchestration instructions"
+        );
+
+        // Explicit `compat.effort_wire_map["ultra"]` still overrides the default `"max"` wire mapping
+        let mut custom_ultra_caps = ModelCapabilities::default();
+        custom_ultra_caps
+            .compat
+            .effort_wire_map
+            .insert("ultra".to_string(), "ultra_custom".to_string());
+        let custom_ultra_prov = ProviderProfile {
+            capabilities: custom_ultra_caps,
+            ..openai_resp.clone()
+        };
+        let astra_ultra_custom = compile_provider_request_with_options(
+            &custom_ultra_prov,
+            "gpt-6.2-astra",
+            "seg-1",
+            &[],
+            &user_item,
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            ReasoningEffort::Ultra,
+        );
+        assert_eq!(astra_ultra_custom.body["reasoning"]["effort"], "ultra_custom");
 
         // 2) Claude 4.6+ / 5.5 Adaptive Thinking (`thinking: {type: "adaptive"}` + `output_config.effort`, ZERO `budget_tokens`)
         let anthropic_prov = ProviderProfile {
@@ -3723,7 +3783,13 @@ mod tests {
         assert!(sol_req.body.get("service_tier").is_none());
         apply_fast_mode_to_request(&openai_resp_prov, "gpt-6.2-sol", &mut sol_req.body, true);
         assert_eq!(sol_req.body["service_tier"], "priority");
-        assert_eq!(sol_req.body["reasoning"]["effort"], "ultra");
+        assert_eq!(sol_req.body["reasoning"]["effort"], "max");
+        assert!(
+            sol_req.body["instructions"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Ultra 深度编排模式")
+        );
 
         let mut claude_body = json!({ "model": "claude-opus-4-6" });
         let claude_prov = ProviderProfile {

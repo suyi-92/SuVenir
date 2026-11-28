@@ -78,6 +78,7 @@ use tokio::sync::{broadcast, oneshot, watch, Notify};
 
 const EVENT_RING_CAPACITY: usize = 2048;
 pub const MAX_TOOL_ROUNDS: usize = 16;
+pub const ULTRA_MAX_TOOL_ROUNDS: usize = 32;
 const MAX_ACTION_OUTPUT_TEXT_BYTES: usize = 32 * 1024;
 const MAX_REFERENCED_FILES_PER_TURN: usize = 6;
 const ACTION_DELTA_THROTTLE_MS: u64 = 50;
@@ -4106,8 +4107,13 @@ impl SuDexRuntime {
             .and_then(|r| r.context_window_override);
         let model_context_window = thread_window_override.unwrap_or(resolved_model_caps.context_window);
         let model_supports_tools = resolved_model_caps.supports_tools;
+        let max_tool_rounds = if reasoning_effort == ReasoningEffort::Ultra {
+            ULTRA_MAX_TOOL_ROUNDS
+        } else {
+            MAX_TOOL_ROUNDS
+        };
 
-        'turn_loop: for round in 0..MAX_TOOL_ROUNDS {
+        'turn_loop: for round in 0..max_tool_rounds {
             let step_assistant_id = if round == 0 {
                 initial_assistant_item_id.clone()
             } else {
@@ -4482,7 +4488,7 @@ impl SuDexRuntime {
                         // Natural turn completion when no tool calls were requested
                         // (unless a `Steer` arrived during streaming — if so, continue into next step!)
                         if res.tool_calls.is_empty() {
-                            if round + 1 < MAX_TOOL_ROUNDS
+                            if round + 1 < max_tool_rounds
                                 && !*cancel_rx.borrow()
                                 && self.consume_pending_steers_for_turn(
                                     &thread_id,
@@ -6197,7 +6203,7 @@ impl SuDexRuntime {
                             }
                         }
 
-                        if round + 1 < MAX_TOOL_ROUNDS && !*cancel_rx.borrow() {
+                        if round + 1 < max_tool_rounds && !*cancel_rx.borrow() {
                             let _ = self.consume_pending_steers_for_turn(
                                 &thread_id,
                                 &turn_id,
@@ -6205,16 +6211,16 @@ impl SuDexRuntime {
                             );
                         }
 
-                        if round + 1 == MAX_TOOL_ROUNDS {
+                        if round + 1 == max_tool_rounds {
                             let pause_reason = format!(
-                                "已达到单轮工具调用上限（{MAX_TOOL_ROUNDS} 步），已暂停自动执行"
+                                "已达到单轮工具调用上限（{max_tool_rounds} 步），已暂停自动执行"
                             );
                             let budget_notice = ConversationItem::SystemNotice {
                                 id: self.next_id("item"),
                                 turn_id: Some(turn_id.clone()),
                                 tone: NoticeTone::Warning,
                                 text: format!(
-                                    "已达到单轮工具调用安全上限（{MAX_TOOL_ROUNDS} 步），任务已自动暂停。请核对当前进展，可点击「继续执行」让助手接着完成剩余步骤。"
+                                    "已达到单轮工具调用安全上限（{max_tool_rounds} 步），任务已自动暂停。请核对当前进展，可点击「继续执行」让助手接着完成剩余步骤。"
                                 ),
                                 created_at: now_millis(),
                             };
