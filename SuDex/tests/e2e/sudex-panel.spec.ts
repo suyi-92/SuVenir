@@ -623,6 +623,37 @@ test('11-point UX refinements: flush 44px caption buttons, empty project indicat
     expect(Math.abs(box.height - 28), `${tid} height must be unified 28px`).toBeLessThanOrEqual(0.5);
   }
 
+  // Verify ACTUAL rendered inner text boxes (`1.05M`, `GPT-6.2 Astra`, `请求批准`, `自动`) align on the exact same pixel scanline
+  const innerTextRects = await page.evaluate(() => {
+    const ids = [
+      'sudex-approval-mode-selector',
+      'sudex-context-usage',
+      'sudex-model-selector',
+      'sudex-reasoning-selector',
+    ];
+    return ids.map((tid) => {
+      const btn = document.querySelector(`[data-testid="${tid}"]`)!;
+      const labelEl =
+        btn.querySelector('.sudex-footer-btn-text') ??
+        btn.querySelector('.sudex-composer-effort-label')!;
+      const r = labelEl.getBoundingClientRect();
+      return { tid, y: r.y, height: r.height, cy: r.y + r.height / 2, bottom: r.bottom };
+    });
+  });
+  const refTextCy = innerTextRects[0]!.cy;
+  for (const tr of innerTextRects) {
+    expect(
+      Math.abs(tr.cy - refTextCy),
+      `${tr.tid} inner text center must match (${tr.cy} vs ${refTextCy})`,
+    ).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(tr.height - 18), `${tr.tid} inner text height must be 18px`).toBeLessThanOrEqual(
+      0.5,
+    );
+  }
+  // Specifically assert `1.05M` and `GPT-6.2 Astra` raw text glyphs share exact top/bottom scanlines
+  expect(Math.abs(innerTextRects[1]!.y - innerTextRects[2]!.y)).toBeLessThanOrEqual(0.25);
+  expect(Math.abs(innerTextRects[1]!.bottom - innerTextRects[2]!.bottom)).toBeLessThanOrEqual(0.25);
+
   const baselineContextBox = (await page.getByTestId('sudex-context-usage').boundingBox())!;
   const baselineModelBox = (await page.getByTestId('sudex-model-selector').boundingBox())!;
 
@@ -656,6 +687,14 @@ test('11-point UX refinements: flush 44px caption buttons, empty project indicat
   }
   expect(tierBarGradients.size).toBe(6);
   expect(tierTitleColors.size).toBe(6);
+  const shimmerAnimName = await reasoningCard
+    .locator('.sudex-codex-slider-shimmer')
+    .evaluate((el) => getComputedStyle(el).animationName);
+  const starsAnimName = await reasoningCard
+    .locator('.sudex-codex-slider-stars')
+    .evaluate((el) => getComputedStyle(el).animationName);
+  expect(shimmerAnimName).toBe('sudex-codex-shimmer-ltr');
+  expect(starsAnimName).toBe('sudex-codex-stars-ltr');
   await expect(reasoningCard).toContainText('Ultra');
   await expect(page.getByTestId('sudex-reasoning-selector')).toContainText('Ultra');
 

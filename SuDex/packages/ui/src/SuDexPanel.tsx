@@ -1011,6 +1011,63 @@ function isProviderConfiguredForSelector(p: ProviderProfile): boolean {
   return false;
 }
 
+function CodexBoltIcon({
+  active,
+  size = 14,
+  className,
+}: {
+  active: boolean;
+  size?: number;
+  className?: string;
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+    >
+      {active ? (
+        <path
+          d="M9.35 1.35a.34.34 0 0 1 .61.27L8.96 6.3h3.36a.36.36 0 0 1 .29.58l-5.96 7.77a.34.34 0 0 1-.61-.27L7.04 9.7H3.68a.36.36 0 0 1-.29-.58l5.96-7.77Z"
+          fill="currentColor"
+        />
+      ) : (
+        <path
+          d="M9.35 1.85L3.85 9.1h3.65l-.85 5.05 5.5-7.25H8.5l.85-5.05Z"
+          stroke="currentColor"
+          strokeWidth="1.35"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      )}
+    </svg>
+  );
+}
+
+const CODEX_SLIDER_STAR_TILE = (
+  <>
+    <circle cx="14" cy="19.5" r="2.1" fill="#ffffff" fillOpacity="0.16" />
+    <circle cx="14" cy="19.5" r="0.95" fill="#ffffff" fillOpacity="0.72" />
+    <circle cx="36" cy="9.2" r="0.75" fill="#ffffff" fillOpacity="0.48" />
+    <circle cx="56" cy="21" r="0.85" fill="#ffffff" fillOpacity="0.56" />
+    <circle cx="74" cy="11.4" r="2.5" fill="#ffffff" fillOpacity="0.18" />
+    <circle cx="74" cy="11.4" r="1.2" fill="#ffffff" fillOpacity="0.9" />
+    <circle cx="86" cy="14.2" r="1.3" fill="#ffffff" fillOpacity="0.86" />
+    <circle cx="88" cy="22" r="2.7" fill="#ffffff" fillOpacity="0.2" />
+    <circle cx="88" cy="22" r="1.35" fill="#ffffff" fillOpacity="0.78" />
+    <circle cx="108" cy="8.4" r="0.7" fill="#ffffff" fillOpacity="0.52" />
+    <circle cx="128" cy="19.2" r="2.2" fill="#ffffff" fillOpacity="0.16" />
+    <circle cx="128" cy="19.2" r="1.1" fill="#ffffff" fillOpacity="0.88" />
+    <circle cx="148" cy="11.8" r="0.85" fill="#ffffff" fillOpacity="0.62" />
+    <circle cx="166" cy="7.2" r="2.1" fill="#ffffff" fillOpacity="0.18" />
+    <circle cx="166" cy="7.2" r="1.05" fill="#ffffff" fillOpacity="0.84" />
+    <circle cx="186" cy="20.2" r="0.9" fill="#ffffff" fillOpacity="0.66" />
+  </>
+);
+
 function CodexReasoningSlider({
   options,
   defaultSliderValue,
@@ -1155,7 +1212,7 @@ function CodexReasoningSlider({
             onClick={onToggleFastMode}
             data-testid="sudex-reasoning-fast-toggle"
           >
-            <Zap size={14.5} strokeWidth={1.95} fill={fastMode ? 'currentColor' : 'none'} />
+            <CodexBoltIcon active={fastMode} size={15} />
           </button>
         </Tooltip>
 
@@ -1214,30 +1271,15 @@ function CodexReasoningSlider({
               width: isOffMode ? '0px' : `calc(14px + ${ratio} * (100% - 28px))`,
             }}
           >
+            <span className="sudex-codex-slider-shimmer" aria-hidden="true" />
             <svg
               className="sudex-codex-slider-stars"
-              viewBox="0 0 220 28"
+              viewBox="0 0 400 28"
               preserveAspectRatio="xMinYMid slice"
               aria-hidden="true"
             >
-              <circle cx="15" cy="19.5" r="2.2" fill="#ffffff" fillOpacity="0.16" />
-              <circle cx="15" cy="19.5" r="0.95" fill="#ffffff" fillOpacity="0.68" />
-              <circle cx="34" cy="9.5" r="0.75" fill="#ffffff" fillOpacity="0.46" />
-              <circle cx="52" cy="21" r="0.85" fill="#ffffff" fillOpacity="0.54" />
-              <circle cx="67" cy="11.5" r="2.6" fill="#ffffff" fillOpacity="0.18" />
-              <circle cx="67" cy="11.5" r="1.25" fill="#ffffff" fillOpacity="0.9" />
-              <circle cx="77" cy="14" r="1.35" fill="#ffffff" fillOpacity="0.88" />
-              <circle cx="78.2" cy="22.2" r="2.8" fill="#ffffff" fillOpacity="0.2" />
-              <circle cx="78.2" cy="22.2" r="1.45" fill="#ffffff" fillOpacity="0.78" />
-              <circle cx="96" cy="8.2" r="0.7" fill="#ffffff" fillOpacity="0.52" />
-              <circle cx="114" cy="19.2" r="2.3" fill="#ffffff" fillOpacity="0.16" />
-              <circle cx="114" cy="19.2" r="1.15" fill="#ffffff" fillOpacity="0.88" />
-              <circle cx="131" cy="11.8" r="0.85" fill="#ffffff" fillOpacity="0.62" />
-              <circle cx="147" cy="6.8" r="2.2" fill="#ffffff" fillOpacity="0.18" />
-              <circle cx="147" cy="6.8" r="1.1" fill="#ffffff" fillOpacity="0.86" />
-              <circle cx="163" cy="20.4" r="0.9" fill="#ffffff" fillOpacity="0.66" />
-              <circle cx="182" cy="12.5" r="1.15" fill="#ffffff" fillOpacity="0.76" />
-              <circle cx="198" cy="19.5" r="0.8" fill="#ffffff" fillOpacity="0.56" />
+              <g>{CODEX_SLIDER_STAR_TILE}</g>
+              <g transform="translate(200, 0)">{CODEX_SLIDER_STAR_TILE}</g>
             </svg>
           </div>
         </div>
@@ -5327,7 +5369,7 @@ export function SuDexPanel({
                       }
                       data-testid="sudex-approval-mode-selector"
                     >
-                      {approvalButtonLabel}
+                      <span className="sudex-footer-btn-text">{approvalButtonLabel}</span>
                     </Button>
                   }
                 >
@@ -5433,11 +5475,11 @@ export function SuDexPanel({
                       <span className="sudex-context-ring-inner">
                         <ContextRingIcon percent={displayContextUsage.usagePercent} />
                         {displayContextUsage.usagePercent > 0 ? (
-                          <span className="sudex-context-pct-text">
+                          <span className="sudex-footer-btn-text sudex-context-pct-text">
                             {`${displayContextUsage.usagePercent}%`}
                           </span>
                         ) : presentation === 'workspace' ? (
-                          <span className="sudex-context-pct-text sudex-context-cap-text">
+                          <span className="sudex-footer-btn-text sudex-context-pct-text sudex-context-cap-text">
                             {formatContextWindowShort(displayContextUsage.contextWindow)}
                           </span>
                         ) : null}
@@ -5653,7 +5695,7 @@ export function SuDexPanel({
                       className="sudex-composer-model-btn"
                       data-testid="sudex-model-selector"
                     >
-                      {currentModelDisplay}
+                      <span className="sudex-footer-btn-text">{currentModelDisplay}</span>
                     </Button>
                   }
                 >
@@ -5739,12 +5781,10 @@ export function SuDexPanel({
                       >
                         <span className="sudex-composer-effort-inner">
                           {fastMode ? (
-                            <Zap
-                              size={10.5}
-                              strokeWidth={2.15}
-                              fill="currentColor"
+                            <CodexBoltIcon
+                              active
+                              size={11.5}
                               className="sudex-composer-effort-fast-icon"
-                              aria-hidden="true"
                             />
                           ) : null}
                           <span className="sudex-composer-effort-label">
