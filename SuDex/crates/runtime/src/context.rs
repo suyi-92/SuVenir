@@ -497,6 +497,8 @@ fn format_user_text(
     }
 }
 
+pub(crate) const PORTABLE_ACTION_PREVIEW_CHARS: usize = 480;
+
 fn format_portable_action_summary(
     verb: &str,
     target_label: &str,
@@ -515,7 +517,7 @@ fn format_portable_action_summary(
         .or_else(|| output_text.filter(|s| !s.trim().is_empty()));
     match chosen {
         Some(d) => {
-            let clipped: String = d.chars().take(480).collect();
+            let clipped: String = d.chars().take(PORTABLE_ACTION_PREVIEW_CHARS).collect();
             format!("[动作 {state:?}] {verb} {target_label}{undone_suffix}: {clipped}")
         }
         None => format!("[动作 {state:?}] {verb} {target_label}{undone_suffix}"),
@@ -2115,12 +2117,19 @@ fn compile_chat_completions(
             "content": sys,
         }));
     }
-    let mut reused = false;
+    let mut reused_tool_extra = false;
 
     for step in steps {
+        let step = match step {
+            LogicalStep::RuntimeReminder(text) if !use_developer_role => LogicalStep::User {
+                text: text.to_owned(),
+                images: Vec::new(),
+            },
+            step => step,
+        };
         match step {
             LogicalStep::RuntimeReminder(text) => {
-                messages.push(json!({"role":"system","content":text}));
+                messages.push(json!({"role": "developer", "content": text}));
             }
             LogicalStep::User { text, images } => {
                 if images.is_empty() {
@@ -2214,11 +2223,9 @@ fn compile_chat_completions(
                         .filter(|s| !s.is_empty())
                     {
                         plain_msg["reasoning_content"] = json!(rc);
-                        reused = true;
                     }
                     if let Some(ref rd) = cont_data.reasoning_details {
                         plain_msg["reasoning_details"] = rd.clone();
-                        reused = true;
                     }
                 }
                 messages.push(plain_msg);
@@ -2266,7 +2273,7 @@ fn compile_chat_completions(
                             .and_then(|d| d.tool_call_extra_content.get(c.tool_call_id))
                         {
                             call_obj["extra_content"] = extra.clone();
-                            reused = true;
+                            reused_tool_extra = true;
                         }
                         call_obj
                     })
@@ -2285,11 +2292,9 @@ fn compile_chat_completions(
                         .filter(|s| !s.is_empty())
                     {
                         assistant_msg["reasoning_content"] = json!(rc);
-                        reused = true;
                     }
                     if let Some(ref rd) = cont_data.reasoning_details {
                         assistant_msg["reasoning_details"] = rd.clone();
-                        reused = true;
                     }
                 }
                 messages.push(assistant_msg);
@@ -2304,6 +2309,20 @@ fn compile_chat_completions(
             }
         }
     }
+
+    if let Some(last_user_idx) = messages.iter().rposition(|m| m["role"] == "user") {
+        for message in &mut messages[..last_user_idx] {
+            if message["role"] == "assistant" {
+                if let Some(fields) = message.as_object_mut() {
+                    fields.remove("reasoning_content");
+                    fields.remove("reasoning_details");
+                }
+            }
+        }
+    }
+    let reused = reused_tool_extra || messages.iter().any(|message| {
+        message.get("reasoning_content").is_some() || message.get("reasoning_details").is_some()
+    });
 
     let mut body = json!({
         "model": model_id,
@@ -4187,7 +4206,7 @@ mod tests {
             "ephemeral"
         );
 
-        // Chat Completions: AssistantPlain preserves same-segment `reasoning_content`
+        // A new user message closes the previous Chat Completions reasoning chain.
         let ds_prov = ProviderProfile {
             id: "deepseek".into(),
             name: "DeepSeek".into(),
@@ -4238,6 +4257,7 @@ mod tests {
             history_prefix_hash: compute_portable_history_hash(&prior_ds),
             data: ContinuationData {
                 reasoning_content: Some("第一轮思考链".into()),
+                reasoning_details: Some(json!([{"text":"旧推理"}])),
                 ..Default::default()
             },
             created_at: 2,
@@ -4250,7 +4270,7 @@ mod tests {
             "deepseek-reasoner",
             "seg-ds",
             &prior_ds,
-            &[u2],
+            std::slice::from_ref(&u2),
             &[cont],
             &[],
             Some(&seg_set),
@@ -4260,9 +4280,33 @@ mod tests {
             None,
             None,
         );
-        assert!(ds_req.reused_continuation);
-        assert_eq!(ds_req.body["messages"][1]["reasoning_content"], "第一轮思考链");
+        assert!(!ds_req.reused_continuation);
+        let historical = &ds_req.body["messages"][1];
+        assert_eq!(historical["content"], "第一轮纯文本结论");
+        assert!(historical.get("reasoning_content").is_none());
+        assert!(historical.get("reasoning_details").is_none());
         assert!(ds_req.body.get("prompt_cache_key").is_none());
+
+        let reminder = ConversationItem::SystemNotice {
+            id: "notice".into(),
+            turn_id: Some("t2".into()),
+            tone: sudex_protocol::NoticeTone::Info,
+            text: format!("{STOP_REMINDER}请复验"),
+            created_at: 4,
+        };
+        let items = [u2, reminder];
+        let mut provider = ds_prov;
+        for developer_role in [false, true] {
+            provider.capabilities.compat.supports_developer_role = Some(developer_role);
+            let request = compile_provider_request_for_segment(
+                &provider, "deepseek-reasoner", "seg-ds", &[], &items, &[], &[], Some(&seg_set),
+            );
+            let messages = request.body["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), if developer_role { 2 } else { 1 });
+            let last = messages.last().unwrap();
+            assert_eq!(last["role"], if developer_role { "developer" } else { "user" });
+            assert!(last["content"].as_str().unwrap().ends_with("请复验"));
+        }
 
         // Stale SpillStore output folding across > 4 turns
         let huge_log = "X".repeat(8000);

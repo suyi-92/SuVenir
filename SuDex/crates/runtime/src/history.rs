@@ -2058,6 +2058,7 @@ impl HistoryStore {
             "INSERT INTO items (id, thread_id, turn_id, seq_order, kind, payload_json, search_body, streaming, interrupted, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(id) DO UPDATE SET
+                kind = excluded.kind,
                 payload_json = excluded.payload_json,
                 search_body = excluded.search_body,
                 streaming = excluded.streaming,

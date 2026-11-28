@@ -532,6 +532,7 @@ impl SuDexRuntime {
         }];
         let mut sub_continuations: Vec<StoredContinuation> = Vec::new();
 
+        let mut retried_output_limit = false;
         let mut steps_used = 0usize;
         let mut tools_called = 0usize;
         let mut total_input_tokens = 0u64;
@@ -607,6 +608,17 @@ impl SuDexRuntime {
             match stream_res.termination {
                 StreamTermination::Cancelled => {
                     return Err("用户已停止，子智能体已中断".into());
+                }
+                StreamTermination::OutputLimit if !retried_output_limit && !is_final_synthesis_only => {
+                    retried_output_limit = true;
+                    sub_items.push(ConversationItem::SystemNotice {
+                        id: format!("sub-retry-{}", call.tool_call_id),
+                        turn_id: Some(sub_turn_id.clone()),
+                        tone: sudex_protocol::NoticeTone::Info,
+                        text: format!("{}上一步达到输出长度上限，请精简输出后重试。", crate::context::LENGTH_REMINDER),
+                        created_at: now_millis(),
+                    });
+                    continue;
                 }
                 StreamTermination::OutputLimit => return Err("子任务输出达到长度上限".into()),
                 StreamTermination::Interrupted(reason) => {
@@ -778,6 +790,17 @@ impl SuDexRuntime {
                     undone: false,
                     created_at: now_millis(),
                 });
+            }
+            if round + 1 == MAX_SUBAGENT_ROUNDS {
+                if let Some(ConversationItem::Action { output_text: Some(output), .. }) = sub_items.last_mut() {
+                    // The tool-free synthesis request renders this result as a bounded text preview.
+                    const HINT: &str = "\n[步数预算提示：检索步数已用尽，请基于已有证据给出最终结论。]";
+                    let preview = crate::context::PORTABLE_ACTION_PREVIEW_CHARS - HINT.chars().count();
+                    if let Some((end, _)) = output.char_indices().nth(preview) {
+                        output.truncate(end);
+                    }
+                    output.push_str(HINT);
+                }
             }
         }
 

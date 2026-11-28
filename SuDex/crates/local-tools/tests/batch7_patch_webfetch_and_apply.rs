@@ -103,18 +103,17 @@ async fn write_sse_final_text(mut stream: TcpStream, text: &str) {
 }
 
 #[tokio::test]
-async fn file_read_and_branch_drift_are_reported_once_in_the_next_input() {
+async fn first_turn_inherits_workspace_and_next_input_reports_file_and_branch_drift() {
     let ws = tempfile::tempdir().unwrap();
     std::fs::create_dir(ws.path().join(".git")).unwrap();
     let head = ws.path().join(".git/HEAD");
     let file = ws.path().join("read.txt");
     std::fs::write(&head, "ref: refs/heads/main").unwrap();
     std::fs::write(&file, "first").unwrap();
+    let tools = Arc::new(LocalCodingToolProvider::new(None));
     let rt = SuDexRuntime::open_in_memory(
         Arc::new(MemorySecretStore::new()),
-        Some(Arc::new(LocalCodingToolProvider::new(Some(
-            ws.path().to_owned(),
-        )))),
+        Some(tools.clone()),
     )
     .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -137,10 +136,11 @@ async fn file_read_and_branch_drift_are_reported_once_in_the_next_input() {
     let thread = rt
         .create_thread(CreateThreadInput {
             provider_id: Some(provider.id),
-            workspace_root: Some(ws.path().display().to_string()),
             ..Default::default()
         })
         .unwrap();
+    assert!(thread.workspace_root.is_none());
+    tools.set_workspace_path(Some(ws.path().to_owned())).unwrap();
     let server = tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await.unwrap();
         let (_, initial) = read_http_req(&mut sock).await;

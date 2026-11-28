@@ -2847,14 +2847,14 @@ impl SuDexRuntime {
                 .unwrap_or_default();
             (row_ws, global_ws, locked_by_other, observed)
         };
-        let turn_workspace_root: Option<String> = match thread_explicit_ws.clone() {
+        let turn_workspace_root: Option<String> = match thread_explicit_ws {
             Some(ws) => Some(ws),
             None if !global_ws_locked_by_other => global_ws_at_turn_start.clone(),
             None => None,
         };
 
         let mut drift_sections = Vec::new();
-        if let Some(root) = thread_explicit_ws.as_deref() {
+        if let Some(root) = turn_workspace_root.as_deref() {
             observed.refresh(self.tools.as_ref(), root, &mut drift_sections);
         }
         let mut resolved_ref_paths: Vec<String> = Vec::with_capacity(clean_refs.len());
@@ -8236,11 +8236,35 @@ impl SuDexRuntime {
                         break 'turn_loop;
                     }
                     termination @ (StreamTermination::OutputLimit | StreamTermination::Interrupted(_)) => {
-                        let retry = termination == StreamTermination::OutputLimit && !retried_output_limit
-                            && round + 1 < max_tool_rounds && !*cancel_rx.borrow();
+                        if termination == StreamTermination::OutputLimit
+                            && !retried_output_limit && round + 1 < max_tool_rounds && !*cancel_rx.borrow()
+                        {
+                            // Replace the streaming placeholder in both history and the live transcript.
+                            let notice = ConversationItem::SystemNotice {
+                                id: step_assistant_id,
+                                turn_id: Some(turn_id.clone()),
+                                tone: NoticeTone::Warning,
+                                text: format!("{}上一步达到输出长度上限，请拆小补丁或分段输出后重试。", context::LENGTH_REMINDER),
+                                created_at: assistant_created_at,
+                            };
+                            if let Ok(mut guard) = self.state.lock() {
+                                if let Some(active) = guard.running_turns.get_mut(&thread_id) {
+                                    active.assistant_item_id = None;
+                                    if let Ok(mut text) = active.live_text.lock() {
+                                        text.clear();
+                                    }
+                                    if let Ok(mut reasoning) = active.live_reasoning.lock() {
+                                        reasoning.clear();
+                                    }
+                                }
+                                let _ = guard.store.upsert_item(&thread_id, &notice);
+                            }
+                            self.emit_event(&thread_id, RuntimeEventPayload::ItemUpserted { item: notice });
+                            retried_output_limit = true;
+                            continue 'turn_loop;
+                        }
                         let reason = match termination {
                             StreamTermination::Interrupted(reason) => reason,
-                            _ if retry => format!("{}上一步达到输出长度上限，请拆小补丁或分段输出后重试。", context::LENGTH_REMINDER),
                             _ => "上一步达到输出长度上限".into(),
                         };
                         let partial_reasoning =
@@ -8268,17 +8292,15 @@ impl SuDexRuntime {
                         if let Ok(mut guard) = self.state.lock() {
                             let _ = guard.store.upsert_item(&thread_id, &interrupted_assistant);
                             let _ = guard.store.upsert_item(&thread_id, &notice);
-                            if !retry {
-                                updated_turn_opt = guard
-                                    .store
-                                    .update_turn(
-                                        &turn_id,
-                                        TurnStatus::Interrupted,
-                                        Some(&reason),
-                                        Some(now_millis()),
-                                    )
-                                    .ok();
-                            }
+                            updated_turn_opt = guard
+                                .store
+                                .update_turn(
+                                    &turn_id,
+                                    TurnStatus::Interrupted,
+                                    Some(&reason),
+                                    Some(now_millis()),
+                                )
+                                .ok();
                         }
                         self.emit_event(
                             &thread_id,
@@ -8292,10 +8314,6 @@ impl SuDexRuntime {
                                 &thread_id,
                                 RuntimeEventPayload::TurnUpdated { turn: updated_turn },
                             );
-                        }
-                        if retry {
-                            retried_output_limit = true;
-                            continue 'turn_loop;
                         }
                         break 'turn_loop;
                     }
@@ -11754,6 +11772,7 @@ mod tests {
                 let _ = read_http_request(&mut sock).await;
                 write_sse_headers(&mut sock).await;
                 let sse = concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"partial reply\"}}]}\n\n",
                     "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_len\",\"function\":{\"name\":\"inspect_nginx\",\"arguments\":\"\"}}]},\"finish_reason\":\"length\"}]}\n\n",
                     "data: [DONE]\n\n"
                 );
@@ -11855,6 +11874,16 @@ mod tests {
         assert_eq!(tool_counter.prepare_calls.load(Ordering::SeqCst), 0);
         assert_eq!(tool_counter.execute_calls.load(Ordering::SeqCst), 0);
 
+        let recovered = rt.open_thread(&th.id).unwrap();
+        let assistants: Vec<_> = recovered.items.iter().filter_map(|item| match item {
+            ConversationItem::AssistantMessage { text, interrupted, streaming, .. } =>
+                Some((text.as_str(), *interrupted, *streaming)),
+            _ => None,
+        }).collect();
+        assert_eq!(assistants, [("done", false, false)]);
+        assert_eq!(recovered.items.iter().filter(|item| matches!(item,
+            ConversationItem::SystemNotice { text, .. } if text.starts_with(context::LENGTH_REMINDER))).count(), 1);
+
         rt.select_model(SelectModelInput {
             thread_id: th.id.clone(),
             provider_id: ant_prov.id,
@@ -11884,6 +11913,10 @@ mod tests {
         );
         assert_eq!(tool_counter.prepare_calls.load(Ordering::SeqCst), 0);
         assert_eq!(tool_counter.execute_calls.load(Ordering::SeqCst), 0);
+
+        let stopped = rt.open_thread(&th.id).unwrap();
+        assert_eq!(stopped.items.iter().filter(|item| matches!(item,
+            ConversationItem::AssistantMessage { interrupted: true, .. })).count(), 1);
 
         server.await.unwrap();
     }
@@ -15739,12 +15772,12 @@ mod tests {
         .unwrap()
     }
 
-    async fn run_r2_turn(rt: &Arc<SuDexRuntime>, thread: &str) -> TurnStatus {
+    async fn run_mock_turn(rt: &Arc<SuDexRuntime>, thread: &str, prompt: &str) -> TurnStatus {
         let StartTurnOutcome::Started { turn, .. } = rt
             .start_turn(StartTurnInput {
                 thread_id: thread.into(),
-                text: "验证本轮行为".into(),
-                client_command_id: "r2".into(),
+                text: prompt.into(),
+                client_command_id: prompt.into(),
                 ..Default::default()
             })
             .unwrap()
@@ -15759,7 +15792,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deepseek_stop_gate_replays_thinking_without_a_new_human_turn() {
+    async fn deepseek_reminders_and_new_turns_strip_only_preceding_reasoning() {
         let ws = tempfile::tempdir().unwrap();
         let rt = SuDexRuntime::open_in_memory(
             Arc::new(MemorySecretStore::new()),
@@ -15775,42 +15808,82 @@ mod tests {
             Some(ws.path()),
         );
         let server = tokio::spawn(async move {
-            for round in 0..3 {
+            let call = |id, name, args: Value| {
+                json!({
+                    "id":id, "type":"function", "function":{"name":name,"arguments":args.to_string()}
+                })
+            };
+            for round in 0..6 {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let req = read_http_request(&mut sock).await.body;
                 let messages = req["messages"].as_array().unwrap();
+                assert!(messages.iter().skip(1).all(|m| m["role"] != "system"));
+                let boundary = messages.iter().rposition(|m| m["role"] == "user").unwrap();
+                for m in &messages[..boundary] {
+                    assert!(
+                        m.get("reasoning_content").is_none() && m.get("reasoning_details").is_none()
+                    );
+                }
                 if round == 2 {
-                    assert_eq!(messages.iter().filter(|m| m["role"] == "user").count(), 1);
                     let reminder = messages.last().unwrap();
-                    assert_eq!(reminder["role"], "system");
+                    assert_eq!(reminder["role"], "user");
                     assert!(reminder["content"]
                         .as_str()
                         .unwrap()
                         .starts_with(context::STOP_REMINDER));
-                    assert!(messages
-                        .iter()
-                        .any(|m| m["reasoning_content"] == "tool-step-thinking"));
-                    assert!(messages
-                        .iter()
-                        .any(|m| m["reasoning_content"] == "finish-thinking"));
                 }
-                let message = if round == 0 {
-                    let call = |id, name, args: Value| {
-                        json!({"id":id,"type":"function",
-                        "function":{"name":name,"arguments":args.to_string()}})
-                    };
-                    json!({"role":"assistant","reasoning_content":"tool-step-thinking","tool_calls":[
-                        call("e","file_edit",json!({"path":"a.txt","content":"saved"})),
-                        call("v","sukit_check",json!({"count":1}))]})
-                } else {
-                    json!({"role":"assistant","content":"done","reasoning_content":"finish-thinking"})
+                if round >= 3 {
+                    assert!(messages[..boundary]
+                        .iter()
+                        .any(|m| m["tool_calls"][0]["id"] == "e"));
+                    assert!(messages[..boundary].iter().any(|m| m["content"] == "done"));
+                    let current: Vec<_> = messages[boundary + 1..]
+                        .iter()
+                        .filter(|m| m["role"] == "assistant")
+                        .collect();
+                    assert_eq!(current.len(), round - 3);
+                    for (idx, m) in current.iter().enumerate() {
+                        let step = idx + 3;
+                        assert_eq!(m["reasoning_content"], format!("thinking-{step}"));
+                        assert_eq!(m["reasoning_details"], json!([{"step":step}]));
+                        assert_eq!(m["tool_calls"][0]["function"]["name"], "workspace_search");
+                    }
+                }
+                let calls = match round {
+                    0 => vec![
+                        call("e", "file_edit", json!({"path":"a.txt","content":"saved"})),
+                        call("v", "sukit_check", json!({"count":1})),
+                    ],
+                    3 | 4 => vec![call(
+                        if round == 3 { "s1" } else { "s2" },
+                        "workspace_search",
+                        json!({"query":"a"}),
+                    )],
+                    _ => Vec::new(),
                 };
-                let reply = json!({"choices":[{"message":message,"finish_reason":if round==0 {"tool_calls"}else{"stop"}}],
-                    "usage":{"prompt_cache_hit_tokens":75,"prompt_cache_miss_tokens":25}}).to_string();
+                let mut message = json!({"role":"assistant","reasoning_content":format!("thinking-{round}"),
+                                         "reasoning_details":[{"step":round}]});
+                let finish = if calls.is_empty() {
+                    message["content"] = json!("done");
+                    "stop"
+                } else {
+                    message["tool_calls"] = json!(calls);
+                    "tool_calls"
+                };
+                let reply = json!({"choices":[{"message":message,"finish_reason":finish}],
+                    "usage":{"prompt_cache_hit_tokens":75,"prompt_cache_miss_tokens":25}})
+                .to_string();
                 sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).as_bytes()).await.unwrap();
             }
         });
-        assert_eq!(run_r2_turn(&rt, &thread.id).await, TurnStatus::Completed);
+        assert_eq!(
+            run_mock_turn(&rt, &thread.id, "验证本轮行为").await,
+            TurnStatus::Completed
+        );
+        assert_eq!(
+            run_mock_turn(&rt, &thread.id, "再检查一次").await,
+            TurnStatus::Completed
+        );
         server.await.unwrap();
         let snap = rt.open_thread(&thread.id).unwrap();
         assert_eq!(
@@ -15818,12 +15891,80 @@ mod tests {
                 .iter()
                 .filter(|i| matches!(i, ConversationItem::UserMessage { .. }))
                 .count(),
-            1
+            2
         );
         assert_eq!(snap.items.iter().filter(|i| matches!(i, ConversationItem::SystemNotice { turn_id: Some(_), text,.. } if text.starts_with(context::STOP_REMINDER))).count(),1);
         let usage = snap.context_usage.unwrap();
         assert_eq!(usage.last_step_cache_hit_percent, Some(75));
         assert_eq!(usage.cache_status_note.as_deref(), Some("命中前缀缓存"));
+    }
+
+    #[tokio::test]
+    async fn explore_retries_output_limit_once_and_receives_final_budget_hint() {
+        let ws = tempfile::tempdir().unwrap();
+        let rt = SuDexRuntime::open_in_memory(
+            Arc::new(MemorySecretStore::new()),
+            Some(Arc::new(Batch3FsToolProvider::new(ws.path().to_owned()))),
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let thread = r2_thread(
+            &rt,
+            format!("http://{}/v1", listener.local_addr().unwrap()),
+            WireProtocol::OpenAiResponses,
+            "gpt-5.4",
+            Some(ws.path()),
+        );
+        let server = tokio::spawn(async move {
+            let synthesis = subagent::MAX_SUBAGENT_ROUNDS + 1;
+            for step in 0..=synthesis + 1 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let req = read_http_request(&mut sock).await.body;
+                let input = req["input"].to_string();
+                let call = |name, args: Value| {
+                    json!({"type":"response.output_item.done","item":{
+                    "type":"function_call","id":format!("fc{step}"),"call_id":format!("c{step}"),
+                    "name":name,"arguments":args.to_string()}})
+                };
+                let event = match step {
+                    0 => call(
+                        "delegate_subagent",
+                        json!({"role":"explore","title":"探索","prompt":"查找入口"}),
+                    ),
+                    1 => {
+                        json!({"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}})
+                    }
+                    n if n < synthesis => {
+                        assert!(input.contains(context::LENGTH_REMINDER));
+                        call("workspace_search", json!({"query":"entry"}))
+                    }
+                    n if n == synthesis => {
+                        assert!(req.get("tools").is_none());
+                        assert_eq!(input.matches("[步数预算提示").count(), 1);
+                        json!({"type":"response.output_text.delta","delta":"探索已完成"})
+                    }
+                    _ => {
+                        assert!(input.contains("探索已完成"));
+                        assert!(!input.contains(context::LENGTH_REMINDER));
+                        json!({"type":"response.output_text.delta","delta":"done"})
+                    }
+                };
+                write_sse_headers(&mut sock).await;
+                sock.write_all(format!("data: {event}\n\n").as_bytes())
+                    .await
+                    .unwrap();
+                if step != 1 {
+                    sock.write_all(b"data: {\"type\":\"response.completed\",\"response\":{}}\n\n")
+                        .await
+                        .unwrap();
+                }
+            }
+        });
+        assert_eq!(
+            run_mock_turn(&rt, &thread.id, "子任务复验").await,
+            TurnStatus::Completed
+        );
+        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -15895,7 +16036,7 @@ mod tests {
                 }
             }
         });
-        assert_eq!(run_r2_turn(&rt, &thread.id).await, TurnStatus::Completed);
+        assert_eq!(run_mock_turn(&rt, &thread.id, "验证本轮行为").await, TurnStatus::Completed);
         server.await.unwrap();
         let snap = rt.open_thread(&thread.id).unwrap();
         assert!(!snap.items.iter().any(
