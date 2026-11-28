@@ -2,20 +2,20 @@
 
 <p><img src="docs/assets/suvenir.png" alt="SuVenir 图标" width="96" height="96"></p>
 
-SuVenir 是桌面工程与共享 UI 系统的统一 npm Workspace 根目录（单一 Git 仓库，工作分支为 `main`）。当前包含 **SuKit v2** 共享设计系统、**SuDex** 双协议智能工作台、**SuTerm** SSH 桌面工作台，以及 `awesome-design-md` 设计参考子模块。
+SuVenir 是桌面工程与共享 UI 系统的统一 npm Workspace 根目录（单一 Git 仓库，工作分支为 `main`）。当前包含 **SuKit v2** 共享设计系统、**SuDex** 三协议智能工作台、**SuTerm** SSH 桌面工作台、**SuMemo** Windows 便签与任务工作台，以及 `awesome-design-md` 设计参考子模块。
 
 开发行为与安全约束见 [AGENTS.md](AGENTS.md)。
 
 ## 隔离页面检查与 Computer Use
 
-默认允许通过已有自动化检查本地隔离页面（Playground、测试夹具、无头浏览器上下文），包括布局、交互、截图与视觉检查，无需逐次确认；`computer-use` 技能及其 CUA 桌面控制入口仅在用户明确要求时使用。具体范围见 [开发约定](AGENTS.md#隔离页面检查与-computer-use)。
+默认允许通过已有自动化检查本地隔离页面（Playground、测试夹具、无头浏览器上下文），包括布局、交互、截图与视觉检查，无需逐次确认；`computer-use` 技能及其 CUA 桌面控制入口仅在用户明确要求时使用。具体范围见 [开发约定](AGENTS.md#共享-ui-与隔离验收)。
 
 ## 目录结构
 
 | 位置 | 用途 |
 | --- | --- |
 | [SuKit/](SuKit/README.md) | **SuKit v2** 共享设计系统：`@sukit/tokens`、`@sukit/primitives`、`@sukit/workbench`、独立 Vite Playground、[DESIGN.md](SuKit/DESIGN.md) 与极简边界门禁 [check-ui-boundaries.mjs](SuKit/scripts/check-ui-boundaries.mjs)。 |
-| [SuDex/](SuDex/README.md) | 原生双协议智能对话与工作台助手（共享 UI 包 `@sudex/ui` + 无边框一体化标题栏 Windows 桌面端 `sudex.exe`），默认 `paper + light`，支持 5 套正交主题实时切换。 |
+| [SuDex/](SuDex/README.md) | 原生智能对话与工作台助手，支持 OpenAI Responses、Anthropic Messages 和 OpenAI Chat Completions 三种协议。提供共享 UI 包 `@sudex/ui` 和无边框一体化标题栏 Windows 桌面端 `sudex.exe`，默认 `paper + light`，支持 5 套正交主题实时切换。 |
 | [SuTerm/](SuTerm/README.md) | SSH 桌面工作台（OpenSSH 终端、多会话分屏、SFTP、主机监控、端口转发与常用指令），默认 `paper + dark`，保留 Windows 原生标题栏，支持 5 套正交主题并实时同步至独立子窗口。 |
 | [SuMemo/](SuMemo/README.md) | Windows 原生桌面贴片便签、待办清单、日历排期与艾森豪威尔四象限工作台（`sumemo.exe`），默认 `pure + light`（无界纯白），支持无边框桌面贴片、Win32 贴桌面/置顶/穿透及 5×2 主题跨窗同步。 |
 | [awesome-design-md/](awesome-design-md/README.md) | Git 子模块，提供 `DESIGN.md` 视觉参考（无需安装运行依赖）。 |
