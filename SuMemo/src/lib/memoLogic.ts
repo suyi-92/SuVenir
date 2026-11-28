@@ -170,6 +170,19 @@ export function searchItemsLocal(items: readonly Item[], rawQuery: string, limit
   return hits;
 }
 
+const WEEKDAY_CHARS = ['一', '二', '三', '四', '五', '六', '日'] as const;
+
+export type QuickDatePreset = 'today' | 'tomorrow' | 'dayAfter' | 'nextWeek';
+
+export function resolveQuickDatePreset(preset: QuickDatePreset, nowMs = Date.now()): number {
+  const d = new Date(nowMs);
+  d.setHours(18, 0, 0, 0);
+  const offsetDays =
+    preset === 'today' ? 0 : preset === 'tomorrow' ? 1 : preset === 'dayAfter' ? 2 : 7;
+  d.setDate(d.getDate() + offsetDays);
+  return d.getTime();
+}
+
 export function formatDueLabel(dueAt: number | null, nowMs = Date.now()): {
   text: string;
   overdue: boolean;
@@ -178,14 +191,49 @@ export function formatDueLabel(dueAt: number | null, nowMs = Date.now()): {
   const todayStart = startOfLocalDay(nowMs);
   const dueStart = startOfLocalDay(dueAt);
   const diffDays = Math.round((dueStart - todayStart) / 86_400_000);
-  if (diffDays === 0) return { text: '今天', overdue: dueAt < nowMs };
+  if (diffDays === 0) return { text: '今天', overdue: false };
   if (diffDays === 1) return { text: '明天', overdue: false };
+  if (diffDays === 2) return { text: '后天', overdue: false };
   if (diffDays === -1) return { text: '昨天', overdue: true };
+  if (diffDays === -2) return { text: '前天', overdue: true };
   const d = new Date(dueAt);
+  const nowDate = new Date(nowMs);
+  if (d.getFullYear() !== nowDate.getFullYear()) {
+    return {
+      text: `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`,
+      overdue: diffDays < 0,
+    };
+  }
+  if (diffDays >= 3 && diffDays <= 7) {
+    const wk = WEEKDAY_CHARS[(d.getDay() + 6) % 7];
+    return {
+      text: `${d.getMonth() + 1}月${d.getDate()}日 周${wk}`,
+      overdue: false,
+    };
+  }
   return {
     text: `${d.getMonth() + 1}月${d.getDate()}日`,
     overdue: diffDays < 0,
   };
+}
+
+export function formatFullDateSummary(dueAt: number | null, nowMs = Date.now()): string {
+  if (dueAt === null) return '未设置截止日期';
+  const d = new Date(dueAt);
+  if (Number.isNaN(d.getTime())) return '未设置截止日期';
+  const nowDate = new Date(nowMs);
+  const wk = WEEKDAY_CHARS[(d.getDay() + 6) % 7];
+  const prefix = d.getFullYear() !== nowDate.getFullYear() ? `${d.getFullYear()}年` : '';
+  const datePart = `${prefix}${d.getMonth() + 1}月${d.getDate()}日 周${wk}`;
+
+  const diffDays = Math.round((startOfLocalDay(dueAt) - startOfLocalDay(nowMs)) / 86_400_000);
+  if (diffDays === 0) return `${datePart} · 今天`;
+  if (diffDays === 1) return `${datePart} · 明天`;
+  if (diffDays === 2) return `${datePart} · 后天`;
+  if (diffDays > 2 && diffDays <= 30) return `${datePart} · ${diffDays}天后`;
+  if (diffDays === -1) return `${datePart} · 昨天`;
+  if (diffDays < -1) return `${datePart} · 逾期 ${Math.abs(diffDays)} 天`;
+  return datePart;
 }
 
 export function buildMonthGrid(year: number, monthIndex: number): Array<{

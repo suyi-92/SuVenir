@@ -8,15 +8,21 @@ import {
   filterItems,
   formatDateInputValue,
   formatDueLabel,
+  formatFullDateSummary,
   getQuadrant,
   handleMarkdownChecklistEnter,
   parseDateInputValue,
   parseQuickCapture,
   quadrantFlags,
+  resolveQuickDatePreset,
   searchItemsLocal,
   toggleChecklistLineAt,
 } from '../src/lib/memoLogic.ts';
 import { docToMarkdown, markdownToDoc, stripInlineMarkdown } from '../src/lib/markdownCodec.ts';
+import {
+  EDITABLE_TEXT_SELECTOR,
+  shouldAllowNativeEditingContextMenu,
+} from '../src/lib/contextMenuGuard.ts';
 import {
   buildSingleCategoryStickyInput,
   buildSingleFolderStickyInput,
@@ -141,10 +147,26 @@ test('searches Chinese short and long queries across title, content, and tags', 
 });
 
 test('formats due labels and generates 6-week calendar grid', () => {
-  const base = new Date(2026, 10, 27, 12, 0, 0).getTime();
-  assert.deepEqual(formatDueLabel(base + 3600_000, base), { text: '今天', overdue: false });
+  const base = new Date(2026, 10, 27, 20, 0, 0).getTime();
+  // Even if earlier today (e.g. 18:00 when now is 20:00), Today never false-positives as overdue
+  assert.deepEqual(formatDueLabel(base - 2 * 3600_000, base), { text: '今天', overdue: false });
+  assert.deepEqual(formatDueLabel(base + 2 * 3600_000, base), { text: '今天', overdue: false });
   assert.deepEqual(formatDueLabel(base + 86_400_000, base), { text: '明天', overdue: false });
+  assert.deepEqual(formatDueLabel(base + 2 * 86_400_000, base), { text: '后天', overdue: false });
   assert.deepEqual(formatDueLabel(base - 86_400_000, base), { text: '昨天', overdue: true });
+  assert.deepEqual(formatDueLabel(base - 2 * 86_400_000, base), { text: '前天', overdue: true });
+
+  // Upcoming 3–7 days include Chinese weekday
+  const fourDaysOut = new Date(2026, 11, 1, 18, 0, 0).getTime();
+  assert.deepEqual(formatDueLabel(fourDaysOut, base), { text: '12月1日 周二', overdue: false });
+
+  // Cross-year dates include explicit year
+  const nextYear = new Date(2027, 0, 5, 18, 0, 0).getTime();
+  assert.deepEqual(formatDueLabel(nextYear, base), { text: '2027年1月5日', overdue: false });
+  assert.match(formatFullDateSummary(fourDaysOut, base), /12月1日 周二 · 4天后/);
+
+  const presetAfter = resolveQuickDatePreset('dayAfter', base);
+  assert.deepEqual(formatDueLabel(presetAfter, base), { text: '后天', overdue: false });
 
   const grid = buildMonthGrid(2026, 10);
   assert.equal(grid.length, 42);
@@ -275,4 +297,21 @@ test('supports single-category and single-note desktop sticky configs alongside 
   const customSingle = createSingleStickyState({ id: 'quadrant', kind: 'quadrant', label: '四象限' });
   assert.equal(customSingle.mode, 'single');
 });
+
+test('guards desktop contextmenu so only editable text surfaces keep native editing menu', () => {
+  const makeTarget = (matchedSelector: boolean, disabled = false) => ({
+    closest: (sel: string) => {
+      assert.equal(sel, EDITABLE_TEXT_SELECTOR);
+      return matchedSelector ? { disabled } : null;
+    },
+  });
+
+  // Text inputs, textareas, and live contenteditable editors allow native Cut/Copy/Paste
+  assert.equal(shouldAllowNativeEditingContextMenu(makeTarget(true, false)), true);
+  // Disabled inputs and all non-editable chrome (sidebar folders, blank canvas, checkboxes, sliders) suppress browser menu
+  assert.equal(shouldAllowNativeEditingContextMenu(makeTarget(true, true)), false);
+  assert.equal(shouldAllowNativeEditingContextMenu(makeTarget(false, false)), false);
+  assert.equal(shouldAllowNativeEditingContextMenu(null), false);
+});
+
 

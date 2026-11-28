@@ -7,8 +7,8 @@ use std::time::Duration;
 use sumemo_core::SuMemoStore;
 use sumemo_protocol::{
     AppSettings, CreateFolderInput, CreateItemInput, Folder, Item, NoteColor,
-    OpenStickyInput, PatchStickyInput, PinLayer, SearchHit, StateChangedEvent, StickyWidgetType,
-    StickyWindowConfig, ThemeChangedEvent, UpdateItemInput, WorkspaceSnapshot,
+    OpenStickyInput, PatchStickyInput, PinLayer, RenameFolderInput, SearchHit, StateChangedEvent,
+    StickyWidgetType, StickyWindowConfig, ThemeChangedEvent, UpdateItemInput, WorkspaceSnapshot,
 };
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -627,6 +627,18 @@ fn sumemo_create_folder(
 }
 
 #[tauri::command]
+fn sumemo_rename_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: RenameFolderInput,
+) -> Result<Folder, String> {
+    let origin = input.origin_window_id.clone();
+    let (folder, rev) = state.store.rename_folder(input)?;
+    emit_state_changed(&app, rev, origin, "folder_renamed");
+    Ok(folder)
+}
+
+#[tauri::command]
 fn sumemo_delete_folder(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -826,6 +838,32 @@ async fn sumemo_show_main_window(app: AppHandle) {
     show_main_window(&app);
 }
 
+#[tauri::command]
+fn sumemo_storage_path(state: State<'_, AppState>) -> String {
+    state
+        .store
+        .db_path()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| default_db_path().display().to_string())
+}
+
+#[tauri::command]
+fn sumemo_open_storage_dir(state: State<'_, AppState>) -> Result<(), String> {
+    let target = state
+        .store
+        .db_path()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(default_db_path);
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{}", target.display()))
+            .spawn()
+            .map_err(|e| format!("Failed to open Explorer: {e}"))?;
+    }
+    Ok(())
+}
+
 fn setup_tray(app: &AppHandle, store: Arc<SuMemoStore>) -> Result<TrayIcon, String> {
     let open_main = MenuItem::with_id(app, "open_main", "打开 SuMemo 工作台", true, None::<&str>)
         .map_err(|e| format!("Tray menu item error: {e}"))?;
@@ -998,6 +1036,7 @@ pub fn run() {
             sumemo_purge_item,
             sumemo_empty_trash,
             sumemo_create_folder,
+            sumemo_rename_folder,
             sumemo_delete_folder,
             sumemo_search,
             sumemo_open_sticky,
@@ -1008,6 +1047,8 @@ pub fn run() {
             sumemo_unlock_all_click_through,
             sumemo_update_settings,
             sumemo_show_main_window,
+            sumemo_storage_path,
+            sumemo_open_storage_dir,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

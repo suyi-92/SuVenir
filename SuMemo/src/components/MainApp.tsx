@@ -6,8 +6,13 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Copy,
+  Database,
+  Droplet,
   ExternalLink,
+  Files,
   Folder,
+  FolderOpen,
   FolderPlus,
   Grid2x2,
   Hash,
@@ -15,7 +20,9 @@ import {
   LayoutGrid,
   List,
   LockOpen,
+  MousePointerClick,
   PanelLeft,
+  Pencil,
   Pin,
   PinOff,
   Plus,
@@ -70,12 +77,10 @@ import {
   extractChecklistProgress,
   extractNotePreviewLines,
   filterItems,
-  formatDateInputValue,
   formatDueLabel,
+  formatFullDateSummary,
   getQuadrant,
-  handleMarkdownChecklistEnter,
   isSameLocalDay,
-  parseDateInputValue,
   parseQuickCapture,
   quadrantFlags,
   startOfLocalDay,
@@ -101,14 +106,18 @@ import {
   PIN_LAYER_LABELS,
   QUADRANT_META,
   type AppSettings,
+  type Folder as FolderModel,
   type Item,
   type PinLayer,
   type QuadrantKey,
+  type StickyWindowConfig,
   type WorkspaceSnapshot,
 } from '../types.ts';
 import { stripInlineMarkdown } from '../lib/markdownCodec.ts';
 import { ColorPickerRow } from './ColorPickerRow.tsx';
 import { MarkdownEditor, type MarkdownEditorHandle } from './MarkdownEditor.tsx';
+import { MemoContextMenu } from './MemoContextMenu.tsx';
+import { MemoDatePicker } from './MemoDatePicker.tsx';
 
 const ORIGIN_MAIN = 'main';
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
@@ -142,11 +151,23 @@ function readSavedNotesView(): NotesViewMode {
 }
 
 function formatUpdatedStamp(ms: number): string {
+  const now = Date.now();
+  if (now - ms >= 0 && now - ms < 45_000) {
+    return '刚刚';
+  }
   const d = new Date(ms);
+  const nowDate = new Date(now);
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
-  if (isSameLocalDay(ms, Date.now())) {
+  if (isSameLocalDay(ms, now)) {
     return `今天 ${hh}:${mm}`;
+  }
+  const diffDays = Math.round((startOfLocalDay(now) - startOfLocalDay(ms)) / 86_400_000);
+  if (diffDays === 1) {
+    return `昨天 ${hh}:${mm}`;
+  }
+  if (d.getFullYear() !== nowDate.getFullYear()) {
+    return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
   }
   return `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
 }
@@ -202,6 +223,7 @@ function WorkbenchInner() {
   const [doneGroupOpen, setDoneGroupOpen] = React.useState(true);
   const [tagsExpanded, setTagsExpanded] = React.useState(false);
   const [isMaximized, setIsMaximized] = React.useState(false);
+  const [storagePath, setStoragePath] = React.useState<string>('');
 
   const handleSidebarWidthChange = React.useCallback((next: number) => {
     setSidebarWidth(next);
@@ -259,6 +281,8 @@ function WorkbenchInner() {
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [folderDialogOpen, setFolderDialogOpen] = React.useState(false);
   const [newFolderName, setNewFolderName] = React.useState('');
+  const [renameFolderTarget, setRenameFolderTarget] = React.useState<{ id: string; name: string } | null>(null);
+  const [renameFolderInput, setRenameFolderInput] = React.useState('');
   const [pendingDeleteFolder, setPendingDeleteFolder] = React.useState<{ id: string; name: string } | null>(null);
   const [confirmEmptyTrashOpen, setConfirmEmptyTrashOpen] = React.useState(false);
   const [dragOverQuadrant, setDragOverQuadrant] = React.useState<QuadrantKey | null>(null);
@@ -316,6 +340,7 @@ function WorkbenchInner() {
   }, [client, refreshSnapshot, setMode, setPreset]);
 
   React.useEffect(() => {
+    void client.getStoragePath().then(setStoragePath).catch(() => {});
     if (!inTauri) return;
     const win = getCurrentWindow();
     void win.isMaximized().then(setIsMaximized).catch(() => {});
@@ -548,19 +573,27 @@ function WorkbenchInner() {
 
   const handleCreateBlank = async (override?: {
     kind?: 'note' | 'todo';
+    folderId?: string;
+    tags?: string[];
+    sectionToEnter?: NavSection;
     dueAt?: number | null;
     importance?: boolean;
     urgency?: boolean;
   }) => {
     await flushPendingDraft();
-    const folderId = section.startsWith('folder:') ? section.slice('folder:'.length) : 'inbox';
-    const tags = section.startsWith('tag:') ? [section.slice('tag:'.length)] : [];
+    const targetSection = override?.sectionToEnter ?? section;
+    const folderId =
+      override?.folderId ??
+      (targetSection.startsWith('folder:') ? targetSection.slice('folder:'.length) : 'inbox');
+    const tags =
+      override?.tags ??
+      (targetSection.startsWith('tag:') ? [targetSection.slice('tag:'.length)] : []);
     const defaultDue =
       override?.dueAt !== undefined
         ? override.dueAt
-        : section === 'calendar'
+        : targetSection === 'calendar'
           ? selectedCalDayMs + 18 * 3600_000
-          : section === 'today'
+          : targetSection === 'today'
             ? Date.now() + 2 * 3600_000
             : null;
     const created = await client.createItem({
@@ -575,9 +608,14 @@ function WorkbenchInner() {
       originWindowId: ORIGIN_MAIN,
     });
     ephemeralIdsRef.current.add(created.id);
+    if (override?.sectionToEnter) {
+      setSection(override.sectionToEnter);
+    } else if (section === 'trash') {
+      setSection('today');
+    }
     setSelectedId(created.id);
-    if (section === 'trash') setSection('today');
     requestAnimationFrame(() => editorTitleRef.current?.focus());
+    window.setTimeout(() => editorTitleRef.current?.focus(), 36);
   };
 
   const handleToggleDone = async (item: Item) => {
@@ -723,6 +761,76 @@ function WorkbenchInner() {
     } catch (err) {
       toast(`创建清单失败：${err instanceof Error ? err.message : String(err)}`, { tone: 'danger' });
     }
+  };
+
+  const handleRenameFolder = async () => {
+    if (!renameFolderTarget) return;
+    const name = renameFolderInput.trim();
+    if (!name) return;
+    try {
+      await flushPendingDraft();
+      const updated = await client.renameFolder({
+        id: renameFolderTarget.id,
+        name,
+        originWindowId: ORIGIN_MAIN,
+      });
+      setRenameFolderTarget(null);
+      setRenameFolderInput('');
+      toast(`已重命名为「${updated.name}」`, { tone: 'positive' });
+    } catch (err) {
+      toast(`重命名失败：${err instanceof Error ? err.message : String(err)}`, { tone: 'danger' });
+    }
+  };
+
+  const handleCopyItemMarkdown = async (item: Item) => {
+    const liveTitle = selectedItem?.id === item.id ? activeDraftTitle : item.title;
+    const liveBody = selectedItem?.id === item.id ? activeDraftContent : item.contentMd;
+    const text = liveTitle.trim()
+      ? liveBody.trim()
+        ? `# ${liveTitle.trim()}\n\n${liveBody}`
+        : liveTitle.trim()
+      : liveBody;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('已复制内容到剪贴板', { tone: 'positive' });
+    } catch {
+      toast('复制失败，请检查剪贴板权限', { tone: 'warning' });
+    }
+  };
+
+  const handleDuplicateItem = async (item: Item) => {
+    try {
+      await flushPendingDraft();
+      const baseTitle = item.title.trim() || '无标题';
+      const created = await client.createItem({
+        kind: item.kind,
+        title: `${baseTitle} (副本)`,
+        contentMd: item.contentMd,
+        folderId: item.folderId,
+        importance: item.importance,
+        urgency: item.urgency,
+        startAt: item.startAt,
+        dueAt: item.dueAt,
+        allDay: item.allDay,
+        colorToken: item.colorToken,
+        pinned: false,
+        tags: [...item.tags],
+        originWindowId: ORIGIN_MAIN,
+      });
+      setSelectedId(created.id);
+      toast('已创建副本', { tone: 'positive' });
+    } catch (err) {
+      toast(`创建副本失败：${err instanceof Error ? err.message : String(err)}`, { tone: 'danger' });
+    }
+  };
+
+  const handleTrashItemWithFeedback = async (item: Item) => {
+    const id = item.id;
+    ephemeralIdsRef.current.delete(id);
+    await flushPendingDraft();
+    await client.trashItem(id, ORIGIN_MAIN);
+    if (selectedId === id) setSelectedId(null);
+    toast('已移入回收站', { tone: 'info' });
   };
 
   const handleCreateFolderAndAssign = async (item: Item) => {
@@ -975,6 +1083,488 @@ function WorkbenchInner() {
     if (inTauri) void client.startDragging().catch(() => {});
   };
 
+  const pinCurrentSectionAsSticky = () => {
+    if (section === 'today') void handleOpenSingleCategorySticky('today');
+    else if (section === 'notes') void handleOpenSingleCategorySticky('notes');
+    else if (section === 'todos') void handleOpenSingleCategorySticky('todos');
+    else if (section === 'quadrant') void handleOpenSingleCategorySticky('quadrant');
+    else if (section === 'calendar') void handleOpenSingleCategorySticky('calendar');
+    else if (section.startsWith('tag:')) void handleOpenSingleTagSticky(section.slice('tag:'.length));
+    else if (section.startsWith('folder:')) {
+      const f = folders.find((it) => it.id === section.slice('folder:'.length));
+      if (f) void handleOpenSingleFolderSticky(f);
+    } else {
+      void handleOpenDesktopBoard();
+    }
+  };
+
+  const buildTopViewContextMenu = (kind: SingleCategoryKind, label: string): MenuItemEntry[] => [
+    {
+      id: `view-open-${kind}`,
+      label: `打开「${label}」`,
+      icon:
+        kind === 'today' ? (
+          <Sun size={14} />
+        ) : kind === 'notes' ? (
+          <StickyNote size={14} />
+        ) : kind === 'todos' ? (
+          <CheckSquare size={14} />
+        ) : kind === 'quadrant' ? (
+          <Grid2x2 size={14} />
+        ) : (
+          <Calendar size={14} />
+        ),
+      onSelect: () => setSection(kind),
+    },
+    {
+      id: `view-new-note-${kind}`,
+      label: '新建便签',
+      icon: <StickyNote size={14} />,
+      onSelect: () => void handleCreateBlank({ kind: 'note', sectionToEnter: kind }),
+    },
+    {
+      id: `view-new-todo-${kind}`,
+      label: '新建待办',
+      icon: <CheckSquare size={14} />,
+      onSelect: () => void handleCreateBlank({ kind: 'todo', sectionToEnter: kind }),
+    },
+    { type: 'separator', id: `sep-view-sticky-${kind}` },
+    {
+      id: `view-pin-${kind}`,
+      label: '贴为独立桌面贴片',
+      icon: <Pin size={14} />,
+      onSelect: () => void handleOpenSingleCategorySticky(kind),
+    },
+    {
+      id: `view-board-${kind}`,
+      label: '加入多标签大贴条',
+      icon: <Layers size={14} />,
+      onSelect: () => void handleOpenDesktopBoard({ id: kind, kind, label }),
+    },
+  ];
+
+  const buildFolderContextMenu = (folder: FolderModel): MenuItemEntry[] => {
+    const entries: MenuItemEntry[] = [
+      {
+        id: `folder-open-${folder.id}`,
+        label: `查看「${folder.name}」`,
+        icon: <Folder size={14} />,
+        onSelect: () => setSection(`folder:${folder.id}`),
+      },
+      {
+        id: `folder-new-note-${folder.id}`,
+        label: '在此清单新建便签',
+        icon: <StickyNote size={14} />,
+        onSelect: () =>
+          void handleCreateBlank({
+            kind: 'note',
+            folderId: folder.id,
+            sectionToEnter: `folder:${folder.id}`,
+          }),
+      },
+      {
+        id: `folder-new-todo-${folder.id}`,
+        label: '在此清单新建待办',
+        icon: <CheckSquare size={14} />,
+        onSelect: () =>
+          void handleCreateBlank({
+            kind: 'todo',
+            folderId: folder.id,
+            sectionToEnter: `folder:${folder.id}`,
+          }),
+      },
+      { type: 'separator', id: `sep-folder-sticky-${folder.id}` },
+      {
+        id: `folder-pin-${folder.id}`,
+        label: '贴为独立桌面贴片',
+        icon: <Pin size={14} />,
+        onSelect: () => void handleOpenSingleFolderSticky(folder),
+      },
+      {
+        id: `folder-board-${folder.id}`,
+        label: '加入多标签大贴条',
+        icon: <Layers size={14} />,
+        onSelect: () => void handleOpenDesktopBoard(makeFolderTab(folder)),
+      },
+    ];
+    if (folder.id !== 'inbox') {
+      entries.push(
+        { type: 'separator', id: `sep-folder-manage-${folder.id}` },
+        {
+          id: `folder-rename-${folder.id}`,
+          label: '重命名清单…',
+          icon: <Pencil size={14} />,
+          onSelect: () => {
+            setRenameFolderTarget({ id: folder.id, name: folder.name });
+            setRenameFolderInput(folder.name);
+          },
+        },
+        {
+          id: `folder-delete-${folder.id}`,
+          label: '删除清单…',
+          icon: <Trash2 size={14} />,
+          tone: 'danger',
+          onSelect: () => setPendingDeleteFolder({ id: folder.id, name: folder.name }),
+        },
+      );
+    }
+    return entries;
+  };
+
+  const buildTagContextMenu = (tag: string): MenuItemEntry[] => [
+    {
+      id: `tag-open-${tag}`,
+      label: `筛选 #${tag}`,
+      icon: <Hash size={14} />,
+      onSelect: () => setSection(`tag:${tag}`),
+    },
+    {
+      id: `tag-new-note-${tag}`,
+      label: `新建带 #${tag} 的便签`,
+      icon: <StickyNote size={14} />,
+      onSelect: () =>
+        void handleCreateBlank({
+          kind: 'note',
+          tags: [tag],
+          sectionToEnter: `tag:${tag}`,
+        }),
+    },
+    {
+      id: `tag-new-todo-${tag}`,
+      label: `新建带 #${tag} 的待办`,
+      icon: <CheckSquare size={14} />,
+      onSelect: () =>
+        void handleCreateBlank({
+          kind: 'todo',
+          tags: [tag],
+          sectionToEnter: `tag:${tag}`,
+        }),
+    },
+    { type: 'separator', id: `sep-tag-sticky-${tag}` },
+    {
+      id: `tag-pin-${tag}`,
+      label: '贴为独立桌面贴片',
+      icon: <Pin size={14} />,
+      onSelect: () => void handleOpenSingleTagSticky(tag),
+    },
+    {
+      id: `tag-board-${tag}`,
+      label: '加入多标签大贴条',
+      icon: <Layers size={14} />,
+      onSelect: () => void handleOpenDesktopBoard(makeTagTab(tag)),
+    },
+  ];
+
+  const buildStickyWindowContextMenu = (
+    win: StickyWindowConfig,
+    displayLabel: string,
+  ): MenuItemEntry[] => {
+    const isClear = win.opacity <= 0.05;
+    const entries: MenuItemEntry[] = [
+      {
+        id: `win-focus-${win.id}`,
+        label: '唤起并聚焦贴片',
+        icon: <ExternalLink size={14} />,
+        onSelect: () => {
+          if (inTauri) {
+            void client.openSticky({
+              id: win.id,
+              widgetType: win.widgetType,
+              targetItemId: win.targetItemId,
+              targetFolderId: win.targetFolderId,
+              title: win.title,
+              colorToken: win.colorToken,
+              tabsJson: win.tabsJson,
+              originWindowId: ORIGIN_MAIN,
+            });
+          } else {
+            window.open(`/sticky.html?windowId=${encodeURIComponent(win.id)}`, '_blank');
+          }
+        },
+      },
+      {
+        id: `win-clear-${win.id}`,
+        label: isClear ? '恢复纸张底色' : '设为全透背景',
+        icon: <Droplet size={14} />,
+        onSelect: () =>
+          void client.patchSticky({
+            id: win.id,
+            opacity: isClear ? 0.9 : 0,
+            originWindowId: ORIGIN_MAIN,
+          }),
+      },
+      {
+        id: `win-pass-${win.id}`,
+        label: win.clickThrough ? '解除鼠标穿透' : '开启鼠标穿透',
+        icon: win.clickThrough ? <LockOpen size={14} /> : <MousePointerClick size={14} />,
+        onSelect: () =>
+          void client
+            .patchSticky({
+              id: win.id,
+              clickThrough: !win.clickThrough,
+              originWindowId: ORIGIN_MAIN,
+            })
+            .then(() => {
+              toast(
+                win.clickThrough
+                  ? `已解除「${displayLabel}」鼠标穿透`
+                  : `已开启「${displayLabel}」鼠标穿透`,
+                { tone: 'info' },
+              );
+            }),
+      },
+      { type: 'separator', id: `sep-win-layer-${win.id}` },
+      { type: 'label', id: `lbl-win-layer-${win.id}`, label: '窗口层级' },
+      {
+        id: `win-layer-embed-${win.id}`,
+        label: PIN_LAYER_LABELS.desktop_embed,
+        icon: win.pinLayer === 'desktop_embed' ? <Check size={14} /> : <span className="sm-menu-icon-blank" />,
+        onSelect: () =>
+          void client.patchSticky({
+            id: win.id,
+            pinLayer: 'desktop_embed',
+            originWindowId: ORIGIN_MAIN,
+          }),
+      },
+      {
+        id: `win-layer-normal-${win.id}`,
+        label: PIN_LAYER_LABELS.normal,
+        icon: win.pinLayer === 'normal' ? <Check size={14} /> : <span className="sm-menu-icon-blank" />,
+        onSelect: () =>
+          void client.patchSticky({
+            id: win.id,
+            pinLayer: 'normal',
+            originWindowId: ORIGIN_MAIN,
+          }),
+      },
+      {
+        id: `win-layer-top-${win.id}`,
+        label: PIN_LAYER_LABELS.always_on_top,
+        icon: win.pinLayer === 'always_on_top' ? <Check size={14} /> : <span className="sm-menu-icon-blank" />,
+        onSelect: () =>
+          void client.patchSticky({
+            id: win.id,
+            pinLayer: 'always_on_top',
+            originWindowId: ORIGIN_MAIN,
+          }),
+      },
+      { type: 'separator', id: `sep-win-close-${win.id}` },
+      {
+        id: `win-hide-${win.id}`,
+        label: '从桌面收起',
+        icon: <X size={14} />,
+        onSelect: () => void client.closeSticky(win.id, false, ORIGIN_MAIN),
+      },
+    ];
+    if (win.id !== MAIN_BOARD_ID) {
+      entries.push({
+        id: `win-remove-${win.id}`,
+        label: '移除此贴片记录',
+        icon: <Trash2 size={14} />,
+        tone: 'danger',
+        onSelect: () =>
+          void client.closeSticky(win.id, true, ORIGIN_MAIN).then(() => {
+            toast(`已移除「${displayLabel}」贴片记录`, { tone: 'info' });
+          }),
+      });
+    }
+    return entries;
+  };
+
+  const buildItemContextMenu = (item: Item): MenuItemEntry[] => {
+    if (item.trashedAt !== null) {
+      return [
+        {
+          id: `trash-view-${item.id}`,
+          label: '查看只读详情',
+          icon: <StickyNote size={14} />,
+          onSelect: () => setSelectedId(item.id),
+        },
+        {
+          id: `trash-restore-${item.id}`,
+          label: '从回收站还原',
+          icon: <RotateCcw size={14} />,
+          onSelect: () =>
+            void client.restoreItem(item.id, ORIGIN_MAIN).then(() => {
+              toast('已还原条目', { tone: 'positive' });
+            }),
+        },
+        { type: 'separator', id: `sep-trash-${item.id}` },
+        {
+          id: `trash-purge-${item.id}`,
+          label: '彻底删除',
+          icon: <Trash2 size={14} />,
+          tone: 'danger',
+          onSelect: () =>
+            void client.purgeItem(item.id, ORIGIN_MAIN).then(() => {
+              if (selectedId === item.id) setSelectedId(null);
+              toast('已彻底删除', { tone: 'info' });
+            }),
+        },
+      ];
+    }
+
+    const activeQuadrant =
+      item.kind === 'todo' || item.importance || item.urgency ? getQuadrant(item) : null;
+
+    return [
+      {
+        id: `item-edit-${item.id}`,
+        label: '编辑内容',
+        icon: <Pencil size={14} />,
+        onSelect: () => {
+          setSelectedId(item.id);
+          window.setTimeout(() => editorTitleRef.current?.focus(), 36);
+        },
+      },
+      {
+        id: `item-sticky-${item.id}`,
+        label: '贴为独立桌面便签',
+        icon: <ExternalLink size={14} />,
+        onSelect: () => void handleOpenSingleItemSticky(item),
+      },
+      {
+        id: `item-board-${item.id}`,
+        label: '加入多标签大贴条',
+        icon: <Layers size={14} />,
+        onSelect: () => void handleOpenDesktopBoard(makeItemTab(item)),
+      },
+      { type: 'separator', id: `sep-item-state-${item.id}` },
+      ...(item.kind === 'todo'
+        ? [
+            {
+              id: `item-done-${item.id}`,
+              label: item.status === 'done' ? '重新打开待办' : '标记为已完成',
+              icon: <CheckSquare size={14} />,
+              onSelect: () => void handleToggleDone(item),
+            },
+            {
+              id: `item-to-note-${item.id}`,
+              label: '转为普通便签',
+              icon: <StickyNote size={14} />,
+              onSelect: () =>
+                void client.updateItem({
+                  id: item.id,
+                  kind: 'note',
+                  status: 'open',
+                  originWindowId: ORIGIN_MAIN,
+                }),
+            },
+          ]
+        : [
+            {
+              id: `item-to-todo-${item.id}`,
+              label: '转为待办事项',
+              icon: <CheckSquare size={14} />,
+              onSelect: () =>
+                void client.updateItem({
+                  id: item.id,
+                  kind: 'todo',
+                  originWindowId: ORIGIN_MAIN,
+                }),
+            },
+          ]),
+      {
+        id: `item-pin-${item.id}`,
+        label: item.pinned ? '取消置顶' : '置顶条目',
+        icon: item.pinned ? <PinOff size={14} /> : <Pin size={14} />,
+        onSelect: () =>
+          void client.updateItem({
+            id: item.id,
+            pinned: !item.pinned,
+            originWindowId: ORIGIN_MAIN,
+          }),
+      },
+      { type: 'separator', id: `sep-item-q-${item.id}` },
+      { type: 'label', id: `lbl-item-q-${item.id}`, label: '四象限优先级' },
+      ...QUADRANT_META.map<MenuItemEntry>((q) => ({
+        id: `item-q-${q.key}-${item.id}`,
+        label: q.title,
+        icon: <span className="sm-q-dot" data-q={q.key} />,
+        shortcut: activeQuadrant === q.key ? '✓' : undefined,
+        onSelect: () =>
+          void client.updateItem({
+            id: item.id,
+            importance: q.importance,
+            urgency: q.urgency,
+            originWindowId: ORIGIN_MAIN,
+          }),
+      })),
+      { type: 'separator', id: `sep-item-tools-${item.id}` },
+      {
+        id: `item-copy-${item.id}`,
+        label: '复制 Markdown 内容',
+        icon: <Copy size={14} />,
+        onSelect: () => void handleCopyItemMarkdown(item),
+      },
+      {
+        id: `item-dup-${item.id}`,
+        label: '创建副本',
+        icon: <Files size={14} />,
+        onSelect: () => void handleDuplicateItem(item),
+      },
+      { type: 'separator', id: `sep-item-trash-${item.id}` },
+      {
+        id: `item-trash-${item.id}`,
+        label: '移入回收站',
+        icon: <Trash2 size={14} />,
+        tone: 'danger',
+        onSelect: () => void handleTrashItemWithFeedback(item),
+      },
+    ];
+  };
+
+  const centerCanvasMenuItems: MenuItemEntry[] =
+    section === 'trash'
+      ? [
+          {
+            id: 'canvas-empty-trash',
+            label: '清空回收站…',
+            icon: <Trash2 size={14} />,
+            tone: 'danger',
+            disabled: stats.trashCount === 0,
+            onSelect: () => setConfirmEmptyTrashOpen(true),
+          },
+        ]
+      : [
+          {
+            id: 'canvas-new-note',
+            label: '新建便签',
+            icon: <StickyNote size={14} />,
+            onSelect: () => void handleCreateBlank({ kind: 'note' }),
+          },
+          {
+            id: 'canvas-new-todo',
+            label: '新建待办',
+            icon: <CheckSquare size={14} />,
+            onSelect: () => void handleCreateBlank({ kind: 'todo' }),
+          },
+          { type: 'separator', id: 'sep-canvas-sticky' },
+          {
+            id: 'canvas-pin-section',
+            label: `将「${sectionTitle}」贴为独立桌面贴片`,
+            icon: <Pin size={14} />,
+            onSelect: pinCurrentSectionAsSticky,
+          },
+          {
+            id: 'canvas-open-board',
+            label: '打开多标签大贴条',
+            icon: <Layers size={14} />,
+            onSelect: () => void handleOpenDesktopBoard(),
+          },
+          ...(section === 'notes'
+            ? ([
+                { type: 'separator', id: 'sep-canvas-layout' },
+                {
+                  id: 'canvas-toggle-notes-view',
+                  label: notesViewMode === 'cards' ? '切换为列表视图' : '切换为卡片视图',
+                  icon: notesViewMode === 'cards' ? <List size={14} /> : <LayoutGrid size={14} />,
+                  onSelect: () => handleNotesViewChange(notesViewMode === 'cards' ? 'list' : 'cards'),
+                },
+              ] satisfies MenuItemEntry[])
+            : []),
+        ];
+
   const renderStandardRow = (item: Item) => {
     const due = formatDueLabel(item.dueAt);
     const firstLine =
@@ -990,12 +1580,16 @@ function WorkbenchInner() {
         .find((l) => l.length > 0) ?? '';
     const checkProg = extractChecklistProgress(item.contentMd);
     return (
-      <div
+      <MemoContextMenu
         key={item.id}
-        className="sm-item-row"
-        data-selected={selectedId === item.id ? 'true' : undefined}
-        onClick={() => setSelectedId(item.id)}
+        label={`${item.title || '无标题'} 操作菜单`}
+        items={buildItemContextMenu(item)}
       >
+        <div
+          className="sm-item-row"
+          data-selected={selectedId === item.id ? 'true' : undefined}
+          onClick={() => setSelectedId(item.id)}
+        >
         {item.kind === 'todo' ? (
           <Checkbox
             checked={item.status === 'done'}
@@ -1077,7 +1671,8 @@ function WorkbenchInner() {
             </Tooltip>
           )}
         </div>
-      </div>
+        </div>
+      </MemoContextMenu>
     );
   };
 
@@ -1176,104 +1771,143 @@ function WorkbenchInner() {
         sidebar={
           <div className="sm-sidebar">
             <Stack gap={1}>
-              <NavItem
-                compact
-                label="今日"
-                leading={<Sun size={15} />}
-                trailing={stats.todayCount > 0 ? <span className="sm-nav-count">{stats.todayCount}</span> : undefined}
-                active={section === 'today'}
-                onClick={() => setSection('today')}
-              />
-              <NavItem
-                compact
-                label="便签"
-                leading={<StickyNote size={15} />}
-                trailing={stats.notesCount > 0 ? <span className="sm-nav-count">{stats.notesCount}</span> : undefined}
-                active={section === 'notes'}
-                onClick={() => setSection('notes')}
-              />
-              <NavItem
-                compact
-                label="待办"
-                leading={<CheckSquare size={15} />}
-                trailing={stats.openTodosCount > 0 ? <span className="sm-nav-count">{stats.openTodosCount}</span> : undefined}
-                active={section === 'todos'}
-                onClick={() => setSection('todos')}
-              />
-              <NavItem
-                compact
-                label="四象限"
-                leading={<Grid2x2 size={15} />}
-                active={section === 'quadrant'}
-                onClick={() => setSection('quadrant')}
-              />
-              <NavItem
-                compact
-                label="日历"
-                leading={<Calendar size={15} />}
-                active={section === 'calendar'}
-                onClick={() => setSection('calendar')}
-              />
+              <MemoContextMenu label="今日视图菜单" items={buildTopViewContextMenu('today', '今日')}>
+                <div className="sm-ctx-slot">
+                  <NavItem
+                    compact
+                    label="今日"
+                    leading={<Sun size={15} />}
+                    trailing={stats.todayCount > 0 ? <span className="sm-nav-count">{stats.todayCount}</span> : undefined}
+                    active={section === 'today'}
+                    onClick={() => setSection('today')}
+                  />
+                </div>
+              </MemoContextMenu>
+              <MemoContextMenu label="便签视图菜单" items={buildTopViewContextMenu('notes', '便签')}>
+                <div className="sm-ctx-slot">
+                  <NavItem
+                    compact
+                    label="便签"
+                    leading={<StickyNote size={15} />}
+                    trailing={stats.notesCount > 0 ? <span className="sm-nav-count">{stats.notesCount}</span> : undefined}
+                    active={section === 'notes'}
+                    onClick={() => setSection('notes')}
+                  />
+                </div>
+              </MemoContextMenu>
+              <MemoContextMenu label="待办视图菜单" items={buildTopViewContextMenu('todos', '待办')}>
+                <div className="sm-ctx-slot">
+                  <NavItem
+                    compact
+                    label="待办"
+                    leading={<CheckSquare size={15} />}
+                    trailing={stats.openTodosCount > 0 ? <span className="sm-nav-count">{stats.openTodosCount}</span> : undefined}
+                    active={section === 'todos'}
+                    onClick={() => setSection('todos')}
+                  />
+                </div>
+              </MemoContextMenu>
+              <MemoContextMenu label="四象限视图菜单" items={buildTopViewContextMenu('quadrant', '四象限')}>
+                <div className="sm-ctx-slot">
+                  <NavItem
+                    compact
+                    label="四象限"
+                    leading={<Grid2x2 size={15} />}
+                    active={section === 'quadrant'}
+                    onClick={() => setSection('quadrant')}
+                  />
+                </div>
+              </MemoContextMenu>
+              <MemoContextMenu label="日历视图菜单" items={buildTopViewContextMenu('calendar', '日历')}>
+                <div className="sm-ctx-slot">
+                  <NavItem
+                    compact
+                    label="日历"
+                    leading={<Calendar size={15} />}
+                    active={section === 'calendar'}
+                    onClick={() => setSection('calendar')}
+                  />
+                </div>
+              </MemoContextMenu>
             </Stack>
 
             <div>
-              <div className="sm-group-header">
-                <span>清单</span>
-                <Tooltip content="新建清单">
-                  <IconButton
-                    size="xs"
-                    variant="ghost"
-                    label="新建清单"
-                    icon={<FolderPlus size={12} />}
-                    onClick={() => setFolderDialogOpen(true)}
-                  />
-                </Tooltip>
-              </div>
+              <MemoContextMenu
+                label="清单分组菜单"
+                items={[
+                  {
+                    id: 'group-new-folder',
+                    label: '新建清单…',
+                    icon: <FolderPlus size={14} />,
+                    onSelect: () => setFolderDialogOpen(true),
+                  },
+                ]}
+              >
+                <div className="sm-group-header">
+                  <span>清单</span>
+                  <Tooltip content="新建清单">
+                    <IconButton
+                      size="xs"
+                      variant="ghost"
+                      label="新建清单"
+                      icon={<FolderPlus size={12} />}
+                      onClick={() => setFolderDialogOpen(true)}
+                    />
+                  </Tooltip>
+                </div>
+              </MemoContextMenu>
               <Stack gap={1}>
                 {folders.map((folder) => {
                   const count = items.filter(
                     (it) => it.trashedAt === null && it.folderId === folder.id,
                   ).length;
                   return (
-                    <NavItem
+                    <MemoContextMenu
                       key={folder.id}
-                      compact
-                      label={folder.name}
-                      leading={<Folder size={14} />}
-                      trailing={count > 0 ? <span className="sm-nav-count">{count}</span> : undefined}
-                      active={section === `folder:${folder.id}`}
-                      onClick={() => setSection(`folder:${folder.id}`)}
-                      hoverActions={
-                        <>
-                          <Tooltip content="贴为独立桌面贴片">
-                            <IconButton
-                              size="xs"
-                              variant="ghost"
-                              label={`把清单 ${folder.name} 贴为独立桌面贴片`}
-                              icon={<Pin size={11} />}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleOpenSingleFolderSticky(folder);
-                              }}
-                            />
-                          </Tooltip>
-                          {folder.id !== 'inbox' ? (
-                            <Tooltip content="删除清单">
-                              <IconButton
-                                size="xs"
-                                variant="ghost"
-                                label={`删除清单 ${folder.name}`}
-                                icon={<Trash2 size={12} />}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setPendingDeleteFolder({ id: folder.id, name: folder.name });
-                                }}
-                              />
-                            </Tooltip>
-                          ) : null}
-                        </>
-                      }
-                    />
+                      label={`清单 ${folder.name} 菜单`}
+                      items={buildFolderContextMenu(folder)}
+                    >
+                      <div className="sm-ctx-slot">
+                        <NavItem
+                          compact
+                          label={folder.name}
+                          leading={<Folder size={14} />}
+                          trailing={count > 0 ? <span className="sm-nav-count">{count}</span> : undefined}
+                          active={section === `folder:${folder.id}`}
+                          onClick={() => setSection(`folder:${folder.id}`)}
+                          hoverActions={
+                            <>
+                              <Tooltip content="贴为独立桌面贴片">
+                                <IconButton
+                                  size="xs"
+                                  variant="ghost"
+                                  label={`把清单 ${folder.name} 贴为独立桌面贴片`}
+                                  icon={<Pin size={11} />}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleOpenSingleFolderSticky(folder);
+                                  }}
+                                />
+                              </Tooltip>
+                              {folder.id !== 'inbox' ? (
+                                <Tooltip content="删除清单">
+                                  <IconButton
+                                    size="xs"
+                                    variant="ghost"
+                                    label={`删除清单 ${folder.name}`}
+                                    icon={<Trash2 size={12} />}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setPendingDeleteFolder({ id: folder.id, name: folder.name });
+                                    }}
+                                  />
+                                </Tooltip>
+                              ) : null}
+                            </>
+                          }
+                        />
+                      </div>
+                    </MemoContextMenu>
                   );
                 })}
               </Stack>
@@ -1281,16 +1915,28 @@ function WorkbenchInner() {
 
             {allTags.length > 0 ? (
               <div>
-                <div className="sm-group-header">
-                  <button
-                    type="button"
-                    className="sm-group-toggle"
-                    onClick={() => setTagsExpanded((v) => !v)}
-                  >
-                    {tagsExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                    <span>标签 ({allTags.length})</span>
-                  </button>
-                </div>
+                <MemoContextMenu
+                  label="标签分组菜单"
+                  items={[
+                    {
+                      id: 'toggle-tags-expand',
+                      label: tagsExpanded ? '收起标签列表' : '展开标签列表',
+                      icon: tagsExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />,
+                      onSelect: () => setTagsExpanded((v) => !v),
+                    },
+                  ]}
+                >
+                  <div className="sm-group-header">
+                    <button
+                      type="button"
+                      className="sm-group-toggle"
+                      onClick={() => setTagsExpanded((v) => !v)}
+                    >
+                      {tagsExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                      <span>标签 ({allTags.length})</span>
+                    </button>
+                  </div>
+                </MemoContextMenu>
                 {tagsExpanded ? (
                   <Stack gap={1}>
                     {allTags.map((tag) => {
@@ -1300,29 +1946,36 @@ function WorkbenchInner() {
                           it.tags.some((t) => t.toLowerCase() === tag.toLowerCase()),
                       ).length;
                       return (
-                        <NavItem
+                        <MemoContextMenu
                           key={tag}
-                          compact
-                          label={tag}
-                          leading={<Hash size={13} />}
-                          trailing={tagCount > 0 ? <span className="sm-nav-count">{tagCount}</span> : undefined}
-                          active={section === `tag:${tag}`}
-                          onClick={() => setSection(section === `tag:${tag}` ? 'today' : `tag:${tag}`)}
-                          hoverActions={
-                            <Tooltip content="贴为独立桌面贴片">
-                              <IconButton
-                                size="xs"
-                                variant="ghost"
-                                label={`把 #${tag} 贴为独立桌面贴片`}
-                                icon={<Pin size={11} />}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void handleOpenSingleTagSticky(tag);
-                                }}
-                              />
-                            </Tooltip>
-                          }
-                        />
+                          label={`标签 #${tag} 菜单`}
+                          items={buildTagContextMenu(tag)}
+                        >
+                          <div className="sm-ctx-slot">
+                            <NavItem
+                              compact
+                              label={tag}
+                              leading={<Hash size={13} />}
+                              trailing={tagCount > 0 ? <span className="sm-nav-count">{tagCount}</span> : undefined}
+                              active={section === `tag:${tag}`}
+                              onClick={() => setSection(section === `tag:${tag}` ? 'today' : `tag:${tag}`)}
+                              hoverActions={
+                                <Tooltip content="贴为独立桌面贴片">
+                                  <IconButton
+                                    size="xs"
+                                    variant="ghost"
+                                    label={`把 #${tag} 贴为独立桌面贴片`}
+                                    icon={<Pin size={11} />}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleOpenSingleTagSticky(tag);
+                                    }}
+                                  />
+                                </Tooltip>
+                              }
+                            />
+                          </div>
+                        </MemoContextMenu>
                       );
                     })}
                   </Stack>
@@ -1332,22 +1985,24 @@ function WorkbenchInner() {
 
             {/* Dedicated Desktop Stickies hub: both lightweight single-purpose stickies & all-in-one multi-tab board */}
             <div>
-              <div className="sm-group-header">
-                <span>桌面贴片</span>
-                <DropdownMenu
-                  align="start"
-                  tooltip="新增单类贴片或打开大贴条"
-                  items={stickyMenuItems}
-                  trigger={
-                    <IconButton
-                      size="xs"
-                      variant="ghost"
-                      label="新增桌面贴片"
-                      icon={<Plus size={12} />}
-                    />
-                  }
-                />
-              </div>
+              <MemoContextMenu label="桌面贴片分组菜单" items={stickyMenuItems}>
+                <div className="sm-group-header">
+                  <span>桌面贴片</span>
+                  <DropdownMenu
+                    align="start"
+                    tooltip="新增单类贴片或打开大贴条"
+                    items={stickyMenuItems}
+                    trigger={
+                      <IconButton
+                        size="xs"
+                        variant="ghost"
+                        label="新增桌面贴片"
+                        icon={<Plus size={12} />}
+                      />
+                    }
+                  />
+                </div>
+              </MemoContextMenu>
               <Stack gap={1}>
                 {visibleStickyWindows.map((win) => {
                   const isBoard = win.widgetType === 'board';
@@ -1360,97 +2015,127 @@ function WorkbenchInner() {
                     : (targetItem?.title?.trim() || win.title || '便签贴');
                   const tint = targetItem?.colorToken && win.colorToken === 'default' ? targetItem.colorToken : win.colorToken;
                   return (
-                    <NavItem
+                    <MemoContextMenu
                       key={win.id}
-                      compact
-                      label={displayLabel}
-                      leading={
-                        isBoard ? (
-                          <Layers size={13} />
-                        ) : (
-                          <span className="sm-item-dot" data-sumemo-tint={tint} />
-                        )
-                      }
-                      trailing={
-                        <span className="sm-sticky-mode-tag">
-                          {win.clickThrough
-                            ? '穿透'
-                            : win.opacity <= 0.05
-                              ? '全透'
-                              : isBoard
-                                ? '全能'
-                                : '极简'}
-                        </span>
-                      }
-                      onClick={() => {
-                        if (inTauri) {
-                          void client.openSticky({
-                            id: win.id,
-                            widgetType: win.widgetType,
-                            targetItemId: win.targetItemId,
-                            targetFolderId: win.targetFolderId,
-                            title: win.title,
-                            colorToken: win.colorToken,
-                            tabsJson: win.tabsJson,
-                            originWindowId: ORIGIN_MAIN,
-                          });
-                        } else {
-                          window.open(`/sticky.html?windowId=${encodeURIComponent(win.id)}`, '_blank');
-                        }
-                      }}
-                      hoverActions={
-                        <Inline gap={1} align="center">
-                          {win.clickThrough ? (
-                            <Tooltip content="解除鼠标穿透">
-                              <IconButton
-                                size="xs"
-                                variant="ghost"
-                                label={`解除 ${displayLabel} 鼠标穿透`}
-                                icon={<LockOpen size={11} />}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void client
-                                    .patchSticky({
-                                      id: win.id,
-                                      clickThrough: false,
-                                      originWindowId: ORIGIN_MAIN,
-                                    })
-                                    .then(() => {
-                                      toast(`已解除「${displayLabel}」鼠标穿透`, { tone: 'positive' });
-                                    });
-                                }}
-                              />
-                            </Tooltip>
-                          ) : null}
-                          <Tooltip content="从桌面收起">
-                            <IconButton
-                              size="xs"
-                              variant="ghost"
-                              label={`从桌面收起 ${displayLabel}`}
-                              icon={<X size={11} />}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void client.closeSticky(win.id, false, ORIGIN_MAIN);
-                              }}
-                            />
-                          </Tooltip>
-                        </Inline>
-                      }
-                    />
+                      label={`桌面贴片 ${displayLabel} 菜单`}
+                      items={buildStickyWindowContextMenu(win, displayLabel)}
+                    >
+                      <div className="sm-ctx-slot">
+                        <NavItem
+                          compact
+                          label={displayLabel}
+                          leading={
+                            isBoard ? (
+                              <Layers size={13} />
+                            ) : (
+                              <span className="sm-item-dot" data-sumemo-tint={tint} />
+                            )
+                          }
+                          trailing={
+                            <span className="sm-sticky-mode-tag">
+                              {win.clickThrough
+                                ? '穿透'
+                                : win.opacity <= 0.05
+                                  ? '全透'
+                                  : isBoard
+                                    ? '全能'
+                                    : '极简'}
+                            </span>
+                          }
+                          onClick={() => {
+                            if (inTauri) {
+                              void client.openSticky({
+                                id: win.id,
+                                widgetType: win.widgetType,
+                                targetItemId: win.targetItemId,
+                                targetFolderId: win.targetFolderId,
+                                title: win.title,
+                                colorToken: win.colorToken,
+                                tabsJson: win.tabsJson,
+                                originWindowId: ORIGIN_MAIN,
+                              });
+                            } else {
+                              window.open(`/sticky.html?windowId=${encodeURIComponent(win.id)}`, '_blank');
+                            }
+                          }}
+                          hoverActions={
+                            <Inline gap={1} align="center">
+                              {win.clickThrough ? (
+                                <Tooltip content="解除鼠标穿透">
+                                  <IconButton
+                                    size="xs"
+                                    variant="ghost"
+                                    label={`解除 ${displayLabel} 鼠标穿透`}
+                                    icon={<LockOpen size={11} />}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void client
+                                        .patchSticky({
+                                          id: win.id,
+                                          clickThrough: false,
+                                          originWindowId: ORIGIN_MAIN,
+                                        })
+                                        .then(() => {
+                                          toast(`已解除「${displayLabel}」鼠标穿透`, { tone: 'positive' });
+                                        });
+                                    }}
+                                  />
+                                </Tooltip>
+                              ) : null}
+                              <Tooltip content="从桌面收起">
+                                <IconButton
+                                  size="xs"
+                                  variant="ghost"
+                                  label={`从桌面收起 ${displayLabel}`}
+                                  icon={<X size={11} />}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void client.closeSticky(win.id, false, ORIGIN_MAIN);
+                                  }}
+                                />
+                              </Tooltip>
+                            </Inline>
+                          }
+                        />
+                      </div>
+                    </MemoContextMenu>
                   );
                 })}
               </Stack>
             </div>
 
             <div className="sm-sidebar-footer">
-              <NavItem
-                compact
-                label="回收站"
-                leading={<Trash2 size={14} />}
-                trailing={stats.trashCount > 0 ? <span className="sm-nav-count">{stats.trashCount}</span> : undefined}
-                active={section === 'trash'}
-                onClick={() => setSection('trash')}
-              />
+              <MemoContextMenu
+                label="回收站菜单"
+                items={[
+                  {
+                    id: 'trash-nav-open',
+                    label: '打开回收站',
+                    icon: <Trash2 size={14} />,
+                    onSelect: () => setSection('trash'),
+                  },
+                  { type: 'separator', id: 'sep-trash-nav' },
+                  {
+                    id: 'trash-nav-empty',
+                    label: '清空回收站…',
+                    icon: <Trash2 size={14} />,
+                    tone: 'danger',
+                    disabled: stats.trashCount === 0,
+                    onSelect: () => setConfirmEmptyTrashOpen(true),
+                  },
+                ]}
+              >
+                <div className="sm-ctx-slot">
+                  <NavItem
+                    compact
+                    label="回收站"
+                    leading={<Trash2 size={14} />}
+                    trailing={stats.trashCount > 0 ? <span className="sm-nav-count">{stats.trashCount}</span> : undefined}
+                    active={section === 'trash'}
+                    onClick={() => setSection('trash')}
+                  />
+                </div>
+              </MemoContextMenu>
             </div>
           </div>
         }
@@ -1463,6 +2148,10 @@ function WorkbenchInner() {
                 data-pinned={selectedItem.pinned ? 'true' : undefined}
               >
                 {/* De-stiffened stationary card top bar */}
+                <MemoContextMenu
+                  label="当前便签操作菜单"
+                  items={buildItemContextMenu(selectedItem)}
+                >
                 <div className="sm-sheet-top">
                   <Inline gap={1} align="center">
                     {isTrashedSelected ? (
@@ -1709,6 +2398,7 @@ function WorkbenchInner() {
                     </Tooltip>
                   </Inline>
                 </div>
+                </MemoContextMenu>
 
                 {/* Scrollable stationary sheet content */}
                 <div className="sm-sheet-scroll">
@@ -1916,7 +2606,11 @@ function WorkbenchInner() {
                           open={dateChipOpen}
                           onOpenChange={setDateChipOpen}
                           align="start"
-                          tooltip="设置提醒或截止日期"
+                          tooltip={
+                            selectedItem.dueAt !== null
+                              ? `截止：${formatFullDateSummary(selectedItem.dueAt)}`
+                              : '设置截止日期'
+                          }
                           trigger={
                             <button
                               type="button"
@@ -1931,81 +2625,18 @@ function WorkbenchInner() {
                             </button>
                           }
                         >
-                          <div className="sm-mini-pop">
-                            <div className="sm-popover-row">
-                              <span className="sm-board-pop-label">快捷排期</span>
-                              <Inline gap={1}>
-                                <Button
-                                  size="xs"
-                                  variant={
-                                    selectedItem.dueAt && isSameLocalDay(selectedItem.dueAt, Date.now())
-                                      ? 'accent'
-                                      : 'secondary'
-                                  }
-                                  onClick={() => {
-                                    const d = new Date();
-                                    d.setHours(18, 0, 0, 0);
-                                    setDateChipOpen(false);
-                                    void client.updateItem({
-                                      id: selectedItem.id,
-                                      dueAt: d.getTime(),
-                                      originWindowId: ORIGIN_MAIN,
-                                    });
-                                  }}
-                                >
-                                  今天
-                                </Button>
-                                <Button
-                                  size="xs"
-                                  variant="secondary"
-                                  onClick={() => {
-                                    const d = new Date();
-                                    d.setDate(d.getDate() + 1);
-                                    d.setHours(18, 0, 0, 0);
-                                    setDateChipOpen(false);
-                                    void client.updateItem({
-                                      id: selectedItem.id,
-                                      dueAt: d.getTime(),
-                                      originWindowId: ORIGIN_MAIN,
-                                    });
-                                  }}
-                                >
-                                  明天
-                                </Button>
-                                {selectedItem.dueAt !== null ? (
-                                  <Button
-                                    size="xs"
-                                    variant="ghost"
-                                    onClick={() => {
-                                      setDateChipOpen(false);
-                                      void client.updateItem({
-                                        id: selectedItem.id,
-                                        dueAt: null,
-                                        originWindowId: ORIGIN_MAIN,
-                                      });
-                                    }}
-                                  >
-                                    清除
-                                  </Button>
-                                ) : null}
-                              </Inline>
-                            </div>
-                            <input
-                              type="date"
-                              aria-label="自定义截止日期"
-                              className="sm-date-input"
-                              value={formatDateInputValue(selectedItem.dueAt)}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                const dueAt = val ? parseDateInputValue(val) : null;
-                                void client.updateItem({
-                                  id: selectedItem.id,
-                                  dueAt,
-                                  originWindowId: ORIGIN_MAIN,
-                                });
-                              }}
-                            />
-                          </div>
+                          <MemoDatePicker
+                            value={selectedItem.dueAt}
+                            onChange={(dueAt) => {
+                              setDateChipOpen(false);
+                              void client.updateItem({
+                                id: selectedItem.id,
+                                dueAt,
+                                allDay: dueAt !== null,
+                                originWindowId: ORIGIN_MAIN,
+                              });
+                            }}
+                          />
                         </Popover>
                       )}
 
@@ -2152,20 +2783,7 @@ function WorkbenchInner() {
                       variant="ghost"
                       label={`将${sectionTitle}贴为独立桌面贴片`}
                       icon={<Pin size={14} />}
-                      onClick={() => {
-                        if (section === 'today') void handleOpenSingleCategorySticky('today');
-                        else if (section === 'notes') void handleOpenSingleCategorySticky('notes');
-                        else if (section === 'todos') void handleOpenSingleCategorySticky('todos');
-                        else if (section === 'quadrant') void handleOpenSingleCategorySticky('quadrant');
-                        else if (section === 'calendar') void handleOpenSingleCategorySticky('calendar');
-                        else if (section.startsWith('tag:')) void handleOpenSingleTagSticky(section.slice('tag:'.length));
-                        else if (section.startsWith('folder:')) {
-                          const f = folders.find((it) => it.id === section.slice('folder:'.length));
-                          if (f) void handleOpenSingleFolderSticky(f);
-                        } else {
-                          void handleOpenDesktopBoard();
-                        }
-                      }}
+                      onClick={pinCurrentSectionAsSticky}
                     />
                   </Tooltip>
                 ) : null}
@@ -2214,14 +2832,38 @@ function WorkbenchInner() {
             </form>
           ) : null}
 
+          <MemoContextMenu label={`${sectionTitle} 视图画布菜单`} items={centerCanvasMenuItems}>
           <div className="sm-center-scroll">
             {section === 'quadrant' ? (
               <div className="sm-quadrant-grid">
                 {QUADRANT_META.map((q) => {
                   const qItems = visibleItems.filter((it) => getQuadrant(it) === q.key);
                   return (
-                    <section
+                    <MemoContextMenu
                       key={q.key}
+                      label={`四象限 ${q.title} 菜单`}
+                      items={[
+                        {
+                          id: `q-new-todo-${q.key}`,
+                          label: `在「${q.title}」新建待办`,
+                          icon: <Plus size={14} />,
+                          onSelect: () =>
+                            void handleCreateBlank({
+                              kind: 'todo',
+                              importance: q.importance,
+                              urgency: q.urgency,
+                            }),
+                        },
+                        { type: 'separator', id: `sep-q-${q.key}` },
+                        {
+                          id: `q-pin-${q.key}`,
+                          label: '将四象限贴为独立桌面贴片',
+                          icon: <Pin size={14} />,
+                          onSelect: () => void handleOpenSingleCategorySticky('quadrant'),
+                        },
+                      ]}
+                    >
+                    <section
                       className="sm-quadrant-card"
                       data-drag-over={dragOverQuadrant === q.key ? 'true' : undefined}
                       onDragOver={(e) => {
@@ -2267,37 +2909,43 @@ function WorkbenchInner() {
                           </Text>
                         ) : (
                           qItems.map((it) => (
-                            <div
+                            <MemoContextMenu
                               key={it.id}
-                              draggable
-                              className="sm-quadrant-row"
-                              data-selected={selectedId === it.id ? 'true' : undefined}
-                              onDragStart={(e) => e.dataTransfer.setData('text/plain', it.id)}
-                              onClick={() => setSelectedId(it.id)}
+                              label={`${it.title || '无标题'} 操作菜单`}
+                              items={buildItemContextMenu(it)}
                             >
-                              {it.kind === 'todo' ? (
-                                <Checkbox
-                                  checked={it.status === 'done'}
-                                  aria-label={`完成 ${it.title}`}
-                                  onClick={(e) => e.stopPropagation()}
-                                  onCheckedChange={() => void handleToggleDone(it)}
-                                />
-                              ) : (
-                                <span className="sm-item-dot-slot">
-                                  <span className="sm-item-dot" data-sumemo-tint={it.colorToken} />
-                                </span>
-                              )}
-                              <span
-                                className="sm-quadrant-row-title"
-                                data-done={it.status === 'done' ? 'true' : undefined}
+                              <div
+                                draggable
+                                className="sm-quadrant-row"
+                                data-selected={selectedId === it.id ? 'true' : undefined}
+                                onDragStart={(e) => e.dataTransfer.setData('text/plain', it.id)}
+                                onClick={() => setSelectedId(it.id)}
                               >
-                                {it.title || '无标题'}
-                              </span>
-                            </div>
+                                {it.kind === 'todo' ? (
+                                  <Checkbox
+                                    checked={it.status === 'done'}
+                                    aria-label={`完成 ${it.title}`}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onCheckedChange={() => void handleToggleDone(it)}
+                                  />
+                                ) : (
+                                  <span className="sm-item-dot-slot">
+                                    <span className="sm-item-dot" data-sumemo-tint={it.colorToken} />
+                                  </span>
+                                )}
+                                <span
+                                  className="sm-quadrant-row-title"
+                                  data-done={it.status === 'done' ? 'true' : undefined}
+                                >
+                                  {it.title || '无标题'}
+                                </span>
+                              </div>
+                            </MemoContextMenu>
                           ))
                         )}
                       </Stack>
                     </section>
+                    </MemoContextMenu>
                   );
                 })}
               </div>
@@ -2364,14 +3012,47 @@ function WorkbenchInner() {
                     );
                     const isToday = isSameLocalDay(cell.dayStartMs, Date.now());
                     const isSelectedDay = isSameLocalDay(cell.dayStartMs, selectedCalDayMs);
-                    const createOnDay = () => {
+                    const createOnDay = (kind: 'todo' | 'note' = 'todo') => {
                       const d = new Date(cell.dayStartMs);
                       d.setHours(18, 0, 0, 0);
-                      void handleCreateBlank({ kind: 'todo', dueAt: d.getTime() });
+                      void handleCreateBlank({ kind, dueAt: d.getTime() });
                     };
+                    const dayLabel = `${cell.date.getMonth() + 1}月${cell.date.getDate()}日`;
                     return (
-                      <div
+                      <MemoContextMenu
                         key={cell.dayStartMs}
+                        label={`${dayLabel} 日历菜单`}
+                        items={[
+                          {
+                            id: `cal-select-${cell.dayStartMs}`,
+                            label: `查看 ${dayLabel} 安排`,
+                            icon: <Calendar size={14} />,
+                            onSelect: () => {
+                              setSelectedCalDayMs(cell.dayStartMs);
+                              if (dayItems[0]) setSelectedId(dayItems[0].id);
+                            },
+                          },
+                          {
+                            id: `cal-new-todo-${cell.dayStartMs}`,
+                            label: `在 ${dayLabel} 新建待办`,
+                            icon: <CheckSquare size={14} />,
+                            onSelect: () => {
+                              setSelectedCalDayMs(cell.dayStartMs);
+                              createOnDay('todo');
+                            },
+                          },
+                          {
+                            id: `cal-new-note-${cell.dayStartMs}`,
+                            label: `在 ${dayLabel} 新建便签`,
+                            icon: <StickyNote size={14} />,
+                            onSelect: () => {
+                              setSelectedCalDayMs(cell.dayStartMs);
+                              createOnDay('note');
+                            },
+                          },
+                        ]}
+                      >
+                      <div
                         className="sm-cal-cell"
                         data-muted={!cell.inCurrentMonth ? 'true' : undefined}
                         data-today={isToday ? 'true' : undefined}
@@ -2382,7 +3063,7 @@ function WorkbenchInner() {
                             setSelectedId(dayItems[0].id);
                           }
                         }}
-                        onDoubleClick={createOnDay}
+                        onDoubleClick={() => createOnDay('todo')}
                       >
                         <div className="sm-cal-cell-head">
                           <span className="sm-cal-day">{cell.date.getDate()}</span>
@@ -2394,7 +3075,7 @@ function WorkbenchInner() {
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setSelectedCalDayMs(cell.dayStartMs);
-                                createOnDay();
+                                createOnDay('todo');
                               }}
                             >
                               <Plus size={11} />
@@ -2402,18 +3083,23 @@ function WorkbenchInner() {
                           </Tooltip>
                         </div>
                         {dayItems.slice(0, 2).map((it) => (
-                          <div
+                          <MemoContextMenu
                             key={it.id}
-                            className="sm-cal-entry"
-                            data-done={it.status === 'done' ? 'true' : undefined}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedCalDayMs(cell.dayStartMs);
-                              setSelectedId(it.id);
-                            }}
+                            label={`${it.title || '无标题'} 操作菜单`}
+                            items={buildItemContextMenu(it)}
                           >
-                            {it.title || '无标题'}
-                          </div>
+                            <div
+                              className="sm-cal-entry"
+                              data-done={it.status === 'done' ? 'true' : undefined}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedCalDayMs(cell.dayStartMs);
+                                setSelectedId(it.id);
+                              }}
+                            >
+                              {it.title || '无标题'}
+                            </div>
+                          </MemoContextMenu>
                         ))}
                         {dayItems.length > 2 ? (
                           <button
@@ -2432,6 +3118,7 @@ function WorkbenchInner() {
                           </button>
                         ) : null}
                       </div>
+                      </MemoContextMenu>
                     );
                   })}
                 </div>
@@ -2492,8 +3179,12 @@ function WorkbenchInner() {
                   const previewLines = extractNotePreviewLines(item.contentMd, 4);
                   const due = formatDueLabel(item.dueAt);
                   return (
-                    <article
+                    <MemoContextMenu
                       key={item.id}
+                      label={`${item.title || '无标题'} 操作菜单`}
+                      items={buildItemContextMenu(item)}
+                    >
+                    <article
                       className="sm-note-card"
                       data-sumemo-tint={item.colorToken}
                       data-selected={selectedId === item.id ? 'true' : undefined}
@@ -2564,6 +3255,7 @@ function WorkbenchInner() {
                         </div>
                       ) : null}
                     </article>
+                    </MemoContextMenu>
                   );
                 })}
               </div>
@@ -2598,6 +3290,7 @@ function WorkbenchInner() {
               </div>
             )}
           </div>
+          </MemoContextMenu>
         </div>
       </WorkbenchShell>
 
@@ -2683,6 +3376,27 @@ function WorkbenchInner() {
                   />
                 }
               />
+              <SettingRow
+                title="本地数据库（SQLite 3 · WAL + FTS5）"
+                description={
+                  <span className="sm-db-path-desc">
+                    <Database size={11} />
+                    <code>{storagePath || '%LOCALAPPDATA%\\SuMemo\\sumemo.db'}</code>
+                  </span>
+                }
+                control={
+                  inTauri ? (
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      icon={<FolderOpen size={12} />}
+                      onClick={() => void client.openStorageDir()}
+                    >
+                      打开目录
+                    </Button>
+                  ) : undefined
+                }
+              />
               <Notice tone="info">
                 <span className="sm-hotkey-list">
                   <span>全局热键：</span>
@@ -2703,6 +3417,53 @@ function WorkbenchInner() {
             </Stack>
           ) : null}
         </Stack>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(renameFolderTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRenameFolderTarget(null);
+            setRenameFolderInput('');
+          }
+        }}
+        title="重命名清单"
+        size="sm"
+        footer={
+          <Inline gap={2} justify="end">
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setRenameFolderTarget(null);
+                setRenameFolderInput('');
+              }}
+            >
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              disabled={!renameFolderInput.trim()}
+              onClick={() => void handleRenameFolder()}
+            >
+              保存
+            </Button>
+          </Inline>
+        }
+      >
+        <TextField
+          label="清单名称"
+          placeholder="输入新的清单名称…"
+          autoFocus
+          value={renameFolderInput}
+          onChange={(e) => setRenameFolderInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (isImeComposingEvent(e)) return;
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void handleRenameFolder();
+            }
+          }}
+        />
       </Dialog>
 
       <Dialog

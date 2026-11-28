@@ -8,6 +8,7 @@ import type {
   Item,
   OpenStickyInput,
   PatchStickyInput,
+  RenameFolderInput,
   SearchHit,
   StateChangedEvent,
   StickyWindowConfig,
@@ -42,6 +43,7 @@ export interface SuMemoClient {
   purgeItem(id: string, originWindowId?: string): Promise<void>;
   emptyTrash(originWindowId?: string): Promise<void>;
   createFolder(input: CreateFolderInput): Promise<Folder>;
+  renameFolder(input: RenameFolderInput): Promise<Folder>;
   deleteFolder(id: string, originWindowId?: string): Promise<void>;
   search(query: string, limit?: number): Promise<SearchHit[]>;
   openSticky(input: OpenStickyInput): Promise<StickyWindowConfig>;
@@ -58,6 +60,8 @@ export interface SuMemoClient {
   unlockAllClickThrough(): Promise<void>;
   updateSettings(settings: AppSettings, originWindowId?: string): Promise<AppSettings>;
   showMainWindow(): Promise<void>;
+  getStoragePath(): Promise<string>;
+  openStorageDir(): Promise<void>;
   onStateChanged(handler: (event: StateChangedEvent) => void): Promise<() => void>;
   onThemeChanged(handler: (event: ThemeChangedEvent) => void): Promise<() => void>;
 }
@@ -78,6 +82,7 @@ function createTauriClient(): SuMemoClient {
     purgeItem: (id, originWindowId) => invoke<void>('sumemo_purge_item', { id, originWindowId }),
     emptyTrash: (originWindowId) => invoke<void>('sumemo_empty_trash', { originWindowId }),
     createFolder: (input) => invoke<Folder>('sumemo_create_folder', { input }),
+    renameFolder: (input) => invoke<Folder>('sumemo_rename_folder', { input }),
     deleteFolder: (id, originWindowId) => invoke<void>('sumemo_delete_folder', { id, originWindowId }),
     search: (query, limit = 30) => invoke<SearchHit[]>('sumemo_search', { query, limit }),
     openSticky: (input) => invoke<StickyWindowConfig>('sumemo_open_sticky', { input }),
@@ -91,6 +96,8 @@ function createTauriClient(): SuMemoClient {
     updateSettings: (settings, originWindowId) =>
       invoke<AppSettings>('sumemo_update_settings', { settings, originWindowId }),
     showMainWindow: () => invoke<void>('sumemo_show_main_window'),
+    getStoragePath: () => invoke<string>('sumemo_storage_path'),
+    openStorageDir: () => invoke<void>('sumemo_open_storage_dir'),
     onStateChanged: async (handler) => {
       const unlisten = await listen<StateChangedEvent>('sumemo://state-changed', (e) => handler(e.payload));
       return unlisten;
@@ -489,6 +496,25 @@ function createBrowserClient(): SuMemoClient {
       save(snap, input.originWindowId ?? null, 'folder_created');
       return folder;
     },
+    renameFolder: async (input) => {
+      if (input.id === 'inbox') throw new Error('默认收集箱不可重命名');
+      const name = input.name.trim();
+      if (!name) throw new Error('清单名称不能为空');
+      const snap = load();
+      const now = Date.now();
+      let updated: Folder | null = null;
+      snap.folders = snap.folders.map((f) => {
+        if (f.id !== input.id) return f;
+        updated = { ...f, name, updatedAt: now };
+        return updated;
+      });
+      if (!updated) throw new Error(`Folder not found: ${input.id}`);
+      snap.stickyWindows = snap.stickyWindows.map((w) =>
+        w.targetFolderId === input.id ? { ...w, title: name, updatedAt: now } : w,
+      );
+      save(snap, input.originWindowId ?? null, 'folder_renamed');
+      return updated;
+    },
     deleteFolder: async (id, originWindowId) => {
       if (id === 'inbox') throw new Error('默认收集箱不可删除');
       const snap = load();
@@ -599,6 +625,8 @@ function createBrowserClient(): SuMemoClient {
         window.open('/', '_blank');
       }
     },
+    getStoragePath: async () => '%LOCALAPPDATA%\\SuMemo\\sumemo.db（当前为浏览器预览隔离存储）',
+    openStorageDir: async () => {},
     onStateChanged: async (handler) => {
       stateListeners.add(handler);
       return () => {

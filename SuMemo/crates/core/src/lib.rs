@@ -7,8 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{params, Connection, OptionalExtension};
 use sumemo_protocol::{
     AppSettings, CreateFolderInput, CreateItemInput, EdgeDock, Folder, Item, ItemKind, ItemStatus,
-    NoteColor, OpenStickyInput, PatchStickyInput, PinLayer, SearchHit, StickyWidgetType,
-    StickyWindowConfig, UpdateItemInput, WorkspaceSnapshot,
+    NoteColor, OpenStickyInput, PatchStickyInput, PinLayer, RenameFolderInput, SearchHit,
+    StickyWidgetType, StickyWindowConfig, UpdateItemInput, WorkspaceSnapshot,
 };
 
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -922,6 +922,50 @@ impl SuMemoStore {
         Ok((folder, rev))
     }
 
+    pub fn rename_folder(&self, input: RenameFolderInput) -> Result<(Folder, u64), String> {
+        if input.id == "inbox" {
+            return Err("默认收集箱不可重命名".to_string());
+        }
+        let name = input.name.trim().to_string();
+        if name.is_empty() {
+            return Err("清单名称不能为空".to_string());
+        }
+        let conn = self.conn.lock().map_err(|_| "Store lock poisoned".to_string())?;
+        let now = now_ms();
+        let affected = conn
+            .execute(
+                "UPDATE folders SET name = ?2, updated_at = ?3 WHERE id = ?1",
+                params![input.id, name, now],
+            )
+            .map_err(|e| format!("Failed to rename folder {}: {e}", input.id))?;
+        if affected == 0 {
+            return Err(format!("Folder not found: {}", input.id));
+        }
+        let _ = conn.execute(
+            "UPDATE sticky_windows SET title = ?2, updated_at = ?3 WHERE target_folder_id = ?1",
+            params![input.id, name, now],
+        );
+        let folder = conn
+            .query_row(
+                "SELECT id, name, icon, color, sort_order, created_at, updated_at FROM folders WHERE id = ?1",
+                params![input.id],
+                |r| {
+                    Ok(Folder {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        icon: r.get(2)?,
+                        color: r.get(3)?,
+                        sort_order: r.get(4)?,
+                        created_at: r.get(5)?,
+                        updated_at: r.get(6)?,
+                    })
+                },
+            )
+            .map_err(|e| format!("Failed to query renamed folder {}: {e}", input.id))?;
+        let rev = self.bump_revision();
+        Ok((folder, rev))
+    }
+
     pub fn delete_folder(&self, id: &str) -> Result<u64, String> {
         if id == "inbox" {
             return Err("默认收集箱不可删除".to_string());
@@ -1573,5 +1617,36 @@ mod tests {
         let snap = store.snapshot().expect("snapshot");
         let moved = snap.items.iter().find(|i| i.id == item.id).expect("item kept");
         assert_eq!(moved.folder_id, "inbox");
+    }
+
+    #[test]
+    fn folder_rename_updates_name_and_guards_inbox() {
+        let store = SuMemoStore::open_in_memory().expect("open memory store");
+        assert!(store
+            .rename_folder(RenameFolderInput {
+                id: "inbox".to_string(),
+                name: "改名收集箱".to_string(),
+                origin_window_id: None,
+            })
+            .is_err());
+
+        let (folder, _) = store
+            .create_folder(CreateFolderInput {
+                name: "原清单名".to_string(),
+                icon: None,
+                color: None,
+                origin_window_id: None,
+            })
+            .expect("create folder");
+        let (renamed, _) = store
+            .rename_folder(RenameFolderInput {
+                id: folder.id.clone(),
+                name: "  研发冲刺清单  ".to_string(),
+                origin_window_id: None,
+            })
+            .expect("rename folder");
+        assert_eq!(renamed.name, "研发冲刺清单");
+        let snap = store.snapshot().expect("snapshot");
+        assert!(snap.folders.iter().any(|f| f.id == folder.id && f.name == "研发冲刺清单"));
     }
 }

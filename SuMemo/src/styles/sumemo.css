@@ -256,6 +256,17 @@
   overflow-y: auto;
 }
 
+.sm-ctx-slot {
+  display: block;
+  min-width: 0;
+}
+
+.sm-menu-icon-blank {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+}
+
 .sm-nav-count {
   font-size: var(--sk-text-2xs);
   color: var(--sk-fg-muted);
@@ -1920,21 +1931,240 @@ button.sm-sheet-tag-pill:hover .sm-sheet-tag-x {
   gap: 5px;
 }
 
-.sm-date-input {
+/* =========================================================================
+ * Tactile SuKit Date Picker (Zero Browser <input type="date"> Chrome)
+ * ========================================================================= */
+.sm-dp {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   width: 100%;
-  height: 28px;
-  padding: 0 9px;
-  border-radius: var(--sk-radius-sm);
-  border: 1px solid var(--sk-border);
-  background: var(--sk-field-bg, var(--sk-bg-surface));
-  color: var(--sk-fg);
-  font-family: var(--sk-font-sans);
-  font-size: var(--sk-text-xs);
-  outline: none;
+  min-width: 240px;
+  max-width: 100%;
+  user-select: none;
 }
 
-.sm-date-input:focus {
-  border-color: var(--sk-border-focus);
+.sm-dp-presets {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.sm-dp-preset-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 25px;
+  padding: 0 4px;
+  border-radius: var(--sk-radius-xs);
+  border: 1px solid var(--sk-border);
+  background: var(--sk-bg-canvas);
+  color: var(--sk-fg-secondary);
+  font-family: var(--sk-font-sans);
+  font-size: var(--sk-text-2xs);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--sk-dur-fast) var(--sk-ease), border-color var(--sk-dur-fast) var(--sk-ease), color var(--sk-dur-fast) var(--sk-ease);
+}
+
+.sm-dp-preset-btn:hover {
+  background: var(--sk-bg-hover);
+  border-color: var(--sk-border-strong);
+  color: var(--sk-fg);
+}
+
+.sm-dp-preset-btn[data-active="true"] {
+  background: var(--sk-accent);
+  border-color: var(--sk-accent);
+  color: var(--sk-fg-on-accent);
+  font-weight: 600;
+}
+
+.sm-dp-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 2px 0;
+}
+
+.sm-dp-month-label {
+  font-size: var(--sk-text-xs);
+  font-weight: 600;
+  color: var(--sk-fg);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.sm-dp-today-jump {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--sk-radius-xs);
+  border: 1px solid var(--sk-border-subtle);
+  background: var(--sk-bg-subtle);
+  color: var(--sk-fg-secondary);
+  font-family: var(--sk-font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.sm-dp-today-jump:hover {
+  background: var(--sk-bg-hover);
+  color: var(--sk-fg);
+}
+
+.sm-dp-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+  padding-top: 1px;
+}
+
+.sm-dp-weekday {
+  text-align: center;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--sk-fg-muted);
+  line-height: 1.4;
+}
+
+.sm-dp-weekday[data-weekend="true"] {
+  color: var(--sk-fg-subtle);
+}
+
+.sm-dp-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.sm-dp-day {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--sk-fg);
+  font-family: var(--sk-font-sans);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background var(--sk-dur-fast) var(--sk-ease), color var(--sk-dur-fast) var(--sk-ease), border-color var(--sk-dur-fast) var(--sk-ease);
+}
+
+.sm-dp-day:hover {
+  background: var(--sk-bg-hover);
+}
+
+.sm-dp-day[data-muted="true"] {
+  color: var(--sk-fg-subtle);
+  opacity: 0.48;
+}
+
+.sm-dp-day[data-today="true"]:not([data-selected="true"]) {
+  background: var(--sk-bg-subtle);
+  border-color: var(--sk-border-strong);
+  font-weight: 700;
+}
+
+.sm-dp-day[data-today="true"]:not([data-selected="true"])::after {
+  content: "";
+  position: absolute;
+  bottom: 3px;
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: var(--sk-radius-pill);
+  background: var(--sk-accent);
+}
+
+.sm-dp-day[data-selected="true"] {
+  background: var(--sk-accent);
+  border-color: var(--sk-accent);
+  color: var(--sk-fg-on-accent);
+  font-weight: 600;
+}
+
+.sm-dp-day[data-selected="true"]:hover {
+  background: var(--sk-accent-hover);
+  border-color: var(--sk-accent-hover);
+  color: var(--sk-fg-on-accent);
+}
+
+.sm-dp-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--sk-border-subtle);
+  min-height: 22px;
+}
+
+.sm-dp-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--sk-fg-muted);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sm-dp-summary[data-has-value="true"] {
+  color: var(--sk-fg-secondary);
+  font-weight: 500;
+}
+
+.sm-dp-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--sk-radius-xs);
+  background: transparent;
+  color: var(--sk-fg-muted);
+  font-family: var(--sk-font-sans);
+  font-size: 11px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background var(--sk-dur-fast) var(--sk-ease), color var(--sk-dur-fast) var(--sk-ease);
+}
+
+.sm-dp-clear-btn:hover {
+  background: var(--sk-danger-bg);
+  color: var(--sk-danger);
+}
+
+.sm-db-path-desc {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.sm-db-path-desc code {
+  font-family: var(--sk-font-mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--sk-bg-subtle);
+  color: var(--sk-fg-secondary);
+  word-break: break-all;
 }
 
 .sm-tag-add-row {

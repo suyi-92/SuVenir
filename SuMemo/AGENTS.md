@@ -24,3 +24,8 @@
 - Rust 内核与宿主：`cargo test --workspace` 与 `npm run desktop:build`（在 PowerShell 中确保 `~/.cargo/bin` 位于 `PATH`）。
 - 界面或交互改动时，在隔离浏览器预览 `index.html` 主工作台和 `sticky.html` 贴片页，结束后清理本次服务。
 - 原生贴片窗口、Tauri/Win32 宿主、窗口焦点、层级和跨窗口主题同步须在对应宿主单列验收。前台操作按本次授权，未覆盖时记录缺项。
+
+## 桌面正式包更新与实例关闭
+
+- 正式可执行包位于 `target/release/sumemo.exe`。完成功能修改或验证并更新正式包时，先核对运行中 `sumemo` 进程的 PID 与可执行文件绝对路径；确认归属本工程 `target/release/sumemo.exe`（或 `target/debug/sumemo.exe`）后默认关闭该实例（因托盘常驻拦截窗口关闭，核实路径后直接结束该进程，其他路径进程保留不动）。
+- 待进程退出并释放文件句柄后，在 `SuMemo` 目录执行 `npm.cmd run desktop:build`，核验构建退出码以及新版 `target/release/sumemo.exe` 的修改时间与文件大小。

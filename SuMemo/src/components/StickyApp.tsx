@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Copy,
   Droplet,
   ExternalLink,
   Folder,
@@ -16,7 +17,9 @@ import {
   Layers,
   Lock,
   MousePointerClick,
+  Pencil,
   Pin,
+  PinOff,
   Plus,
   SlidersHorizontal,
   Sparkles,
@@ -42,12 +45,14 @@ import {
   TooltipProvider,
   isImeComposingEvent,
   useTheme,
+  type MenuItemEntry,
 } from '@sukit/primitives';
 import { getSuMemoClient, isTauriRuntime } from '../lib/client.ts';
 import {
   buildMonthGrid,
   filterItems,
   formatDueLabel,
+  formatFullDateSummary,
   getQuadrant,
   isSameLocalDay,
   parseQuickCapture,
@@ -75,6 +80,7 @@ import {
   type StickyBoardTab,
 } from '../lib/stickyBoard.ts';
 import {
+  PIN_LAYER_LABELS,
   QUADRANT_META,
   type Item,
   type NoteColor,
@@ -85,6 +91,8 @@ import {
 } from '../types.ts';
 import { ColorPickerRow } from './ColorPickerRow.tsx';
 import { MarkdownEditor, type MarkdownEditorHandle } from './MarkdownEditor.tsx';
+import { MemoContextMenu } from './MemoContextMenu.tsx';
+import { MemoDatePicker } from './MemoDatePicker.tsx';
 
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
 const BG_ALPHA_PRESETS: ReadonlyArray<{ value: number; label: string }> = [
@@ -237,6 +245,7 @@ function StickyBoardInner() {
   const [focusedItemId, setFocusedItemId] = React.useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [addTabOpen, setAddTabOpen] = React.useState(false);
+  const [stickyDateOpen, setStickyDateOpen] = React.useState(false);
   const [doneGroupOpen, setDoneGroupOpen] = React.useState(true);
   const [dragOverQuadrant, setDragOverQuadrant] = React.useState<QuadrantKey | null>(null);
   const [tabFade, setTabFade] = React.useState<'none' | 'left' | 'right' | 'both'>('none');
@@ -687,25 +696,31 @@ function StickyBoardInner() {
     }
   };
 
-  const handleDetachCurrentTabAsSingle = async () => {
+  const handleDetachTabAsSingle = async (tabToDetach: StickyBoardTab = activeTab) => {
     await flushPendingDraft();
     setSettingsOpen(false);
     let opened: StickyWindowConfig;
-    if (activeTab.kind === 'item' && activeItem) {
-      opened = await client.openSticky(buildSingleItemStickyInput(activeItem, originId));
-    } else if (activeTab.kind === 'folder' && activeTab.refId) {
-      const f = folders.find((it) => it.id === activeTab.refId) ?? { id: activeTab.refId, name: activeTab.label };
+    if (tabToDetach.kind === 'item' && tabToDetach.refId) {
+      const target =
+        items.find((it) => it.id === tabToDetach.refId) ??
+        ({ id: tabToDetach.refId, title: tabToDetach.label, colorToken: activeColor } as const);
+      opened = await client.openSticky(buildSingleItemStickyInput(target, originId));
+    } else if (tabToDetach.kind === 'folder' && tabToDetach.refId) {
+      const f = folders.find((it) => it.id === tabToDetach.refId) ?? {
+        id: tabToDetach.refId,
+        name: tabToDetach.label,
+      };
       opened = await client.openSticky(buildSingleFolderStickyInput(f, originId));
-    } else if (activeTab.kind === 'tag' && activeTab.refId) {
-      opened = await client.openSticky(buildSingleTagStickyInput(activeTab.refId, originId));
+    } else if (tabToDetach.kind === 'tag' && tabToDetach.refId) {
+      opened = await client.openSticky(buildSingleTagStickyInput(tabToDetach.refId, originId));
     } else {
       const kind = (
-        activeTab.kind === 'today' ||
-        activeTab.kind === 'todos' ||
-        activeTab.kind === 'notes' ||
-        activeTab.kind === 'quadrant' ||
-        activeTab.kind === 'calendar'
-          ? activeTab.kind
+        tabToDetach.kind === 'today' ||
+        tabToDetach.kind === 'todos' ||
+        tabToDetach.kind === 'notes' ||
+        tabToDetach.kind === 'quadrant' ||
+        tabToDetach.kind === 'calendar'
+          ? tabToDetach.kind
           : 'today'
       ) as SingleCategoryKind;
       opened = await client.openSticky(buildSingleCategoryStickyInput(kind, originId));
@@ -714,6 +729,8 @@ function StickyBoardInner() {
       window.location.assign(`/sticky.html?windowId=${encodeURIComponent(opened.id)}`);
     }
   };
+
+  const handleDetachCurrentTabAsSingle = () => handleDetachTabAsSingle(activeTab);
 
   const activeColor: NoteColor =
     isSingleNoteSticky && activeItem && stickyCfg?.colorToken === 'default' && activeItem.colorToken !== 'default'
@@ -923,6 +940,192 @@ function StickyBoardInner() {
     return <Sparkles size={13} className="sm-single-head-icon" />;
   };
 
+  const closeCurrentSticky = () => {
+    void flushPendingDraft().finally(() => {
+      if (stickyCfg) {
+        void client.closeSticky(stickyCfg.id, false, originId).catch(() => {
+          if (inTauri) void client.closeWindow().catch(() => {});
+        });
+      } else if (inTauri) {
+        void client.closeWindow().catch(() => {});
+      }
+    });
+  };
+
+  const headerContextMenuItems: MenuItemEntry[] = [
+    ...(isSingleMode
+      ? ([
+          {
+            id: 'sticky-head-new',
+            label: '新建独立桌面便签',
+            icon: <Plus size={14} />,
+            onSelect: () => void handleSpawnFreshSingleNote(),
+          },
+        ] satisfies MenuItemEntry[])
+      : []),
+    {
+      id: 'sticky-head-clear',
+      label: isFullClear ? '恢复纸张底色' : '一键全透背景',
+      icon: <Droplet size={14} />,
+      onSelect: handleToggleFullClear,
+    },
+    {
+      id: 'sticky-head-pass',
+      label: '开启鼠标穿透',
+      icon: <MousePointerClick size={14} />,
+      onSelect: () => void patchSelf({ clickThrough: true }),
+    },
+    { type: 'separator', id: 'sep-sticky-head-layer' },
+    { type: 'label', id: 'lbl-sticky-head-layer', label: '窗口层级' },
+    {
+      id: 'sticky-layer-embed',
+      label: PIN_LAYER_LABELS.desktop_embed,
+      icon: pinLayer === 'desktop_embed' ? <Check size={14} /> : <span className="sm-menu-icon-blank" />,
+      onSelect: () => void patchSelf({ pinLayer: 'desktop_embed' }),
+    },
+    {
+      id: 'sticky-layer-normal',
+      label: PIN_LAYER_LABELS.normal,
+      icon: pinLayer === 'normal' ? <Check size={14} /> : <span className="sm-menu-icon-blank" />,
+      onSelect: () => void patchSelf({ pinLayer: 'normal' }),
+    },
+    {
+      id: 'sticky-layer-top',
+      label: PIN_LAYER_LABELS.always_on_top,
+      icon: pinLayer === 'always_on_top' ? <Check size={14} /> : <span className="sm-menu-icon-blank" />,
+      onSelect: () => void patchSelf({ pinLayer: 'always_on_top' }),
+    },
+    { type: 'separator', id: 'sep-sticky-head-ops' },
+    {
+      id: 'sticky-head-collapse',
+      label: collapsed ? '展开贴片内容' : '收起为胶囊条',
+      icon: collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />,
+      onSelect: () => void patchSelf({ collapsed: !collapsed }),
+    },
+    {
+      id: 'sticky-head-switch-mode',
+      label: isSingleMode ? '打开多标签大贴条' : '拆当前标签为独立贴片',
+      icon: isSingleMode ? <Layers size={14} /> : <StickyNote size={14} />,
+      onSelect: () =>
+        void (isSingleMode ? handleOpenMultiTabBoard() : handleDetachCurrentTabAsSingle()),
+    },
+    {
+      id: 'sticky-head-main',
+      label: '打开 SuMemo 主工作台',
+      icon: <ExternalLink size={14} />,
+      onSelect: () => void client.showMainWindow(),
+    },
+    { type: 'separator', id: 'sep-sticky-head-close' },
+    {
+      id: 'sticky-head-close',
+      label: '关闭贴片',
+      icon: <X size={14} />,
+      tone: 'danger',
+      onSelect: closeCurrentSticky,
+    },
+  ];
+
+  const buildBoardTabContextMenu = (tab: StickyBoardTab): MenuItemEntry[] => [
+    {
+      id: `tab-select-${tab.id}`,
+      label: `切换至「${tab.label}」`,
+      icon: <Check size={14} />,
+      onSelect: () => handleSelectTab(tab.id),
+    },
+    {
+      id: `tab-detach-${tab.id}`,
+      label: '拆为独立桌面贴片',
+      icon: <ExternalLink size={14} />,
+      onSelect: () => void handleDetachTabAsSingle(tab),
+    },
+    { type: 'separator', id: `sep-tab-close-${tab.id}` },
+    {
+      id: `tab-close-${tab.id}`,
+      label: '移出此标签',
+      icon: <X size={14} />,
+      disabled: boardState.tabs.length <= 1,
+      onSelect: () => void commitBoardState(removeBoardTab(boardState, tab.id)),
+    },
+    {
+      id: `tab-close-others-${tab.id}`,
+      label: '移出其他标签',
+      disabled: boardState.tabs.length <= 1,
+      onSelect: () =>
+        void commitBoardState({
+          mode: 'board',
+          activeTabId: tab.id,
+          tabs: [tab],
+        }),
+    },
+  ];
+
+  const buildStickyItemContextMenu = (item: Item): MenuItemEntry[] => [
+    {
+      id: `sitem-edit-${item.id}`,
+      label: '编辑内容',
+      icon: <Pencil size={14} />,
+      onSelect: () => setFocusedItemId(item.id),
+    },
+    {
+      id: `sitem-done-${item.id}`,
+      label:
+        item.kind === 'todo'
+          ? item.status === 'done'
+            ? '重新打开待办'
+            : '标记为已完成'
+          : '转为待办事项',
+      icon: <CheckSquare size={14} />,
+      onSelect: () => {
+        if (item.kind === 'todo') {
+          void handleToggleDone(item);
+        } else {
+          void client
+            .updateItem({ id: item.id, kind: 'todo', originWindowId: originId })
+            .then(() => loadSnapshot());
+        }
+      },
+    },
+    {
+      id: `sitem-pin-${item.id}`,
+      label: item.pinned ? '取消置顶' : '置顶',
+      icon: item.pinned ? <PinOff size={14} /> : <Pin size={14} />,
+      onSelect: () =>
+        void client
+          .updateItem({ id: item.id, pinned: !item.pinned, originWindowId: originId })
+          .then(() => loadSnapshot()),
+    },
+    {
+      id: `sitem-pop-${item.id}`,
+      label: '弹出为独立桌面便签',
+      icon: <ExternalLink size={14} />,
+      onSelect: () => void client.openSticky(buildSingleItemStickyInput(item, originId)),
+    },
+    {
+      id: `sitem-copy-${item.id}`,
+      label: '复制内容',
+      icon: <Copy size={14} />,
+      onSelect: () => {
+        const text = item.title.trim()
+          ? item.contentMd.trim()
+            ? `# ${item.title.trim()}\n\n${item.contentMd}`
+            : item.title.trim()
+          : item.contentMd;
+        void navigator.clipboard.writeText(text).catch(() => {});
+      },
+    },
+    { type: 'separator', id: `sep-sitem-trash-${item.id}` },
+    {
+      id: `sitem-trash-${item.id}`,
+      label: '移入回收站',
+      icon: <Trash2 size={14} />,
+      tone: 'danger',
+      onSelect: () => {
+        ephemeralIdsRef.current.delete(item.id);
+        void client.trashItem(item.id, originId).then(() => loadSnapshot());
+      },
+    },
+  ];
+
   const renderBoardItemRow = (item: Item) => {
     const due = formatDueLabel(item.dueAt);
     const excerpt =
@@ -937,41 +1140,47 @@ function StickyBoardInner() {
         )
         .find((l) => l.length > 0) ?? '';
     return (
-      <div
+      <MemoContextMenu
         key={item.id}
-        className="sm-board-row"
-        onClick={() => setFocusedItemId(item.id)}
+        label={`${item.title || '无标题'} 操作菜单`}
+        disabled={clickThrough}
+        items={buildStickyItemContextMenu(item)}
       >
-        {item.kind === 'todo' ? (
-          <Checkbox
-            checked={item.status === 'done'}
-            aria-label={`勾选 ${item.title}`}
-            onClick={(e) => e.stopPropagation()}
-            onCheckedChange={() => void handleToggleDone(item)}
-          />
-        ) : (
-          <span className="sm-item-dot-slot">
-            <span className="sm-item-dot" data-sumemo-tint={item.colorToken} />
-          </span>
-        )}
-        <div className="sm-board-row-copy">
-          <div
-            className="sm-board-row-title"
-            data-done={item.status === 'done' ? 'true' : undefined}
-          >
-            {item.title || '无标题'}
+        <div
+          className="sm-board-row"
+          onClick={() => setFocusedItemId(item.id)}
+        >
+          {item.kind === 'todo' ? (
+            <Checkbox
+              checked={item.status === 'done'}
+              aria-label={`勾选 ${item.title}`}
+              onClick={(e) => e.stopPropagation()}
+              onCheckedChange={() => void handleToggleDone(item)}
+            />
+          ) : (
+            <span className="sm-item-dot-slot">
+              <span className="sm-item-dot" data-sumemo-tint={item.colorToken} />
+            </span>
+          )}
+          <div className="sm-board-row-copy">
+            <div
+              className="sm-board-row-title"
+              data-done={item.status === 'done' ? 'true' : undefined}
+            >
+              {item.title || '无标题'}
+            </div>
+            {excerpt ? <div className="sm-board-row-sub">{excerpt}</div> : null}
           </div>
-          {excerpt ? <div className="sm-board-row-sub">{excerpt}</div> : null}
+          {due ? (
+            <span
+              className="sm-board-due"
+              data-overdue={due.overdue && item.status !== 'done' ? 'true' : undefined}
+            >
+              {due.text}
+            </span>
+          ) : null}
         </div>
-        {due ? (
-          <span
-            className="sm-board-due"
-            data-overdue={due.overdue && item.status !== 'done' ? 'true' : undefined}
-          >
-            {due.text}
-          </span>
-        ) : null}
-      </div>
+      </MemoContextMenu>
     );
   };
 
@@ -997,6 +1206,11 @@ function StickyBoardInner() {
       style={{ '--sm-bg-alpha': String(opacity) } as React.CSSProperties}
     >
       {/* Sleek draggable top bar (becomes a 40px rounded pill capsule when collapsed) */}
+      <MemoContextMenu
+        label="贴片顶栏菜单"
+        disabled={clickThrough}
+        items={headerContextMenuItems}
+      >
       <header className="sm-board-header" onMouseDown={handleHeaderMouseDown}>
         <div className="sm-board-brand">
           {renderSingleHeaderIcon()}
@@ -1048,6 +1262,13 @@ function StickyBoardInner() {
                 data-passthrough-toggle="true"
                 label={clickThrough ? '关闭鼠标穿透' : '开启鼠标穿透'}
                 icon={clickThrough ? <Lock size={12} /> : <MousePointerClick size={13} />}
+                onContextMenu={(e) => {
+                  if (clickThrough) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void patchSelf({ clickThrough: false });
+                  }
+                }}
                 onClick={() => {
                   if (settingsOpen && !clickThrough) setSettingsOpen(false);
                   void patchSelf({ clickThrough: !clickThrough });
@@ -1227,21 +1448,12 @@ function StickyBoardInner() {
               variant="ghost"
               label="关闭贴片"
               icon={<X size={13} />}
-              onClick={() => {
-                void flushPendingDraft().finally(() => {
-                  if (stickyCfg) {
-                    void client.closeSticky(stickyCfg.id, false, originId).catch(() => {
-                      if (inTauri) void client.closeWindow().catch(() => {});
-                    });
-                  } else if (inTauri) {
-                    void client.closeWindow().catch(() => {});
-                  }
-                });
-              }}
+              onClick={closeCurrentSticky}
             />
           </Tooltip>
         </div>
       </header>
+      </MemoContextMenu>
 
       {!collapsed ? (
         <>
@@ -1267,44 +1479,50 @@ function StickyBoardInner() {
                 {boardState.tabs.map((tab) => {
                   const isActive = tab.id === activeTab.id;
                   return (
-                    <div
+                    <MemoContextMenu
                       key={tab.id}
-                      ref={(node) => {
-                        tabItemRefs.current[tab.id] = node;
-                      }}
-                      role="tab"
-                      tabIndex={isActive ? 0 : -1}
-                      aria-selected={isActive}
-                      data-active={isActive ? 'true' : undefined}
-                      className="sm-board-tab"
-                      onClick={() => handleSelectTab(tab.id)}
-                      onAuxClick={(e) => {
-                        if (e.button === 1 && boardState.tabs.length > 1) {
-                          e.preventDefault();
-                          handleRemoveTab(e, tab.id);
-                        }
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          handleSelectTab(tab.id);
-                        }
-                      }}
+                      label={`标签页 ${tab.label} 菜单`}
+                      disabled={clickThrough}
+                      items={buildBoardTabContextMenu(tab)}
                     >
-                      <span className="sm-board-tab-label">{tab.label}</span>
-                      {boardState.tabs.length > 1 ? (
-                        <Tooltip content="移出标签（中键关闭）">
-                          <button
-                            type="button"
-                            className="sm-board-tab-close"
-                            aria-label={`移出标签 ${tab.label}`}
-                            onClick={(e) => handleRemoveTab(e, tab.id)}
-                          >
-                            <X size={9} strokeWidth={2.2} />
-                          </button>
-                        </Tooltip>
-                      ) : null}
-                    </div>
+                      <div
+                        ref={(node) => {
+                          tabItemRefs.current[tab.id] = node;
+                        }}
+                        role="tab"
+                        tabIndex={isActive ? 0 : -1}
+                        aria-selected={isActive}
+                        data-active={isActive ? 'true' : undefined}
+                        className="sm-board-tab"
+                        onClick={() => handleSelectTab(tab.id)}
+                        onAuxClick={(e) => {
+                          if (e.button === 1 && boardState.tabs.length > 1) {
+                            e.preventDefault();
+                            handleRemoveTab(e, tab.id);
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleSelectTab(tab.id);
+                          }
+                        }}
+                      >
+                        <span className="sm-board-tab-label">{tab.label}</span>
+                        {boardState.tabs.length > 1 ? (
+                          <Tooltip content="移出标签（中键关闭）">
+                            <button
+                              type="button"
+                              className="sm-board-tab-close"
+                              aria-label={`移出标签 ${tab.label}`}
+                              onClick={(e) => handleRemoveTab(e, tab.id)}
+                            >
+                              <X size={9} strokeWidth={2.2} />
+                            </button>
+                          </Tooltip>
+                        ) : null}
+                      </div>
+                    </MemoContextMenu>
                   );
                 })}
               </div>
@@ -1448,6 +1666,11 @@ function StickyBoardInner() {
           ) : null}
 
           {/* Main scrollable body */}
+          <MemoContextMenu
+            label="贴片内容区菜单"
+            disabled={clickThrough || Boolean(activeItem)}
+            items={headerContextMenuItems}
+          >
           <div className="sm-board-body">
             {activeItem ? (
               <div className="sm-board-editor">
@@ -1536,33 +1759,46 @@ function StickyBoardInner() {
                         })}
                       </div>
 
-                      <Tooltip content="切换今日截止">
-                        <button
-                          type="button"
-                          className="sm-meta-trigger"
-                          data-active={
-                            activeItem.dueAt !== null && isSameLocalDay(activeItem.dueAt, Date.now())
-                              ? 'true'
-                              : undefined
-                          }
-                          onClick={() => {
-                            const isDueToday =
-                              activeItem.dueAt !== null && isSameLocalDay(activeItem.dueAt, Date.now());
-                            const d = new Date();
-                            d.setHours(18, 0, 0, 0);
+                      <Popover
+                        open={stickyDateOpen}
+                        onOpenChange={setStickyDateOpen}
+                        align="end"
+                        tooltip={
+                          activeItem.dueAt !== null
+                            ? `截止：${formatFullDateSummary(activeItem.dueAt)}`
+                            : '设置截止日期'
+                        }
+                        className="sm-sticky-popover"
+                        trigger={
+                          <button
+                            type="button"
+                            className="sm-meta-trigger"
+                            data-active={activeItem.dueAt !== null ? 'true' : undefined}
+                          >
+                            <Calendar size={11} />
+                            <span>
+                              {activeItem.dueAt
+                                ? formatDueLabel(activeItem.dueAt)?.text ?? '设日期'
+                                : '设日期'}
+                            </span>
+                          </button>
+                        }
+                      >
+                        <MemoDatePicker
+                          value={activeItem.dueAt}
+                          onChange={(dueAt) => {
+                            setStickyDateOpen(false);
                             void client
                               .updateItem({
                                 id: activeItem.id,
-                                dueAt: isDueToday ? null : d.getTime(),
+                                dueAt,
+                                allDay: dueAt !== null,
                                 originWindowId: originId,
                               })
                               .then(() => loadSnapshot());
                           }}
-                        >
-                          <Calendar size={11} />
-                          <span>{activeItem.dueAt ? formatDueLabel(activeItem.dueAt)?.text ?? '日期' : '今天'}</span>
-                        </button>
-                      </Tooltip>
+                        />
+                      </Popover>
 
                       <Tooltip content="移入回收站">
                         <IconButton
@@ -1712,27 +1948,33 @@ function StickyBoardInner() {
                       ) : (
                         <Stack gap={1}>
                           {list.map((it) => (
-                            <div
+                            <MemoContextMenu
                               key={it.id}
-                              draggable
-                              className="sm-board-row"
-                              onDragStart={(e) => e.dataTransfer.setData('text/plain', it.id)}
-                              onClick={() => setFocusedItemId(it.id)}
+                              label={`${it.title || '无标题'} 操作菜单`}
+                              disabled={clickThrough}
+                              items={buildStickyItemContextMenu(it)}
                             >
-                              {it.kind === 'todo' ? (
-                                <Checkbox
-                                  checked={false}
-                                  aria-label={`完成 ${it.title}`}
-                                  onClick={(e) => e.stopPropagation()}
-                                  onCheckedChange={() => void handleToggleDone(it)}
-                                />
-                              ) : (
-                                <span className="sm-item-dot-slot">
-                                  <span className="sm-item-dot" data-sumemo-tint={it.colorToken} />
-                                </span>
-                              )}
-                              <span className="sm-board-row-title">{it.title || '无标题'}</span>
-                            </div>
+                              <div
+                                draggable
+                                className="sm-board-row"
+                                onDragStart={(e) => e.dataTransfer.setData('text/plain', it.id)}
+                                onClick={() => setFocusedItemId(it.id)}
+                              >
+                                {it.kind === 'todo' ? (
+                                  <Checkbox
+                                    checked={false}
+                                    aria-label={`完成 ${it.title}`}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onCheckedChange={() => void handleToggleDone(it)}
+                                  />
+                                ) : (
+                                  <span className="sm-item-dot-slot">
+                                    <span className="sm-item-dot" data-sumemo-tint={it.colorToken} />
+                                  </span>
+                                )}
+                                <span className="sm-board-row-title">{it.title || '无标题'}</span>
+                              </div>
+                            </MemoContextMenu>
                           ))}
                         </Stack>
                       )}
@@ -1904,6 +2146,7 @@ function StickyBoardInner() {
               </>
             )}
           </div>
+          </MemoContextMenu>
         </>
       ) : null}
     </div>

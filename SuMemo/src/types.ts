@@ -148,6 +148,12 @@ export interface CreateFolderInput {
   originWindowId?: string;
 }
 
+export interface RenameFolderInput {
+  id: string;
+  name: string;
+  originWindowId?: string;
+}
+
 export interface OpenStickyInput {
   id?: string;
   widgetType: StickyWidgetType;

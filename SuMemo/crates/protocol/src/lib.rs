@@ -360,6 +360,14 @@ pub struct CreateFolderInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RenameFolderInput {
+    pub id: String,
+    pub name: String,
+    pub origin_window_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OpenStickyInput {
     pub id: Option<String>,
     pub widget_type: StickyWidgetType,
