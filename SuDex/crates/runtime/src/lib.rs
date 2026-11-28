@@ -1663,6 +1663,11 @@ impl SuDexRuntime {
                     now_ms,
                 )?;
             }
+            if let Some(fast_flag) = input.fast_mode {
+                guard
+                    .store
+                    .update_thread_fast_mode(&input.thread_id, fast_flag, now_ms)?;
+            }
             guard.store.update_thread_settings(
                 &input.thread_id,
                 next_effort,
@@ -4245,6 +4250,7 @@ impl SuDexRuntime {
                     (
                         row.compaction_summary,
                         row.compaction_cutoff_seq,
+                        row.fast_mode,
                         items_with_seq,
                         snap.turns,
                         continuations,
@@ -4257,6 +4263,7 @@ impl SuDexRuntime {
                 let (
                     compaction_summary,
                     compaction_cutoff_seq,
+                    thread_fast_mode,
                     items_with_seq,
                     all_turns,
                     continuations,
@@ -4298,7 +4305,7 @@ impl SuDexRuntime {
                     let b64 = attachments_ref.load_base64(att_id)?;
                     Some((mime.to_string(), b64))
                 };
-                let compiled = compile_provider_request_full(
+                let mut compiled = compile_provider_request_full(
                     &provider,
                     &model_id,
                     &segment_id,
@@ -4312,6 +4319,12 @@ impl SuDexRuntime {
                     reasoning_effort,
                     compaction_summary.as_deref(),
                     Some(&attachment_loader),
+                );
+                crate::context::apply_fast_mode_to_request(
+                    &provider,
+                    &model_id,
+                    &mut compiled.body,
+                    thread_fast_mode,
                 );
 
                 let delta_item_id = step_assistant_id.clone();
@@ -13158,6 +13171,7 @@ mod tests {
                 thread_id: forked_seed.id.clone(),
                 reasoning_effort: None,
                 approval_mode: None,
+                fast_mode: None,
                 context_window_override: Some(128_000),
                 clear_context_window_override: false,
             })
@@ -13177,6 +13191,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(empty_th.approval_mode, ApprovalMode::FullAccess);
+        assert!(!empty_th.fast_mode);
         assert_eq!(empty_th.context_window_override, Some(128_000));
         assert_eq!(
             empty_th.context_usage.as_ref().map(|u| u.context_window),
@@ -13187,10 +13202,12 @@ mod tests {
                 thread_id: empty_th.id.clone(),
                 reasoning_effort: None,
                 approval_mode: None,
+                fast_mode: Some(true),
                 context_window_override: Some(256_000),
                 clear_context_window_override: false,
             })
             .unwrap();
+        assert!(updated_empty.fast_mode);
         assert_eq!(updated_empty.context_window_override, Some(256_000));
         assert_eq!(
             updated_empty.context_usage.as_ref().map(|u| u.context_window),

@@ -1015,15 +1015,19 @@ function CodexReasoningSlider({
   options,
   defaultSliderValue,
   effectiveValue,
+  fastMode,
   modelDisplayLabel,
   onSelectEffort,
+  onToggleFastMode,
   onSwitchToModelPicker,
 }: {
   options: ReasoningMenuOptionMeta[];
   defaultSliderValue: ReasoningEffort;
   effectiveValue: ReasoningEffort;
+  fastMode: boolean;
   modelDisplayLabel: string;
   onSelectEffort: (next: ReasoningEffort, opts?: { keepOpen?: boolean }) => void;
+  onToggleFastMode: () => void;
   onSwitchToModelPicker: () => void;
 }) {
   const trackRef = React.useRef<HTMLDivElement | null>(null);
@@ -1047,18 +1051,10 @@ function CodexReasoningSlider({
   }, [concreteStops, defaultSliderValue, effectiveValue]);
 
   const activeStop = concreteStops[activeStopIndex] ?? options[0];
+  const activeTier: Exclude<ReasoningEffort, 'auto'> =
+    activeStop?.value && activeStop.value !== 'auto' ? activeStop.value : 'medium';
   const isAutoMode = effectiveValue === 'auto';
-  const isOffMode = activeStop?.value === 'none' && !isAutoMode;
-  const isElevated =
-    activeStop?.value === 'high' ||
-    activeStop?.value === 'xhigh' ||
-    activeStop?.value === 'max' ||
-    activeStop?.value === 'ultra';
-  const isSparkleTier =
-    activeStop?.value === 'high' ||
-    activeStop?.value === 'xhigh' ||
-    activeStop?.value === 'max' ||
-    activeStop?.value === 'ultra';
+  const isOffMode = activeTier === 'none' && !isAutoMode;
 
   const ratio =
     concreteStops.length > 1 ? activeStopIndex / (concreteStops.length - 1) : 1;
@@ -1082,7 +1078,6 @@ function CodexReasoningSlider({
   const handleTrackPointerDown = React.useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if ((e.target as HTMLElement).closest('button')) {
-        // Direct click on a step button is handled by its own onClick, while still allowing drag
         draggingRef.current = true;
         return;
       }
@@ -1138,27 +1133,39 @@ function CodexReasoningSlider({
   return (
     <div
       className="sudex-codex-effort-card"
+      data-tier={activeTier}
+      data-fast={fastMode ? 'true' : undefined}
       data-testid="sudex-reasoning-popover"
       onKeyDown={handleSliderKeyDown}
     >
       <div className="sudex-codex-effort-head">
-        <span
-          className="sudex-codex-effort-zap"
-          data-active={!isOffMode ? 'true' : undefined}
-          data-elevated={isElevated ? 'true' : undefined}
-          aria-hidden="true"
+        <Tooltip
+          content={
+            fastMode
+              ? '快速模式：已开启（优先加速，点击关闭）'
+              : '快速模式：已关闭（点击开启优先加速）'
+          }
         >
-          <Zap size={14} strokeWidth={2} fill={!isOffMode ? 'currentColor' : 'none'} />
-        </span>
+          <button
+            type="button"
+            className="sudex-codex-effort-fast-btn"
+            data-active={fastMode ? 'true' : undefined}
+            aria-pressed={fastMode}
+            aria-label={fastMode ? '关闭快速模式' : '开启快速模式'}
+            onClick={onToggleFastMode}
+            data-testid="sudex-reasoning-fast-toggle"
+          >
+            <Zap size={14.5} strokeWidth={1.95} fill={fastMode ? 'currentColor' : 'none'} />
+          </button>
+        </Tooltip>
 
         <div className="sudex-codex-effort-center">
           <div
             className="sudex-codex-effort-title"
-            data-elevated={isElevated ? 'true' : undefined}
             data-off={isOffMode ? 'true' : undefined}
+            data-testid="sudex-reasoning-slider-title"
           >
             <span>{headerTitle}</span>
-            {isAutoMode ? <span className="sudex-codex-effort-auto-tag">默认</span> : null}
           </div>
           <button
             type="button"
@@ -1172,16 +1179,18 @@ function CodexReasoningSlider({
         </div>
 
         {hasAutoOption ? (
-          <button
-            type="button"
-            className="sudex-codex-effort-reset"
-            data-active={!isAutoMode ? 'true' : undefined}
-            aria-label="恢复默认思考强度"
-            onClick={() => onSelectEffort('auto', { keepOpen: true })}
-            data-testid="sudex-reasoning-opt-auto"
-          >
-            <RotateCcw size={13.5} strokeWidth={1.9} aria-hidden="true" />
-          </button>
+          <Tooltip content="恢复模型默认思考强度">
+            <button
+              type="button"
+              className="sudex-codex-effort-reset"
+              data-active={!isAutoMode ? 'true' : undefined}
+              aria-label="恢复默认思考强度"
+              onClick={() => onSelectEffort('auto', { keepOpen: true })}
+              data-testid="sudex-reasoning-opt-auto"
+            >
+              <RotateCcw size={13.5} strokeWidth={1.9} aria-hidden="true" />
+            </button>
+          </Tooltip>
         ) : (
           <span className="sudex-codex-effort-spacer" aria-hidden="true" />
         )}
@@ -1197,15 +1206,41 @@ function CodexReasoningSlider({
         onPointerUp={handleTrackPointerUp}
         onPointerCancel={handleTrackPointerUp}
       >
-        <div
-          className="sudex-codex-slider-fill"
-          data-off={isOffMode ? 'true' : undefined}
-          data-sparkle={isSparkleTier ? 'true' : undefined}
-          style={{
-            width: isOffMode ? '28px' : `calc(28px + ${ratio} * (100% - 28px))`,
-          }}
-          aria-hidden="true"
-        />
+        <div className="sudex-codex-slider-rail" aria-hidden="true">
+          <div
+            className="sudex-codex-slider-fill"
+            data-off={isOffMode ? 'true' : undefined}
+            style={{
+              width: isOffMode ? '0px' : `calc(14px + ${ratio} * (100% - 28px))`,
+            }}
+          >
+            <svg
+              className="sudex-codex-slider-stars"
+              viewBox="0 0 220 28"
+              preserveAspectRatio="xMinYMid slice"
+              aria-hidden="true"
+            >
+              <circle cx="15" cy="19.5" r="2.2" fill="#ffffff" fillOpacity="0.16" />
+              <circle cx="15" cy="19.5" r="0.95" fill="#ffffff" fillOpacity="0.68" />
+              <circle cx="34" cy="9.5" r="0.75" fill="#ffffff" fillOpacity="0.46" />
+              <circle cx="52" cy="21" r="0.85" fill="#ffffff" fillOpacity="0.54" />
+              <circle cx="67" cy="11.5" r="2.6" fill="#ffffff" fillOpacity="0.18" />
+              <circle cx="67" cy="11.5" r="1.25" fill="#ffffff" fillOpacity="0.9" />
+              <circle cx="77" cy="14" r="1.35" fill="#ffffff" fillOpacity="0.88" />
+              <circle cx="78.2" cy="22.2" r="2.8" fill="#ffffff" fillOpacity="0.2" />
+              <circle cx="78.2" cy="22.2" r="1.45" fill="#ffffff" fillOpacity="0.78" />
+              <circle cx="96" cy="8.2" r="0.7" fill="#ffffff" fillOpacity="0.52" />
+              <circle cx="114" cy="19.2" r="2.3" fill="#ffffff" fillOpacity="0.16" />
+              <circle cx="114" cy="19.2" r="1.15" fill="#ffffff" fillOpacity="0.88" />
+              <circle cx="131" cy="11.8" r="0.85" fill="#ffffff" fillOpacity="0.62" />
+              <circle cx="147" cy="6.8" r="2.2" fill="#ffffff" fillOpacity="0.18" />
+              <circle cx="147" cy="6.8" r="1.1" fill="#ffffff" fillOpacity="0.86" />
+              <circle cx="163" cy="20.4" r="0.9" fill="#ffffff" fillOpacity="0.66" />
+              <circle cx="182" cy="12.5" r="1.15" fill="#ffffff" fillOpacity="0.76" />
+              <circle cx="198" cy="19.5" r="0.8" fill="#ffffff" fillOpacity="0.56" />
+            </svg>
+          </div>
+        </div>
 
         {concreteStops.map((stop, idx) => {
           const stopRatio =
@@ -1241,7 +1276,7 @@ function CodexReasoningSlider({
         <div
           className="sudex-codex-slider-thumb"
           style={{
-            left: `calc(1px + ${ratio} * (100% - 28px))`,
+            left: `calc(${ratio} * (100% - 28px))`,
           }}
           aria-hidden="true"
         />
@@ -1541,6 +1576,7 @@ export function SuDexPanel({
   const [fetchedModelsFilter, setFetchedModelsFilter] = React.useState('');
   const [reasoningEffort, setReasoningEffort] = React.useState<ReasoningEffort>('auto');
   const [approvalMode, setApprovalMode] = React.useState<ApprovalMode>('confirmWrites');
+  const [fastMode, setFastMode] = React.useState<boolean>(false);
   const [approvingId, setApprovingId] = React.useState<string | null>(null);
   const approvingLockRef = React.useRef<string | null>(null);
 
@@ -1574,7 +1610,8 @@ export function SuDexPanel({
     if (!snapshot) return;
     setReasoningEffort(snapshot.reasoningEffort ?? 'auto');
     setApprovalMode(snapshot.approvalMode ?? 'confirmWrites');
-  }, [snapshot?.id, snapshot?.reasoningEffort, snapshot?.approvalMode]);
+    setFastMode(Boolean(snapshot.fastMode));
+  }, [snapshot?.id, snapshot?.reasoningEffort, snapshot?.approvalMode, snapshot?.fastMode]);
 
   const refreshProvidersFromHost = React.useCallback(async (): Promise<ProviderProfile[] | null> => {
     try {
@@ -1692,6 +1729,7 @@ export function SuDexPanel({
       });
       if (options?.resetTargetDraft) {
         setDraftContextWindowOverride(null);
+        setFastMode(false);
       }
       setDraftProviderId((cur) => snapshot?.activeProviderId ?? cur);
       setDraftModelId((cur) => snapshot?.activeModelId ?? cur);
@@ -2139,6 +2177,7 @@ export function SuDexPanel({
               updatedAt: payload.summary.updatedAt,
               reasoningEffort: payload.summary.reasoningEffort ?? prev.reasoningEffort,
               approvalMode: payload.summary.approvalMode ?? prev.approvalMode,
+              fastMode: payload.summary.fastMode ?? prev.fastMode,
             };
           });
         }
@@ -2902,15 +2941,22 @@ export function SuDexPanel({
       try {
         if (!targetThreadId) {
           const prevDraftKey = activeDraftKeyRef.current;
-          const created = await client.createThread({
+          let created = await client.createThread({
             scopeLabel: defaultScopeLabel || null,
             workspaceRoot: defaultWorkspaceRoot ?? undefined,
             providerId: activeProvider?.id ?? null,
             modelId: activeModelId || null,
             reasoningEffort: effectiveReasoningEffort,
             approvalMode: effectiveApprovalMode,
+            fastMode,
             contextWindowOverride: draftContextWindowOverride,
           });
+          if (fastMode && !created.fastMode && client.updateThreadSettings) {
+            created = await client.updateThreadSettings({
+              threadId: created.id,
+              fastMode: true,
+            });
+          }
           setDraftContextWindowOverride(null);
           targetThreadId = created.id;
           sessionDraftsRef.current.delete(prevDraftKey);
@@ -2992,6 +3038,7 @@ export function SuDexPanel({
       draftContextWindowOverride,
       effectiveReasoningEffort,
       executeSlashCommand,
+      fastMode,
       onActiveThreadChange,
       pendingImages,
       referencedFiles,
@@ -3373,6 +3420,30 @@ export function SuDexPanel({
     [client, reasoningEffort, snapshot],
   );
 
+  const handleToggleFastMode = React.useCallback(async () => {
+    const prevFast = fastMode;
+    const nextFast = !prevFast;
+    setFastMode(nextFast);
+    if (snapshot && client.updateThreadSettings) {
+      try {
+        const updated = await client.updateThreadSettings({
+          threadId: snapshot.id,
+          fastMode: nextFast,
+        });
+        if (activeThreadIdRef.current === snapshot.id) {
+          latestSeqRef.current = Math.max(latestSeqRef.current, updated.latestSeq);
+          setSnapshot(updated);
+        }
+      } catch (err) {
+        setFastMode(prevFast);
+        setStatusBanner({
+          tone: 'danger',
+          text: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+  }, [client, fastMode, snapshot]);
+
   const handleSelectApprovalMode = React.useCallback(
     async (nextMode: ApprovalMode, _options?: { silentToast?: boolean }) => {
       setApprovalPopoverOpen(false);
@@ -3451,6 +3522,14 @@ export function SuDexPanel({
 
   const supportsApprovalModeToggle =
     allowApprovalModeToggle ?? presentation === 'workspace';
+
+  const effectiveSliderTier = React.useMemo<Exclude<ReasoningEffort, 'auto'>>(() => {
+    const candidate =
+      effectiveReasoningEffort === 'auto'
+        ? (reasoningMenuMeta?.defaultSliderValue ?? 'medium')
+        : effectiveReasoningEffort;
+    return candidate === 'auto' ? 'medium' : candidate;
+  }, [effectiveReasoningEffort, reasoningMenuMeta?.defaultSliderValue]);
 
   const reasoningButtonLabel = React.useMemo(() => {
     const fromMeta = allowedReasoningOptions.find((o) => o.value === effectiveReasoningEffort);
@@ -5166,7 +5245,7 @@ export function SuDexPanel({
             ) : undefined
           }
           footerLeft={
-            <>
+            <div className="sudex-composer-left-bar">
               {client.pickImageFiles || client.listWorkspaceFiles ? (
                 <DropdownMenu
                   side="top"
@@ -5174,10 +5253,11 @@ export function SuDexPanel({
                   tooltip="附加图片或引用工作区文件"
                   trigger={
                     <IconButton
-                      icon={<Plus size={15} strokeWidth={1.8} />}
+                      icon={<Plus size={15} strokeWidth={1.85} />}
                       label="附加图片或引用文件"
                       variant="ghost"
-                      size={presentation === 'sidebar' ? 'xs' : 'sm'}
+                      size="xs"
+                      className="sudex-composer-attach-btn"
                       disabled={
                         compacting ||
                         ((isStreaming || isAwaitingApproval) && !client.enqueuePrompt)
@@ -5231,7 +5311,7 @@ export function SuDexPanel({
                   trigger={
                     <Button
                       variant="ghost"
-                      size={presentation === 'sidebar' ? 'xs' : 'sm'}
+                      size="xs"
                       className="sudex-composer-approval-btn"
                       data-mode={approvalMode}
                       icon={
@@ -5330,7 +5410,7 @@ export function SuDexPanel({
               ) : snapshot?.pendingModelSwitch ? (
                 <Badge tone="accent">下轮生效</Badge>
               ) : null}
-            </>
+            </div>
           }
           footerRight={
             <div className="sudex-composer-right-bar">
@@ -5650,10 +5730,27 @@ export function SuDexPanel({
                         variant="ghost"
                         size="xs"
                         className="sudex-composer-effort-btn"
-                        data-elevated={effectiveReasoningEffort !== 'auto' ? 'true' : 'false'}
+                        data-elevated={
+                          effectiveReasoningEffort !== 'auto' || fastMode ? 'true' : 'false'
+                        }
+                        data-tier={effectiveSliderTier}
+                        data-fast={fastMode ? 'true' : undefined}
                         data-testid="sudex-reasoning-selector"
                       >
-                        {reasoningButtonLabel}
+                        <span className="sudex-composer-effort-inner">
+                          {fastMode ? (
+                            <Zap
+                              size={10.5}
+                              strokeWidth={2.15}
+                              fill="currentColor"
+                              className="sudex-composer-effort-fast-icon"
+                              aria-hidden="true"
+                            />
+                          ) : null}
+                          <span className="sudex-composer-effort-label">
+                            {reasoningButtonLabel}
+                          </span>
+                        </span>
                       </Button>
                     }
                   >
@@ -5661,8 +5758,10 @@ export function SuDexPanel({
                       options={allowedReasoningOptions}
                       defaultSliderValue={reasoningMenuMeta?.defaultSliderValue ?? 'medium'}
                       effectiveValue={effectiveReasoningEffort}
+                      fastMode={fastMode}
                       modelDisplayLabel={currentModelDisplay}
                       onSelectEffort={(next, opts) => void handleSelectReasoningEffort(next, opts)}
+                      onToggleFastMode={() => void handleToggleFastMode()}
                       onSwitchToModelPicker={() => {
                         setReasoningPopoverOpen(false);
                         void refreshProvidersFromHost();

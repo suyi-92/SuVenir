@@ -156,6 +156,7 @@ export interface UpdateThreadSettingsInput {
   threadId: string;
   reasoningEffort?: ReasoningEffort | null;
   approvalMode?: ApprovalMode | null;
+  fastMode?: boolean | null;
   contextWindowOverride?: number | null;
   clearContextWindowOverride?: boolean;
 }
@@ -383,6 +384,7 @@ export interface ThreadSummary {
   updatedAt: number;
   reasoningEffort?: ReasoningEffort;
   approvalMode?: ApprovalMode;
+  fastMode?: boolean;
 }
 
 export type InboxDeliveryMode = 'steer' | 'followUp';
@@ -510,6 +512,7 @@ export interface ThreadSnapshot {
   updatedAt: number;
   reasoningEffort?: ReasoningEffort;
   approvalMode?: ApprovalMode;
+  fastMode?: boolean;
   contextWindowOverride?: number | null;
   contextUsage?: ContextUsage | null;
 }
@@ -522,6 +525,7 @@ export interface CreateThreadInput {
   modelId?: string | null;
   reasoningEffort?: ReasoningEffort | null;
   approvalMode?: ApprovalMode | null;
+  fastMode?: boolean | null;
   contextWindowOverride?: number | null;
 }
 

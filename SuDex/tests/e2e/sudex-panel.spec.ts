@@ -599,13 +599,88 @@ test('11-point UX refinements: flush 44px caption buttons, empty project indicat
   await page.getByTestId('sudex-model-selector').click();
   await page.getByTestId('sudex-model-opt-openai-gpt-6.2-astra').click();
   await expect(page.getByTestId('sudex-context-usage')).toContainText('1.05M');
+
+  // Verify composer footer controls sit on the exact same horizontal centerline (<= 0.5px delta)
+  const footerTestIds = [
+    'sudex-attach-menu',
+    'sudex-approval-mode-selector',
+    'sudex-context-usage',
+    'sudex-model-selector',
+    'sudex-reasoning-selector',
+    'sudex-send-btn',
+  ];
+  const footerBoxes = await Promise.all(
+    footerTestIds.map(async (tid) => {
+      const box = await page.getByTestId(tid).boundingBox();
+      expect(box, `${tid} must have a visible bounding box`).not.toBeNull();
+      return { tid, box: box! };
+    }),
+  );
+  const refCenterY = footerBoxes[0]!.box.y + footerBoxes[0]!.box.height / 2;
+  for (const { tid, box } of footerBoxes) {
+    const cy = box.y + box.height / 2;
+    expect(Math.abs(cy - refCenterY), `${tid} vertical center must align`).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(box.height - 28), `${tid} height must be unified 28px`).toBeLessThanOrEqual(0.5);
+  }
+
+  const baselineContextBox = (await page.getByTestId('sudex-context-usage').boundingBox())!;
+  const baselineModelBox = (await page.getByTestId('sudex-model-selector').boundingBox())!;
+
   await page.getByTestId('sudex-reasoning-selector').click();
+  const reasoningCard = page.getByTestId('sudex-reasoning-popover');
+  const fastToggle = page.getByTestId('sudex-reasoning-fast-toggle');
+  await expect(fastToggle).toHaveAttribute('aria-pressed', 'false');
   await expect(page.getByTestId('sudex-reasoning-opt-none')).toHaveCount(0);
   await expect(page.getByTestId('sudex-reasoning-opt-max')).toBeVisible();
   await expect(page.getByTestId('sudex-reasoning-opt-ultra')).toBeVisible();
-  await page.getByTestId('sudex-reasoning-opt-ultra').click();
-  await expect(page.getByTestId('sudex-reasoning-popover')).toContainText('Ultra');
+
+  // Step through every unit (`low -> medium -> high -> xhigh -> max -> ultra`) and verify per-tier bar & title colors + zero footer text shift
+  const tierBarGradients = new Set<string>();
+  const tierTitleColors = new Set<string>();
+  for (const tier of ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const) {
+    await page.getByTestId(`sudex-reasoning-opt-${tier}`).click();
+    await expect(reasoningCard).toHaveAttribute('data-tier', tier);
+    const barBg = await reasoningCard
+      .locator('.sudex-codex-slider-fill')
+      .evaluate((el) => getComputedStyle(el).backgroundImage);
+    const titleColor = await page
+      .getByTestId('sudex-reasoning-slider-title')
+      .evaluate((el) => getComputedStyle(el).color);
+    tierBarGradients.add(barBg);
+    tierTitleColors.add(titleColor);
+
+    const curContextBox = (await page.getByTestId('sudex-context-usage').boundingBox())!;
+    const curModelBox = (await page.getByTestId('sudex-model-selector').boundingBox())!;
+    expect(Math.abs(curModelBox.x - baselineModelBox.x)).toBeLessThanOrEqual(0.25);
+    expect(Math.abs(curContextBox.x - baselineContextBox.x)).toBeLessThanOrEqual(0.25);
+  }
+  expect(tierBarGradients.size).toBe(6);
+  expect(tierTitleColors.size).toBe(6);
+  await expect(reasoningCard).toContainText('Ultra');
   await expect(page.getByTestId('sudex-reasoning-selector')).toContainText('Ultra');
+
+  // Toggle Fast Mode ON and verify zero horizontal shift + side-by-side inline alignment on longest `⚡ Ultra` state, then toggle back OFF
+  await fastToggle.click();
+  await expect(fastToggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('sudex-reasoning-selector')).toHaveAttribute('data-fast', 'true');
+  const fastModelBox = (await page.getByTestId('sudex-model-selector').boundingBox())!;
+  expect(Math.abs(fastModelBox.x - baselineModelBox.x)).toBeLessThanOrEqual(0.25);
+  const fastIconBox = (await page
+    .getByTestId('sudex-reasoning-selector')
+    .locator('.sudex-composer-effort-fast-icon')
+    .boundingBox())!;
+  const fastLabelBox = (await page
+    .getByTestId('sudex-reasoning-selector')
+    .locator('.sudex-composer-effort-label')
+    .boundingBox())!;
+  expect(fastIconBox.x).toBeLessThan(fastLabelBox.x);
+  expect(
+    Math.abs(fastIconBox.y + fastIconBox.height / 2 - (fastLabelBox.y + fastLabelBox.height / 2)),
+  ).toBeLessThanOrEqual(1);
+  expect(Math.abs(fastLabelBox.y + fastLabelBox.height / 2 - refCenterY)).toBeLessThanOrEqual(1);
+  await fastToggle.click();
+  await expect(fastToggle).toHaveAttribute('aria-pressed', 'false');
+
   await page.getByTestId('sudex-reasoning-opt-auto').click();
   await expect(page.getByTestId('sudex-reasoning-selector')).toContainText('自动');
   // Clicking `GPT-6.2 Astra >` subtitle inside Codex slider jumps directly to Model Selector

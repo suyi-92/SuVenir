@@ -1607,7 +1607,7 @@ pub struct ImportCodexConfigResult {
     pub message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateThreadSettingsInput {
     pub thread_id: String,
@@ -1615,6 +1615,8 @@ pub struct UpdateThreadSettingsInput {
     pub reasoning_effort: Option<ReasoningEffort>,
     #[serde(default)]
     pub approval_mode: Option<ApprovalMode>,
+    #[serde(default)]
+    pub fast_mode: Option<bool>,
     #[serde(default)]
     pub context_window_override: Option<u32>,
     #[serde(default)]
@@ -2298,6 +2300,8 @@ pub struct ThreadSummary {
     pub reasoning_effort: ReasoningEffort,
     #[serde(default)]
     pub approval_mode: ApprovalMode,
+    #[serde(default)]
+    pub fast_mode: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2328,6 +2332,8 @@ pub struct ThreadSnapshot {
     pub reasoning_effort: ReasoningEffort,
     #[serde(default)]
     pub approval_mode: ApprovalMode,
+    #[serde(default)]
+    pub fast_mode: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window_override: Option<u32>,
     #[serde(default)]

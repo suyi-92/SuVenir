@@ -210,6 +210,7 @@ interface InternalThread {
   hasLocalHistory: boolean;
   reasoningEffort: ReasoningEffort;
   approvalMode: ApprovalMode;
+  fastMode: boolean;
   contextWindowOverride: number | null;
   compactionSummary: string | null;
   compactionCutoffIndex: number;
@@ -600,6 +601,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       hasLocalHistory: false,
       reasoningEffort: 'auto',
       approvalMode: 'confirmWrites',
+      fastMode: false,
       contextWindowOverride: null,
       compactionSummary: null,
       compactionCutoffIndex: 0,
@@ -684,6 +686,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       hasLocalHistory: false,
       reasoningEffort: 'auto',
       approvalMode: 'confirmWrites',
+      fastMode: false,
       contextWindowOverride: null,
       compactionSummary: null,
       compactionCutoffIndex: 0,
@@ -750,6 +753,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         hasLocalHistory: false,
         reasoningEffort: 'auto',
         approvalMode: 'confirmWrites',
+        fastMode: false,
         contextWindowOverride: null,
         compactionSummary: null,
         compactionCutoffIndex: 0,
@@ -966,6 +970,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       updatedAt: t.updatedAt,
       reasoningEffort: t.reasoningEffort,
       approvalMode: t.approvalMode,
+      fastMode: t.fastMode,
     };
   }
 
@@ -1048,6 +1053,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       updatedAt: t.updatedAt,
       reasoningEffort: t.reasoningEffort,
       approvalMode: t.approvalMode,
+      fastMode: t.fastMode,
       contextWindowOverride: t.contextWindowOverride,
       contextUsage: computeMockContextUsage(t),
     };
@@ -1292,6 +1298,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         hasLocalHistory: false,
         reasoningEffort: input.reasoningEffort ?? 'auto',
         approvalMode: input.approvalMode ?? 'confirmWrites',
+        fastMode: Boolean(input.fastMode),
         contextWindowOverride:
           input.contextWindowOverride && input.contextWindowOverride >= 4096
             ? Math.min(2_000_000, input.contextWindowOverride)
@@ -1411,6 +1418,9 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       }
       if (input.approvalMode) {
         t.approvalMode = input.approvalMode;
+      }
+      if (typeof input.fastMode === 'boolean') {
+        t.fastMode = input.fastMode;
       }
       t.updatedAt = Date.now();
       emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
@@ -3018,6 +3028,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           hasLocalHistory: src.hasLocalHistory,
           reasoningEffort: src.reasoningEffort,
           approvalMode: src.approvalMode,
+          fastMode: src.fastMode,
           contextWindowOverride: src.contextWindowOverride,
           compactionSummary: `【源会话结论摘要】\n提问：${userExcerpt}\n结论：${asstExcerpt}`,
           compactionCutoffIndex: 1,
@@ -3095,6 +3106,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         hasLocalHistory: src.hasLocalHistory && clonedTurns.length > 0,
         reasoningEffort: src.reasoningEffort,
         approvalMode: src.approvalMode,
+        fastMode: src.fastMode,
         contextWindowOverride: src.contextWindowOverride,
         compactionSummary: clonedItems.length > 0 ? src.compactionSummary : null,
         compactionCutoffIndex:

@@ -1193,6 +1193,39 @@ pub fn compile_provider_request_full(
     }
 }
 
+pub fn apply_fast_mode_to_request(
+    provider: &ProviderProfile,
+    model_id: &str,
+    body: &mut Value,
+    fast_mode: bool,
+) {
+    if !fast_mode {
+        return;
+    }
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    let resolved_caps = sudex_protocol::resolve_model_capabilities(
+        provider.protocol,
+        model_id,
+        Some(&provider.capabilities),
+    );
+    let supports_openai_priority = match provider.protocol {
+        WireProtocol::OpenAiResponses => {
+            resolved_caps.provider_family == "openai"
+                || resolved_caps.provider_family == "unknown"
+                || provider.id == "openai"
+        }
+        WireProtocol::OpenAiChatCompletions => {
+            resolved_caps.provider_family == "openai" || provider.id == "openai"
+        }
+        WireProtocol::AnthropicMessages => false,
+    };
+    if supports_openai_priority {
+        obj.insert("service_tier".to_string(), json!("priority"));
+    }
+}
+
 fn push_responses_typed_message(
     input: &mut Vec<Value>,
     role: &str,
@@ -3657,5 +3690,56 @@ mod tests {
         assert_eq!(kimi_req.body["max_completion_tokens"], 16_384);
         assert!(kimi_req.body.get("reasoning_effort").is_none());
         assert!(kimi_req.body.get("thinking").is_none());
+
+        // Fast mode (`service_tier: "priority"`) is OFF by default and only injected when enabled on OpenAI routes
+        let openai_resp_prov = ProviderProfile {
+            id: "openai".into(),
+            name: "OpenAI".into(),
+            protocol: WireProtocol::OpenAiResponses,
+            endpoint: "https://api.openai.com/v1/responses".into(),
+            has_api_key: true,
+            is_local_loopback: false,
+            models: Vec::new(),
+            default_model: "gpt-6.2-sol".into(),
+            external_consent_granted: true,
+            verified_at: None,
+            capabilities: ModelCapabilities::default(),
+        };
+        let mut sol_req = compile_provider_request_with_options(
+            &openai_resp_prov,
+            "gpt-6.2-sol",
+            "seg-1",
+            &[],
+            &user_item,
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            ReasoningEffort::Ultra,
+        );
+        assert!(sol_req.body.get("service_tier").is_none());
+        apply_fast_mode_to_request(&openai_resp_prov, "gpt-6.2-sol", &mut sol_req.body, false);
+        assert!(sol_req.body.get("service_tier").is_none());
+        apply_fast_mode_to_request(&openai_resp_prov, "gpt-6.2-sol", &mut sol_req.body, true);
+        assert_eq!(sol_req.body["service_tier"], "priority");
+        assert_eq!(sol_req.body["reasoning"]["effort"], "ultra");
+
+        let mut claude_body = json!({ "model": "claude-opus-4-6" });
+        let claude_prov = ProviderProfile {
+            id: "anthropic".into(),
+            name: "Anthropic".into(),
+            protocol: WireProtocol::AnthropicMessages,
+            endpoint: "https://api.anthropic.com/v1/messages".into(),
+            has_api_key: true,
+            is_local_loopback: false,
+            models: Vec::new(),
+            default_model: "claude-opus-4-6".into(),
+            external_consent_granted: true,
+            verified_at: None,
+            capabilities: ModelCapabilities::default(),
+        };
+        apply_fast_mode_to_request(&claude_prov, "claude-opus-4-6", &mut claude_body, true);
+        assert!(claude_body.get("service_tier").is_none());
     }
 }

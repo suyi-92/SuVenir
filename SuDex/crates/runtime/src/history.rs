@@ -44,6 +44,7 @@ pub struct ThreadRow {
     pub updated_at: i64,
     pub reasoning_effort: ReasoningEffort,
     pub approval_mode: ApprovalMode,
+    pub fast_mode: bool,
     pub context_window_override: Option<u32>,
     pub compaction_summary: Option<String>,
     pub compaction_cutoff_seq: Option<i64>,
@@ -278,6 +279,12 @@ impl HistoryStore {
         if !cols.contains("context_window_override") {
             let _ = self.conn.execute(
                 "ALTER TABLE threads ADD COLUMN context_window_override INTEGER",
+                [],
+            );
+        }
+        if !cols.contains("fast_mode") {
+            let _ = self.conn.execute(
+                "ALTER TABLE threads ADD COLUMN fast_mode INTEGER NOT NULL DEFAULT 0",
                 [],
             );
         }
@@ -1004,6 +1011,7 @@ impl HistoryStore {
             updated_at: now_ms,
             reasoning_effort,
             approval_mode,
+            fast_mode: false,
             context_window_override: clean_override,
             compaction_summary: None,
             compaction_cutoff_seq: None,
@@ -1014,7 +1022,7 @@ impl HistoryStore {
     pub fn get_thread_row(&self, thread_id: &str) -> Result<Option<ThreadRow>, String> {
         self.conn
             .query_row(
-                "SELECT id, title, scope_label, workspace_root, active_provider_id, active_model_id, pending_switch_json, has_local_history, active_segment_id, updated_at, reasoning_effort, approval_mode, compaction_summary, compaction_cutoff_seq, todos_json, pinned, context_window_override
+                "SELECT id, title, scope_label, workspace_root, active_provider_id, active_model_id, pending_switch_json, has_local_history, active_segment_id, updated_at, reasoning_effort, approval_mode, compaction_summary, compaction_cutoff_seq, todos_json, pinned, context_window_override, fast_mode
                  FROM threads WHERE id = ?1",
                 params![thread_id],
                 |row| {
@@ -1034,6 +1042,7 @@ impl HistoryStore {
                     let context_window_override = override_raw
                         .and_then(|n| u32::try_from(n).ok())
                         .filter(|&w| w >= 4_096);
+                    let fast_mode_int: i32 = row.get(17).unwrap_or(0);
                     Ok(ThreadRow {
                         id: row.get(0)?,
                         title: row.get(1)?,
@@ -1048,6 +1057,7 @@ impl HistoryStore {
                         updated_at: row.get(9)?,
                         reasoning_effort: ReasoningEffort::from_db(&effort_raw),
                         approval_mode: ApprovalMode::from_db(&approval_raw),
+                        fast_mode: fast_mode_int != 0,
                         context_window_override,
                         compaction_summary: row.get(12)?,
                         compaction_cutoff_seq: row.get(13)?,
@@ -1079,7 +1089,8 @@ impl HistoryStore {
                         t.reasoning_effort, t.approval_mode,
                         (SELECT status FROM turns WHERE thread_id = t.id ORDER BY started_at DESC, rowid DESC LIMIT 1),
                         (SELECT COUNT(*) FROM thread_inbox WHERE thread_id = t.id),
-                        t.pinned
+                        t.pinned,
+                        t.fast_mode
                  FROM threads t
                  ORDER BY t.updated_at DESC, t.rowid DESC",
             )
@@ -1102,6 +1113,7 @@ impl HistoryStore {
                 let last_status_raw: Option<String> = row.get(12)?;
                 let queued_cnt: i64 = row.get(13)?;
                 let pinned_int: i32 = row.get(14)?;
+                let fast_mode_int: i32 = row.get(15).unwrap_or(0);
                 let has_pending_approval = pending_approval_threads.contains(&id);
                 Ok(ThreadSummary {
                     id,
@@ -1120,6 +1132,7 @@ impl HistoryStore {
                     updated_at: row.get(8)?,
                     reasoning_effort: ReasoningEffort::from_db(&effort_raw),
                     approval_mode: ApprovalMode::from_db(&approval_raw),
+                    fast_mode: fast_mode_int != 0,
                 })
             })
             .map_err(|e| format!("遍历会话列表失败：{e}"))?
@@ -1179,6 +1192,7 @@ impl HistoryStore {
             updated_at: row.updated_at,
             reasoning_effort: row.reasoning_effort,
             approval_mode: row.approval_mode,
+            fast_mode: row.fast_mode,
         }))
     }
 
@@ -1236,6 +1250,21 @@ impl HistoryStore {
                 ],
             )
             .map_err(|e| format!("更新会话推理与审批策略失败：{e}"))?;
+        Ok(())
+    }
+
+    pub fn update_thread_fast_mode(
+        &self,
+        thread_id: &str,
+        fast_mode: bool,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE threads SET fast_mode = ?1, updated_at = ?2 WHERE id = ?3",
+                params![i32::from(fast_mode), now_ms, thread_id],
+            )
+            .map_err(|e| format!("更新会话快速模式失败：{e}"))?;
         Ok(())
     }
 
@@ -2245,6 +2274,7 @@ impl HistoryStore {
             updated_at: row.updated_at,
             reasoning_effort: row.reasoning_effort,
             approval_mode: row.approval_mode,
+            fast_mode: row.fast_mode,
             context_window_override: row.context_window_override,
             context_usage: None,
         }))
@@ -2509,8 +2539,8 @@ impl HistoryStore {
                 "INSERT INTO threads (
                     id, title, scope_label, workspace_root, pinned, active_provider_id, active_model_id,
                     pending_switch_json, has_local_history, active_segment_id, updated_at, created_at,
-                    reasoning_effort, approval_mode, context_window_override, compaction_summary, compaction_cutoff_seq, todos_json
-                ) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, NULL, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?13, 1, NULL)",
+                    reasoning_effort, approval_mode, fast_mode, context_window_override, compaction_summary, compaction_cutoff_seq, todos_json
+                ) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, NULL, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?13, ?14, 1, NULL)",
                 params![
                     new_thread_id,
                     fork_title,
@@ -2523,6 +2553,7 @@ impl HistoryStore {
                     now_ms,
                     src_row.reasoning_effort.as_str(),
                     src_row.approval_mode.as_str(),
+                    i32::from(src_row.fast_mode),
                     src_row.context_window_override.map(i64::from),
                     summary_seed,
                 ],
@@ -2648,8 +2679,8 @@ impl HistoryStore {
             "INSERT INTO threads (
                 id, title, scope_label, workspace_root, pinned, active_provider_id, active_model_id,
                 pending_switch_json, has_local_history, active_segment_id, updated_at, created_at,
-                reasoning_effort, approval_mode, context_window_override, compaction_summary, compaction_cutoff_seq, todos_json
-            ) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, NULL, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                reasoning_effort, approval_mode, fast_mode, context_window_override, compaction_summary, compaction_cutoff_seq, todos_json
+            ) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, NULL, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 new_thread_id,
                 fork_title,
@@ -2662,6 +2693,7 @@ impl HistoryStore {
                 now_ms,
                 src_row.reasoning_effort.as_str(),
                 src_row.approval_mode.as_str(),
+                i32::from(src_row.fast_mode),
                 src_row.context_window_override.map(i64::from),
                 forked_summary,
                 forked_cutoff_seq,

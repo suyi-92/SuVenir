@@ -622,6 +622,17 @@ fn strip_rejected_optional_fields(
 
     match protocol {
         WireProtocol::OpenAiResponses => {
+            if obj.contains_key("service_tier")
+                && (lower.contains("service_tier")
+                    || lower.contains("service tier")
+                    || lower.contains("priority")
+                    || lower.contains("unsupported parameter")
+                    || lower.contains("unknown parameter")
+                    || lower.contains("unrecognized"))
+            {
+                obj.remove("service_tier");
+                changed = true;
+            }
             if obj.contains_key("include")
                 && (lower.contains("include") || lower.contains("encrypted_content"))
             {
@@ -677,6 +688,15 @@ fn strip_rejected_optional_fields(
                 || lower.contains("extra_forbidden")
                 || lower.contains("extra inputs");
 
+            if obj.contains_key("service_tier")
+                && (lower.contains("service_tier")
+                    || lower.contains("service tier")
+                    || lower.contains("priority")
+                    || generic_param_reject)
+            {
+                obj.remove("service_tier");
+                changed = true;
+            }
             if obj.contains_key("stream_options")
                 && (lower.contains("stream_options")
                     || lower.contains("include_usage")
@@ -3232,6 +3252,23 @@ mod tests {
         .unwrap();
         assert!(stripped.get("include").is_none());
         assert!(stripped.get("reasoning").is_some());
+
+        let fast_body = json!({
+            "model": "gpt-6.2-sol",
+            "stream": true,
+            "store": false,
+            "service_tier": "priority",
+            "reasoning": { "effort": "ultra", "summary": "auto" },
+            "input": []
+        });
+        let stripped_fast = strip_rejected_optional_fields(
+            WireProtocol::OpenAiResponses,
+            &fast_body,
+            "Unknown parameter: 'service_tier' is not supported",
+        )
+        .unwrap();
+        assert!(stripped_fast.get("service_tier").is_none());
+        assert_eq!(stripped_fast["reasoning"]["effort"], "ultra");
 
         // Chat Completions field self-healing downgrade
         let chat_req = json!({
