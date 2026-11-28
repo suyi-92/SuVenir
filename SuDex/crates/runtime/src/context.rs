@@ -5,7 +5,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use sudex_protocol::{
     ActionState, ContextUsage, ConversationItem, MaxTokensFieldMode, ProviderCompatConfig,
-    ProviderProfile, ReasoningEffort, ThinkingWireFormat, TurnRecord, TurnStatus, WireProtocol,
+    ProviderProfile, ReasoningEffort, ReasoningMode, ResolvedModelCapabilities, ThinkingWireFormat,
+    TurnRecord, TurnStatus, WireProtocol,
 };
 
 pub const ADAPTER_VERSION: &str = "sudex-adapter-v1";
@@ -213,6 +214,8 @@ pub fn estimate_context_usage_for_route(
     let pct = ((estimated_tokens as f64 / window as f64) * 100.0)
         .round()
         .clamp(0.0, 100.0) as u8;
+    let auto_compact_token_limit = Some(((u64::from(window) * 90) / 100).max(1024) as u32);
+    let effective_context_tokens = Some(((u64::from(window) * 95) / 100).max(1024) as u32);
 
     ContextUsage {
         estimated_tokens,
@@ -221,6 +224,8 @@ pub fn estimate_context_usage_for_route(
         active_message_count,
         has_compaction_summary: clean_summary.is_some(),
         anchored_to_provider_usage,
+        auto_compact_token_limit,
+        effective_context_tokens,
         session_input_tokens,
         session_cache_read_tokens,
         session_output_tokens,
@@ -832,21 +837,145 @@ fn resolve_wire_effort_spelling(compat: &ProviderCompatConfig, effort: Reasoning
     key.to_string()
 }
 
-fn clamp_reasoning_effort(
+/// Layer 2 Reasoning Policy Engine:
+/// Validates requested effort against `resolved_caps.reasoning_efforts` strict whitelist,
+/// applying only documented vendor mappings while blocking high-risk HTTP 400 combinations
+/// (such as `effort: "none"` on GPT-6.2 Astra/Sol or Grok 4.5/4.6/4.7, or `minimal` on Gemini 3.1 Pro).
+fn resolve_policy_effort(
     requested: ReasoningEffort,
-    allowed: &[ReasoningEffort],
+    model_id: &str,
+    resolved_caps: &ResolvedModelCapabilities,
 ) -> ReasoningEffort {
-    if allowed.contains(&requested) {
-        requested
-    } else if requested == ReasoningEffort::Xhigh && allowed.contains(&ReasoningEffort::High) {
-        ReasoningEffort::High
-    } else if requested == ReasoningEffort::None && allowed.contains(&ReasoningEffort::Minimal) {
-        ReasoningEffort::Minimal
-    } else if requested == ReasoningEffort::Minimal && allowed.contains(&ReasoningEffort::Low) {
-        ReasoningEffort::Low
-    } else {
-        ReasoningEffort::Auto
+    let allowed = &resolved_caps.reasoning_efforts;
+    if !resolved_caps.supports_reasoning || allowed.is_empty() || requested == ReasoningEffort::Auto {
+        return ReasoningEffort::Auto;
     }
+    if allowed.contains(&requested) {
+        return requested;
+    }
+
+    let lower = model_id.trim().to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(lower.as_str());
+
+    // DeepSeek V4 mapping (Section 4.2): minimal/low -> low, medium/high/xhigh -> high, max -> max
+    if resolved_caps.provider_family == "deepseek" {
+        return match requested {
+            ReasoningEffort::None => {
+                if allowed.contains(&ReasoningEffort::None) {
+                    ReasoningEffort::None
+                } else {
+                    ReasoningEffort::Auto
+                }
+            }
+            ReasoningEffort::Minimal | ReasoningEffort::Low => {
+                if allowed.contains(&ReasoningEffort::Low) {
+                    ReasoningEffort::Low
+                } else {
+                    ReasoningEffort::Auto
+                }
+            }
+            ReasoningEffort::Medium | ReasoningEffort::High | ReasoningEffort::Xhigh => {
+                if allowed.contains(&ReasoningEffort::High) {
+                    ReasoningEffort::High
+                } else {
+                    ReasoningEffort::Auto
+                }
+            }
+            ReasoningEffort::Max | ReasoningEffort::Ultra => {
+                if allowed.contains(&ReasoningEffort::Max) {
+                    ReasoningEffort::Max
+                } else if allowed.contains(&ReasoningEffort::High) {
+                    ReasoningEffort::High
+                } else {
+                    ReasoningEffort::Auto
+                }
+            }
+            ReasoningEffort::Auto => ReasoningEffort::Auto,
+        };
+    }
+
+    match requested {
+        ReasoningEffort::None => {
+            // Never silently send `none` or `minimal` when the model forbids turning off thinking!
+            ReasoningEffort::Auto
+        }
+        ReasoningEffort::Minimal => {
+            if allowed.contains(&ReasoningEffort::Low) {
+                ReasoningEffort::Low
+            } else {
+                ReasoningEffort::Auto
+            }
+        }
+        ReasoningEffort::Xhigh => {
+            if bare.starts_with("grok-4.5") && allowed.contains(&ReasoningEffort::High) {
+                ReasoningEffort::High
+            } else if allowed.contains(&ReasoningEffort::Max) {
+                ReasoningEffort::Max
+            } else if allowed.contains(&ReasoningEffort::High) {
+                ReasoningEffort::High
+            } else {
+                ReasoningEffort::Auto
+            }
+        }
+        ReasoningEffort::Max => {
+            if allowed.contains(&ReasoningEffort::Xhigh) {
+                ReasoningEffort::Xhigh
+            } else if allowed.contains(&ReasoningEffort::High) {
+                ReasoningEffort::High
+            } else {
+                ReasoningEffort::Auto
+            }
+        }
+        ReasoningEffort::Ultra => {
+            if allowed.contains(&ReasoningEffort::Max) {
+                ReasoningEffort::Max
+            } else if allowed.contains(&ReasoningEffort::Xhigh) {
+                ReasoningEffort::Xhigh
+            } else if allowed.contains(&ReasoningEffort::High) {
+                ReasoningEffort::High
+            } else {
+                ReasoningEffort::Auto
+            }
+        }
+        _ => ReasoningEffort::Auto,
+    }
+}
+
+fn map_deepseek_wire_effort(
+    compat: &ProviderCompatConfig,
+    effort: ReasoningEffort,
+) -> Option<String> {
+    let mapped = match effort {
+        ReasoningEffort::Auto => return None,
+        ReasoningEffort::None => ReasoningEffort::None,
+        ReasoningEffort::Minimal | ReasoningEffort::Low => ReasoningEffort::Low,
+        ReasoningEffort::Medium | ReasoningEffort::High | ReasoningEffort::Xhigh => {
+            ReasoningEffort::High
+        }
+        ReasoningEffort::Max | ReasoningEffort::Ultra => ReasoningEffort::Max,
+    };
+    Some(resolve_wire_effort_spelling(compat, mapped))
+}
+
+/// Layer 4 Output Token Guardrail (Section 11.4):
+/// Ensures `requested_output` never exceeds `model.max_output_tokens` or `context_window - prompt_tokens`.
+fn clamp_allowed_output_tokens(
+    requested: u32,
+    resolved_caps: &ResolvedModelCapabilities,
+    estimated_prompt_tokens: u32,
+    min_floor: u32,
+) -> u32 {
+    let mut allowed = requested;
+    if let Some(max_out) = resolved_caps.max_output_tokens.filter(|&n| n >= min_floor) {
+        allowed = allowed.min(max_out);
+    }
+    if resolved_caps.context_window > estimated_prompt_tokens.saturating_add(min_floor) {
+        let remaining = resolved_caps
+            .context_window
+            .saturating_sub(estimated_prompt_tokens);
+        allowed = allowed.min(remaining);
+    }
+    allowed.max(min_floor)
 }
 
 #[derive(Debug, Clone)]
@@ -1272,18 +1401,41 @@ fn compile_openai_responses(
         model_id,
         Some(&provider.capabilities),
     );
+    let est_prompt_tokens = estimate_text_tokens(&serde_json::to_string(&input).unwrap_or_default())
+        .saturating_add(estimate_text_tokens(instructions));
     if let Some(max_out) = compat.max_output_tokens.filter(|&n| n >= 16) {
-        body["max_output_tokens"] = json!(max_out);
+        let clamped_out = clamp_allowed_output_tokens(max_out, &resolved_caps, est_prompt_tokens, 16);
+        body["max_output_tokens"] = json!(clamped_out);
     }
-    if resolved_caps.supports_reasoning && reasoning_effort != ReasoningEffort::Auto {
-        let clamped_effort = clamp_reasoning_effort(reasoning_effort, &resolved_caps.reasoning_efforts);
-        if clamped_effort == ReasoningEffort::None {
-            let wire_effort = resolve_wire_effort_spelling(compat, clamped_effort);
+
+    // Section 11.3: Only emit Responses `reasoning` for OpenAI, DeepSeek, xAI, or explicit verified perModel overrides
+    let supports_responses_reasoning = matches!(
+        resolved_caps.provider_family.as_str(),
+        "openai" | "deepseek" | "xai"
+    ) || (resolved_caps.provider_family == "unknown"
+        && resolved_caps.verified);
+
+    if resolved_caps.supports_reasoning
+        && supports_responses_reasoning
+        && reasoning_effort != ReasoningEffort::Auto
+    {
+        let policy_effort = resolve_policy_effort(reasoning_effort, model_id, &resolved_caps);
+        if resolved_caps.provider_family == "deepseek" {
+            if let Some(ds_wire) = map_deepseek_wire_effort(compat, policy_effort) {
+                body["reasoning"] = json!({ "effort": ds_wire });
+            }
+        } else if resolved_caps.provider_family == "xai" {
+            if policy_effort != ReasoningEffort::Auto && policy_effort != ReasoningEffort::None {
+                let wire_effort = resolve_wire_effort_spelling(compat, policy_effort);
+                body["reasoning"] = json!({ "effort": wire_effort });
+            }
+        } else if policy_effort == ReasoningEffort::None {
+            let wire_effort = resolve_wire_effort_spelling(compat, policy_effort);
             body["reasoning"] = json!({
                 "effort": wire_effort,
             });
-        } else if clamped_effort != ReasoningEffort::Auto {
-            let wire_effort = resolve_wire_effort_spelling(compat, clamped_effort);
+        } else if policy_effort != ReasoningEffort::Auto {
+            let wire_effort = resolve_wire_effort_spelling(compat, policy_effort);
             body["reasoning"] = json!({
                 "effort": wire_effort,
                 "summary": "auto",
@@ -1479,31 +1631,99 @@ fn compile_anthropic_messages(
         model_id,
         Some(&provider.capabilities),
     );
-    let thinking_budget = if resolved_caps.supports_reasoning
-        && reasoning_effort != ReasoningEffort::Auto
-        && reasoning_effort != ReasoningEffort::None
-        && current_turn_items.len() <= 1
-    {
-        match reasoning_effort {
-            ReasoningEffort::Minimal | ReasoningEffort::Low => Some(2_048u32),
-            ReasoningEffort::Medium => Some(8_192u32),
-            ReasoningEffort::High => Some(16_384u32),
-            ReasoningEffort::Xhigh => Some(32_000u32),
-            ReasoningEffort::Auto | ReasoningEffort::None => None,
-        }
-    } else {
-        None
-    };
+    let est_prompt_tokens =
+        estimate_text_tokens(&serde_json::to_string(&messages_json).unwrap_or_default())
+            .saturating_add(system_instructions.map_or(0, estimate_text_tokens));
 
+    let is_deepseek_messages = resolved_caps.provider_family == "deepseek";
+    let is_claude_adaptive = resolved_caps.provider_family == "anthropic"
+        && matches!(
+            resolved_caps.reasoning_mode,
+            ReasoningMode::EffortLevels | ReasoningMode::FixedAlwaysOn
+        );
+
+    let default_base_max_out = if is_claude_adaptive || is_deepseek_messages {
+        16_000u32
+    } else {
+        8_192u32
+    };
     let base_max_out = provider
         .capabilities
         .compat
         .max_output_tokens
         .filter(|&n| n >= 64)
-        .unwrap_or(8_192);
-    let max_tokens = thinking_budget
+        .unwrap_or(default_base_max_out);
+
+    let mut adaptive_thinking_json: Option<Value> = None;
+    let mut adaptive_output_config_json: Option<Value> = None;
+    let mut extended_budget: Option<u32> = None;
+
+    if is_deepseek_messages && resolved_caps.supports_reasoning {
+        // Section 4.2: DeepSeek Anthropic-compatible API uses `thinking: { type: "enabled" | "disabled" }`
+        if reasoning_effort == ReasoningEffort::None {
+            adaptive_thinking_json = Some(json!({ "type": "disabled" }));
+        } else if reasoning_effort != ReasoningEffort::Auto {
+            adaptive_thinking_json = Some(json!({ "type": "enabled" }));
+        }
+    } else if is_claude_adaptive && resolved_caps.supports_reasoning {
+        // Section 3.2: Claude 4.6+ / 5.5 Adaptive Thinking (`thinking: { type: "adaptive" }` + `output_config.effort`).
+        // Never send deprecated/400-inducing `budget_tokens` to Adaptive models!
+        let policy_effort = resolve_policy_effort(reasoning_effort, model_id, &resolved_caps);
+        if policy_effort == ReasoningEffort::None
+            && resolved_caps.reasoning_mode != ReasoningMode::FixedAlwaysOn
+        {
+            adaptive_thinking_json = Some(json!({ "type": "disabled" }));
+        } else if policy_effort != ReasoningEffort::Auto && policy_effort != ReasoningEffort::None {
+            let claude_effort = match policy_effort {
+                ReasoningEffort::Minimal | ReasoningEffort::Low => "low",
+                ReasoningEffort::Medium => "medium",
+                ReasoningEffort::High => "high",
+                ReasoningEffort::Xhigh | ReasoningEffort::Max | ReasoningEffort::Ultra => "max",
+                ReasoningEffort::Auto | ReasoningEffort::None => "high",
+            };
+            adaptive_thinking_json = Some(json!({ "type": "adaptive" }));
+            adaptive_output_config_json = Some(json!({ "effort": claude_effort }));
+        } else if resolved_caps.reasoning_mode == ReasoningMode::FixedAlwaysOn
+            && current_turn_items.len() <= 1
+        {
+            adaptive_thinking_json = Some(json!({ "type": "adaptive" }));
+        }
+    } else if resolved_caps.supports_reasoning
+        && resolved_caps.reasoning_mode == ReasoningMode::TokenBudget
+        && reasoning_effort != ReasoningEffort::Auto
+        && reasoning_effort != ReasoningEffort::None
+        && current_turn_items.len() <= 1
+    {
+        // Legacy Claude 3.7 / 4.0 / 4.1 / 4.5 Extended Thinking (`budget_tokens >= 1024 && budget_tokens < max_tokens`)
+        let policy_effort = resolve_policy_effort(reasoning_effort, model_id, &resolved_caps);
+        extended_budget = match policy_effort {
+            ReasoningEffort::Minimal | ReasoningEffort::Low => Some(2_048u32),
+            ReasoningEffort::Medium => Some(8_192u32),
+            ReasoningEffort::High => Some(16_384u32),
+            ReasoningEffort::Xhigh | ReasoningEffort::Max | ReasoningEffort::Ultra => {
+                Some(32_000u32)
+            }
+            ReasoningEffort::Auto | ReasoningEffort::None => None,
+        };
+    }
+
+    let requested_max_tokens = extended_budget
         .map(|b| b.saturating_add(base_max_out))
         .unwrap_or(base_max_out);
+    let max_tokens =
+        clamp_allowed_output_tokens(requested_max_tokens, &resolved_caps, est_prompt_tokens, 8);
+
+    // Guardrail (Section 3.2 & 11.4): `budget_tokens` MUST be >= 1024 and strictly < `max_tokens`.
+    if let Some(b) = extended_budget {
+        let clamped_budget = if b >= max_tokens {
+            max_tokens.saturating_sub(1_024)
+        } else {
+            b
+        };
+        extended_budget = (clamped_budget >= 1_024 && clamped_budget < max_tokens)
+            .then_some(clamped_budget);
+    }
+
     let mut body = json!({
         "model": model_id,
         "max_tokens": max_tokens,
@@ -1511,11 +1731,16 @@ fn compile_anthropic_messages(
         "messages": messages_json,
     });
 
-    if let Some(budget) = thinking_budget {
+    if let Some(thinking_val) = adaptive_thinking_json {
+        body["thinking"] = thinking_val;
+    } else if let Some(budget) = extended_budget {
         body["thinking"] = json!({
             "type": "enabled",
             "budget_tokens": budget,
         });
+    }
+    if let Some(out_cfg) = adaptive_output_config_json {
+        body["output_config"] = out_cfg;
     }
 
     if let Some(sys) = system_instructions {
@@ -1789,21 +2014,31 @@ fn compile_chat_completions(
         "messages": messages,
     });
 
+    let est_prompt_tokens =
+        estimate_text_tokens(&serde_json::to_string(&messages).unwrap_or_default());
     if let Some(max_out) = compat.max_output_tokens.filter(|&n| n >= 16) {
+        let clamped_out =
+            clamp_allowed_output_tokens(max_out, &resolved_caps, est_prompt_tokens, 16);
         let field_name = match compat.max_tokens_field {
             MaxTokensFieldMode::MaxTokens => "max_tokens",
             MaxTokensFieldMode::MaxCompletionTokens => "max_completion_tokens",
             MaxTokensFieldMode::Auto => {
-                if resolved_caps.supports_reasoning
-                    && provider.endpoint.to_ascii_lowercase().contains("api.openai.com")
-                {
+                // Section 2.2 & 8.1: OpenAI reasoning models and Moonshot Kimi prefer `max_completion_tokens`
+                let is_openai_reasoning = resolved_caps.supports_reasoning
+                    && (resolved_caps.provider_family == "openai"
+                        || provider
+                            .endpoint
+                            .to_ascii_lowercase()
+                            .contains("api.openai.com"));
+                let is_moonshot = resolved_caps.provider_family == "moonshot";
+                if is_openai_reasoning || is_moonshot {
                     "max_completion_tokens"
                 } else {
                     "max_tokens"
                 }
             }
         };
-        body[field_name] = json!(max_out);
+        body[field_name] = json!(clamped_out);
     }
 
     match compat.thinking_format {
@@ -1811,14 +2046,14 @@ fn compile_chat_completions(
             if resolved_caps.supports_reasoning && reasoning_effort != ReasoningEffort::None {
                 body["thinking"] = json!({ "type": "enabled" });
                 if reasoning_effort != ReasoningEffort::Auto
-                    && resolved_caps.reasoning_efforts.len() > 1
-                    && !resolved_caps.reasoning_efforts.contains(&ReasoningEffort::None)
+                    && resolved_caps.reasoning_mode == ReasoningMode::EffortLevels
                 {
-                    let clamped =
-                        clamp_reasoning_effort(reasoning_effort, &resolved_caps.reasoning_efforts);
-                    if clamped != ReasoningEffort::Auto {
-                        body["reasoning_effort"] =
-                            json!(resolve_wire_effort_spelling(compat, clamped));
+                    let policy_eff =
+                        resolve_policy_effort(reasoning_effort, model_id, &resolved_caps);
+                    if let Some(ds_wire) = map_deepseek_wire_effort(compat, policy_eff) {
+                        if ds_wire != "none" {
+                            body["reasoning_effort"] = json!(ds_wire);
+                        }
                     }
                 }
             } else {
@@ -1827,48 +2062,52 @@ fn compile_chat_completions(
         }
         ThinkingWireFormat::OpenAiReasoningEffort => {
             if resolved_caps.supports_reasoning && reasoning_effort != ReasoningEffort::Auto {
-                let clamped = if resolved_caps.reasoning_efforts.len() > 1 {
-                    clamp_reasoning_effort(reasoning_effort, &resolved_caps.reasoning_efforts)
+                let policy_eff = if resolved_caps.reasoning_efforts.len() > 1 {
+                    resolve_policy_effort(reasoning_effort, model_id, &resolved_caps)
                 } else {
                     reasoning_effort
                 };
-                if clamped != ReasoningEffort::Auto {
+                if policy_eff != ReasoningEffort::Auto {
                     body["reasoning_effort"] =
-                        json!(resolve_wire_effort_spelling(compat, clamped));
+                        json!(resolve_wire_effort_spelling(compat, policy_eff));
                 }
             }
         }
         ThinkingWireFormat::Auto => {
-            let lower_model = model_id.trim().to_ascii_lowercase();
-            let bare_model = lower_model.rsplit('/').next().unwrap_or(lower_model.as_str());
-            let is_binary_toggle_model = bare_model.starts_with("deepseek-v3.2")
-                || bare_model.starts_with("deepseek-v3-2")
-                || bare_model.starts_with("qwen3")
-                || bare_model.starts_with("glm-4.5")
-                || bare_model.starts_with("glm-5");
-            if is_binary_toggle_model && resolved_caps.supports_reasoning {
-                if reasoning_effort == ReasoningEffort::None {
-                    if bare_model.starts_with("qwen3") {
-                        body["enable_thinking"] = json!(false);
-                    } else {
+            if resolved_caps.supports_reasoning && reasoning_effort != ReasoningEffort::Auto {
+                if resolved_caps.provider_family == "deepseek"
+                    && resolved_caps.reasoning_mode == ReasoningMode::EffortLevels
+                {
+                    // Section 4.2: DeepSeek V4 / V4.1 supports both `thinking` toggle and `reasoning_effort` (low/high/max)
+                    let policy_eff =
+                        resolve_policy_effort(reasoning_effort, model_id, &resolved_caps);
+                    if policy_eff == ReasoningEffort::None {
                         body["thinking"] = json!({ "type": "disabled" });
-                    }
-                } else if reasoning_effort == ReasoningEffort::High {
-                    if bare_model.starts_with("qwen3") {
-                        body["enable_thinking"] = json!(true);
-                    } else {
+                    } else if let Some(ds_wire) = map_deepseek_wire_effort(compat, policy_eff) {
                         body["thinking"] = json!({ "type": "enabled" });
+                        body["reasoning_effort"] = json!(ds_wire);
                     }
-                }
-            } else if resolved_caps.supports_reasoning
-                && reasoning_effort != ReasoningEffort::Auto
-                && resolved_caps.reasoning_efforts.len() > 1
-            {
-                let clamped =
-                    clamp_reasoning_effort(reasoning_effort, &resolved_caps.reasoning_efforts);
-                if clamped != ReasoningEffort::Auto {
-                    body["reasoning_effort"] =
-                        json!(resolve_wire_effort_spelling(compat, clamped));
+                } else if resolved_caps.reasoning_mode == ReasoningMode::BinaryToggle {
+                    if reasoning_effort == ReasoningEffort::None {
+                        if resolved_caps.provider_family == "qwen" {
+                            body["enable_thinking"] = json!(false);
+                        } else {
+                            body["thinking"] = json!({ "type": "disabled" });
+                        }
+                    } else {
+                        if resolved_caps.provider_family == "qwen" {
+                            body["enable_thinking"] = json!(true);
+                        } else {
+                            body["thinking"] = json!({ "type": "enabled" });
+                        }
+                    }
+                } else if resolved_caps.reasoning_efforts.len() > 1 {
+                    let policy_eff =
+                        resolve_policy_effort(reasoning_effort, model_id, &resolved_caps);
+                    if policy_eff != ReasoningEffort::Auto {
+                        body["reasoning_effort"] =
+                            json!(resolve_wire_effort_spelling(compat, policy_eff));
+                    }
                 }
             }
         }
@@ -3175,5 +3414,248 @@ mod tests {
         );
         assert!(!switched.anchored_to_provider_usage);
         assert_eq!(switched.session_input_tokens, 2000);
+    }
+
+    #[test]
+    fn four_layer_protocol_guardrails_and_vendor_thinking_adapters_work_cleanly() {
+        use sudex_protocol::ModelCapabilities;
+
+        let user_item = vec![ConversationItem::UserMessage {
+            id: "u1".into(),
+            turn_id: "t1".into(),
+            text: "分析大型工程重构方案".into(),
+            context_label: None,
+            referenced_files: Vec::new(),
+            attachments: Vec::new(),
+            created_at: 1,
+        }];
+
+        // 1) GPT-6.2 Astra & Sol MUST block `effort: "none"` (HTTP 400 guardrail) while allowing `"max"`
+        let openai_resp = ProviderProfile {
+            id: "openai".into(),
+            name: "OpenAI".into(),
+            protocol: WireProtocol::OpenAiResponses,
+            endpoint: "https://api.openai.com/v1".into(),
+            has_api_key: true,
+            is_local_loopback: false,
+            models: Vec::new(),
+            default_model: "gpt-6.2-astra".into(),
+            external_consent_granted: true,
+            verified_at: None,
+            capabilities: ModelCapabilities::default(),
+        };
+        let astra_none = compile_provider_request_with_options(
+            &openai_resp,
+            "gpt-6.2-astra",
+            "seg-1",
+            &[],
+            &user_item,
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            ReasoningEffort::None,
+        );
+        assert!(
+            astra_none.body.get("reasoning").is_none(),
+            "GPT-6.2 Astra must NEVER send effort:none (400 error)"
+        );
+        let astra_max = compile_provider_request_with_options(
+            &openai_resp,
+            "gpt-6.2-astra",
+            "seg-1",
+            &[],
+            &user_item,
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            ReasoningEffort::Max,
+        );
+        assert_eq!(astra_max.body["reasoning"]["effort"], "max");
+        assert_eq!(astra_max.body["reasoning"]["summary"], "auto");
+
+        let astra_ultra = compile_provider_request_with_options(
+            &openai_resp,
+            "gpt-6.2-astra",
+            "seg-1",
+            &[],
+            &user_item,
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            ReasoningEffort::Ultra,
+        );
+        assert_eq!(astra_ultra.body["reasoning"]["effort"], "ultra");
+
+        // 2) Claude 4.6+ / 5.5 Adaptive Thinking (`thinking: {type: "adaptive"}` + `output_config.effort`, ZERO `budget_tokens`)
+        let anthropic_prov = ProviderProfile {
+            id: "anthropic".into(),
+            name: "Anthropic".into(),
+            protocol: WireProtocol::AnthropicMessages,
+            endpoint: "https://api.anthropic.com/v1".into(),
+            has_api_key: true,
+            is_local_loopback: false,
+            models: Vec::new(),
+            default_model: "claude-opus-4-6".into(),
+            external_consent_granted: true,
+            verified_at: None,
+            capabilities: ModelCapabilities::default(),
+        };
+        let claude46 = compile_provider_request_with_options(
+            &anthropic_prov,
+            "claude-opus-4-6",
+            "seg-1",
+            &[],
+            &user_item,
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            ReasoningEffort::High,
+        );
+        assert_eq!(claude46.body["thinking"]["type"], "adaptive");
+        assert!(claude46.body["thinking"].get("budget_tokens").is_none());
+        assert_eq!(claude46.body["output_config"]["effort"], "high");
+
+        // Claude Opus 5.5 FixedAlwaysOn refuses `disabled`
+        let claude55_off = compile_provider_request_with_options(
+            &anthropic_prov,
+            "claude-opus-5-5",
+            "seg-1",
+            &[],
+            &user_item,
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            ReasoningEffort::None,
+        );
+        assert_eq!(claude55_off.body["thinking"]["type"], "adaptive");
+
+        // Legacy Claude Sonnet 4.5 keeps Extended Thinking `budget_tokens < max_tokens`
+        let claude45 = compile_provider_request_with_options(
+            &anthropic_prov,
+            "claude-sonnet-4-5",
+            "seg-1",
+            &[],
+            &user_item,
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            ReasoningEffort::High,
+        );
+        assert_eq!(claude45.body["thinking"]["type"], "enabled");
+        assert_eq!(claude45.body["thinking"]["budget_tokens"], 16_384);
+        assert!(claude45.body["max_tokens"].as_u64().unwrap() > 16_384);
+        assert!(claude45.body.get("output_config").is_none());
+
+        // 3) DeepSeek V4 Pro maps `medium -> high` in Chat Completions & emits `thinking: enabled` on Anthropic compat
+        let ds_chat_prov = ProviderProfile {
+            id: "deepseek".into(),
+            name: "DeepSeek".into(),
+            protocol: WireProtocol::OpenAiChatCompletions,
+            endpoint: "https://api.deepseek.com/v1".into(),
+            has_api_key: true,
+            is_local_loopback: false,
+            models: Vec::new(),
+            default_model: "deepseek-v4-pro".into(),
+            external_consent_granted: true,
+            verified_at: None,
+            capabilities: ModelCapabilities::default(),
+        };
+        let ds_med = compile_provider_request_with_options(
+            &ds_chat_prov,
+            "deepseek-v4-pro",
+            "seg-1",
+            &[],
+            &user_item,
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            ReasoningEffort::Medium,
+        );
+        assert_eq!(ds_med.body["thinking"]["type"], "enabled");
+        assert_eq!(ds_med.body["reasoning_effort"], "high");
+
+        // 4) xAI Grok 4.7 blocks `none`; Grok 4.5 downgrades `xhigh -> high`; Qwen4-Max uses `enable_thinking`; Kimi K3 uses `max_completion_tokens` & omits unverified reasoning
+        let grok47_none = compile_provider_request_with_options(
+            &ds_chat_prov,
+            "grok-4.7",
+            "seg-1",
+            &[],
+            &user_item,
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            ReasoningEffort::None,
+        );
+        assert!(grok47_none.body.get("reasoning_effort").is_none());
+
+        let grok45_xhigh = compile_provider_request_with_options(
+            &ds_chat_prov,
+            "grok-4.5",
+            "seg-1",
+            &[],
+            &user_item,
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            ReasoningEffort::Xhigh,
+        );
+        assert_eq!(grok45_xhigh.body["reasoning_effort"], "high");
+
+        let qwen_on = compile_provider_request_with_options(
+            &ds_chat_prov,
+            "qwen4-max",
+            "seg-1",
+            &[],
+            &user_item,
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            ReasoningEffort::High,
+        );
+        assert_eq!(qwen_on.body["enable_thinking"], true);
+        assert!(qwen_on.body.get("reasoning_effort").is_none());
+
+        let mut kimi_caps = ModelCapabilities::default();
+        kimi_caps.compat.max_output_tokens = Some(16_384);
+        let kimi_prov = ProviderProfile {
+            capabilities: kimi_caps,
+            ..ds_chat_prov
+        };
+        let kimi_req = compile_provider_request_with_options(
+            &kimi_prov,
+            "kimi-k3",
+            "seg-1",
+            &[],
+            &user_item,
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            ReasoningEffort::Xhigh,
+        );
+        assert_eq!(kimi_req.body["max_completion_tokens"], 16_384);
+        assert!(kimi_req.body.get("reasoning_effort").is_none());
+        assert!(kimi_req.body.get("thinking").is_none());
     }
 }

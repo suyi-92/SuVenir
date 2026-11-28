@@ -601,6 +601,15 @@ async fn sleep_cancellable(dur: Duration, cancel_rx: &mut watch::Receiver<bool>)
     }
 }
 
+fn step_down_wire_effort(current: &str) -> Option<&'static str> {
+    match current.trim().to_ascii_lowercase().as_str() {
+        "ultra" => Some("max"),
+        "max" => Some("xhigh"),
+        "xhigh" => Some("high"),
+        _ => None,
+    }
+}
+
 fn strip_rejected_optional_fields(
     protocol: WireProtocol,
     original: &Value,
@@ -630,7 +639,25 @@ fn strip_rejected_optional_fields(
                 obj.remove("max_output_tokens");
                 changed = true;
             }
-            if obj.contains_key("reasoning")
+            // Step down high-ceiling effort (`ultra -> max -> xhigh -> high`) before stripping `reasoning` entirely
+            let mut stepped_down_effort = false;
+            if let Some(r_obj) = obj.get_mut("reasoning").and_then(Value::as_object_mut) {
+                if let Some(cur_eff) = r_obj.get("effort").and_then(Value::as_str) {
+                    let eff_rejected = lower.contains("effort")
+                        || lower.contains(&cur_eff.to_ascii_lowercase())
+                        || lower.contains("invalid_enum_value")
+                        || lower.contains("not one of");
+                    if eff_rejected {
+                        if let Some(next_eff) = step_down_wire_effort(cur_eff) {
+                            r_obj.insert("effort".to_string(), json!(next_eff));
+                            stepped_down_effort = true;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if !stepped_down_effort
+                && obj.contains_key("reasoning")
                 && (lower.contains("reasoning")
                     || lower.contains("effort")
                     || (!changed
@@ -664,7 +691,35 @@ fn strip_rejected_optional_fields(
                 obj.remove("thinking");
                 changed = true;
             }
-            if obj.contains_key("reasoning_effort")
+            if obj.contains_key("enable_thinking")
+                && (lower.contains("enable_thinking")
+                    || lower.contains("thinking")
+                    || (!changed && generic_param_reject))
+            {
+                obj.remove("enable_thinking");
+                changed = true;
+            }
+            let mut stepped_down_chat_effort = false;
+            if let Some(cur_eff) = obj
+                .get("reasoning_effort")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+            {
+                let eff_rejected = lower.contains("reasoning_effort")
+                    || lower.contains("effort")
+                    || lower.contains(&cur_eff.to_ascii_lowercase())
+                    || lower.contains("invalid_enum_value")
+                    || lower.contains("not one of");
+                if eff_rejected {
+                    if let Some(next_eff) = step_down_wire_effort(&cur_eff) {
+                        obj.insert("reasoning_effort".to_string(), json!(next_eff));
+                        stepped_down_chat_effort = true;
+                        changed = true;
+                    }
+                }
+            }
+            if !stepped_down_chat_effort
+                && obj.contains_key("reasoning_effort")
                 && (lower.contains("reasoning_effort")
                     || lower.contains("reasoning")
                     || (!changed && generic_param_reject))
@@ -691,13 +746,24 @@ fn strip_rejected_optional_fields(
             }
         }
         WireProtocol::AnthropicMessages => {
+            if obj.contains_key("output_config")
+                && (lower.contains("output_config")
+                    || lower.contains("effort")
+                    || lower.contains("unsupported")
+                    || lower.contains("unknown"))
+            {
+                obj.remove("output_config");
+                changed = true;
+            }
             if obj.contains_key("thinking")
                 && (lower.contains("thinking")
+                    || lower.contains("adaptive")
                     || lower.contains("budget_tokens")
                     || lower.contains("unsupported")
                     || lower.contains("unknown"))
             {
                 obj.remove("thinking");
+                obj.remove("output_config");
                 obj.insert("max_tokens".to_string(), json!(8192));
                 changed = true;
             }
@@ -1081,6 +1147,7 @@ fn extract_per_model_capability(item: &Value) -> Option<PerModelCapability> {
             reasoning_efforts,
             supports_vision,
             supports_tools,
+            ..Default::default()
         })
     }
 }

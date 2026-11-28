@@ -520,26 +520,30 @@ pub fn default_provider_templates() -> Vec<ProviderProfile> {
             is_local_loopback: false,
             models: vec![
                 ModelOption {
+                    id: "gpt-6.2-astra".into(),
+                    label: "GPT-6.2 Astra".into(),
+                },
+                ModelOption {
+                    id: "gpt-6.2-sol".into(),
+                    label: "GPT-6.2 Sol".into(),
+                },
+                ModelOption {
+                    id: "gpt-5.5".into(),
+                    label: "GPT-5.5".into(),
+                },
+                ModelOption {
                     id: "gpt-5.4".into(),
                     label: "GPT-5.4".into(),
                 },
-                ModelOption {
-                    id: "gpt-5.4-mini".into(),
-                    label: "GPT-5.4 Mini".into(),
-                },
-                ModelOption {
-                    id: "o4-mini".into(),
-                    label: "o4-mini".into(),
-                },
             ],
-            default_model: "gpt-5.4".into(),
+            default_model: "gpt-6.2-sol".into(),
             external_consent_granted: false,
             verified_at: None,
             capabilities: ModelCapabilities {
                 supports_tools: true,
                 supports_vision: true,
                 supports_reasoning: true,
-                context_window: Some(400_000),
+                context_window: None,
                 ..Default::default()
             },
         },
@@ -552,22 +556,30 @@ pub fn default_provider_templates() -> Vec<ProviderProfile> {
             is_local_loopback: false,
             models: vec![
                 ModelOption {
+                    id: "claude-sonnet-4-6".into(),
+                    label: "Claude Sonnet 4.6".into(),
+                },
+                ModelOption {
+                    id: "claude-opus-4-6".into(),
+                    label: "Claude Opus 4.6".into(),
+                },
+                ModelOption {
+                    id: "claude-opus-5-5".into(),
+                    label: "Claude Opus 5.5".into(),
+                },
+                ModelOption {
                     id: "claude-sonnet-4-5".into(),
                     label: "Claude Sonnet 4.5".into(),
                 },
-                ModelOption {
-                    id: "claude-opus-4-5".into(),
-                    label: "Claude Opus 4.5".into(),
-                },
             ],
-            default_model: "claude-sonnet-4-5".into(),
+            default_model: "claude-sonnet-4-6".into(),
             external_consent_granted: false,
             verified_at: None,
             capabilities: ModelCapabilities {
                 supports_tools: true,
                 supports_vision: true,
                 supports_reasoning: true,
-                context_window: Some(200_000),
+                context_window: None,
                 ..Default::default()
             },
         },
@@ -580,22 +592,30 @@ pub fn default_provider_templates() -> Vec<ProviderProfile> {
             is_local_loopback: false,
             models: vec![
                 ModelOption {
+                    id: "deepseek-v4-pro".into(),
+                    label: "DeepSeek V4 Pro".into(),
+                },
+                ModelOption {
+                    id: "deepseek-flash".into(),
+                    label: "DeepSeek V4.1 Flash".into(),
+                },
+                ModelOption {
                     id: "deepseek-chat".into(),
-                    label: "DeepSeek V3".into(),
+                    label: "DeepSeek V3.2".into(),
                 },
                 ModelOption {
                     id: "deepseek-reasoner".into(),
                     label: "DeepSeek R1".into(),
                 },
             ],
-            default_model: "deepseek-chat".into(),
+            default_model: "deepseek-v4-pro".into(),
             external_consent_granted: false,
             verified_at: None,
             capabilities: ModelCapabilities {
                 supports_tools: true,
                 supports_vision: false,
                 supports_reasoning: true,
-                context_window: Some(128_000),
+                context_window: None,
                 ..Default::default()
             },
         },
@@ -608,22 +628,26 @@ pub fn default_provider_templates() -> Vec<ProviderProfile> {
             is_local_loopback: false,
             models: vec![
                 ModelOption {
+                    id: "openai/gpt-6.2-sol".into(),
+                    label: "OpenRouter · GPT-6.2 Sol".into(),
+                },
+                ModelOption {
+                    id: "anthropic/claude-sonnet-4-6".into(),
+                    label: "OpenRouter · Claude Sonnet 4.6".into(),
+                },
+                ModelOption {
                     id: "openai/gpt-5.4".into(),
                     label: "OpenRouter · GPT-5.4".into(),
                 },
-                ModelOption {
-                    id: "anthropic/claude-sonnet-4.5".into(),
-                    label: "OpenRouter · Claude Sonnet 4.5".into(),
-                },
             ],
-            default_model: "openai/gpt-5.4".into(),
+            default_model: "openai/gpt-6.2-sol".into(),
             external_consent_granted: false,
             verified_at: None,
             capabilities: ModelCapabilities {
                 supports_tools: true,
                 supports_vision: true,
                 supports_reasoning: true,
-                context_window: Some(200_000),
+                context_window: None,
                 ..Default::default()
             },
         },

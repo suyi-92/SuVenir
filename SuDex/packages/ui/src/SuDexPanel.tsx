@@ -22,6 +22,7 @@ import {
   PanelRight,
   Plus,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
   Settings,
@@ -35,6 +36,7 @@ import {
   Terminal,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   Badge,
@@ -82,7 +84,9 @@ import {
   formatModelDisplayLabel,
   formatProviderGroupHeader,
   getModelReasoningMenuMeta,
+  resolveCompatibleReasoningEffort,
   resolveModelCapabilities,
+  type ReasoningMenuOptionMeta,
 } from './modelCapabilities.ts';
 import { normalizeWorkspaceKey } from './workspacePath.ts';
 import type {
@@ -231,11 +235,13 @@ const REASONING_EFFORT_OPTIONS: ReadonlyArray<{
 }> = [
   { value: 'auto', label: '自动', shortLabel: '自动' },
   { value: 'none', label: '不思考', shortLabel: '关闭' },
-  { value: 'minimal', label: '极简', shortLabel: '极简' },
+  { value: 'minimal', label: '极速', shortLabel: '极速' },
   { value: 'low', label: '低', shortLabel: '低' },
   { value: 'medium', label: '中', shortLabel: '中' },
   { value: 'high', label: '高', shortLabel: '高' },
   { value: 'xhigh', label: '极高', shortLabel: '极高' },
+  { value: 'max', label: 'Max', shortLabel: 'Max' },
+  { value: 'ultra', label: 'Ultra', shortLabel: 'Ultra' },
 ];
 
 const APPROVAL_MODE_OPTIONS: ReadonlyArray<{
@@ -298,8 +304,12 @@ const PROVIDER_PRESETS: ReadonlyArray<ProviderPreset> = [
     name: 'OpenAI 兼容中转',
     protocol: 'openAiResponses',
     endpoint: 'https://api.openai.com/v1',
-    models: [{ id: 'gpt-5.4', label: 'GPT-5.4' }],
-    defaultModel: 'gpt-5.4',
+    models: [
+      { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' },
+      { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra' },
+      { id: 'gpt-5.5', label: 'GPT-5.5' },
+    ],
+    defaultModel: 'gpt-6.2-sol',
   },
   {
     id: 'deepseek-preset',
@@ -308,20 +318,55 @@ const PROVIDER_PRESETS: ReadonlyArray<ProviderPreset> = [
     protocol: 'openAiChatCompletions',
     endpoint: 'https://api.deepseek.com/v1',
     models: [
-      { id: 'deepseek-chat', label: 'DeepSeek V3' },
+      { id: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro' },
+      { id: 'deepseek-flash', label: 'DeepSeek V4.1 Flash' },
+      { id: 'deepseek-chat', label: 'DeepSeek V3.2' },
       { id: 'deepseek-reasoner', label: 'DeepSeek R1' },
     ],
-    defaultModel: 'deepseek-chat',
+    defaultModel: 'deepseek-v4-pro',
     capabilities: {
       supportsTools: true,
       supportsVision: false,
       supportsReasoning: true,
-      contextWindow: 128_000,
+      contextWindow: null,
       compat: {
         supportsDeveloperRole: false,
         maxTokensField: 'maxTokens',
         thinkingFormat: 'deepSeekThinking',
       },
+    },
+  },
+  {
+    id: 'gemini-preset',
+    buttonLabel: 'Google Gemini',
+    name: 'Google Gemini',
+    protocol: 'openAiChatCompletions',
+    endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    models: [
+      { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro Preview' },
+      { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash' },
+    ],
+    defaultModel: 'gemini-3.1-pro-preview',
+    capabilities: {
+      supportsTools: true,
+      supportsVision: true,
+      supportsReasoning: true,
+      contextWindow: null,
+    },
+  },
+  {
+    id: 'grok-preset',
+    buttonLabel: 'xAI Grok',
+    name: 'xAI Grok',
+    protocol: 'openAiResponses',
+    endpoint: 'https://api.x.ai/v1',
+    models: [{ id: 'grok-4.7', label: 'Grok 4.7' }],
+    defaultModel: 'grok-4.7',
+    capabilities: {
+      supportsTools: true,
+      supportsVision: true,
+      supportsReasoning: true,
+      contextWindow: null,
     },
   },
   {
@@ -331,18 +376,19 @@ const PROVIDER_PRESETS: ReadonlyArray<ProviderPreset> = [
     protocol: 'openAiChatCompletions',
     endpoint: 'https://api.moonshot.cn/v1',
     models: [
-      { id: 'kimi-k2-0905-preview', label: 'Kimi K2' },
+      { id: 'kimi-k3', label: 'Kimi K3' },
+      { id: 'kimi-k2.6', label: 'Kimi K2.6' },
       { id: 'kimi-k2-thinking', label: 'Kimi K2 Thinking' },
     ],
-    defaultModel: 'kimi-k2-0905-preview',
+    defaultModel: 'kimi-k3',
     capabilities: {
       supportsTools: true,
       supportsVision: false,
-      supportsReasoning: true,
-      contextWindow: 256_000,
+      supportsReasoning: false,
+      contextWindow: null,
       compat: {
         supportsDeveloperRole: false,
-        maxTokensField: 'maxTokens',
+        maxTokensField: 'maxCompletionTokens',
       },
     },
   },
@@ -353,15 +399,15 @@ const PROVIDER_PRESETS: ReadonlyArray<ProviderPreset> = [
     protocol: 'openAiChatCompletions',
     endpoint: 'https://open.bigmodel.cn/api/paas/v4',
     models: [
+      { id: 'glm-4.6', label: 'GLM-4.6' },
       { id: 'glm-4.5', label: 'GLM-4.5' },
-      { id: 'glm-4.5-air', label: 'GLM-4.5 Air' },
     ],
-    defaultModel: 'glm-4.5',
+    defaultModel: 'glm-4.6',
     capabilities: {
       supportsTools: true,
       supportsVision: false,
-      supportsReasoning: true,
-      contextWindow: 128_000,
+      supportsReasoning: false,
+      contextWindow: null,
       compat: {
         supportsDeveloperRole: false,
         maxTokensField: 'maxTokens',
@@ -375,15 +421,17 @@ const PROVIDER_PRESETS: ReadonlyArray<ProviderPreset> = [
     protocol: 'openAiChatCompletions',
     endpoint: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     models: [
+      { id: 'qwen4-max', label: 'Qwen4 Max' },
+      { id: 'qwen3.8-max', label: 'Qwen3.8 Max' },
+      { id: 'qwen3-coder-flash', label: 'Qwen3 Coder Flash' },
       { id: 'qwen3-coder-plus', label: 'Qwen3 Coder Plus' },
-      { id: 'qwq-plus', label: 'QwQ Plus' },
     ],
-    defaultModel: 'qwen3-coder-plus',
+    defaultModel: 'qwen4-max',
     capabilities: {
       supportsTools: true,
       supportsVision: false,
       supportsReasoning: true,
-      contextWindow: 128_000,
+      contextWindow: null,
       compat: {
         supportsDeveloperRole: false,
         maxTokensField: 'maxTokens',
@@ -397,15 +445,15 @@ const PROVIDER_PRESETS: ReadonlyArray<ProviderPreset> = [
     protocol: 'openAiChatCompletions',
     endpoint: 'https://api.siliconflow.cn/v1',
     models: [
-      { id: 'deepseek-ai/DeepSeek-V3', label: 'DeepSeek V3' },
+      { id: 'deepseek-ai/deepseek-v4-pro', label: 'DeepSeek V4 Pro' },
       { id: 'deepseek-ai/DeepSeek-R1', label: 'DeepSeek R1' },
     ],
-    defaultModel: 'deepseek-ai/DeepSeek-V3',
+    defaultModel: 'deepseek-ai/deepseek-v4-pro',
     capabilities: {
       supportsTools: true,
       supportsVision: false,
       supportsReasoning: true,
-      contextWindow: 128_000,
+      contextWindow: null,
       compat: {
         supportsDeveloperRole: false,
         maxTokensField: 'maxTokens',
@@ -419,10 +467,10 @@ const PROVIDER_PRESETS: ReadonlyArray<ProviderPreset> = [
     protocol: 'openAiChatCompletions',
     endpoint: 'https://openrouter.ai/api/v1',
     models: [
-      { id: 'openai/gpt-5.4', label: 'GPT-5.4' },
-      { id: 'anthropic/claude-sonnet-4.5', label: 'Claude Sonnet 4.5' },
+      { id: 'openai/gpt-6.2-sol', label: 'GPT-6.2 Sol' },
+      { id: 'anthropic/claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
     ],
-    defaultModel: 'openai/gpt-5.4',
+    defaultModel: 'openai/gpt-6.2-sol',
   },
 ];
 
@@ -433,6 +481,7 @@ const CONTEXT_WINDOW_QUICK_PRESETS: ReadonlyArray<{ value: number | null; label:
   { value: 200_000, label: '200K' },
   { value: 256_000, label: '256K' },
   { value: 400_000, label: '400K' },
+  { value: 475_000, label: '475K' },
   { value: 1_000_000, label: '1M' },
 ];
 
@@ -877,26 +926,328 @@ function ContextRingIcon({ percent }: { percent: number }) {
   );
 }
 
-function formatModelCapabilityBadgeText(
+type ModelCapabilityTagTone =
+  | 'context'
+  | 'input'
+  | 'reasoning'
+  | 'vision'
+  | 'warning'
+  | 'danger';
+
+interface ModelCapabilityTagItem {
+  key: string;
+  label: string;
+  tone: ModelCapabilityTagTone;
+}
+
+function getModelCapabilityTags(
   protocol: WireProtocol,
   modelId: string,
   caps?: ModelCapabilities | null,
-): string {
+): ModelCapabilityTagItem[] {
   const resolved = resolveModelCapabilities(protocol, modelId, caps);
-  const parts = [formatContextWindowShort(resolved.contextWindow)];
+  const tags: ModelCapabilityTagItem[] = [
+    {
+      key: 'context',
+      label: formatContextWindowShort(resolved.contextWindow),
+      tone: 'context',
+    },
+  ];
+  if (resolved.maxInputTokens && resolved.maxInputTokens < resolved.contextWindow) {
+    tags.push({
+      key: 'input',
+      label: `入 ${formatContextWindowShort(resolved.maxInputTokens)}`,
+      tone: 'input',
+    });
+  }
   if (resolved.supportsReasoning) {
-    if (resolved.reasoningEfforts.includes('xhigh')) {
-      parts.push('思考 · 支持极高');
+    let reasoningLabel = '思考 · 多档';
+    if (resolved.reasoningMode === 'binaryToggle') {
+      reasoningLabel = '思考开关';
+    } else if (resolved.reasoningEfforts.includes('ultra')) {
+      reasoningLabel = '思考 · Ultra';
+    } else if (resolved.reasoningEfforts.includes('max')) {
+      reasoningLabel = '思考 · Max';
+    } else if (resolved.reasoningEfforts.includes('xhigh')) {
+      reasoningLabel = '思考 · 极高';
     } else if (resolved.reasoningEfforts.length <= 1) {
-      parts.push('内置思考');
-    } else {
-      parts.push('思考 · 低/中/高');
+      reasoningLabel = '内置思考';
     }
+    tags.push({
+      key: 'reasoning',
+      label: reasoningLabel,
+      tone: 'reasoning',
+    });
   }
   if (resolved.supportsVision) {
-    parts.push('视觉');
+    tags.push({
+      key: 'vision',
+      label: '视觉',
+      tone: 'vision',
+    });
   }
-  return parts.join(' · ');
+  if (resolved.lifecycle === 'shutdown') {
+    tags.push({
+      key: 'lifecycle',
+      label: '已停用',
+      tone: 'danger',
+    });
+  } else if (resolved.lifecycle === 'deprecated') {
+    tags.push({
+      key: 'lifecycle',
+      label: '旧版',
+      tone: 'warning',
+    });
+  }
+  return tags;
+}
+
+function isProviderConfiguredForSelector(p: ProviderProfile): boolean {
+  if (p.models.length === 0) return false;
+  if (p.hasApiKey) return true;
+  if (p.isLocalLoopback) {
+    return p.verifiedAt !== null || p.id !== 'ollama';
+  }
+  return false;
+}
+
+function CodexReasoningSlider({
+  options,
+  defaultSliderValue,
+  effectiveValue,
+  modelDisplayLabel,
+  onSelectEffort,
+  onSwitchToModelPicker,
+}: {
+  options: ReasoningMenuOptionMeta[];
+  defaultSliderValue: ReasoningEffort;
+  effectiveValue: ReasoningEffort;
+  modelDisplayLabel: string;
+  onSelectEffort: (next: ReasoningEffort, opts?: { keepOpen?: boolean }) => void;
+  onSwitchToModelPicker: () => void;
+}) {
+  const trackRef = React.useRef<HTMLDivElement | null>(null);
+  const draggingRef = React.useRef(false);
+
+  const concreteStops = React.useMemo(
+    () => options.filter((o) => o.value !== 'auto'),
+    [options],
+  );
+  const hasAutoOption = React.useMemo(
+    () => options.some((o) => o.value === 'auto'),
+    [options],
+  );
+
+  const activeStopIndex = React.useMemo(() => {
+    if (concreteStops.length === 0) return 0;
+    const targetVal = effectiveValue === 'auto' ? defaultSliderValue : effectiveValue;
+    const found = concreteStops.findIndex((s) => s.value === targetVal);
+    if (found >= 0) return found;
+    return Math.floor(concreteStops.length / 2);
+  }, [concreteStops, defaultSliderValue, effectiveValue]);
+
+  const activeStop = concreteStops[activeStopIndex] ?? options[0];
+  const isAutoMode = effectiveValue === 'auto';
+  const isOffMode = activeStop?.value === 'none' && !isAutoMode;
+  const isElevated =
+    activeStop?.value === 'high' ||
+    activeStop?.value === 'xhigh' ||
+    activeStop?.value === 'max' ||
+    activeStop?.value === 'ultra';
+  const isSparkleTier =
+    activeStop?.value === 'high' ||
+    activeStop?.value === 'xhigh' ||
+    activeStop?.value === 'max' ||
+    activeStop?.value === 'ultra';
+
+  const ratio =
+    concreteStops.length > 1 ? activeStopIndex / (concreteStops.length - 1) : 1;
+
+  const commitClientX = React.useCallback(
+    (clientX: number) => {
+      const el = trackRef.current;
+      if (!el || concreteStops.length <= 1) return;
+      const rect = el.getBoundingClientRect();
+      const usableWidth = Math.max(1, rect.width - 28);
+      const rawRatio = Math.min(1, Math.max(0, (clientX - rect.left - 14) / usableWidth));
+      const nextIdx = Math.round(rawRatio * (concreteStops.length - 1));
+      const target = concreteStops[nextIdx];
+      if (target && target.value !== effectiveValue) {
+        onSelectEffort(target.value, { keepOpen: true });
+      }
+    },
+    [concreteStops, effectiveValue, onSelectEffort],
+  );
+
+  const handleTrackPointerDown = React.useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if ((e.target as HTMLElement).closest('button')) {
+        // Direct click on a step button is handled by its own onClick, while still allowing drag
+        draggingRef.current = true;
+        return;
+      }
+      e.preventDefault();
+      draggingRef.current = true;
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+      commitClientX(e.clientX);
+    },
+    [commitClientX],
+  );
+
+  const handleTrackPointerMove = React.useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!draggingRef.current || (e.buttons & 1) === 0) {
+        draggingRef.current = false;
+        return;
+      }
+      commitClientX(e.clientX);
+    },
+    [commitClientX],
+  );
+
+  const handleTrackPointerUp = React.useCallback(() => {
+    draggingRef.current = false;
+  }, []);
+
+  const handleSliderKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (concreteStops.length <= 1) return;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const next = concreteStops[Math.min(concreteStops.length - 1, activeStopIndex + 1)];
+        if (next) onSelectEffort(next.value, { keepOpen: true });
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        const prev = concreteStops[Math.max(0, activeStopIndex - 1)];
+        if (prev) onSelectEffort(prev.value, { keepOpen: true });
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        const first = concreteStops[0];
+        if (first) onSelectEffort(first.value, { keepOpen: true });
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        const last = concreteStops[concreteStops.length - 1];
+        if (last) onSelectEffort(last.value, { keepOpen: true });
+      }
+    },
+    [activeStopIndex, concreteStops, onSelectEffort],
+  );
+
+  const headerTitle = activeStop ? activeStop.sliderTitle : 'Auto';
+
+  return (
+    <div
+      className="sudex-codex-effort-card"
+      data-testid="sudex-reasoning-popover"
+      onKeyDown={handleSliderKeyDown}
+    >
+      <div className="sudex-codex-effort-head">
+        <span
+          className="sudex-codex-effort-zap"
+          data-active={!isOffMode ? 'true' : undefined}
+          data-elevated={isElevated ? 'true' : undefined}
+          aria-hidden="true"
+        >
+          <Zap size={14} strokeWidth={2} fill={!isOffMode ? 'currentColor' : 'none'} />
+        </span>
+
+        <div className="sudex-codex-effort-center">
+          <div
+            className="sudex-codex-effort-title"
+            data-elevated={isElevated ? 'true' : undefined}
+            data-off={isOffMode ? 'true' : undefined}
+          >
+            <span>{headerTitle}</span>
+            {isAutoMode ? <span className="sudex-codex-effort-auto-tag">默认</span> : null}
+          </div>
+          <button
+            type="button"
+            className="sudex-codex-effort-model-btn"
+            onClick={onSwitchToModelPicker}
+            data-testid="sudex-reasoning-switch-model"
+          >
+            <span>{modelDisplayLabel}</span>
+            <ChevronRight size={11.5} strokeWidth={2} aria-hidden="true" />
+          </button>
+        </div>
+
+        {hasAutoOption ? (
+          <button
+            type="button"
+            className="sudex-codex-effort-reset"
+            data-active={!isAutoMode ? 'true' : undefined}
+            aria-label="恢复默认思考强度"
+            onClick={() => onSelectEffort('auto', { keepOpen: true })}
+            data-testid="sudex-reasoning-opt-auto"
+          >
+            <RotateCcw size={13.5} strokeWidth={1.9} aria-hidden="true" />
+          </button>
+        ) : (
+          <span className="sudex-codex-effort-spacer" aria-hidden="true" />
+        )}
+      </div>
+
+      <div
+        ref={trackRef}
+        className="sudex-codex-slider-track"
+        role="group"
+        aria-label="思考强度档位滑块"
+        onPointerDown={handleTrackPointerDown}
+        onPointerMove={handleTrackPointerMove}
+        onPointerUp={handleTrackPointerUp}
+        onPointerCancel={handleTrackPointerUp}
+      >
+        <div
+          className="sudex-codex-slider-fill"
+          data-off={isOffMode ? 'true' : undefined}
+          data-sparkle={isSparkleTier ? 'true' : undefined}
+          style={{
+            width: isOffMode ? '28px' : `calc(28px + ${ratio} * (100% - 28px))`,
+          }}
+          aria-hidden="true"
+        />
+
+        {concreteStops.map((stop, idx) => {
+          const stopRatio =
+            concreteStops.length > 1 ? idx / (concreteStops.length - 1) : 1;
+          const isSelected = !isAutoMode
+            ? effectiveValue === stop.value
+            : idx === activeStopIndex;
+          const isCoveredByFill = !isOffMode && idx <= activeStopIndex;
+          return (
+            <button
+              key={stop.value}
+              type="button"
+              className="sudex-codex-slider-stop"
+              aria-label={stop.label}
+              aria-pressed={effectiveValue === stop.value}
+              data-active={isSelected ? 'true' : undefined}
+              style={{
+                left: `calc(14px + ${stopRatio} * (100% - 28px))`,
+              }}
+              onClick={() => onSelectEffort(stop.value, { keepOpen: true })}
+              data-testid={`sudex-reasoning-opt-${stop.value}`}
+            >
+              <span
+                className="sudex-codex-slider-dot"
+                data-covered={isCoveredByFill ? 'true' : undefined}
+                data-thumb={idx === activeStopIndex ? 'true' : undefined}
+                aria-hidden="true"
+              />
+            </button>
+          );
+        })}
+
+        <div
+          className="sudex-codex-slider-thumb"
+          style={{
+            left: `calc(1px + ${ratio} * (100% - 28px))`,
+          }}
+          aria-hidden="true"
+        />
+      </div>
+    </div>
+  );
 }
 
 export function SuDexPanel({
@@ -1903,10 +2254,16 @@ export function SuDexPanel({
   }, [snapshot]);
 
   const effectiveProviderId = snapshot ? snapshot.activeProviderId : draftProviderId;
-  const activeProvider = React.useMemo(
-    () => providers.find((p) => p.id === effectiveProviderId) ?? providers[0] ?? null,
-    [effectiveProviderId, providers],
-  );
+  const activeProvider = React.useMemo(() => {
+    const exact = providers.find((p) => p.id === effectiveProviderId) ?? null;
+    if (snapshot) {
+      return exact ?? providers.find(isProviderConfiguredForSelector) ?? providers[0] ?? null;
+    }
+    if (exact && isProviderConfiguredForSelector(exact)) {
+      return exact;
+    }
+    return providers.find(isProviderConfiguredForSelector) ?? exact ?? providers[0] ?? null;
+  }, [effectiveProviderId, providers, snapshot]);
 
   const activeModelId = snapshot
     ? snapshot.activeModelId
@@ -1949,14 +2306,16 @@ export function SuDexPanel({
     if (allowedReasoningOptions.some((o) => o.value === reasoningEffort)) {
       return reasoningEffort;
     }
-    if (
-      reasoningEffort === 'xhigh' &&
-      allowedReasoningOptions.some((o) => o.value === 'high')
-    ) {
-      return 'high';
+    const compat = resolveCompatibleReasoningEffort(
+      reasoningEffort,
+      activeModelId,
+      activeModelCaps,
+    );
+    if (allowedReasoningOptions.some((o) => o.value === compat)) {
+      return compat;
     }
     return allowedReasoningOptions[0]?.value ?? 'auto';
-  }, [allowedReasoningOptions, reasoningEffort]);
+  }, [activeModelCaps, activeModelId, allowedReasoningOptions, reasoningEffort]);
 
   const currentModelDisplay = React.useMemo(() => {
     if (!activeProvider) return '选择模型';
@@ -2934,6 +3293,18 @@ export function SuDexPanel({
   const handleSelectModel = React.useCallback(
     async (providerId: string, modelId: string) => {
       setModelPopoverOpen(false);
+      const nextProv = providers.find((p) => p.id === providerId) ?? null;
+      const nextCaps = nextProv
+        ? resolveModelCapabilities(nextProv.protocol, modelId, nextProv.capabilities)
+        : null;
+      const reconciledEffort =
+        reasoningEffort !== 'auto'
+          ? resolveCompatibleReasoningEffort(reasoningEffort, modelId, nextCaps)
+          : 'auto';
+      if (reconciledEffort !== reasoningEffort) {
+        setReasoningEffort(reconciledEffort);
+      }
+
       if (!snapshot) {
         setDraftProviderId(providerId);
         setDraftModelId(modelId);
@@ -2947,12 +3318,19 @@ export function SuDexPanel({
           providerId,
           modelId,
         });
+        let latestSnap = res.snapshot;
+        if (reconciledEffort !== reasoningEffort && client.updateThreadSettings) {
+          latestSnap = await client.updateThreadSettings({
+            threadId: targetThreadId,
+            reasoningEffort: reconciledEffort,
+          });
+        }
         onThreadsChangedRef.current?.();
         if (activeThreadIdRef.current !== targetThreadId) {
           return;
         }
-        latestSeqRef.current = Math.max(latestSeqRef.current, res.snapshot.latestSeq);
-        setSnapshot(res.snapshot);
+        latestSeqRef.current = Math.max(latestSeqRef.current, latestSnap.latestSeq);
+        setSnapshot(latestSnap);
         setPendingConsent(null);
       } catch (err) {
         if (activeThreadIdRef.current === targetThreadId) {
@@ -2963,12 +3341,14 @@ export function SuDexPanel({
         }
       }
     },
-    [client, snapshot],
+    [client, providers, reasoningEffort, snapshot],
   );
 
   const handleSelectReasoningEffort = React.useCallback(
-    async (nextEffort: ReasoningEffort) => {
-      setReasoningPopoverOpen(false);
+    async (nextEffort: ReasoningEffort, opts?: { keepOpen?: boolean }) => {
+      if (!opts?.keepOpen) {
+        setReasoningPopoverOpen(false);
+      }
       const prevEffort = reasoningEffort;
       setReasoningEffort(nextEffort);
       if (snapshot && client.updateThreadSettings) {
@@ -3274,7 +3654,7 @@ export function SuDexPanel({
 
   const groupedModelSections = React.useMemo(() => {
     return providers
-      .filter((p) => p.models.length > 0)
+      .filter((p) => isProviderConfiguredForSelector(p))
       .map((p) => ({
         providerId: p.id,
         groupTitle: formatProviderGroupHeader(p.name),
@@ -5204,33 +5584,42 @@ export function SuDexPanel({
                     data-testid="sudex-model-popover"
                   >
                     <div className="sudex-picker-popover-head">选择模型</div>
-                    <div className="sudex-model-popover-scroll sk-scroll">
-                      {groupedModelSections.map((sec) => (
-                        <div key={sec.providerId} className="sudex-picker-group">
-                          <div className="sudex-picker-group-label">{sec.groupTitle}</div>
-                          <div className="sudex-picker-group-items">
-                            {sec.models.map((m) => (
-                              <button
-                                key={`${sec.providerId}:${m.id}`}
-                                type="button"
-                                role="menuitem"
-                                className="sudex-picker-option-row"
-                                data-active={m.isCurrent ? 'true' : undefined}
-                                onClick={() => void handleSelectModel(sec.providerId, m.id)}
-                                data-testid={`sudex-model-opt-${sec.providerId}-${m.id}`}
-                              >
-                                <span className="sudex-picker-option-label">
-                                  {m.displayLabel}
-                                </span>
-                                <span className="sudex-picker-option-check" aria-hidden="true">
-                                  {m.isCurrent ? <Check size={13.5} strokeWidth={2} /> : null}
-                                </span>
-                              </button>
-                            ))}
+                    {groupedModelSections.length > 0 ? (
+                      <div className="sudex-model-popover-scroll sk-scroll">
+                        {groupedModelSections.map((sec) => (
+                          <div key={sec.providerId} className="sudex-picker-group">
+                            <div className="sudex-picker-group-label">{sec.groupTitle}</div>
+                            <div className="sudex-picker-group-items">
+                              {sec.models.map((m) => (
+                                <button
+                                  key={`${sec.providerId}:${m.id}`}
+                                  type="button"
+                                  role="menuitem"
+                                  className="sudex-picker-option-row"
+                                  data-active={m.isCurrent ? 'true' : undefined}
+                                  onClick={() => void handleSelectModel(sec.providerId, m.id)}
+                                  data-testid={`sudex-model-opt-${sec.providerId}-${m.id}`}
+                                >
+                                  <span className="sudex-picker-option-label">
+                                    {m.displayLabel}
+                                  </span>
+                                  <span className="sudex-picker-option-check" aria-hidden="true">
+                                    {m.isCurrent ? <Check size={13.5} strokeWidth={2} /> : null}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
                           </div>
-                        </div>
-                      ))}
-                    </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div
+                        className="sudex-model-popover-empty"
+                        data-testid="sudex-model-popover-empty"
+                      >
+                        尚未配置可用模型
+                      </div>
+                    )}
                     <div className="sudex-picker-divider" role="separator" />
                     <button
                       type="button"
@@ -5268,37 +5657,18 @@ export function SuDexPanel({
                       </Button>
                     }
                   >
-                    <div
-                      className="sudex-reasoning-popover-body"
-                      role="menu"
-                      aria-label={reasoningMenuMeta?.heading ?? '思考强度'}
-                      data-testid="sudex-reasoning-popover"
-                    >
-                      <div className="sudex-picker-popover-head">
-                        {reasoningMenuMeta?.heading ?? '思考强度'}
-                      </div>
-                      <div className="sudex-picker-group-items">
-                        {allowedReasoningOptions.map((opt) => {
-                          const isSelected = effectiveReasoningEffort === opt.value;
-                          return (
-                            <button
-                              key={opt.value}
-                              type="button"
-                              role="menuitem"
-                              className="sudex-picker-option-row"
-                              data-active={isSelected ? 'true' : undefined}
-                              onClick={() => void handleSelectReasoningEffort(opt.value)}
-                              data-testid={`sudex-reasoning-opt-${opt.value}`}
-                            >
-                              <span className="sudex-picker-option-label">{opt.label}</span>
-                              <span className="sudex-picker-option-check" aria-hidden="true">
-                                {isSelected ? <Check size={13.5} strokeWidth={2} /> : null}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
+                    <CodexReasoningSlider
+                      options={allowedReasoningOptions}
+                      defaultSliderValue={reasoningMenuMeta?.defaultSliderValue ?? 'medium'}
+                      effectiveValue={effectiveReasoningEffort}
+                      modelDisplayLabel={currentModelDisplay}
+                      onSelectEffort={(next, opts) => void handleSelectReasoningEffort(next, opts)}
+                      onSwitchToModelPicker={() => {
+                        setReasoningPopoverOpen(false);
+                        void refreshProvidersFromHost();
+                        setModelPopoverOpen(true);
+                      }}
+                    />
                   </Popover>
                 ) : (
                   <Tooltip content="当前模型固定启用深度思考推理">
@@ -7291,12 +7661,23 @@ export function SuDexPanel({
                                             <Text size="small">
                                               {formatModelDisplayLabel(m.id, m.label)}
                                             </Text>
-                                            <span className="sudex-model-cap-hint">
-                                              {formatModelCapabilityBadgeText(
+                                            <span
+                                              className="sudex-model-cap-tags"
+                                              data-testid={`sudex-model-cap-tags-${m.id}`}
+                                            >
+                                              {getModelCapabilityTags(
                                                 formProtocol,
                                                 m.id,
                                                 formCapabilities,
-                                              )}
+                                              ).map((tag) => (
+                                                <span
+                                                  key={tag.key}
+                                                  className="sudex-model-cap-tag"
+                                                  data-tone={tag.tone}
+                                                >
+                                                  {tag.label}
+                                                </span>
+                                              ))}
                                             </span>
                                             {explicitCap ? (
                                               <Badge tone="accent">已定制</Badge>
@@ -7598,7 +7979,7 @@ export function SuDexPanel({
                                           ...cur,
                                           maxOutputTokens:
                                             num && Number.isFinite(num) && num > 0
-                                              ? Math.min(262_144, num)
+                                              ? Math.min(1_048_576, num)
                                               : null,
                                         }));
                                       }}

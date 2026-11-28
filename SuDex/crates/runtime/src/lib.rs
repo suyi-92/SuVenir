@@ -489,7 +489,7 @@ impl RuntimeCoordState {
             self.edit_blobs.as_ref(),
         );
 
-        let default_context_window = self
+        let resolved_caps = self
             .store
             .get_provider(&snapshot.active_provider_id, secrets)
             .ok()
@@ -500,7 +500,6 @@ impl RuntimeCoordState {
                     &snapshot.active_model_id,
                     Some(&p.capabilities),
                 )
-                .context_window
             })
             .unwrap_or_else(|| {
                 sudex_protocol::resolve_model_capabilities(
@@ -508,18 +507,15 @@ impl RuntimeCoordState {
                     &snapshot.active_model_id,
                     None,
                 )
-                .context_window
             });
+        let default_context_window = resolved_caps.context_window;
         let row_opt = self.store.get_thread_row(&snapshot.id).ok().flatten();
-        let context_window = row_opt
-            .as_ref()
-            .and_then(|r| r.context_window_override)
-            .or(snapshot.context_window_override)
-            .unwrap_or(default_context_window);
-        snapshot.context_window_override = row_opt
+        let effective_override = row_opt
             .as_ref()
             .and_then(|r| r.context_window_override)
             .or(snapshot.context_window_override);
+        let context_window = effective_override.unwrap_or(default_context_window);
+        snapshot.context_window_override = effective_override;
         let cutoff_seq = row_opt.as_ref().and_then(|r| r.compaction_cutoff_seq);
         let summary = row_opt.as_ref().and_then(|r| r.compaction_summary.as_deref());
         let turn_contexts = self.store.list_turn_contexts(&snapshot.id).ok();
@@ -536,7 +532,7 @@ impl RuntimeCoordState {
                 filter_pure_failed_turn_items(&snapshot.items, &snapshot.turns)
             };
 
-        snapshot.context_usage = Some(estimate_context_usage_for_route(
+        let mut usage = estimate_context_usage_for_route(
             system_instructions,
             summary,
             &active_items,
@@ -544,7 +540,15 @@ impl RuntimeCoordState {
             turn_contexts.as_ref(),
             context_window,
             Some((&snapshot.active_provider_id, &snapshot.active_model_id)),
+        );
+        usage.auto_compact_token_limit = Some(resolved_caps.auto_compact_threshold(
+            context_window,
+            effective_override.is_some(),
+            None,
         ));
+        usage.effective_context_tokens =
+            Some(resolved_caps.usable_context_tokens(context_window, effective_override.is_some()));
+        snapshot.context_usage = Some(usage);
     }
 }
 
@@ -4180,7 +4184,15 @@ impl SuDexRuntime {
                             model_context_window,
                             Some((provider.id.as_str(), model_id.as_str())),
                         );
-                        Some(usage.usage_percent >= AUTO_COMPACT_PRESSURE_PERCENT)
+                        let compact_threshold = resolved_model_caps.auto_compact_threshold(
+                            model_context_window,
+                            thread_window_override.is_some(),
+                            None,
+                        );
+                        Some(
+                            usage.estimated_tokens >= compact_threshold
+                                || usage.usage_percent >= AUTO_COMPACT_PRESSURE_PERCENT,
+                        )
                     })
                     .unwrap_or(false);
 

@@ -10,7 +10,18 @@ export type ReasoningEffort =
   | 'low'
   | 'medium'
   | 'high'
-  | 'xhigh';
+  | 'xhigh'
+  | 'max'
+  | 'ultra';
+
+export type ReasoningMode =
+  | 'none'
+  | 'fixedAlwaysOn'
+  | 'binaryToggle'
+  | 'effortLevels'
+  | 'tokenBudget';
+
+export type ModelLifecycle = 'active' | 'deprecated' | 'shutdown' | 'unknown';
 
 export type ApprovalMode = 'confirmWrites' | 'workspaceAuto' | 'fullAccess' | 'planOnly';
 
@@ -23,18 +34,32 @@ export interface ModelOption {
 
 export interface PerModelCapability {
   contextWindow?: number | null;
+  maxInputTokens?: number | null;
+  maxOutputTokens?: number | null;
+  reasoningMode?: ReasoningMode | null;
   supportsReasoning?: boolean | null;
   reasoningEfforts?: ReasoningEffort[];
+  defaultEffort?: ReasoningEffort | null;
   supportsVision?: boolean | null;
   supportsTools?: boolean | null;
 }
 
 export interface ResolvedModelCapabilities {
+  providerFamily: string;
+  lifecycle: ModelLifecycle;
   supportsTools: boolean;
   supportsVision: boolean;
+  reasoningMode: ReasoningMode;
   supportsReasoning: boolean;
+  supportsThinkingToggle: boolean;
   reasoningEfforts: ReasoningEffort[];
+  defaultEffort: ReasoningEffort | null;
   contextWindow: number;
+  maxInputTokens: number | null;
+  maxOutputTokens: number | null;
+  autoCompactPercent: number;
+  effectiveContextPercent: number;
+  verified: boolean;
 }
 
 export type MaxTokensFieldMode = 'auto' | 'maxCompletionTokens' | 'maxTokens';
@@ -225,6 +250,8 @@ export interface ContextUsage {
   activeMessageCount: number;
   hasCompactionSummary: boolean;
   anchoredToProviderUsage?: boolean;
+  autoCompactTokenLimit?: number | null;
+  effectiveContextTokens?: number | null;
   sessionInputTokens?: number;
   sessionCacheReadTokens?: number;
   sessionOutputTokens?: number;

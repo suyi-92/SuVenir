@@ -47,6 +47,8 @@ pub enum ReasoningEffort {
     Medium,
     High,
     Xhigh,
+    Max,
+    Ultra,
 }
 
 impl ReasoningEffort {
@@ -59,6 +61,8 @@ impl ReasoningEffort {
             Self::Medium => "medium",
             Self::High => "high",
             Self::Xhigh => "xhigh",
+            Self::Max => "max",
+            Self::Ultra => "ultra",
         }
     }
 
@@ -69,10 +73,49 @@ impl ReasoningEffort {
             "low" => Self::Low,
             "medium" => Self::Medium,
             "high" => Self::High,
-            "xhigh" | "x-high" | "very_high" | "ultra" | "max" => Self::Xhigh,
+            "xhigh" | "x-high" | "very_high" => Self::Xhigh,
+            "max" => Self::Max,
+            "ultra" => Self::Ultra,
             _ => Self::Auto,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReasoningMode {
+    #[default]
+    None,
+    FixedAlwaysOn,
+    BinaryToggle,
+    EffortLevels,
+    TokenBudget,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelLifecycle {
+    #[default]
+    Active,
+    Deprecated,
+    Shutdown,
+    Unknown,
+}
+
+pub const UNKNOWN_MODEL_FALLBACK_CONTEXT_WINDOW: u32 = 272_000;
+pub const DEFAULT_AUTO_COMPACT_PERCENT: u8 = 90;
+pub const DEFAULT_EFFECTIVE_CONTEXT_PERCENT: u8 = 95;
+
+fn default_provider_family() -> String {
+    "unknown".to_string()
+}
+
+fn default_auto_compact_percent() -> u8 {
+    DEFAULT_AUTO_COMPACT_PERCENT
+}
+
+fn default_effective_context_percent() -> u8 {
+    DEFAULT_EFFECTIVE_CONTEXT_PERCENT
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,9 +124,17 @@ pub struct PerModelCapability {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_input_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_mode: Option<ReasoningMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_reasoning: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_efforts: Option<Vec<ReasoningEffort>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<ReasoningEffort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_vision: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,11 +144,64 @@ pub struct PerModelCapability {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedModelCapabilities {
+    #[serde(default = "default_provider_family")]
+    pub provider_family: String,
+    #[serde(default)]
+    pub lifecycle: ModelLifecycle,
     pub context_window: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_input_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
+    #[serde(default)]
+    pub reasoning_mode: ReasoningMode,
     pub supports_reasoning: bool,
+    #[serde(default)]
+    pub supports_thinking_toggle: bool,
     pub reasoning_efforts: Vec<ReasoningEffort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<ReasoningEffort>,
+    #[serde(default = "default_auto_compact_percent")]
+    pub auto_compact_percent: u8,
+    #[serde(default = "default_effective_context_percent")]
+    pub effective_context_percent: u8,
+    #[serde(default)]
+    pub verified: bool,
     pub supports_vision: bool,
     pub supports_tools: bool,
+}
+
+impl ResolvedModelCapabilities {
+    pub fn usable_context_tokens(&self, effective_window: u32, has_override: bool) -> u32 {
+        let pct = u64::from(self.effective_context_percent.clamp(50, 100));
+        let mut usable = ((u64::from(effective_window.max(1024)) * pct) / 100) as u32;
+        if !has_override {
+            if let Some(max_in) = self.max_input_tokens.filter(|&n| n >= 1024) {
+                usable = usable.min(max_in);
+            }
+        }
+        usable.max(1024)
+    }
+
+    pub fn auto_compact_threshold(
+        &self,
+        effective_window: u32,
+        has_override: bool,
+        configured_threshold: Option<u32>,
+    ) -> u32 {
+        let pct = u64::from(self.auto_compact_percent.clamp(50, 99));
+        let mut limit = ((u64::from(effective_window.max(1024)) * pct) / 100) as u32;
+        if !has_override {
+            if let Some(max_in) = self.max_input_tokens.filter(|&n| n >= 1024) {
+                let input_limit = ((u64::from(max_in) * pct) / 100) as u32;
+                limit = limit.min(input_limit);
+            }
+        }
+        if let Some(cfg) = configured_threshold.filter(|&n| n >= 1024) {
+            limit = limit.min(cfg);
+        }
+        limit.max(1024)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,11 +303,993 @@ impl Default for ModelCapabilities {
             supports_tools: true,
             supports_vision: false,
             supports_reasoning: false,
-            context_window: Some(128_000),
+            context_window: None,
             per_model: BTreeMap::new(),
             compat: ProviderCompatConfig::default(),
         }
     }
+}
+
+#[derive(Clone)]
+struct RegistrySpec {
+    provider_family: &'static str,
+    lifecycle: ModelLifecycle,
+    context_window: Option<u32>,
+    max_input_tokens: Option<u32>,
+    max_output_tokens: Option<u32>,
+    reasoning_mode: ReasoningMode,
+    supported_efforts: &'static [ReasoningEffort],
+    default_effort: Option<ReasoningEffort>,
+    supports_thinking_toggle: bool,
+    verified: bool,
+    supports_vision: Option<bool>,
+}
+
+fn match_model_prefix(bare: &str, prefix: &str) -> bool {
+    bare == prefix
+        || bare
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('-') || rest.starts_with(':'))
+}
+
+fn lookup_static_registry_spec(bare: &str) -> Option<RegistrySpec> {
+    use ModelLifecycle as L;
+    use ReasoningEffort as E;
+    use ReasoningMode as M;
+
+    // 1. OpenAI family (exact / strict versioned prefix first; never infer sol/astra across versions)
+    if match_model_prefix(bare, "gpt-6.2-astra") {
+        return Some(RegistrySpec {
+            provider_family: "openai",
+            lifecycle: L::Active,
+            context_window: Some(1_050_000),
+            max_input_tokens: Some(922_000),
+            max_output_tokens: Some(128_000),
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::Low, E::Medium, E::High, E::Xhigh, E::Max, E::Ultra],
+            default_effort: Some(E::High),
+            supports_thinking_toggle: false,
+            verified: true,
+            supports_vision: Some(true),
+        });
+    }
+    if match_model_prefix(bare, "gpt-6.2-sol") {
+        return Some(RegistrySpec {
+            provider_family: "openai",
+            lifecycle: L::Active,
+            context_window: Some(1_050_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(128_000),
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::Low, E::Medium, E::High, E::Xhigh, E::Max, E::Ultra],
+            default_effort: Some(E::Medium),
+            supports_thinking_toggle: false,
+            verified: true,
+            supports_vision: Some(true),
+        });
+    }
+    if match_model_prefix(bare, "gpt-6.1-terra") {
+        return Some(RegistrySpec {
+            provider_family: "openai",
+            lifecycle: L::Active,
+            context_window: Some(1_050_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(128_000),
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[
+                E::None,
+                E::Low,
+                E::Medium,
+                E::High,
+                E::Xhigh,
+                E::Max,
+                E::Ultra,
+            ],
+            default_effort: Some(E::Medium),
+            supports_thinking_toggle: true,
+            verified: true,
+            supports_vision: Some(true),
+        });
+    }
+    if match_model_prefix(bare, "gpt-6.1-sol") {
+        return Some(RegistrySpec {
+            provider_family: "openai",
+            lifecycle: L::Active,
+            context_window: Some(1_050_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(128_000),
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::Low, E::Medium, E::High, E::Xhigh, E::Max, E::Ultra],
+            default_effort: Some(E::Medium),
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(true),
+        });
+    }
+    if match_model_prefix(bare, "gpt-5.5-astra") || match_model_prefix(bare, "gpt-5.5-sol") {
+        return Some(RegistrySpec {
+            provider_family: "openai",
+            lifecycle: L::Unknown,
+            context_window: Some(400_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(128_000),
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::Low, E::Medium, E::High, E::Xhigh],
+            default_effort: Some(E::Medium),
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(true),
+        });
+    }
+    if match_model_prefix(bare, "gpt-5.5") {
+        return Some(RegistrySpec {
+            provider_family: "openai",
+            lifecycle: L::Active,
+            context_window: Some(1_050_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(128_000),
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::None, E::Low, E::Medium, E::High, E::Xhigh],
+            default_effort: Some(E::Medium),
+            supports_thinking_toggle: true,
+            verified: true,
+            supports_vision: Some(true),
+        });
+    }
+    if match_model_prefix(bare, "gpt-5-codex") {
+        return Some(RegistrySpec {
+            provider_family: "openai",
+            lifecycle: L::Shutdown,
+            context_window: Some(400_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(128_000),
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::Low, E::Medium, E::High, E::Xhigh],
+            default_effort: Some(E::Medium),
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(true),
+        });
+    }
+    if bare.starts_with("codex-mini") {
+        return Some(RegistrySpec {
+            provider_family: "openai",
+            lifecycle: L::Shutdown,
+            context_window: Some(200_000),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::Low, E::Medium, E::High],
+            default_effort: Some(E::Medium),
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(true),
+        });
+    }
+    if bare.starts_with("codex-") || bare.contains("-codex") {
+        return Some(RegistrySpec {
+            provider_family: "openai",
+            lifecycle: L::Active,
+            context_window: Some(400_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(128_000),
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::Low, E::Medium, E::High, E::Xhigh],
+            default_effort: Some(E::Medium),
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(true),
+        });
+    }
+    if match_model_prefix(bare, "gpt-5.2") {
+        return Some(RegistrySpec {
+            provider_family: "openai",
+            lifecycle: L::Active,
+            context_window: Some(400_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(128_000),
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::None, E::Low, E::Medium, E::High, E::Xhigh],
+            default_effort: Some(E::Medium),
+            supports_thinking_toggle: true,
+            verified: true,
+            supports_vision: Some(true),
+        });
+    }
+    if bare.starts_with("gpt-5.3") || bare.starts_with("gpt-5.4") {
+        return Some(RegistrySpec {
+            provider_family: "openai",
+            lifecycle: L::Active,
+            context_window: Some(400_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(128_000),
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::None, E::Low, E::Medium, E::High, E::Xhigh],
+            default_effort: Some(E::Medium),
+            supports_thinking_toggle: true,
+            verified: false,
+            supports_vision: Some(true),
+        });
+    }
+    if match_model_prefix(bare, "gpt-5.1") {
+        return Some(RegistrySpec {
+            provider_family: "openai",
+            lifecycle: L::Deprecated,
+            context_window: Some(400_000),
+            max_input_tokens: Some(272_000),
+            max_output_tokens: Some(128_000),
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::None, E::Low, E::Medium, E::High],
+            default_effort: Some(E::Medium),
+            supports_thinking_toggle: true,
+            verified: false,
+            supports_vision: Some(true),
+        });
+    }
+    if bare == "gpt-5"
+        || bare.starts_with("gpt-5-mini")
+        || bare.starts_with("gpt-5-nano")
+        || bare.starts_with("gpt-5-2025")
+    {
+        return Some(RegistrySpec {
+            provider_family: "openai",
+            lifecycle: L::Deprecated,
+            context_window: Some(400_000),
+            max_input_tokens: Some(272_000),
+            max_output_tokens: Some(128_000),
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::Minimal, E::Low, E::Medium, E::High],
+            default_effort: Some(E::Medium),
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(true),
+        });
+    }
+    if match_model_prefix(bare, "o3-mini") || match_model_prefix(bare, "o4-mini") {
+        return Some(RegistrySpec {
+            provider_family: "openai",
+            lifecycle: L::Shutdown,
+            context_window: Some(200_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(100_000),
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::Low, E::Medium, E::High],
+            default_effort: Some(E::Medium),
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(!bare.starts_with("o3-mini")),
+        });
+    }
+    if match_model_prefix(bare, "o3")
+        || match_model_prefix(bare, "o3-pro")
+        || match_model_prefix(bare, "o1")
+        || match_model_prefix(bare, "o1-pro")
+        || match_model_prefix(bare, "o1-mini")
+    {
+        return Some(RegistrySpec {
+            provider_family: "openai",
+            lifecycle: L::Deprecated,
+            context_window: Some(200_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(100_000),
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::Low, E::Medium, E::High],
+            default_effort: Some(E::Medium),
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(!bare.starts_with("o1-mini")),
+        });
+    }
+    if match_model_prefix(bare, "gpt-4.1-nano") {
+        return Some(RegistrySpec {
+            provider_family: "openai",
+            lifecycle: L::Shutdown,
+            context_window: Some(1_047_576),
+            max_input_tokens: Some(1_047_576),
+            max_output_tokens: Some(32_768),
+            reasoning_mode: M::None,
+            supported_efforts: &[],
+            default_effort: None,
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(true),
+        });
+    }
+    if bare.starts_with("gpt-4.1") {
+        return Some(RegistrySpec {
+            provider_family: "openai",
+            lifecycle: L::Active,
+            context_window: Some(1_047_576),
+            max_input_tokens: Some(1_047_576),
+            max_output_tokens: Some(32_768),
+            reasoning_mode: M::None,
+            supported_efforts: &[],
+            default_effort: None,
+            supports_thinking_toggle: false,
+            verified: true,
+            supports_vision: Some(true),
+        });
+    }
+    if bare.starts_with("gpt-4o") || bare.starts_with("gpt-4-turbo") || bare.starts_with("gpt-3.5") {
+        return Some(RegistrySpec {
+            provider_family: "openai",
+            lifecycle: L::Active,
+            context_window: Some(128_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(16_384),
+            reasoning_mode: M::None,
+            supported_efforts: &[],
+            default_effort: None,
+            supports_thinking_toggle: false,
+            verified: bare.starts_with("gpt-4o"),
+            supports_vision: Some(!bare.starts_with("gpt-3.5")),
+        });
+    }
+
+    // 2. Anthropic Claude family (5.5 & 4.6+ Adaptive Thinking vs 4.5/4.1/4.0/3.7 Extended Thinking)
+    if match_model_prefix(bare, "claude-opus-5-5") || match_model_prefix(bare, "claude-opus-5.5") {
+        return Some(RegistrySpec {
+            provider_family: "anthropic",
+            lifecycle: L::Active,
+            context_window: Some(1_000_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(128_000),
+            reasoning_mode: M::FixedAlwaysOn,
+            supported_efforts: &[E::Low, E::Medium, E::High, E::Max],
+            default_effort: Some(E::Medium),
+            supports_thinking_toggle: false,
+            verified: true,
+            supports_vision: Some(true),
+        });
+    }
+    if match_model_prefix(bare, "claude-sonnet-5-5")
+        || match_model_prefix(bare, "claude-sonnet-5.5")
+    {
+        return Some(RegistrySpec {
+            provider_family: "anthropic",
+            lifecycle: L::Active,
+            context_window: Some(1_000_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(128_000),
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::None, E::Low, E::Medium, E::High, E::Max],
+            default_effort: Some(E::High),
+            supports_thinking_toggle: true,
+            verified: true,
+            supports_vision: Some(true),
+        });
+    }
+    if match_model_prefix(bare, "claude-haiku-5-5") || match_model_prefix(bare, "claude-haiku-5.5") {
+        return Some(RegistrySpec {
+            provider_family: "anthropic",
+            lifecycle: L::Active,
+            context_window: Some(1_000_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(128_000),
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::None, E::Low, E::Medium, E::High, E::Max],
+            default_effort: Some(E::Medium),
+            supports_thinking_toggle: true,
+            verified: true,
+            supports_vision: Some(true),
+        });
+    }
+    if bare.starts_with("claude-opus-4-6")
+        || bare.starts_with("claude-opus-4.6")
+        || bare.starts_with("claude-sonnet-4-6")
+        || bare.starts_with("claude-sonnet-4.6")
+        || bare.starts_with("claude-haiku-4-6")
+        || bare.starts_with("claude-haiku-4.6")
+        || bare.starts_with("claude-opus-4-7")
+        || bare.starts_with("claude-opus-4.7")
+        || bare.starts_with("claude-sonnet-4-7")
+        || bare.starts_with("claude-sonnet-4.7")
+    {
+        let is_gateway_thinking_alias = bare.ends_with("-thinking");
+        return Some(RegistrySpec {
+            provider_family: "anthropic",
+            lifecycle: L::Active,
+            context_window: Some(1_000_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(128_000),
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::None, E::Low, E::Medium, E::High, E::Max],
+            default_effort: Some(E::High),
+            supports_thinking_toggle: true,
+            verified: !is_gateway_thinking_alias
+                && (match_model_prefix(bare, "claude-opus-4-6")
+                    || match_model_prefix(bare, "claude-sonnet-4-6")),
+            supports_vision: Some(true),
+        });
+    }
+    if bare.starts_with("claude-opus-4-5")
+        || bare.starts_with("claude-opus-4.5")
+        || bare.starts_with("claude-opus-4-1")
+        || bare.starts_with("claude-opus-4.1")
+        || bare.starts_with("claude-opus-4-0")
+        || bare.starts_with("claude-opus-4-2025")
+        || bare == "claude-opus-4"
+    {
+        let max_out = if bare.starts_with("claude-opus-4-1") || bare.starts_with("claude-opus-4.1") {
+            Some(32_000)
+        } else {
+            Some(64_000)
+        };
+        return Some(RegistrySpec {
+            provider_family: "anthropic",
+            lifecycle: L::Active,
+            context_window: Some(200_000),
+            max_input_tokens: None,
+            max_output_tokens: max_out,
+            reasoning_mode: M::TokenBudget,
+            supported_efforts: &[E::None, E::Low, E::Medium, E::High, E::Max],
+            default_effort: None,
+            supports_thinking_toggle: true,
+            verified: false,
+            supports_vision: Some(true),
+        });
+    }
+    if bare.starts_with("claude-sonnet-4-5")
+        || bare.starts_with("claude-sonnet-4.5")
+        || bare.starts_with("claude-haiku-4-5")
+        || bare.starts_with("claude-haiku-4.5")
+        || bare.starts_with("claude-sonnet-4-0")
+        || bare.starts_with("claude-sonnet-4-2025")
+        || bare == "claude-sonnet-4"
+        || bare.starts_with("claude-3-7-sonnet")
+        || bare.starts_with("claude-3.7-sonnet")
+    {
+        return Some(RegistrySpec {
+            provider_family: "anthropic",
+            lifecycle: L::Active,
+            context_window: Some(200_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(64_000),
+            reasoning_mode: M::TokenBudget,
+            supported_efforts: &[E::None, E::Low, E::Medium, E::High],
+            default_effort: None,
+            supports_thinking_toggle: true,
+            verified: bare.starts_with("claude-sonnet-4-5") || bare.starts_with("claude-3-7-sonnet"),
+            supports_vision: Some(true),
+        });
+    }
+    if bare.starts_with("claude-3-5")
+        || bare.starts_with("claude-3.5")
+        || bare.starts_with("claude-3-opus")
+        || bare.starts_with("claude-3-sonnet")
+        || bare.starts_with("claude-3-haiku")
+    {
+        return Some(RegistrySpec {
+            provider_family: "anthropic",
+            lifecycle: L::Deprecated,
+            context_window: Some(200_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(8_192),
+            reasoning_mode: M::None,
+            supported_efforts: &[],
+            default_effort: None,
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(true),
+        });
+    }
+
+    // 3. DeepSeek family (V4 / V4.1 1M + 384K output + none/low/high/max vs V3.2 legacy)
+    if match_model_prefix(bare, "deepseek-v4-pro")
+        || match_model_prefix(bare, "deepseek-v4-flash")
+        || match_model_prefix(bare, "deepseek-flash")
+    {
+        let is_legacy_flash = bare.starts_with("deepseek-v4-flash");
+        let is_thinking_alias = bare.ends_with("-thinking");
+        return Some(RegistrySpec {
+            provider_family: "deepseek",
+            lifecycle: if is_legacy_flash { L::Deprecated } else { L::Active },
+            context_window: Some(1_000_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(384_000),
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::None, E::Low, E::High, E::Max],
+            default_effort: Some(E::High),
+            supports_thinking_toggle: true,
+            verified: !is_thinking_alias && !is_legacy_flash,
+            supports_vision: Some(false),
+        });
+    }
+    if bare.starts_with("deepseek-v3.2") || bare.starts_with("deepseek-v3-2") {
+        return Some(RegistrySpec {
+            provider_family: "deepseek",
+            lifecycle: L::Deprecated,
+            context_window: Some(128_000),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::BinaryToggle,
+            supported_efforts: &[E::None, E::High],
+            default_effort: None,
+            supports_thinking_toggle: true,
+            verified: false,
+            supports_vision: Some(false),
+        });
+    }
+    if match_model_prefix(bare, "deepseek-chat") {
+        return Some(RegistrySpec {
+            provider_family: "deepseek",
+            lifecycle: L::Deprecated,
+            context_window: Some(128_000),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::None,
+            supported_efforts: &[],
+            default_effort: None,
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(false),
+        });
+    }
+    if match_model_prefix(bare, "deepseek-reasoner")
+        || bare.starts_with("deepseek-r1")
+        || bare.ends_with("-r1")
+        || bare.contains("-r1:")
+    {
+        let local_32k = bare.contains(":7b")
+            || bare.contains(":8b")
+            || bare.contains(":14b")
+            || bare.contains(":32b");
+        return Some(RegistrySpec {
+            provider_family: "deepseek",
+            lifecycle: L::Deprecated,
+            context_window: Some(if local_32k { 32_768 } else { 128_000 }),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::FixedAlwaysOn,
+            supported_efforts: &[],
+            default_effort: None,
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(false),
+        });
+    }
+    if bare.starts_with("deepseek-v3") || bare.starts_with("deepseek-coder") {
+        return Some(RegistrySpec {
+            provider_family: "deepseek",
+            lifecycle: L::Deprecated,
+            context_window: Some(128_000),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::None,
+            supported_efforts: &[],
+            default_effort: None,
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(false),
+        });
+    }
+
+    // 4. Google Gemini family
+    if bare.starts_with("gemini-3.1-pro") || bare.starts_with("gemini-3-pro") {
+        return Some(RegistrySpec {
+            provider_family: "google",
+            lifecycle: L::Active,
+            context_window: Some(1_048_576),
+            max_input_tokens: Some(1_048_576),
+            max_output_tokens: Some(65_536),
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::Low, E::Medium, E::High],
+            default_effort: Some(E::High),
+            supports_thinking_toggle: false,
+            verified: bare == "gemini-3.1-pro-preview",
+            supports_vision: Some(true),
+        });
+    }
+    if bare.starts_with("gemini-3") && bare.contains("flash") {
+        let default_eff = if bare.starts_with("gemini-3-flash") {
+            Some(E::High)
+        } else {
+            Some(E::Medium)
+        };
+        return Some(RegistrySpec {
+            provider_family: "google",
+            lifecycle: L::Active,
+            context_window: Some(1_048_576),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::Minimal, E::Low, E::Medium, E::High],
+            default_effort: default_eff,
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(true),
+        });
+    }
+    if bare.starts_with("gemini-2.5-pro") {
+        return Some(RegistrySpec {
+            provider_family: "google",
+            lifecycle: L::Active,
+            context_window: Some(1_048_576),
+            max_input_tokens: None,
+            max_output_tokens: Some(65_536),
+            reasoning_mode: M::TokenBudget,
+            supported_efforts: &[E::Low, E::Medium, E::High],
+            default_effort: None,
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(true),
+        });
+    }
+    if bare.starts_with("gemini-2.5-flash") {
+        return Some(RegistrySpec {
+            provider_family: "google",
+            lifecycle: L::Active,
+            context_window: Some(1_048_576),
+            max_input_tokens: None,
+            max_output_tokens: Some(65_536),
+            reasoning_mode: M::TokenBudget,
+            supported_efforts: &[E::None, E::Low, E::Medium, E::High],
+            default_effort: None,
+            supports_thinking_toggle: true,
+            verified: false,
+            supports_vision: Some(true),
+        });
+    }
+
+    // 5. xAI Grok family
+    if match_model_prefix(bare, "grok-4.7") {
+        return Some(RegistrySpec {
+            provider_family: "xai",
+            lifecycle: L::Active,
+            context_window: Some(500_000),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::Low, E::Medium, E::High, E::Xhigh],
+            default_effort: Some(E::High),
+            supports_thinking_toggle: false,
+            verified: true,
+            supports_vision: Some(true),
+        });
+    }
+    if match_model_prefix(bare, "grok-4.6") {
+        return Some(RegistrySpec {
+            provider_family: "xai",
+            lifecycle: L::Active,
+            context_window: None,
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::Low, E::Medium, E::High, E::Xhigh],
+            default_effort: Some(E::High),
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(true),
+        });
+    }
+    if match_model_prefix(bare, "grok-4.5") {
+        return Some(RegistrySpec {
+            provider_family: "xai",
+            lifecycle: L::Active,
+            context_window: None,
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::Low, E::Medium, E::High],
+            default_effort: Some(E::High),
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(true),
+        });
+    }
+    if match_model_prefix(bare, "grok-4.3") {
+        return Some(RegistrySpec {
+            provider_family: "xai",
+            lifecycle: L::Active,
+            context_window: None,
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::None, E::Low, E::Medium],
+            default_effort: Some(E::Low),
+            supports_thinking_toggle: true,
+            verified: false,
+            supports_vision: Some(true),
+        });
+    }
+    if match_model_prefix(bare, "grok-3-mini") {
+        return Some(RegistrySpec {
+            provider_family: "xai",
+            lifecycle: L::Deprecated,
+            context_window: Some(128_000),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::EffortLevels,
+            supported_efforts: &[E::Low, E::High],
+            default_effort: None,
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(false),
+        });
+    }
+    if match_model_prefix(bare, "grok-4") || match_model_prefix(bare, "grok-3") {
+        return Some(RegistrySpec {
+            provider_family: "xai",
+            lifecycle: L::Deprecated,
+            context_window: Some(if bare.starts_with("grok-4") { 256_000 } else { 128_000 }),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::None,
+            supported_efforts: &[],
+            default_effort: None,
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(bare.starts_with("grok-4")),
+        });
+    }
+
+    // 6. Alibaba Qwen family
+    if match_model_prefix(bare, "qwen4-max") {
+        return Some(RegistrySpec {
+            provider_family: "qwen",
+            lifecycle: L::Active,
+            context_window: Some(1_000_000),
+            max_input_tokens: Some(991_808),
+            max_output_tokens: Some(262_144),
+            reasoning_mode: M::BinaryToggle,
+            supported_efforts: &[E::None, E::High],
+            default_effort: None,
+            supports_thinking_toggle: true,
+            verified: true,
+            supports_vision: Some(bare.contains("vl")),
+        });
+    }
+    if match_model_prefix(bare, "qwen3.8-max") || match_model_prefix(bare, "qwen3.8-flash") {
+        return Some(RegistrySpec {
+            provider_family: "qwen",
+            lifecycle: L::Active,
+            context_window: Some(1_000_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(131_072),
+            reasoning_mode: M::BinaryToggle,
+            supported_efforts: &[E::None, E::High],
+            default_effort: None,
+            supports_thinking_toggle: true,
+            verified: true,
+            supports_vision: Some(bare.contains("vl")),
+        });
+    }
+    if match_model_prefix(bare, "qwen3.7-plus") {
+        return Some(RegistrySpec {
+            provider_family: "qwen",
+            lifecycle: L::Active,
+            context_window: Some(1_000_000),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::BinaryToggle,
+            supported_efforts: &[E::None, E::High],
+            default_effort: None,
+            supports_thinking_toggle: true,
+            verified: false,
+            supports_vision: Some(bare.contains("vl")),
+        });
+    }
+    if match_model_prefix(bare, "qwen3-coder-flash") {
+        return Some(RegistrySpec {
+            provider_family: "qwen",
+            lifecycle: L::Active,
+            context_window: Some(1_000_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(65_536),
+            reasoning_mode: M::BinaryToggle,
+            supported_efforts: &[E::None, E::High],
+            default_effort: None,
+            supports_thinking_toggle: true,
+            verified: true,
+            supports_vision: Some(false),
+        });
+    }
+    if match_model_prefix(bare, "qwen-plus") {
+        return Some(RegistrySpec {
+            provider_family: "qwen",
+            lifecycle: L::Active,
+            context_window: Some(1_000_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(32_768),
+            reasoning_mode: M::BinaryToggle,
+            supported_efforts: &[E::None, E::High],
+            default_effort: None,
+            supports_thinking_toggle: true,
+            verified: true,
+            supports_vision: Some(false),
+        });
+    }
+    if bare.starts_with("qwen3") {
+        return Some(RegistrySpec {
+            provider_family: "qwen",
+            lifecycle: L::Active,
+            context_window: Some(256_000),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::BinaryToggle,
+            supported_efforts: &[E::None, E::High],
+            default_effort: None,
+            supports_thinking_toggle: true,
+            verified: false,
+            supports_vision: Some(bare.contains("-vl") || bare.contains("vision")),
+        });
+    }
+    if bare.starts_with("qwq") {
+        return Some(RegistrySpec {
+            provider_family: "qwen",
+            lifecycle: L::Active,
+            context_window: Some(128_000),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::FixedAlwaysOn,
+            supported_efforts: &[],
+            default_effort: None,
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(false),
+        });
+    }
+    if match_model_prefix(bare, "qwen-max") {
+        return Some(RegistrySpec {
+            provider_family: "qwen",
+            lifecycle: L::Deprecated,
+            context_window: Some(32_768),
+            max_input_tokens: None,
+            max_output_tokens: Some(8_192),
+            reasoning_mode: M::None,
+            supported_efforts: &[],
+            default_effort: None,
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(false),
+        });
+    }
+    if bare.starts_with("qwen2") || bare.starts_with("qwen-turbo") || bare.starts_with("qwen-long") {
+        let win = if bare.starts_with("qwen-long") {
+            1_000_000
+        } else if bare.contains(":7b")
+            || bare.contains(":8b")
+            || bare.contains(":14b")
+            || bare.contains(":32b")
+        {
+            32_768
+        } else {
+            128_000
+        };
+        return Some(RegistrySpec {
+            provider_family: "qwen",
+            lifecycle: L::Active,
+            context_window: Some(win),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::None,
+            supported_efforts: &[],
+            default_effort: None,
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(bare.contains("-vl") || bare.contains("vision")),
+        });
+    }
+
+    // 7. Moonshot Kimi family
+    if match_model_prefix(bare, "kimi-k3") {
+        return Some(RegistrySpec {
+            provider_family: "moonshot",
+            lifecycle: L::Active,
+            context_window: Some(1_048_576),
+            max_input_tokens: None,
+            max_output_tokens: Some(1_048_576),
+            reasoning_mode: M::None,
+            supported_efforts: &[],
+            default_effort: None,
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(false),
+        });
+    }
+    if match_model_prefix(bare, "kimi-k2.6") || match_model_prefix(bare, "kimi-k2.5") {
+        return Some(RegistrySpec {
+            provider_family: "moonshot",
+            lifecycle: L::Active,
+            context_window: Some(262_144),
+            max_input_tokens: None,
+            max_output_tokens: Some(262_144),
+            reasoning_mode: M::None,
+            supported_efforts: &[],
+            default_effort: None,
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(false),
+        });
+    }
+    if bare.starts_with("kimi-k2-thinking") {
+        return Some(RegistrySpec {
+            provider_family: "moonshot",
+            lifecycle: L::Active,
+            context_window: Some(262_144),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::FixedAlwaysOn,
+            supported_efforts: &[],
+            default_effort: None,
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(false),
+        });
+    }
+    if bare.starts_with("kimi-k2") || bare.starts_with("moonshot-v1") {
+        let win = if bare.contains("128k") {
+            128_000
+        } else if bare.contains("32k") {
+            32_768
+        } else if bare.contains("8k") {
+            8_192
+        } else {
+            262_144
+        };
+        return Some(RegistrySpec {
+            provider_family: "moonshot",
+            lifecycle: L::Deprecated,
+            context_window: Some(win),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::None,
+            supported_efforts: &[],
+            default_effort: None,
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(false),
+        });
+    }
+
+    // 8. Zhipu GLM family
+    if match_model_prefix(bare, "glm-4.6") {
+        return Some(RegistrySpec {
+            provider_family: "zhipu",
+            lifecycle: L::Active,
+            context_window: Some(200_000),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::None,
+            supported_efforts: &[],
+            default_effort: None,
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(bare.contains("v") || bare.contains("vision")),
+        });
+    }
+    if bare.starts_with("glm-4.5") {
+        return Some(RegistrySpec {
+            provider_family: "zhipu",
+            lifecycle: L::Active,
+            context_window: Some(128_000),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::BinaryToggle,
+            supported_efforts: &[E::None, E::High],
+            default_effort: None,
+            supports_thinking_toggle: true,
+            verified: false,
+            supports_vision: Some(bare.contains("v") || bare.contains("vision")),
+        });
+    }
+    if bare.starts_with("glm-z1") {
+        return Some(RegistrySpec {
+            provider_family: "zhipu",
+            lifecycle: L::Deprecated,
+            context_window: Some(128_000),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            reasoning_mode: M::FixedAlwaysOn,
+            supported_efforts: &[],
+            default_effort: None,
+            supports_thinking_toggle: false,
+            verified: false,
+            supports_vision: Some(false),
+        });
+    }
+
+    None
 }
 
 pub fn resolve_model_capabilities(
@@ -224,308 +1310,173 @@ pub fn resolve_model_capabilities(
 
     let lower = trimmed.to_ascii_lowercase();
     let bare = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    let static_spec = lookup_static_registry_spec(bare);
 
-    let inferred_window: Option<u32> = if bare.starts_with("gemini-1.5")
-        || bare.starts_with("gemini-2")
-        || bare.starts_with("gemini-3")
-        || bare.starts_with("gpt-4.1")
-        || bare.starts_with("qwen-long")
-    {
-        Some(1_000_000)
-    } else if bare.contains("codex-mini") {
-        Some(200_000)
-    } else if bare.starts_with("gpt-5")
-        || bare.starts_with("gpt-6")
-        || bare.contains("codex")
-    {
-        Some(400_000)
-    } else if bare.starts_with("grok-4")
-        || bare.starts_with("kimi-k2")
-        || bare.starts_with("qwen3-coder")
-        || bare.starts_with("qwen3-max")
-    {
-        Some(256_000)
-    } else if bare.starts_with("o1")
-        || bare.starts_with("o3")
-        || bare.starts_with("o4")
-        || bare.starts_with("claude-")
-    {
-        Some(200_000)
-    } else if bare.contains(":7b")
-        || bare.contains(":8b")
-        || bare.contains(":14b")
-        || bare.contains(":32b")
-        || bare.ends_with("-32k")
-    {
-        Some(32_768)
-    } else if bare.ends_with("-64k") {
-        Some(65_536)
-    } else if bare.ends_with("-8k") {
-        Some(8_192)
-    } else if bare.starts_with("deepseek")
-        || bare.starts_with("gpt-4o")
-        || bare.starts_with("qwen")
-        || bare.starts_with("qwq")
-        || bare.starts_with("glm-")
-        || bare.starts_with("grok-3")
-        || bare.contains("128k")
-    {
-        Some(128_000)
+    let size_tag_window: Option<u32> = if static_spec.is_none() {
+        if bare.contains(":7b")
+            || bare.contains(":8b")
+            || bare.contains(":14b")
+            || bare.contains(":32b")
+            || bare.ends_with("-32k")
+        {
+            Some(32_768)
+        } else if bare.ends_with("-64k") {
+            Some(65_536)
+        } else if bare.ends_with("-8k") {
+            Some(8_192)
+        } else if bare.ends_with("-128k") {
+            Some(128_000)
+        } else {
+            None
+        }
     } else {
         None
     };
 
     let context_window = per_model
         .and_then(|m| m.context_window)
-        .or(inferred_window)
+        .or_else(|| static_spec.as_ref().and_then(|s| s.context_window))
+        .or(size_tag_window)
         .or_else(|| provider_caps.and_then(|c| c.context_window))
-        .unwrap_or(128_000)
+        .unwrap_or(UNKNOWN_MODEL_FALLBACK_CONTEXT_WINDOW)
         .max(4_096);
 
-    let is_hybrid_deepseek_v32 = bare.starts_with("deepseek-v3.2")
-        || bare.starts_with("deepseek-v3-2");
+    let max_input_tokens = per_model
+        .and_then(|m| m.max_input_tokens)
+        .or_else(|| static_spec.as_ref().and_then(|s| s.max_input_tokens));
 
-    let is_explicit_non_reasoning = bare.starts_with("gpt-4o")
-        || bare.starts_with("gpt-4-turbo")
-        || bare.starts_with("gpt-4.1")
-        || bare.starts_with("gpt-3.5")
-        || bare.ends_with("-chat-latest")
-        || bare.starts_with("deepseek-chat")
-        || (bare.starts_with("deepseek-v3") && !is_hybrid_deepseek_v32)
-        || bare.starts_with("deepseek-coder")
-        || bare.starts_with("claude-3-5")
-        || bare.starts_with("claude-3.5")
-        || bare.starts_with("claude-3-haiku")
-        || bare.starts_with("claude-3-sonnet")
-        || bare.starts_with("claude-3-opus")
-        || bare.starts_with("qwen2.5")
-        || bare.starts_with("qwen2-")
-        || bare.starts_with("qwen-plus")
-        || bare.starts_with("qwen-max")
-        || bare.starts_with("qwen-turbo")
-        || (bare.starts_with("kimi-k2") && !bare.contains("thinking"))
-        || bare.starts_with("moonshot-v1")
-        || bare.starts_with("llama-3")
-        || bare.starts_with("mistral")
-        || bare.starts_with("codestral");
+    let max_output_tokens = per_model
+        .and_then(|m| m.max_output_tokens)
+        .or_else(|| static_spec.as_ref().and_then(|s| s.max_output_tokens));
 
-    let is_codex_model = bare.starts_with("codex") || bare.contains("-codex");
-    let is_gpt5_base = bare == "gpt-5"
-        || bare.starts_with("gpt-5-mini")
-        || bare.starts_with("gpt-5-nano")
-        || bare.starts_with("gpt-5-2025");
-    let is_gpt5_plus_or_6 = (bare.starts_with("gpt-5.") || bare.starts_with("gpt-6")) && !is_codex_model;
-    let is_o_series = bare.starts_with("o1") || bare.starts_with("o3") || bare.starts_with("o4");
-    let is_claude_opus_4 = bare.starts_with("claude-opus-4");
-    let is_claude_thinking = bare.starts_with("claude-3-7")
-        || bare.starts_with("claude-3.7")
-        || bare.starts_with("claude-sonnet-4")
-        || bare.starts_with("claude-haiku-4")
-        || bare.starts_with("claude-4");
-    let is_gemini_pro_25 = bare.starts_with("gemini-2.5-pro");
-    let is_gemini_flash_or_3 = (bare.starts_with("gemini-2.5") && !is_gemini_pro_25)
-        || bare.starts_with("gemini-3");
-    let is_grok3_mini = bare.starts_with("grok-3-mini");
-    let is_binary_thinking_toggle = is_hybrid_deepseek_v32
-        || bare.starts_with("qwen3")
-        || bare.starts_with("glm-4.5")
-        || bare.starts_with("glm-5");
-    let is_fixed_reasoner = bare.starts_with("deepseek-reasoner")
-        || bare.starts_with("deepseek-r1")
-        || bare.ends_with("-r1")
-        || bare.contains("-r1:")
-        || bare == "r1"
-        || bare.starts_with("qwq")
-        || bare.starts_with("glm-z1")
-        || bare.starts_with("grok-4")
-        || bare.contains("kimi-k2-thinking");
+    let provider_family = static_spec
+        .as_ref()
+        .map(|s| s.provider_family.to_string())
+        .unwrap_or_else(|| "unknown".to_string());
 
-    let (supports_reasoning, reasoning_efforts) = if let Some(explicit_efforts) = per_model
-        .and_then(|m| m.reasoning_efforts.as_ref())
-        .filter(|v| !v.is_empty())
+    let lifecycle = static_spec
+        .as_ref()
+        .map(|s| s.lifecycle)
+        .unwrap_or(ModelLifecycle::Unknown);
+
+    let mut verified = static_spec.as_ref().is_some_and(|s| s.verified);
+    let mut default_effort = per_model
+        .and_then(|m| m.default_effort)
+        .or_else(|| static_spec.as_ref().and_then(|s| s.default_effort));
+    let mut supports_thinking_toggle = static_spec
+        .as_ref()
+        .is_some_and(|s| s.supports_thinking_toggle);
+
+    let (reasoning_mode, supports_reasoning, reasoning_efforts) = if let Some(explicit_efforts) =
+        per_model
+            .and_then(|m| m.reasoning_efforts.as_ref())
+            .filter(|v| !v.is_empty())
     {
+        verified = true;
         let mut norm = vec![ReasoningEffort::Auto];
         for &eff in explicit_efforts {
             if eff != ReasoningEffort::Auto && !norm.contains(&eff) {
                 norm.push(eff);
             }
         }
-        (true, norm)
+        supports_thinking_toggle = norm.contains(&ReasoningEffort::None);
+        let mode = per_model
+            .and_then(|m| m.reasoning_mode)
+            .unwrap_or(ReasoningMode::EffortLevels);
+        (mode, true, norm)
     } else if per_model.and_then(|m| m.supports_reasoning) == Some(false) {
-        (false, Vec::new())
-    } else if is_explicit_non_reasoning {
-        (false, Vec::new())
-    } else if is_codex_model {
-        (
-            true,
-            vec![
-                ReasoningEffort::Auto,
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-                ReasoningEffort::Xhigh,
-            ],
-        )
-    } else if is_gpt5_base {
-        (
-            true,
-            vec![
-                ReasoningEffort::Auto,
-                ReasoningEffort::Minimal,
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-            ],
-        )
-    } else if is_gpt5_plus_or_6 || bare.starts_with("gpt-5") {
-        (
-            true,
-            vec![
-                ReasoningEffort::Auto,
-                ReasoningEffort::None,
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-                ReasoningEffort::Xhigh,
-            ],
-        )
-    } else if is_o_series || is_gemini_pro_25 {
-        (
-            true,
-            vec![
-                ReasoningEffort::Auto,
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-            ],
-        )
-    } else if is_claude_opus_4 {
-        (
-            true,
-            vec![
-                ReasoningEffort::Auto,
-                ReasoningEffort::None,
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-                ReasoningEffort::Xhigh,
-            ],
-        )
-    } else if is_claude_thinking || is_gemini_flash_or_3 {
-        (
-            true,
-            vec![
-                ReasoningEffort::Auto,
-                ReasoningEffort::None,
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-            ],
-        )
-    } else if is_grok3_mini {
-        (
-            true,
-            vec![
-                ReasoningEffort::Auto,
-                ReasoningEffort::Low,
-                ReasoningEffort::High,
-            ],
-        )
-    } else if is_binary_thinking_toggle {
-        (
-            true,
-            vec![
-                ReasoningEffort::Auto,
-                ReasoningEffort::None,
-                ReasoningEffort::High,
-            ],
-        )
-    } else if is_fixed_reasoner {
-        if protocol == WireProtocol::OpenAiResponses {
-            (
-                true,
+        default_effort = None;
+        supports_thinking_toggle = false;
+        (ReasoningMode::None, false, Vec::new())
+    } else if per_model.and_then(|m| m.supports_reasoning) == Some(true) {
+        verified = true;
+        if let Some(ref spec) = static_spec {
+            if spec.reasoning_mode != ReasoningMode::None {
+                let mut norm = vec![ReasoningEffort::Auto];
+                for &eff in spec.supported_efforts {
+                    if eff != ReasoningEffort::Auto && !norm.contains(&eff) {
+                        norm.push(eff);
+                    }
+                }
+                (spec.reasoning_mode, true, norm)
+            } else {
+                let efforts = if protocol == WireProtocol::AnthropicMessages {
+                    vec![
+                        ReasoningEffort::Auto,
+                        ReasoningEffort::None,
+                        ReasoningEffort::Low,
+                        ReasoningEffort::Medium,
+                        ReasoningEffort::High,
+                    ]
+                } else {
+                    vec![
+                        ReasoningEffort::Auto,
+                        ReasoningEffort::Low,
+                        ReasoningEffort::Medium,
+                        ReasoningEffort::High,
+                    ]
+                };
+                let mode = if protocol == WireProtocol::AnthropicMessages {
+                    ReasoningMode::TokenBudget
+                } else {
+                    ReasoningMode::EffortLevels
+                };
+                (mode, true, efforts)
+            }
+        } else {
+            let efforts = if protocol == WireProtocol::AnthropicMessages {
+                vec![
+                    ReasoningEffort::Auto,
+                    ReasoningEffort::None,
+                    ReasoningEffort::Low,
+                    ReasoningEffort::Medium,
+                    ReasoningEffort::High,
+                ]
+            } else {
                 vec![
                     ReasoningEffort::Auto,
                     ReasoningEffort::Low,
                     ReasoningEffort::Medium,
                     ReasoningEffort::High,
-                ],
-            )
-        } else {
-            (true, vec![ReasoningEffort::Auto])
+                ]
+            };
+            let mode = per_model.and_then(|m| m.reasoning_mode).unwrap_or(
+                if protocol == WireProtocol::AnthropicMessages {
+                    ReasoningMode::TokenBudget
+                } else {
+                    ReasoningMode::EffortLevels
+                },
+            );
+            (mode, true, efforts)
         }
-    } else if per_model.and_then(|m| m.supports_reasoning) == Some(true) {
-        let efforts = if protocol == WireProtocol::OpenAiResponses {
-            vec![
-                ReasoningEffort::Auto,
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-                ReasoningEffort::Xhigh,
-            ]
+    } else if let Some(ref spec) = static_spec {
+        if spec.reasoning_mode == ReasoningMode::None {
+            (ReasoningMode::None, false, Vec::new())
         } else {
-            vec![
-                ReasoningEffort::Auto,
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-            ]
-        };
-        (true, efforts)
-    } else if protocol == WireProtocol::OpenAiResponses {
-        (
-            true,
-            vec![
-                ReasoningEffort::Auto,
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-                ReasoningEffort::Xhigh,
-            ],
-        )
-    } else if protocol == WireProtocol::AnthropicMessages
-        && provider_caps.is_some_and(|c| c.supports_reasoning)
-    {
-        (
-            true,
-            vec![
-                ReasoningEffort::Auto,
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-            ],
-        )
+            let mut norm = vec![ReasoningEffort::Auto];
+            for &eff in spec.supported_efforts {
+                if eff != ReasoningEffort::Auto && !norm.contains(&eff) {
+                    norm.push(eff);
+                }
+            }
+            (spec.reasoning_mode, true, norm)
+        }
     } else {
-        (false, Vec::new())
+        default_effort = None;
+        supports_thinking_toggle = false;
+        (ReasoningMode::None, false, Vec::new())
     };
 
-    let inferred_vision = if bare.starts_with("deepseek-chat")
-        || bare.starts_with("deepseek-reasoner")
-        || bare.starts_with("deepseek-r1")
-        || bare.contains("-r1:")
-        || bare.starts_with("o1-mini")
-        || bare.starts_with("o3-mini")
-        || bare.starts_with("qwen2.5-coder")
-    {
-        Some(false)
-    } else if bare.starts_with("gpt-4o")
-        || bare.starts_with("gpt-4.1")
-        || bare.starts_with("gpt-5")
-        || bare.starts_with("gpt-6")
-        || bare.starts_with("o1")
-        || bare.starts_with("o3")
-        || bare.starts_with("o4")
-        || bare.starts_with("claude-")
-        || bare.starts_with("gemini-")
-        || bare.starts_with("grok-4")
-        || bare.contains("vl")
-        || bare.contains("vision")
-        || bare.starts_with("pixtral")
-    {
-        Some(true)
-    } else {
-        None
-    };
+    let inferred_vision = static_spec
+        .as_ref()
+        .and_then(|s| s.supports_vision)
+        .or_else(|| {
+            if bare.contains("-vl") || bare.contains("vision") || bare.starts_with("pixtral") {
+                Some(true)
+            } else {
+                None
+            }
+        });
 
     let supports_vision = per_model
         .and_then(|m| m.supports_vision)
@@ -539,9 +1490,19 @@ pub fn resolve_model_capabilities(
         .unwrap_or(true);
 
     ResolvedModelCapabilities {
+        provider_family,
+        lifecycle,
         context_window,
+        max_input_tokens,
+        max_output_tokens,
+        reasoning_mode,
         supports_reasoning,
+        supports_thinking_toggle,
         reasoning_efforts,
+        default_effort,
+        auto_compact_percent: DEFAULT_AUTO_COMPACT_PERCENT,
+        effective_context_percent: DEFAULT_EFFECTIVE_CONTEXT_PERCENT,
+        verified,
         supports_vision,
         supports_tools,
     }
@@ -874,6 +1835,10 @@ pub struct ContextUsage {
     pub has_compaction_summary: bool,
     #[serde(default)]
     pub anchored_to_provider_usage: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact_token_limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_context_tokens: Option<u32>,
     #[serde(default)]
     pub session_input_tokens: u64,
     #[serde(default)]
@@ -1908,15 +2873,42 @@ mod tests {
 
     #[test]
     fn resolve_model_capabilities_recognizes_families_and_respects_per_model_overrides() {
-        let gpt6 = resolve_model_capabilities(WireProtocol::OpenAiResponses, "gpt-6.2-sol", None);
-        assert!(gpt6.supports_reasoning);
-        assert_eq!(gpt6.context_window, 400_000);
-        assert!(gpt6.reasoning_efforts.contains(&ReasoningEffort::None));
-        assert!(gpt6.reasoning_efforts.contains(&ReasoningEffort::Xhigh));
-        assert!(gpt6.supports_vision);
+        let astra = resolve_model_capabilities(WireProtocol::OpenAiResponses, "gpt-6.2-astra", None);
+        assert!(astra.supports_reasoning);
+        assert_eq!(astra.context_window, 1_050_000);
+        assert_eq!(astra.max_input_tokens, Some(922_000));
+        assert_eq!(astra.max_output_tokens, Some(128_000));
+        assert!(!astra.reasoning_efforts.contains(&ReasoningEffort::None));
+        assert!(astra.reasoning_efforts.contains(&ReasoningEffort::Xhigh));
+        assert!(astra.reasoning_efforts.contains(&ReasoningEffort::Max));
+        assert!(astra.reasoning_efforts.contains(&ReasoningEffort::Ultra));
+        assert_eq!(astra.default_effort, Some(ReasoningEffort::High));
+        assert!(astra.supports_vision);
+
+        let sol61 = resolve_model_capabilities(WireProtocol::OpenAiResponses, "gpt-6.1-sol", None);
+        assert!(!sol61.reasoning_efforts.contains(&ReasoningEffort::None));
+        assert!(sol61.reasoning_efforts.contains(&ReasoningEffort::Max));
+        assert!(sol61.reasoning_efforts.contains(&ReasoningEffort::Ultra));
+
+        let sol = resolve_model_capabilities(WireProtocol::OpenAiResponses, "gpt-6.2-sol", None);
+        assert!(sol.supports_reasoning);
+        assert_eq!(sol.context_window, 1_050_000);
+        assert!(!sol.reasoning_efforts.contains(&ReasoningEffort::None));
+        assert!(sol.reasoning_efforts.contains(&ReasoningEffort::Max));
+        assert_eq!(sol.default_effort, Some(ReasoningEffort::Medium));
+
+        let terra = resolve_model_capabilities(WireProtocol::OpenAiResponses, "gpt-6.1-terra", None);
+        assert!(terra.reasoning_efforts.contains(&ReasoningEffort::None));
+        assert!(terra.reasoning_efforts.contains(&ReasoningEffort::Max));
+
+        let gpt55 = resolve_model_capabilities(WireProtocol::OpenAiResponses, "gpt-5.5", None);
+        assert_eq!(gpt55.context_window, 1_050_000);
+        assert!(gpt55.reasoning_efforts.contains(&ReasoningEffort::None));
+        assert!(gpt55.reasoning_efforts.contains(&ReasoningEffort::Xhigh));
 
         let gpt5 = resolve_model_capabilities(WireProtocol::OpenAiResponses, "gpt-5-mini", None);
         assert!(gpt5.supports_reasoning);
+        assert_eq!(gpt5.max_input_tokens, Some(272_000));
         assert!(gpt5.reasoning_efforts.contains(&ReasoningEffort::Minimal));
         assert!(!gpt5.reasoning_efforts.contains(&ReasoningEffort::Xhigh));
 
@@ -1926,20 +2918,82 @@ mod tests {
         assert!(codex.reasoning_efforts.contains(&ReasoningEffort::Xhigh));
 
         let o4 = resolve_model_capabilities(WireProtocol::OpenAiResponses, "o4-mini", None);
-        assert!(o4.supports_reasoning);
+        assert_eq!(o4.lifecycle, ModelLifecycle::Shutdown);
         assert_eq!(o4.context_window, 200_000);
         assert!(o4.reasoning_efforts.contains(&ReasoningEffort::High));
         assert!(!o4.reasoning_efforts.contains(&ReasoningEffort::None));
         assert!(!o4.reasoning_efforts.contains(&ReasoningEffort::Xhigh));
 
-        let claude_opus = resolve_model_capabilities(
+        let claude_opus55 = resolve_model_capabilities(
             WireProtocol::AnthropicMessages,
-            "claude-opus-4-5",
+            "claude-opus-5-5",
             None,
         );
-        assert_eq!(claude_opus.context_window, 200_000);
-        assert!(claude_opus.reasoning_efforts.contains(&ReasoningEffort::None));
-        assert!(claude_opus.reasoning_efforts.contains(&ReasoningEffort::Xhigh));
+        assert_eq!(claude_opus55.context_window, 1_000_000);
+        assert_eq!(claude_opus55.reasoning_mode, ReasoningMode::FixedAlwaysOn);
+        assert!(!claude_opus55.reasoning_efforts.contains(&ReasoningEffort::None));
+        assert!(claude_opus55.reasoning_efforts.contains(&ReasoningEffort::Max));
+
+        let claude_opus46 = resolve_model_capabilities(
+            WireProtocol::AnthropicMessages,
+            "claude-opus-4-6",
+            None,
+        );
+        assert_eq!(claude_opus46.context_window, 1_000_000);
+        assert_eq!(claude_opus46.reasoning_mode, ReasoningMode::EffortLevels);
+        assert!(claude_opus46.reasoning_efforts.contains(&ReasoningEffort::None));
+        assert!(claude_opus46.reasoning_efforts.contains(&ReasoningEffort::Max));
+
+        let claude_sonnet45 = resolve_model_capabilities(
+            WireProtocol::AnthropicMessages,
+            "claude-sonnet-4-5",
+            None,
+        );
+        assert_eq!(claude_sonnet45.context_window, 200_000);
+        assert_eq!(claude_sonnet45.reasoning_mode, ReasoningMode::TokenBudget);
+
+        let ds_v4 = resolve_model_capabilities(
+            WireProtocol::OpenAiChatCompletions,
+            "deepseek-v4-pro",
+            None,
+        );
+        assert_eq!(ds_v4.context_window, 1_000_000);
+        assert_eq!(ds_v4.max_output_tokens, Some(384_000));
+        assert_eq!(
+            ds_v4.reasoning_efforts,
+            vec![
+                ReasoningEffort::Auto,
+                ReasoningEffort::None,
+                ReasoningEffort::Low,
+                ReasoningEffort::High,
+                ReasoningEffort::Max,
+            ]
+        );
+
+        let gemini31 = resolve_model_capabilities(
+            WireProtocol::OpenAiChatCompletions,
+            "gemini-3.1-pro-preview",
+            None,
+        );
+        assert_eq!(gemini31.context_window, 1_048_576);
+        assert_eq!(
+            gemini31.reasoning_efforts,
+            vec![
+                ReasoningEffort::Auto,
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+            ]
+        );
+
+        let grok47 = resolve_model_capabilities(
+            WireProtocol::OpenAiResponses,
+            "grok-4.7",
+            None,
+        );
+        assert_eq!(grok47.context_window, 500_000);
+        assert!(!grok47.reasoning_efforts.contains(&ReasoningEffort::None));
+        assert!(grok47.reasoning_efforts.contains(&ReasoningEffort::Xhigh));
 
         let qwen_coder = resolve_model_capabilities(
             WireProtocol::OpenAiChatCompletions,
@@ -1964,6 +3018,14 @@ mod tests {
         assert!(!ds_chat.supports_reasoning);
         assert!(ds_chat.reasoning_efforts.is_empty());
 
+        let ds_v32 = resolve_model_capabilities(
+            WireProtocol::OpenAiChatCompletions,
+            "deepseek-v3.2",
+            None,
+        );
+        assert!(ds_v32.supports_reasoning);
+        assert_eq!(ds_v32.reasoning_mode, ReasoningMode::BinaryToggle);
+
         let ds_r1 = resolve_model_capabilities(
             WireProtocol::OpenAiChatCompletions,
             "deepseek-reasoner",
@@ -1971,6 +3033,16 @@ mod tests {
         );
         assert!(ds_r1.supports_reasoning);
         assert_eq!(ds_r1.reasoning_efforts, vec![ReasoningEffort::Auto]);
+
+        // Unknown custom model fallback (Codex 272K + conservative zero unverified reasoning params)
+        let unknown_custom = resolve_model_capabilities(
+            WireProtocol::OpenAiResponses,
+            "custom-gateway-unknown-reasoning-v9",
+            None,
+        );
+        assert_eq!(unknown_custom.context_window, 272_000);
+        assert!(!unknown_custom.supports_reasoning);
+        assert!(unknown_custom.reasoning_efforts.is_empty());
 
         let mut custom_caps = ModelCapabilities::default();
         custom_caps.per_model.insert(
@@ -1981,6 +3053,7 @@ mod tests {
                 reasoning_efforts: Some(vec![ReasoningEffort::Low, ReasoningEffort::High]),
                 supports_vision: Some(true),
                 supports_tools: Some(true),
+                ..Default::default()
             },
         );
         let custom = resolve_model_capabilities(

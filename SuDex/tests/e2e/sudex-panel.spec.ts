@@ -571,12 +571,17 @@ test('11-point UX refinements: flush 44px caption buttons, empty project indicat
   await unpinBtn.click();
   await expect(page.getByTestId('sudex-rail-group-pinned')).toHaveCount(0);
 
-  // 4. Pre-chat configurable context window (supports quick presets AND arbitrary custom value input, locked once conversation starts)
+  // 4. Pre-chat configurable context window (supports 8 quick presets incl. 475K AND arbitrary custom value input, locked once conversation starts)
   await page.getByTestId('sudex-new-thread-btn').click();
   await expect(page.getByTestId('sudex-context-usage')).toContainText('200K');
   await page.getByTestId('sudex-context-usage').click();
   const usagePop = page.getByTestId('sudex-usage-popover');
   await expect(usagePop).toContainText('未开聊可设');
+  await expect(page.getByTestId('sudex-context-preset-64K')).toBeVisible();
+  await expect(page.getByTestId('sudex-context-preset-475K')).toBeVisible();
+  await expect(page.getByTestId('sudex-context-preset-1M')).toBeVisible();
+  await page.getByTestId('sudex-context-preset-475K').click();
+  await expect(usagePop).toContainText('475,000 tok');
   await page.getByTestId('sudex-context-preset-128K').click();
   await expect(usagePop).toContainText('128,000 tok');
 
@@ -586,6 +591,51 @@ test('11-point UX refinements: flush 44px caption buttons, empty project indicat
   await expect(usagePop).toContainText('272,000 tok');
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('sudex-context-usage')).toContainText('272K');
+
+  // Verify researched GPT-6.2 Astra specs (1.05M default when cleared, blocks `none`, Codex slider supports `Max` & `Ultra` + reset + quick model switch)
+  await page.getByTestId('sudex-context-usage').click();
+  await page.getByTestId('sudex-context-preset-默认').click();
+  await page.keyboard.press('Escape');
+  await page.getByTestId('sudex-model-selector').click();
+  await page.getByTestId('sudex-model-opt-openai-gpt-6.2-astra').click();
+  await expect(page.getByTestId('sudex-context-usage')).toContainText('1.05M');
+  await page.getByTestId('sudex-reasoning-selector').click();
+  await expect(page.getByTestId('sudex-reasoning-opt-none')).toHaveCount(0);
+  await expect(page.getByTestId('sudex-reasoning-opt-max')).toBeVisible();
+  await expect(page.getByTestId('sudex-reasoning-opt-ultra')).toBeVisible();
+  await page.getByTestId('sudex-reasoning-opt-ultra').click();
+  await expect(page.getByTestId('sudex-reasoning-popover')).toContainText('Ultra');
+  await expect(page.getByTestId('sudex-reasoning-selector')).toContainText('Ultra');
+  await page.getByTestId('sudex-reasoning-opt-auto').click();
+  await expect(page.getByTestId('sudex-reasoning-selector')).toContainText('自动');
+  // Clicking `GPT-6.2 Astra >` subtitle inside Codex slider jumps directly to Model Selector
+  await page.getByTestId('sudex-reasoning-switch-model').click();
+  await expect(page.getByTestId('sudex-model-popover')).toBeVisible();
+
+  // Open settings, verify distinct color-coded capability tags, and verify an unconfigured provider (cleared API key) is hidden from model selector
+  await page.getByTestId('sudex-model-open-settings').click();
+  const astraTags = page.getByTestId('sudex-model-cap-tags-gpt-6.2-astra');
+  await expect(astraTags.locator('.sudex-model-cap-tag[data-tone="context"]')).toHaveText('1.05M');
+  await expect(astraTags.locator('.sudex-model-cap-tag[data-tone="input"]')).toHaveText('入 922K');
+  await expect(astraTags.locator('.sudex-model-cap-tag[data-tone="reasoning"]')).toHaveText('思考 · Ultra');
+  await expect(astraTags.locator('.sudex-model-cap-tag[data-tone="vision"]')).toHaveText('视觉');
+
+  // Clear Anthropic API key -> Anthropic must no longer appear in the chat Model Selector
+  await page.locator('.sudex-provider-pill', { hasText: 'Anthropic Claude' }).click();
+  await page.getByRole('button', { name: '清除已存密钥' }).click();
+  await page.getByTestId('sudex-save-provider-btn').click();
+  await expect(page.getByTestId('sudex-settings-feedback')).toContainText('已保存服务商');
+  await page.getByRole('button', { name: '返回对话' }).click();
+  await page.getByTestId('sudex-model-selector').click();
+  await expect(page.getByTestId('sudex-model-popover')).toContainText('OpenAI');
+  await expect(page.getByTestId('sudex-model-popover')).not.toContainText('Anthropic');
+  await page.keyboard.press('Escape');
+
+  await page.getByTestId('sudex-context-usage').click();
+  await page.getByTestId('sudex-context-preset-475K').click();
+  await expect(usagePop).toContainText('475,000 tok');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('sudex-context-usage')).toContainText('475K');
 
   const composer = page.getByTestId('sudex-composer-input');
   await composer.fill('开启对话后验证上下文上限锁定与三种分叉方式');
