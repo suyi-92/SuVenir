@@ -40,15 +40,37 @@ pub(crate) fn mcp_call_spec() -> ToolSpec {
     }
 }
 
+pub(crate) fn append_mcp_tool_specs(specs: &mut Vec<ToolSpec>, catalog: &McpCatalog) {
+    if catalog.len() > MCP_DIRECT_TOOL_LIMIT {
+        specs.extend([mcp_search_spec(), mcp_call_spec()]);
+    } else {
+        specs.extend(catalog.iter().map(|(name, (server, tool))| ToolSpec {
+            name: name.clone(),
+            description: if tool.description.trim().is_empty() {
+                format!("外部 MCP Server「{}」工具 {}", server.name, tool.name)
+            } else {
+                format!("[MCP: {}] {}", server.name, tool.description.trim())
+            },
+            input_schema: tool.input_schema.clone(),
+        }));
+    }
+}
+
 pub(crate) fn search_mcp_tools(
     catalog: &McpCatalog,
     args: &Value,
 ) -> Result<ToolExecutionOutput, String> {
     let query = args["query"].as_str().unwrap_or("").trim().to_lowercase();
     let server_id = args["server_id"].as_str().unwrap_or("").trim();
+    let namespace = format!("mcp__{}__", sanitize_mcp_server_id(server_id));
+    // Prefer a configured namespace over a legacy underscore-to-hyphen alias.
+    let use_alias = server_id.contains('-') && !catalog.range(namespace.clone()..).next()
+        .is_some_and(|(name, _)| name.starts_with(&namespace));
     let mut matches = Vec::new();
     for (name, (server, tool)) in catalog {
-        if !server_id.is_empty() && server_id != server.id {
+        if !server_id.is_empty() && server_id != server.id && !name.starts_with(&namespace)
+            && !(use_alias && server.id.replace('_', "-") == server_id)
+        {
             continue;
         }
         let searchable =
@@ -398,6 +420,10 @@ pub fn describe_mcp_target_sanitized(record: &McpServerRecord) -> String {
             format!("Streamable HTTP: {ep}")
         }
     }
+}
+
+pub(crate) fn is_approval_free_readonly(server: &McpServerRecord, tool: &McpToolInfo) -> bool {
+    tool.read_only_hint && !tool.destructive_hint && !mcp_tool_requires_approval(server, tool)
 }
 
 pub fn mcp_tool_requires_approval(server: &McpServerRecord, tool: &McpToolInfo) -> bool {

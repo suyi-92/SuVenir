@@ -2,6 +2,10 @@ use crate::context::{
     compile_provider_request_full, compute_portable_history_hash, StoredContinuation,
     ADAPTER_VERSION,
 };
+use crate::mcp::{
+    append_mcp_tool_specs, is_approval_free_readonly, search_mcp_tools, McpCatalog,
+    MCP_DIRECT_TOOL_LIMIT,
+};
 use crate::providers::{stream_provider_response_with_reasoning_and_fallback, StreamTermination};
 use crate::spill::{
     execute_builtin_tool_output_read, prepare_builtin_tool_output_read, tool_output_read_spec,
@@ -459,7 +463,7 @@ impl SuDexRuntime {
         parent_effort: ReasoningEffort,
         turn_workspace_root: Option<&str>,
         round_skills: &[SkillEntry],
-        catalog: &Arc<crate::mcp::McpCatalog>,
+        catalog: &McpCatalog,
         call: &ToolCallRequest,
         cancel_rx: &mut watch::Receiver<bool>,
         chunk_sink: Option<OutputChunkSink>,
@@ -496,10 +500,14 @@ impl SuDexRuntime {
         if !sub_tools.is_empty() && !sub_tools.iter().any(|t| t.name == "tool_output_read") {
             sub_tools.push(tool_output_read_spec());
         }
-        let use_mcp_search = catalog.len() > crate::mcp::MCP_DIRECT_TOOL_LIMIT;
-        if use_mcp_search {
-            sub_tools.push(crate::mcp::mcp_search_spec());
-        }
+        let ro_catalog: Arc<McpCatalog> = Arc::new(
+            catalog.iter()
+                .filter(|(_, (server, tool))| is_approval_free_readonly(server, tool))
+                .map(|(name, entry)| (name.clone(), entry.clone()))
+                .collect(),
+        );
+        let use_mcp_router = ro_catalog.len() > MCP_DIRECT_TOOL_LIMIT;
+        append_mcp_tool_specs(&mut sub_tools, &ro_catalog);
         let enabled_skills: Vec<SkillEntry> =
             round_skills.iter().filter(|s| s.enabled).cloned().collect();
         if !enabled_skills.is_empty() && !sub_tools.iter().any(|t| t.name == "skill_read") {
@@ -679,7 +687,7 @@ impl SuDexRuntime {
             for (idx, tc) in stream_res.tool_calls.into_iter().enumerate() {
                 tools_called += 1;
                 let args_json = serde_json::to_string(&tc.arguments).unwrap_or_else(|_| "{}".into());
-                let sub_req = ToolCallRequest {
+                let mut sub_req = ToolCallRequest {
                     thread_id: call.thread_id.clone(),
                     turn_id: sub_turn_id.clone(),
                     tool_call_id: tc.call_id.clone(),
@@ -698,7 +706,7 @@ impl SuDexRuntime {
                 let rt_task = Arc::clone(self);
                 let sem_task = Arc::clone(&sem);
                 let skills_task = Arc::clone(&skills_arc);
-                let catalog = Arc::clone(catalog);
+                let catalog = Arc::clone(&ro_catalog);
                 let mut task_cancel = cancel_rx.clone();
 
                 join_set.spawn(async move {
@@ -715,8 +723,21 @@ impl SuDexRuntime {
                         );
                     }
 
-                    let res = if use_mcp_search && sub_req.name == "mcp_tool_search" {
-                        crate::mcp::search_mcp_tools(&catalog, &sub_req.arguments)
+                    let res = if use_mcp_router && sub_req.name == "mcp_tool_search" {
+                        search_mcp_tools(&catalog, &sub_req.arguments)
+                    } else if sub_req.name == "mcp_tool_call" || sub_req.name.starts_with("mcp__") {
+                        let resolved = match (use_mcp_router, sub_req.name.as_str()) {
+                            (true, "mcp_tool_call") => crate::resolve_wrapped_mcp(&catalog, &mut sub_req),
+                            (false, name) if catalog.contains_key(name) => Ok(()),
+                            _ => Err(format!("未启用的只读 MCP 工具：{}", sub_req.name)),
+                        };
+                        match resolved {
+                            Ok(()) => {
+                                let (server, tool) = &catalog[&sub_req.name];
+                                rt_task.execute_external_mcp_call(server, tool, &sub_req.arguments, &mut task_cancel).await
+                            }
+                            Err(err) => Err(err),
+                        }
                     } else if sub_req.name == "skill_read" {
                         execute_builtin_skill_read(&skills_task, &sub_req)
                     } else if sub_req.name == "tool_output_read" {

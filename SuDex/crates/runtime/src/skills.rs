@@ -328,7 +328,8 @@ pub(crate) fn discover_scoped_subdirectory_rules(
     root: &Path,
     targets: &[&str],
     directories: bool,
-    loaded: &mut HashSet<String>,
+    loaded: &HashSet<String>,
+    added: &mut HashSet<String>,
     output: &mut String,
 ) {
     // Visit only lexical ancestors of successful targets, with each parent verified before its children.
@@ -382,15 +383,18 @@ pub(crate) fn discover_scoped_subdirectory_rules(
         for name in ["AGENTS.md", "CLAUDE.md"] {
             let rel = dir.join(name);
             let key = normalized_path_key(&rel);
-            if loaded.contains(&key) {
+            if loaded.contains(&key) || added.contains(&key) {
                 continue;
             }
-            if let Some((_, text, _)) = read_rule(&root.join(&rel), &root, 8192) {
+            if let Some((_, text, truncated)) = read_rule(&root.join(&rel), &root, 8192) {
                 let text = text.trim();
                 if !text.is_empty() {
                     let label = rel.to_string_lossy().replace('\\', "/");
                     output.push_str(&format!("\n\n[子目录项目规则：{label}]\n{text}"));
-                    loaded.insert(key);
+                    if truncated {
+                        output.push_str("\n...[规则文件超过 8 KiB 上限，已截断]");
+                    }
+                    added.insert(key);
                 }
             }
         }

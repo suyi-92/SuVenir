@@ -110,7 +110,11 @@ async fn scoped_rules_are_attached_once_per_segment_without_changing_the_prefix(
     std::fs::write(ws.path().join("AGENTS.md"), "ROOT-CONTRACT").unwrap();
     std::fs::write(sub.join("AGENTS.md"), "SUB-CONTRACT").unwrap();
     std::fs::write(sub.join("src/CLAUDE.md"), "NESTED-CONTRACT").unwrap();
-    for file in ["lib.rs", "other.rs"] {
+    std::fs::create_dir(sub.join("docs")).unwrap();
+    std::fs::write(sub.join("docs/CLAUDE.md"), "DOCS-CONTRACT").unwrap();
+    std::fs::create_dir(sub.join("src/module")).unwrap();
+    std::fs::write(sub.join("src/module/AGENTS.md"), "BATCH-CONTRACT").unwrap();
+    for file in ["lib.rs", "module/a.rs", "module/b.rs"] {
         std::fs::write(sub.join("src").join(file), "content").unwrap();
     }
     let rt = SuDexRuntime::open_in_memory(
@@ -155,8 +159,12 @@ async fn scoped_rules_are_attached_once_per_segment_without_changing_the_prefix(
             let input = req["input"].as_array().unwrap();
             match step {
                 0 => {
+                    let first = req["input"].to_string();
+                    for rule in ["SUB-CONTRACT", "NESTED-CONTRACT", "DOCS-CONTRACT"] {
+                        assert_eq!(first.matches(rule).count(), 1);
+                    }
                     let mut events = String::new();
-                    for (id, file) in [("a", "lib.rs"), ("b", "other.rs")] {
+                    for (id, file) in [("a", "lib.rs"), ("b", "module/a.rs"), ("c", "module/b.rs")] {
                         let args = json!({"path":format!("subproj/src/{file}")});
                         let event = json!({"type":"response.output_item.done","item":{
                             "type":"function_call","id":id,"call_id":id,"name":"file_read","arguments":args.to_string()}});
@@ -171,21 +179,26 @@ async fn scoped_rules_are_attached_once_per_segment_without_changing_the_prefix(
                         .filter(|i| i["type"] == "function_call_output")
                         .filter_map(|i| i["output"].as_str())
                         .collect();
-                    assert_eq!(outputs.len(), if step == 1 { 2 } else { 1 });
+                    assert_eq!(outputs.len(), if step == 1 { 3 } else { 1 });
                     assert_eq!(
                         outputs
                             .iter()
                             .filter(|s| s.contains("SUB-CONTRACT"))
                             .count(),
-                        1
+                        usize::from(step == 5)
                     );
-                    assert!(outputs.iter().any(|s| s.ends_with("[子目录项目规则：subproj/AGENTS.md]\nSUB-CONTRACT\n\n[子目录项目规则：subproj/src/CLAUDE.md]\nNESTED-CONTRACT")));
+                    if step == 5 {
+                        assert!(outputs.iter().any(|s| s.ends_with("[子目录项目规则：subproj/AGENTS.md]\nSUB-CONTRACT\n\n[子目录项目规则：subproj/src/CLAUDE.md]\nNESTED-CONTRACT")));
+                    } else {
+                        assert!(outputs.iter().all(|s| !s.contains("NESTED-CONTRACT")));
+                        assert_eq!(outputs.iter().filter(|s| s.contains("BATCH-CONTRACT")).count(), 1);
+                    }
                     if step == 1 {
                         write_sse_tool_call(
                             sock,
                             "again",
                             "file_read",
-                            &json!({"path":"subproj/src/other.rs"}),
+                            &json!({"path":"subproj/src/module/b.rs"}),
                         )
                         .await;
                     } else {
@@ -227,6 +240,9 @@ async fn scoped_rules_are_attached_once_per_segment_without_changing_the_prefix(
             .start_turn(StartTurnInput {
                 thread_id: thread.id.clone(),
                 client_command_id: format!("rules-{step}"),
+                referenced_files: if step == 0 {
+                    vec!["subproj/src/lib.rs".into(), "subproj/docs/".into()]
+                } else { Vec::new() },
                 text: "读取项目文件".into(),
                 ..Default::default()
             })

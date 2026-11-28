@@ -120,16 +120,41 @@ impl ScopedRules {
                     matches!(name, "workspace_list" | "workspace_search"),
                 )
             }
+            "command_run" | "command_bg_start" | "sukit_check" => {
+                let key = if name == "sukit_check" { "project_path" } else { "cwd" };
+                let Some(path) = args[key].as_str().filter(|p| !p.trim().is_empty()) else {
+                    return;
+                };
+                (vec![path], true)
+            }
             _ => return,
         };
         if let Ok(mut loaded) = self.loaded.lock() {
             crate::skills::discover_scoped_subdirectory_rules(
-                Path::new(&self.root),
-                &paths,
-                dirs,
-                &mut loaded,
-                output,
+                Path::new(&self.root), &paths, dirs, &HashSet::new(), &mut loaded, output,
             );
+        }
+    }
+
+    pub fn append_references(&self, paths: &[String], blocks: &mut [String]) -> HashSet<String> {
+        let mut added = HashSet::new();
+        if !paths.is_empty() && !self.root.is_empty() {
+            if let Ok(loaded) = self.loaded.lock() {
+                for (path, block) in paths.iter().zip(blocks) {
+                    crate::skills::discover_scoped_subdirectory_rules(
+                        Path::new(&self.root), &[path], path.ends_with('/'), &loaded, &mut added, block,
+                    );
+                }
+            }
+        }
+        added
+    }
+
+    pub fn remember(&self, added: HashSet<String>) {
+        if !added.is_empty() {
+            if let Ok(mut loaded) = self.loaded.lock() {
+                loaded.extend(added);
+            }
         }
     }
 }
@@ -213,7 +238,8 @@ mod tests {
         }
         assert!(out.is_empty());
         rules.append("file_edit", &json!({"path":"sub/new"}), &[], &mut out);
-        assert_eq!(out.split_once("]\n").unwrap().1.len(), 8192);
+        let body = out.split_once("]\n").unwrap().1;
+        assert_eq!(body.strip_suffix("\n...[规则文件超过 8 KiB 上限，已截断]").unwrap().len(), 8192);
         assert!(!out.contains("CLAUDE.md"));
         out.clear();
         rules.append("workspace_search", &json!({"path":"sub"}), &[], &mut out);
@@ -221,6 +247,19 @@ mod tests {
         let rules = memory.scoped_rules(b.path().to_str(), "s");
         rules.append("workspace_search", &json!({"path":"sub"}), &[], &mut out);
         assert!(out.contains("second"));
+        for (tool, key) in [("command_run", "cwd"), ("command_bg_start", "cwd"), ("sukit_check", "project_path")] {
+            let rules = memory.scoped_rules(a.path().to_str(), tool);
+            out.clear();
+            for path in ["", " ", "."] {
+                rules.append(tool, &json!({key:path}), &[], &mut out);
+            }
+            assert!(out.is_empty());
+            rules.append(tool, &json!({key:"sub"}), &[], &mut out);
+            assert!(out.contains("[子目录项目规则：sub/AGENTS.md]"));
+            out.clear();
+            rules.append("file_read", &json!({"path":"sub/new"}), &[], &mut out);
+            assert!(out.is_empty());
+        }
     }
 
     #[test]
