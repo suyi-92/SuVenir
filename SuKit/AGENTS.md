@@ -1,14 +1,15 @@
-﻿# SuKit v2 — 开发约定
+# SuKit v2 — 开发约定
 
 本目录继承 [SuVenir 总根约定](../AGENTS.md)。设计方向与视觉决策详见 [DESIGN.md](DESIGN.md)，目录与命令见 [README.md](README.md)。
 
-## 核心边界（仅 3 条硬红线）
+## 核心边界
 
 1. **单一 UI 体系**：消费端只使用 `@sukit/*` + `lucide-react`，不混入第二套完整 UI 组件库（MUI / Ant Design / Chakra / Mantine / Element Plus）。
 2. **仅从包根导出消费**：禁止深层导入 `@sukit/*/src/...`。
 3. **不覆盖内部私有类**：消费端 CSS 通过 `--sk-*` 令牌与自身语义类组织布局，禁止在消费端 CSS 中编写 `.sk-*` 选择器或用 `!important` 强盖组件样式。
 
-以上 3 条由 `node SuKit/scripts/check-ui-boundaries.mjs --project <目录>` 自动校验。
+从 SuVenir 根运行 `node SuKit/scripts/check-ui-boundaries.mjs --project <工程目录>`。省略参数默认只查 SuDex，目标不存在可返回空结果，先核对目录与实际消费文件。
+检查器核对依赖、深层导入和 CSS 私有选择器。`!important` 与视觉覆盖需定向人工检查消费端样式，并在受影响页面核验。
 
 ## 设计与实现原则
 

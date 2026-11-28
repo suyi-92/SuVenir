@@ -1,6 +1,6 @@
 # SuMemo 开发约定
 
-本文件细化 [SuVenir 总根开发约定](../AGENTS.md) 在 `SuMemo/` 工程下的具体要求。总根中的扫描/遍历硬约束、分支约束（仅在 `main` 开发）、内置浏览器实机验收与 Git 提交规范同样生效。
+继承 [SuVenir 约定](../AGENTS.md)。以下路径与命令除标注总根外，均相对 SuMemo 工程。
 
 ## 定位与技术栈
 
@@ -12,7 +12,7 @@
 
 - 统一通过根 workspace 消费 `@sukit/tokens`、`@sukit/primitives`、`@sukit/workbench` 与 `lucide-react`；不引入第二套完整 UI 库，不深层导入 `@sukit/*/src/`，不在业务 CSS 覆写 `.sk-*` 私有选择器，零 `!important`。
 - 默认主题为 `pure + light`（无界纯白），完整支持 SuKit v2 5×2 正交主题切换并同步至所有桌面贴片窗口；便签纸张语义色卡通过 `--sumemo-tint-*` 变量按明暗模式独立扩展。
-- 所有业务改动完成后须通过门禁：`node SuKit/scripts/check-ui-boundaries.mjs --project SuMemo`。
+- 从 **SuVenir 根目录**运行消费端边界门禁 `node SuKit/scripts/check-ui-boundaries.mjs --project SuMemo`。
 
 ## 图标来源
 
@@ -20,6 +20,7 @@
 
 ## 验证清单
 
-- 前端与边界：`npm run verify`（含 `ui:check`、单测、TS 类型检查与双入口 Vite 生产构建）。
+- 在 **SuMemo 包目录**执行 `npm run verify`（含 `ui:check`、单测、TS 类型检查与双入口 Vite 生产构建）。
 - Rust 内核与宿主：`cargo test --workspace` 与 `npm run desktop:build`（在 PowerShell 中确保 `~/.cargo/bin` 位于 `PATH`）。
-- 涉及界面或交互改动时，默认通过内置浏览器实机验收 `main` 主工作台与 `sticky.html` 桌面贴片页，结束后清理临时预览服务进程。
+- 界面或交互改动时，在隔离浏览器预览 `index.html` 主工作台和 `sticky.html` 贴片页，结束后清理本次服务。
+- 原生贴片窗口、Tauri/Win32 宿主、窗口焦点、层级和跨窗口主题同步须在对应宿主单列验收。前台操作按本次授权，未覆盖时记录缺项。
