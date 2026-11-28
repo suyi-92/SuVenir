@@ -2331,3 +2331,82 @@ test("closing while a write is pending cancels remaining paste chunks and subseq
   expect(calls).toHaveLength(1);
   expect(calls[0].args.data).toBe("x".repeat(16384));
 });
+
+test("canonical TTY backspace erases across multi-line soft-wrapped ASCII and CJK input and survives resets", async ({
+  page,
+}) => {
+  const pane = await openTerminal(page);
+  const backend = await activeBackendId(page);
+  await emitSsh(page, backend, {
+    type: "transport",
+    transportId: "reverse-wrap-test",
+    epoch: "1",
+    pid: 1,
+    channelId: 1,
+    backend: "raw",
+    securityContext: "isolated",
+  });
+  const cols = (await terminalBuffer(pane)).cols;
+  const prompt = "  swap 大小 GB [2]: ";
+  const asciiInput = "wget -qO- https://example.com/install.sh | sudo bash -s -- -t token ".repeat(
+    Math.ceil((cols * 2.4) / 68),
+  );
+  await outputSsh(page, backend, `\r\n${prompt}${asciiInput}`);
+  const wrappedRows = await pane.evaluate((element) => {
+    const terminal = (window as TestWindow).__testTerminals[
+      element.getAttribute("data-session-id")!
+    ];
+    const buf = terminal.buffer.active;
+    const row = buf.baseY + buf.cursorY;
+    return {
+      reverseWrap: terminal.modes.reverseWraparoundMode,
+      curWrapped: Boolean(buf.getLine(row)?.isWrapped),
+      prevWrapped: Boolean(buf.getLine(row - 1)?.isWrapped),
+    };
+  });
+  expect(wrappedRows).toEqual({
+    reverseWrap: true,
+    curWrapped: true,
+    prevWrapped: true,
+  });
+
+  // Linux n_tty canonical ECHOE sends "\b \b" per erased ASCII character.
+  await outputSsh(page, backend, "\x08 \x08".repeat(asciiInput.length));
+  await outputSsh(page, backend, "2");
+  expect((await terminalBuffer(pane)).text.trimEnd().endsWith(`${prompt}2`)).toBe(true);
+
+  // Odd-column early wrap for 2-cell CJK characters: pad with 1 space if needed so remaining width is odd.
+  const prompt2 = (cols - 20) % 2 === 1 ? "\r\n  swap 大小 GB [2]: " : "\r\n   swap 大小 GB [2]: ";
+  const cjkCount = Math.floor(cols * 0.8);
+  const cjkInput = "测".repeat(cjkCount);
+  await outputSsh(page, backend, `${prompt2}${cjkInput}`);
+  await outputSsh(page, backend, "\x08 \x08\x08 \x08".repeat(cjkCount));
+  await outputSsh(page, backend, "4");
+  expect((await terminalBuffer(pane)).text.trimEnd().endsWith(`${prompt2.slice(2)}4`)).toBe(true);
+
+  // Explicit DECRST 45 disables reverse-wrap until DECSTR / RIS restores default.
+  await outputSsh(page, backend, "\x1b[?45l");
+  expect(
+    await pane.evaluate(
+      (el) =>
+        (window as TestWindow).__testTerminals[el.getAttribute("data-session-id")!]
+          .modes.reverseWraparoundMode,
+    ),
+  ).toBe(false);
+  await outputSsh(page, backend, "\x1b[!p");
+  expect(
+    await pane.evaluate(
+      (el) =>
+        (window as TestWindow).__testTerminals[el.getAttribute("data-session-id")!]
+          .modes.reverseWraparoundMode,
+    ),
+  ).toBe(true);
+  await outputSsh(page, backend, "\x1b[?45l\x1bc");
+  expect(
+    await pane.evaluate(
+      (el) =>
+        (window as TestWindow).__testTerminals[el.getAttribute("data-session-id")!]
+          .modes.reverseWraparoundMode,
+    ),
+  ).toBe(true);
+});

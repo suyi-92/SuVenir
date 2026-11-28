@@ -26,6 +26,10 @@ export type TerminalInputOrigin =
 
 interface XtermCore {
   coreService: {
+    decPrivateModes: {
+      reverseWraparound: boolean;
+    };
+    reset(): void;
     triggerDataEvent(data: string, userInput?: boolean): void;
     triggerBinaryEvent(data: string): void;
   };
@@ -34,6 +38,27 @@ interface XtermCore {
     resetModePrivate?(params: { length: number; params: number[] }): boolean;
   };
   _compositionHelper?: XtermCompositionHelper;
+}
+
+/** Enable DECSET 45 (reverse wrap-around) by default and across resets so
+ * canonical TTY line discipline (`ICANON` + `ECHOE`, e.g. `read -p`) can
+ * backspace (`\b \b`) across soft-wrapped rows without getting stuck at col 0. */
+export function enableDefaultReverseWraparound(terminal: Terminal): IDisposable {
+  const coreService = (terminal as unknown as { _core?: XtermCore })._core?.coreService;
+  if (!coreService?.decPrivateModes || typeof coreService.reset !== "function") {
+    throw new Error("终端反向自动换行适配与固定 xterm 版本不匹配。");
+  }
+  const reset = coreService.reset;
+  coreService.decPrivateModes.reverseWraparound = true;
+  coreService.reset = () => {
+    reset.call(coreService);
+    coreService.decPrivateModes.reverseWraparound = true;
+  };
+  return {
+    dispose() {
+      coreService.reset = reset;
+    },
+  };
 }
 
 interface XtermCompositionHelper {
@@ -120,6 +145,7 @@ export class TerminalInputAdapter implements IDisposable {
   private readonly data: XtermCore["coreService"]["triggerDataEvent"];
   private readonly binary: XtermCore["coreService"]["triggerBinaryEvent"];
   private readonly mouse: XtermCore["coreMouseService"]["triggerMouseEvent"];
+  private readonly reverseWraparound: IDisposable;
   private readonly redundantAltScreenExit: IDisposable;
   private current: TerminalInputOrigin | null = null;
   private captured: string[] | null = null;
@@ -139,6 +165,7 @@ export class TerminalInputAdapter implements IDisposable {
     this.data = core.coreService.triggerDataEvent;
     this.binary = core.coreService.triggerBinaryEvent;
     this.mouse = core.coreMouseService.triggerMouseEvent;
+    this.reverseWraparound = enableDefaultReverseWraparound(terminal);
     core.coreService.triggerDataEvent = (data, userInput) => {
       if (this.suppressComposition) return;
       if (this.captured) {
@@ -359,6 +386,7 @@ export class TerminalInputAdapter implements IDisposable {
   }
 
   dispose(): void {
+    this.reverseWraparound.dispose();
     this.redundantAltScreenExit.dispose();
     this.restoreComposition?.();
     this.restoreComposition = undefined;
