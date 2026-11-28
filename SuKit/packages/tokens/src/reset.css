@@ -64,6 +64,11 @@
     font-variant-numeric: tabular-nums;
   }
 
+  /* Native OS vector hand cursor on draggable elements — never fallback to WebView2's pixelated grab bitmap */
+  [draggable="true"] {
+    cursor: var(--sk-cursor-drag, pointer);
+  }
+
   /* Pointer modality focus-ring guard */
   :root[data-ui-input-modality="pointer"] :where(:not(input):not(textarea):not([contenteditable="true"]):not([contenteditable=""])):is(:focus, :focus-visible),
   [data-pointer-focus]:is(:focus, :focus-visible) {

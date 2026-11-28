@@ -769,6 +769,7 @@ impl SuMemoStore {
         let now = now_ms();
 
         let kind = input.kind.unwrap_or(existing.kind);
+        let has_title_update = input.title.is_some();
         let title = input.title.unwrap_or(existing.title);
         let content_md = input.content_md.unwrap_or(existing.content_md);
         let plain_text = strip_markdown_to_plain(&content_md);
@@ -834,6 +835,20 @@ impl SuMemoStore {
 
         if let Some(tags) = &input.tags {
             Self::replace_item_tags_tx(&tx, &input.id, tags)?;
+        }
+        if input.color_token.is_some() {
+            tx.execute(
+                "UPDATE sticky_windows SET color_token = ?2, updated_at = ?3 WHERE target_item_id = ?1",
+                params![input.id, color_token.as_str(), now],
+            )
+            .map_err(|e| format!("Failed to sync sticky window color for item {}: {e}", input.id))?;
+        }
+        if has_title_update && !title.trim().is_empty() {
+            tx.execute(
+                "UPDATE sticky_windows SET title = ?2, updated_at = ?3 WHERE target_item_id = ?1",
+                params![input.id, title.trim(), now],
+            )
+            .map_err(|e| format!("Failed to sync sticky window title for item {}: {e}", input.id))?;
         }
         tx.commit()
             .map_err(|e| format!("Failed to commit update_item: {e}"))?;
@@ -1324,7 +1339,8 @@ impl SuMemoStore {
         if let Some(title) = patch.title {
             config.title = title;
         }
-        if let Some(color) = patch.color_token {
+        let patched_color = patch.color_token;
+        if let Some(color) = patched_color {
             config.color_token = color;
         }
         if let Some(x) = patch.x {
@@ -1403,6 +1419,17 @@ impl SuMemoStore {
             ],
         )
         .map_err(|e| format!("Failed to update sticky window {}: {e}", config.id))?;
+
+        if let (Some(color), Some(target_item_id)) =
+            (patched_color, config.target_item_id.as_deref())
+        {
+            conn.execute(
+                "UPDATE items SET color_token = ?2, updated_at = ?3, sync_version = sync_version + 1 WHERE id = ?1",
+                params![target_item_id, color.as_str(), now],
+            )
+            .map_err(|e| format!("Failed to sync item color from sticky {}: {e}", config.id))?;
+        }
+
         let rev = self.bump_revision();
         Ok((config, rev))
     }
@@ -1648,5 +1675,87 @@ mod tests {
         assert_eq!(renamed.name, "研发冲刺清单");
         let snap = store.snapshot().expect("snapshot");
         assert!(snap.folders.iter().any(|f| f.id == folder.id && f.name == "研发冲刺清单"));
+    }
+
+    #[test]
+    fn bidirectional_item_and_sticky_color_sync() {
+        let store = SuMemoStore::open_in_memory().expect("open memory store");
+        let (item, _) = store
+            .create_item(CreateItemInput {
+                kind: Some(ItemKind::Todo),
+                title: "天枢发布".to_string(),
+                color_token: Some(NoteColor::Berry),
+                ..Default::default()
+            })
+            .expect("create item");
+        let (win, _) = store
+            .upsert_sticky_window(OpenStickyInput {
+                id: None,
+                widget_type: StickyWidgetType::Note,
+                target_item_id: Some(item.id.clone()),
+                target_folder_id: None,
+                title: Some(item.title.clone()),
+                color_token: Some(item.color_token),
+                x: Some(120.0),
+                y: Some(120.0),
+                width: Some(330.0),
+                height: Some(400.0),
+                pin_layer: Some(PinLayer::Normal),
+                opacity: Some(0.9),
+                tabs_json: None,
+                origin_window_id: None,
+            })
+            .expect("open sticky");
+
+        // 1. Updating item color in MainApp syncs sticky_windows.color_token
+        store
+            .update_item(UpdateItemInput {
+                id: item.id.clone(),
+                kind: None,
+                title: None,
+                content_md: None,
+                folder_id: None,
+                status: None,
+                importance: None,
+                urgency: None,
+                start_at: None,
+                due_at: None,
+                all_day: None,
+                color_token: Some(NoteColor::Rose),
+                pinned: None,
+                archived: None,
+                sort_order: None,
+                tags: None,
+                origin_window_id: None,
+            })
+            .expect("update item color");
+        let snap1 = store.snapshot().expect("snapshot 1");
+        let synced_win = snap1.sticky_windows.iter().find(|w| w.id == win.id).unwrap();
+        assert_eq!(synced_win.color_token, NoteColor::Rose);
+
+        // 2. Patching sticky color in StickyApp syncs items.color_token
+        store
+            .patch_sticky_window(PatchStickyInput {
+                id: win.id.clone(),
+                title: None,
+                color_token: Some(NoteColor::Mint),
+                x: None,
+                y: None,
+                width: None,
+                height: None,
+                monitor_id: None,
+                pin_layer: None,
+                click_through: None,
+                edge_dock: None,
+                opacity: None,
+                collapsed: None,
+                visible: None,
+                tabs_json: None,
+                origin_window_id: None,
+            })
+            .expect("patch sticky color");
+        let snap2 = store.snapshot().expect("snapshot 2");
+        let synced_item = snap2.items.iter().find(|i| i.id == item.id).unwrap();
+        assert_eq!(synced_item.color_token, NoteColor::Mint);
     }
 }

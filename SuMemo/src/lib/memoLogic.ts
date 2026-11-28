@@ -55,9 +55,11 @@ export function endOfLocalDay(referenceMs: number): number {
 }
 
 export function isDueTodayOrOverdue(item: Item, nowMs = Date.now()): boolean {
-  if (item.trashedAt !== null) return false;
+  if (item.trashedAt !== null || item.archived) return false;
   if (item.dueAt === null) return false;
-  return item.dueAt <= endOfLocalDay(nowMs);
+  if (isSameLocalDay(item.dueAt, nowMs)) return true;
+  // Unfinished overdue items stay visible in Today until completed or rescheduled
+  return item.dueAt < startOfLocalDay(nowMs) && item.status === 'open';
 }
 
 function sortSectionItems(list: Item[]): Item[] {
@@ -80,14 +82,7 @@ export function filterItems(items: readonly Item[], section: NavSection, nowMs =
   const active = items.filter((item) => item.trashedAt === null && !item.archived);
   switch (section) {
     case 'today':
-      return sortSectionItems(
-        active.filter(
-          (item) =>
-            item.pinned ||
-            isDueTodayOrOverdue(item, nowMs) ||
-            (item.kind === 'todo' && item.status === 'open' && item.importance && item.urgency),
-        ),
-      );
+      return sortSectionItems(active.filter((item) => isDueTodayOrOverdue(item, nowMs)));
     case 'inbox':
       return sortSectionItems(active.filter((item) => item.folderId === 'inbox'));
     case 'notes':

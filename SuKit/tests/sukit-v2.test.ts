@@ -24,6 +24,11 @@ describe('SuKit v2 tokens, architecture & boundary checks', () => {
     assert.match(css, /--sk-radius-sm:\s*7px;/);
     assert.match(css, /--sk-radius-md:\s*9px;/);
     assert.match(css, /--sk-radius-lg:\s*10px;/);
+    // Verify native OS vector hand cursor contract for drag affordances
+    assert.match(css, /--sk-cursor-drag:\s*pointer;/);
+    assert.match(css, /--sk-cursor-dragging:\s*pointer;/);
+    const resetCss = fs.readFileSync(path.join(root, 'SuKit/packages/tokens/src/reset.css'), 'utf8');
+    assert.match(resetCss, /\[draggable="true"\]\s*\{\s*cursor:\s*var\(--sk-cursor-drag,\s*pointer\);/);
   });
 
   it('has zero !important in primitives and workbench CSS layers', () => {
@@ -40,14 +45,16 @@ describe('SuKit v2 tokens, architecture & boundary checks', () => {
     }
   });
 
-  it('keeps SuKit v2 boundary checker script lean and passing on playground', () => {
+  it('keeps SuKit v2 boundary checker script lean and passing across all SuVenir projects (zero grab/grabbing cursors)', () => {
     const scriptPath = path.join(root, 'SuKit/scripts/check-ui-boundaries.mjs');
     const lines = fs.readFileSync(scriptPath, 'utf8').split('\n').length;
     assert.ok(lines <= 120, `Boundary checker should stay <= 120 lines (got ${lines})`);
-    const out = execFileSync(process.execPath, [scriptPath, '--project', 'SuKit/apps/playground'], {
-      cwd: root,
-      encoding: 'utf8',
-    });
-    assert.match(out, /OK \(0 violations\)/);
+    for (const target of ['SuKit/packages', 'SuKit/apps/playground', 'SuDex', 'SuTerm', 'SuMemo']) {
+      const out = execFileSync(process.execPath, [scriptPath, '--project', target], {
+        cwd: root,
+        encoding: 'utf8',
+      });
+      assert.match(out, /OK \(0 violations\)/, `Boundary check failed on ${target}`);
+    }
   });
 });

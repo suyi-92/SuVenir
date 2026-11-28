@@ -56,6 +56,10 @@
     --sk-dur-fast: 110ms;
     --sk-dur-base: 170ms;
 
+    /* Native OS vector hand cursor for drag affordances (never use Chromium's low-DPI `grab`/`grabbing` bitmap) */
+    --sk-cursor-drag: pointer;
+    --sk-cursor-dragging: pointer;
+
     /* Default chrome & rim hooks (overridden by glass/silk) */
     --sk-chrome-blur: none;
     --sk-overlay-blur: none;

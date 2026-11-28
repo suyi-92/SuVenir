@@ -163,7 +163,7 @@
 .sftp-local-entries button { justify-content: flex-start; }
 .sftp-local-entries button span > span { display: inline-flex; align-items: center; gap: 6px; }
 .sftp-local-entries svg { flex: none; }
-.sftp-local-entries li[draggable] { cursor: grab; }
+.sftp-local-entries li[draggable] { cursor: var(--sk-cursor-drag, pointer); }
 .sftp-local-pane[data-drop-active] { outline: 1px solid var(--sk-border-focus); outline-offset: -1px; background: var(--sk-bg-selected); }
 @container (min-width: 540px) {
   .sftp-directory-panes[data-dual] { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }

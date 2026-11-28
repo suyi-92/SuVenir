@@ -7,6 +7,7 @@
 1. **单一 UI 体系**：消费端只使用 `@sukit/*` + `lucide-react`，不混入第二套完整 UI 组件库（MUI / Ant Design / Chakra / Mantine / Element Plus）。
 2. **仅从包根导出消费**：禁止深层导入 `@sukit/*/src/...`。
 3. **不覆盖内部私有类**：消费端 CSS 通过 `--sk-*` 令牌与自身语义类组织布局，禁止在消费端 CSS 中编写 `.sk-*` 选择器或用 `!important` 强盖组件样式。
+4. **禁止 `grab / grabbing` 像素手型光标**：Windows WebView2 无系统级 `grab` 矢量光标，会回退为 Chromium 低清锯齿位图；全仓拖拽统一使用 `var(--sk-cursor-drag, pointer)` / `pointer` 原生矢量手型光标（由 `check-ui-boundaries.mjs` 自动拦截）。
 
 从 SuVenir 根运行 `node SuKit/scripts/check-ui-boundaries.mjs --project <工程目录>`。省略参数默认只查 SuDex，目标不存在可返回空结果，先核对目录与实际消费文件。
 检查器核对依赖、深层导入和 CSS 私有选择器。`!important` 与视觉覆盖需定向人工检查消费端样式，并在受影响页面核验。

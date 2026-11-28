@@ -108,12 +108,12 @@
   }
 
   .sk-dialog-header[data-draggable="true"] {
-    cursor: grab;
+    cursor: var(--sk-cursor-drag, pointer);
     user-select: none;
   }
 
   .sk-dialog-content[data-dragging="true"] .sk-dialog-header {
-    cursor: grabbing;
+    cursor: var(--sk-cursor-dragging, pointer);
   }
 
   .sk-dialog-heading {

@@ -112,7 +112,7 @@
 
 :root:has(.command-sidebar-tree[data-command-sidebar-dragging]),
 :root:has(.command-sidebar-tree[data-command-sidebar-dragging]) * {
-  cursor: grabbing;
+  cursor: var(--sk-cursor-dragging, pointer);
 }
 
 .command-sidebar .command-sidebar-tree:is([data-command-sidebar-dragging], [data-command-drag-landing]) .command-sidebar-group {

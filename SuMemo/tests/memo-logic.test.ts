@@ -94,12 +94,36 @@ test('filters views, tags, folders and trash accurately', () => {
       dueAt: now + 3600_000,
       tags: ['发布'],
     }),
+    makeItem({
+      id: 't_future_q1',
+      kind: 'todo',
+      title: '天枢发布（下周排期）',
+      folderId: 'work',
+      importance: true,
+      urgency: true,
+      dueAt: now + 7 * 86_400_000,
+    }),
+    makeItem({
+      id: 't_overdue_open',
+      kind: 'todo',
+      title: '昨日未完成待办',
+      status: 'open',
+      dueAt: now - 86_400_000,
+    }),
+    makeItem({
+      id: 't_overdue_done',
+      kind: 'todo',
+      title: '昨日已完成待办',
+      status: 'done',
+      dueAt: now - 86_400_000,
+    }),
     makeItem({ id: 't2', kind: 'todo', title: '已删待办', trashedAt: now - 1000 }),
   ];
 
+  // Today strictly contains today-due items + open overdue items (never future-dated or unscheduled items)
   assert.deepEqual(
     filterItems(items, 'today', now).map((i) => i.id),
-    ['n1', 't1'],
+    ['t1', 't_overdue_open'],
   );
   assert.deepEqual(
     filterItems(items, 'notes', now).map((i) => i.id),
@@ -107,7 +131,7 @@ test('filters views, tags, folders and trash accurately', () => {
   );
   assert.deepEqual(
     filterItems(items, 'todos', now).map((i) => i.id),
-    ['t1'],
+    ['t1', 't_future_q1', 't_overdue_open', 't_overdue_done'],
   );
   assert.deepEqual(
     filterItems(items, 'tag:架构', now).map((i) => i.id),
@@ -119,10 +143,11 @@ test('filters views, tags, folders and trash accurately', () => {
   );
 
   const stats = computeStats(items, now);
+  assert.equal(stats.todayCount, 2);
   assert.equal(stats.notesCount, 1);
-  assert.equal(stats.openTodosCount, 1);
+  assert.equal(stats.openTodosCount, 3);
   assert.equal(stats.trashCount, 1);
-  assert.equal(stats.quadrantCounts.q1, 1);
+  assert.equal(stats.quadrantCounts.q1, 2);
 });
 
 test('searches Chinese short and long queries across title, content, and tags', () => {
@@ -283,7 +308,7 @@ test('supports single-category and single-note desktop sticky configs alongside 
 
   const noteSingle = buildSingleItemStickyInput({ id: 'n_demo', title: '灵感卡片', colorToken: 'default' });
   assert.equal(noteSingle.widgetType, 'note');
-  assert.equal(noteSingle.colorToken, 'amber');
+  assert.equal(noteSingle.colorToken, 'default');
   assert.equal(parseBoardState(noteSingle.tabsJson).mode, 'single');
 
   const folderSingle = buildSingleFolderStickyInput({ id: 'work', name: '工作项目' });

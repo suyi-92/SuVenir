@@ -202,9 +202,9 @@ export function buildSingleItemStickyInput(
     widgetType: 'note',
     targetItemId: item.id,
     title: clean,
-    colorToken: item.colorToken === 'default' ? 'amber' : item.colorToken,
-    width: 330,
-    height: 400,
+    colorToken: item.colorToken,
+    width: 340,
+    height: 410,
     tabsJson: serializeBoardState(createSingleStickyState(makeItemTab(item))),
     originWindowId,
   };

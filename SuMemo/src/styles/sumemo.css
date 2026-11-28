@@ -2,6 +2,20 @@
  * Strictly adheres to SuKit v2 guardrails: zero private component overrides, zero !important. */
 
 :root {
+  /* +1 step typography & control height scale for comfortable desktop reading */
+  --sk-text-2xs: 12px;
+  --sk-text-xs: 13.5px;
+  --sk-text-sm: 14.5px;
+  --sk-text-md: 15.5px;
+  --sk-text-lg: 17px;
+  --sk-text-xl: 20px;
+  --sk-text-2xl: 24px;
+  --sk-h-xs: 26px;
+  --sk-h-sm: 30px;
+  --sk-h-md: 36px;
+  --sk-h-lg: 42px;
+  --sk-titlebar-height: 40px;
+
   --sumemo-tint-bg: var(--sk-bg-surface);
   --sumemo-tint-header: var(--sk-bg-subtle);
   --sumemo-tint-border: var(--sk-border);
@@ -221,9 +235,9 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 26px;
-  width: min(260px, 38vw);
-  padding: 0 10px;
+  height: 28px;
+  width: min(272px, 38vw);
+  padding: 0 11px;
   border-radius: var(--sk-radius-sm);
   border: 1px solid var(--sk-border);
   background: var(--sk-bg-canvas);
@@ -328,7 +342,7 @@
 
 .sm-center-title {
   margin: 0;
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--sk-fg);
@@ -344,7 +358,7 @@
   gap: 8px;
   margin: 0 24px 14px;
   padding: 0 8px 0 12px;
-  height: 38px;
+  height: 40px;
   border-radius: var(--sk-radius-md);
   border: 1px solid var(--sk-border);
   background: var(--sk-bg-surface);
@@ -376,8 +390,8 @@
   background: var(--sk-bg-subtle);
   color: var(--sk-fg-secondary);
   font-size: var(--sk-text-2xs);
-  height: 22px;
-  padding: 0 8px;
+  height: 24px;
+  padding: 0 9px;
   border-radius: var(--sk-radius-xs);
   cursor: pointer;
   flex-shrink: 0;
@@ -429,8 +443,8 @@
 /* Exact 17px leading slot matching 17px Checkbox so note & todo titles align to 0.0px */
 .sm-item-dot-slot {
   width: 17px;
-  height: 17px;
-  margin-top: 1px;
+  height: 18px;
+  margin-top: 2px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -438,8 +452,8 @@
 }
 
 .sm-item-dot {
-  width: 7.5px;
-  height: 7.5px;
+  width: 8px;
+  height: 8px;
   border-radius: var(--sk-radius-pill);
   background: var(--sumemo-tint-dot);
   flex-shrink: 0;
@@ -461,7 +475,7 @@
 .sm-item-title-line {
   display: flex;
   align-items: center;
-  min-height: 20px;
+  min-height: 22px;
   gap: 6px;
 }
 
@@ -760,7 +774,7 @@
   padding: 6px 6px;
   border-radius: var(--sk-radius-xs);
   font-size: var(--sk-text-sm);
-  cursor: grab;
+  cursor: var(--sk-cursor-drag, pointer);
 }
 
 .sm-quadrant-row:hover {
@@ -1091,9 +1105,9 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 24px;
+  height: 26px;
   line-height: 1;
-  padding: 0 10px;
+  padding: 0 11px;
   margin: 0;
   border-radius: var(--sk-radius-pill);
   border: 1px solid color-mix(in srgb, var(--sumemo-tint-border) 82%, var(--sk-border));
@@ -1142,14 +1156,14 @@ button.sm-sheet-kind-pill:hover {
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
-  height: 24px;
+  height: 26px;
   line-height: 1;
   margin: 0;
   border: none;
   background: transparent;
   color: var(--sk-fg-muted);
   font-size: var(--sk-text-2xs);
-  padding: 0 6px;
+  padding: 0 7px;
   border-radius: var(--sk-radius-xs);
   cursor: pointer;
   white-space: nowrap;
@@ -1165,10 +1179,10 @@ button.sm-sheet-kind-pill:hover {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 24px;
+  height: 26px;
   line-height: 1;
   margin: 0;
-  padding: 0 9px;
+  padding: 0 10px;
   border-radius: var(--sk-radius-pill);
   border: 1px solid color-mix(in srgb, var(--sumemo-tint-border) 88%, var(--sk-border-strong));
   background: color-mix(in srgb, var(--sk-bg-surface) 78%, var(--sumemo-tint-header));
@@ -1221,20 +1235,20 @@ button.sm-sheet-kind-pill:hover {
   border-bottom: 1px dashed color-mix(in srgb, var(--sumemo-tint-border) 78%, var(--sk-border));
 }
 
-/* Fixed 22px kicker height so toggling 已置顶 never shifts title/body by even 0.1px */
+/* Fixed 24px kicker height so toggling 已置顶 never shifts title/body by even 0.1px */
 .sm-sheet-kicker {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 22px;
-  min-height: 22px;
+  height: 24px;
+  min-height: 24px;
   gap: 8px;
 }
 
 .sm-sheet-dateline {
   display: inline-flex;
   align-items: center;
-  height: 22px;
+  height: 24px;
   line-height: 1;
   gap: 6px;
   font-size: var(--sk-text-2xs);
@@ -1246,9 +1260,9 @@ button.sm-sheet-kind-pill:hover {
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
-  height: 18px;
+  height: 20px;
   line-height: 1;
-  padding: 0 6px;
+  padding: 0 7px;
   border-radius: var(--sk-radius-pill);
   background: color-mix(in srgb, var(--sumemo-tint-dot) 16%, transparent);
   color: var(--sk-fg-secondary);
@@ -1258,14 +1272,14 @@ button.sm-sheet-kind-pill:hover {
 .sm-editor-title {
   box-sizing: border-box;
   width: 100%;
-  height: 30px;
+  height: 34px;
   border: none;
   background: transparent;
   color: var(--sk-fg);
-  font-size: 21px;
+  font-size: 23px;
   font-weight: 650;
   letter-spacing: -0.022em;
-  line-height: 30px;
+  line-height: 34px;
   outline: none;
   padding: 0;
   margin: 0;
@@ -1284,7 +1298,7 @@ button.sm-sheet-kind-pill:hover {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  min-height: 24px;
+  min-height: 26px;
   gap: 6px;
 }
 
@@ -1293,11 +1307,11 @@ button.sm-sheet-kind-pill:hover {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 24px;
-  min-height: 24px;
+  height: 26px;
+  min-height: 26px;
   line-height: 1;
   margin: 0;
-  padding: 0 9px;
+  padding: 0 10px;
   border-radius: var(--sk-radius-pill);
   border: 1px solid color-mix(in srgb, var(--sumemo-tint-border) 76%, var(--sk-border));
   background: color-mix(in srgb, var(--sk-bg-surface) 64%, transparent);
@@ -1335,12 +1349,12 @@ button.sm-sheet-pill:hover {
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  height: 24px;
-  min-height: 24px;
+  gap: 4px;
+  height: 26px;
+  min-height: 26px;
   line-height: 1;
   margin: 0;
-  padding: 0 8px;
+  padding: 0 9px;
   border-radius: var(--sk-radius-pill);
   border: 1px solid transparent;
   background: color-mix(in srgb, var(--sumemo-tint-dot) 14%, var(--sk-bg-subtle));
@@ -1370,11 +1384,11 @@ button.sm-sheet-tag-pill:hover .sm-sheet-tag-x {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  height: 24px;
-  min-height: 24px;
+  height: 26px;
+  min-height: 26px;
   line-height: 1;
   margin: 0;
-  padding: 0 8px;
+  padding: 0 9px;
   border-radius: var(--sk-radius-pill);
   border: 1px dashed var(--sk-border-strong);
   background: transparent;
@@ -1393,12 +1407,12 @@ button.sm-sheet-tag-pill:hover .sm-sheet-tag-x {
 
 .sm-inline-tag-input {
   box-sizing: border-box;
-  height: 24px;
-  min-height: 24px;
+  height: 26px;
+  min-height: 26px;
   line-height: 1;
   margin: 0;
-  width: 116px;
-  padding: 0 8px;
+  width: 124px;
+  padding: 0 9px;
   border-radius: var(--sk-radius-pill);
   border: 1px solid var(--sk-border-focus);
   background: var(--sk-bg-surface);
@@ -1505,8 +1519,8 @@ button.sm-sheet-tag-pill:hover .sm-sheet-tag-x {
 }
 
 .sm-sticky-mode-tag {
-  font-size: 10px;
-  padding: 0 5px;
+  font-size: 11px;
+  padding: 0 6px;
   border-radius: var(--sk-radius-pill);
   background: var(--sk-bg-subtle);
   color: var(--sk-fg-muted);
@@ -1581,18 +1595,30 @@ button.sm-sheet-tag-pill:hover .sm-sheet-tag-x {
 }
 
 .sm-md-prose h1 {
-  font-size: 17.5px;
+  font-size: 19.5px;
   font-weight: 650;
 }
 
 .sm-md-prose h2 {
-  font-size: 15.5px;
+  font-size: 17.5px;
   font-weight: 620;
 }
 
 .sm-md-prose h3 {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
+}
+
+.sm-md-prose-compact h1 {
+  font-size: 17px;
+}
+
+.sm-md-prose-compact h2 {
+  font-size: 16px;
+}
+
+.sm-md-prose-compact h3 {
+  font-size: 15px;
 }
 
 .sm-md-prose strong {
@@ -1697,14 +1723,14 @@ button.sm-sheet-tag-pill:hover .sm-sheet-tag-x {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 24.5px;
+  height: 27px;
   flex-shrink: 0;
   cursor: pointer;
   user-select: none;
 }
 
 .sm-md-prose-compact ul[data-type="taskList"] li > label {
-  height: 22px;
+  height: 24.5px;
 }
 
 .sm-md-prose ul[data-type="taskList"] li > label > span {
@@ -1714,8 +1740,8 @@ button.sm-sheet-tag-pill:hover .sm-sheet-tag-x {
 .sm-md-prose ul[data-type="taskList"] li > label > input[type="checkbox"] {
   -webkit-appearance: none;
   appearance: none;
-  width: 16px;
-  height: 16px;
+  width: 17px;
+  height: 17px;
   margin: 0;
   border-radius: 4.5px;
   border: 1.5px solid var(--sk-border-strong);
@@ -1728,8 +1754,8 @@ button.sm-sheet-tag-pill:hover .sm-sheet-tag-x {
 }
 
 .sm-md-prose-compact ul[data-type="taskList"] li > label > input[type="checkbox"] {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
 }
 
 .sm-md-prose ul[data-type="taskList"] li > label > input[type="checkbox"]:hover {
@@ -1954,7 +1980,7 @@ button.sm-sheet-tag-pill:hover .sm-sheet-tag-x {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 25px;
+  height: 27px;
   padding: 0 4px;
   border-radius: var(--sk-radius-xs);
   border: 1px solid var(--sk-border);
@@ -2027,7 +2053,7 @@ button.sm-sheet-tag-pill:hover .sm-sheet-tag-x {
 
 .sm-dp-weekday {
   text-align: center;
-  font-size: 11px;
+  font-size: var(--sk-text-2xs);
   font-weight: 500;
   color: var(--sk-fg-muted);
   line-height: 1.4;
@@ -2048,14 +2074,14 @@ button.sm-sheet-tag-pill:hover .sm-sheet-tag-x {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 30px;
+  height: 31px;
   padding: 0;
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
   color: var(--sk-fg);
   font-family: var(--sk-font-sans);
-  font-size: 12.5px;
+  font-size: var(--sk-text-xs);
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   transition: background var(--sk-dur-fast) var(--sk-ease), color var(--sk-dur-fast) var(--sk-ease), border-color var(--sk-dur-fast) var(--sk-ease);
@@ -2114,7 +2140,7 @@ button.sm-sheet-tag-pill:hover .sm-sheet-tag-x {
   align-items: center;
   gap: 5px;
   min-width: 0;
-  font-size: 11px;
+  font-size: var(--sk-text-2xs);
   color: var(--sk-fg-muted);
   font-variant-numeric: tabular-nums;
   overflow: hidden;
@@ -2131,14 +2157,14 @@ button.sm-sheet-tag-pill:hover .sm-sheet-tag-x {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  height: 20px;
+  height: 22px;
   padding: 0 6px;
   border: none;
   border-radius: var(--sk-radius-xs);
   background: transparent;
   color: var(--sk-fg-muted);
   font-family: var(--sk-font-sans);
-  font-size: 11px;
+  font-size: var(--sk-text-2xs);
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
@@ -2448,7 +2474,7 @@ html[data-sumemo-surface="sticky"][data-preview-wallpaper="true"][data-preview-c
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: 36px;
+  height: 38px;
   padding: 0 8px 0 12px;
   background: color-mix(in srgb, var(--sumemo-tint-header) calc(var(--sm-bg-alpha) * 48%), transparent);
   user-select: none;
@@ -2561,7 +2587,7 @@ html[data-sumemo-surface="sticky"][data-preview-wallpaper="true"][data-preview-c
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 34px;
+  height: 36px;
   padding: 0 8px 0 10px;
   border-bottom: 1px solid var(--sumemo-tint-border);
   flex-shrink: 0;
@@ -2604,7 +2630,7 @@ html[data-sumemo-surface="sticky"][data-preview-wallpaper="true"][data-preview-c
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 26px;
+  height: 28px;
   padding: 0 10px;
   border-radius: var(--sk-radius-xs);
   color: var(--sk-fg-muted);
@@ -2804,7 +2830,7 @@ html[data-sumemo-surface="sticky"][data-preview-wallpaper="true"][data-preview-c
 .sm-board-title-row {
   display: flex;
   align-items: center;
-  min-height: 28px;
+  min-height: 30px;
   gap: 8px;
 }
 
@@ -2812,14 +2838,14 @@ html[data-sumemo-surface="sticky"][data-preview-wallpaper="true"][data-preview-c
   box-sizing: border-box;
   flex: 1;
   min-width: 0;
-  height: 28px;
-  line-height: 24px;
+  height: 31px;
+  line-height: 27px;
   border: none;
   background: transparent;
   color: var(--sk-fg);
-  font-size: 16px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
   outline: none;
   padding: 2px 0;
   margin: 0;

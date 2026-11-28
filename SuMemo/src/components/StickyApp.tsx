@@ -733,7 +733,7 @@ function StickyBoardInner() {
   const handleDetachCurrentTabAsSingle = () => handleDetachTabAsSingle(activeTab);
 
   const activeColor: NoteColor =
-    isSingleNoteSticky && activeItem && stickyCfg?.colorToken === 'default' && activeItem.colorToken !== 'default'
+    isSingleNoteSticky && activeItem
       ? activeItem.colorToken
       : (stickyCfg?.colorToken ?? 'default');
   const pinLayer: PinLayer = stickyCfg?.pinLayer ?? 'normal';
@@ -777,7 +777,7 @@ function StickyBoardInner() {
   }, [clickThrough, collapsed, inTauri, isSingleMode, syncPassthroughHotspot]);
 
   const handleChangeStickyColor = async (colorToken: NoteColor) => {
-    if (isSingleNoteSticky && activeItem) {
+    if (activeItem) {
       await client.updateItem({
         id: activeItem.id,
         colorToken,

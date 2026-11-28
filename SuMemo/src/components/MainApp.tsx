@@ -124,8 +124,8 @@ const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
 const SIDEBAR_WIDTH_KEY = 'sumemo.sidebarWidth.v1';
 const INSPECTOR_WIDTH_KEY = 'sumemo.inspectorWidth.v1';
 const NOTES_VIEW_KEY = 'sumemo.notesView.v1';
-const DEFAULT_SIDEBAR_WIDTH = 224;
-const DEFAULT_INSPECTOR_WIDTH = 480;
+const DEFAULT_SIDEBAR_WIDTH = 236;
+const DEFAULT_INSPECTOR_WIDTH = 496;
 
 type NotesViewMode = 'cards' | 'list';
 
@@ -2013,7 +2013,7 @@ function WorkbenchInner() {
                   const displayLabel = isBoard
                     ? '多标签大贴条'
                     : (targetItem?.title?.trim() || win.title || '便签贴');
-                  const tint = targetItem?.colorToken && win.colorToken === 'default' ? targetItem.colorToken : win.colorToken;
+                  const tint = targetItem ? targetItem.colorToken : win.colorToken;
                   return (
                     <MemoContextMenu
                       key={win.id}

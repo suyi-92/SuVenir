@@ -455,6 +455,17 @@ function createBrowserClient(): SuMemoClient {
         return updated;
       });
       if (!updated) throw new Error(`Item not found: ${input.id}`);
+      if (input.colorToken !== undefined || (input.title !== undefined && input.title.trim())) {
+        snap.stickyWindows = snap.stickyWindows.map((w) => {
+          if (w.targetItemId !== input.id) return w;
+          return {
+            ...w,
+            colorToken: input.colorToken ?? w.colorToken,
+            title: input.title && input.title.trim() ? input.title.trim() : w.title,
+            updatedAt: now,
+          };
+        });
+      }
       save(snap, input.originWindowId ?? null, 'item_updated');
       return updated;
     },
@@ -584,6 +595,19 @@ function createBrowserClient(): SuMemoClient {
         return updated;
       });
       if (!updated) throw new Error(`Sticky window not found: ${patch.id}`);
+      const targetItemId = (updated as StickyWindowConfig).targetItemId;
+      if (patch.colorToken !== undefined && targetItemId) {
+        snap.items = snap.items.map((it) =>
+          it.id === targetItemId
+            ? {
+                ...it,
+                colorToken: patch.colorToken!,
+                updatedAt: now,
+                syncVersion: it.syncVersion + 1,
+              }
+            : it,
+        );
+      }
       save(snap, patch.originWindowId ?? null, 'sticky_patched');
       return updated;
     },

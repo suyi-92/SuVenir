@@ -465,14 +465,14 @@ for (const theme of ["dark", "light"]) {
     const heading = (await title.boundingBox())!;
 
     await page.mouse.move(heading.x + heading.width / 2, heading.y + heading.height / 2);
-    await expect(title).toHaveCSS("cursor", "default");
+    await expect(title).toHaveCSS("cursor", "pointer");
     const rootCursor = await page.evaluate(() => document.documentElement.style.cursor);
     await page.mouse.down();
     await page.mouse.move(heading.x + heading.width / 2 + 120, heading.y + heading.height / 2 + 20, { steps: 8 });
-    await expect(title).toHaveCSS("cursor", "default");
+    await expect(title).toHaveCSS("cursor", "pointer");
     expect(await page.evaluate(() => document.documentElement.style.cursor)).toBe(rootCursor);
     await page.mouse.up();
-    await expect(title).toHaveCSS("cursor", "default");
+    await expect(title).toHaveCSS("cursor", "pointer");
     const moved = (await dialog.boundingBox())!;
     expect(moved.x).toBeCloseTo(original.x + 120, 0);
     expect(moved.y).toBeCloseTo(original.y + 20, 0);

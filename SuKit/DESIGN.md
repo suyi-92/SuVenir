@@ -42,3 +42,4 @@
 1. 禁止消费端私自引入第二套完整通用 UI 组件库（如 antd / mui / chakra / element-plus）。
 2. 禁止跨包深层导入 `@sukit/*/src/...` 私有源码，一律走公开包入口。
 3. 禁止业务 CSS 直接覆写 `.sk-*` 内部私有类名（定制通过语义 CSS 变量、组件 `className` 或 props 完成）。
+4. 禁止使用 `cursor: grab` / `cursor: grabbing`（在 Windows WebView2 下会退化为低分辨率锯齿像素掌型位图），所有可拖拽标题栏与条目统一使用 `var(--sk-cursor-drag, pointer)` / `pointer` 系统原生矢量手型光标。
