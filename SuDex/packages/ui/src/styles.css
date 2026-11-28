@@ -5293,6 +5293,306 @@
   flex: none;
 }
 
+/* Batch 7: Global Command Palette (Ctrl+K), In-Thread Find Bar (Ctrl+F), Code Block Apply & Usage Cost Card */
+.sudex-hl-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.sudex-hl-code-apply {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--sk-accent) 26%, var(--sk-border));
+  background: color-mix(in srgb, var(--sk-accent) 8%, transparent);
+  color: var(--sk-accent-fg);
+  font-size: 11.5px;
+  font-weight: 520;
+  cursor: pointer;
+  transition: background-color 100ms ease, border-color 100ms ease;
+}
+
+.sudex-hl-code-apply:hover {
+  background: color-mix(in srgb, var(--sk-accent) 15%, transparent);
+  border-color: color-mix(in srgb, var(--sk-accent) 44%, var(--sk-border));
+}
+
+.sudex-code-apply-preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sudex-code-apply-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: var(--sk-radius-lg);
+  border: 1px solid var(--sk-border);
+  background: var(--sk-bg-surface);
+  min-width: 0;
+}
+
+.sudex-code-apply-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sudex-thread-find-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--sk-border-subtle);
+  background: color-mix(in srgb, var(--sk-bg-surface) 92%, var(--sk-bg));
+  flex: none;
+  min-width: 0;
+}
+
+.sudex-thread-find-icon {
+  color: var(--sk-fg-muted);
+  flex: none;
+}
+
+.sudex-thread-find-input {
+  flex: 1 1 120px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--sk-border-subtle);
+  border-radius: 6px;
+  background: var(--sk-bg);
+  color: var(--sk-fg);
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 100ms ease;
+}
+
+.sudex-thread-find-input:focus {
+  border-color: var(--sk-accent);
+}
+
+.sudex-thread-find-count {
+  font-family: var(--sk-font-mono);
+  font-size: 11px;
+  color: var(--sk-fg-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.sudex-thread-find-count[data-empty="true"] {
+  color: var(--sk-danger);
+}
+
+.sudex-usage-cost-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--sk-border-subtle);
+  background: var(--sk-bg-subtle);
+}
+
+.sudex-usage-cost-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sudex-usage-cost-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sudex-usage-cache-saved[data-positive="true"] {
+  color: var(--sk-positive);
+}
+
+.sudex-cmd-palette-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: min(11vh, 84px) 16px 24px;
+  background: rgba(15, 23, 42, 0.34);
+  backdrop-filter: blur(2px);
+}
+
+:is([data-sukit-mode="dark"], :root[data-theme="dark"]) .sudex-cmd-palette-backdrop {
+  background: rgba(0, 0, 0, 0.56);
+}
+
+.sudex-cmd-palette-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(540px, 100%);
+  max-height: min(440px, 74vh);
+  border-radius: 13px;
+  border: 1px solid var(--sk-border);
+  background: var(--sk-bg-surface);
+  box-shadow:
+    0 18px 44px rgba(15, 23, 42, 0.18),
+    0 2px 8px rgba(15, 23, 42, 0.08);
+  overflow: hidden;
+}
+
+:is([data-sukit-mode="dark"], :root[data-theme="dark"]) .sudex-cmd-palette-dialog {
+  box-shadow:
+    0 20px 48px rgba(0, 0, 0, 0.48),
+    0 2px 10px rgba(0, 0, 0, 0.32);
+}
+
+.sudex-cmd-palette-search-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 13px;
+  border-bottom: 1px solid var(--sk-border-subtle);
+}
+
+.sudex-cmd-palette-search-icon {
+  color: var(--sk-fg-muted);
+  flex: none;
+}
+
+.sudex-cmd-palette-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  border: none;
+  background: transparent;
+  color: var(--sk-fg);
+  font-size: 13.5px;
+  outline: none;
+}
+
+.sudex-cmd-palette-input::placeholder {
+  color: var(--sk-fg-muted);
+}
+
+.sudex-cmd-palette-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.sudex-cmd-palette-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 12px;
+}
+
+.sudex-cmd-palette-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sudex-cmd-palette-group-title {
+  padding: 4px 9px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sk-fg-muted);
+  user-select: none;
+}
+
+.sudex-cmd-palette-group-items {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sudex-cmd-palette-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 9px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--sk-fg);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 80ms ease;
+}
+
+.sudex-cmd-palette-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sudex-cmd-palette-item[data-active="true"] {
+  background: var(--sk-bg-hover);
+}
+
+.sudex-cmd-palette-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  color: var(--sk-fg-secondary);
+  flex: none;
+}
+
+.sudex-cmd-palette-item[data-active="true"] .sudex-cmd-palette-item-icon {
+  color: var(--sk-accent-fg);
+}
+
+.sudex-cmd-palette-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+
+.sudex-cmd-palette-item-label {
+  font-size: 12.8px;
+  font-weight: 510;
+  color: var(--sk-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sudex-cmd-palette-item-hint {
+  font-size: 11px;
+  color: var(--sk-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sudex-cmd-palette-enter-icon {
+  color: var(--sk-fg-muted);
+}
+
+
 
 
 

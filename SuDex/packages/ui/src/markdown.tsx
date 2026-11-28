@@ -61,10 +61,12 @@ export function MarkdownContent({
   text,
   onCopyCode,
   onOpenFileRef,
+  onRequestApplyCode,
 }: {
   text: string;
   onCopyCode?: (code: string) => void;
   onOpenFileRef?: (path: string, line: number | null) => void;
+  onRequestApplyCode?: (filePath: string, code: string) => void;
 }) {
   const blocks = React.useMemo(() => parseMarkdownBlocks(text), [text]);
 
@@ -77,7 +79,9 @@ export function MarkdownContent({
               key={idx}
               code={block.code}
               language={block.language}
+              applyTargetPath={block.filePath ?? null}
               onCopyCode={onCopyCode}
+              onRequestApply={onRequestApplyCode}
             />
           );
         }

@@ -119,7 +119,8 @@ function hasNonDefaultCompat(compat?: ProviderCompatConfig | null): boolean {
       (compat.maxTokensField && compat.maxTokensField !== 'auto') ||
       (compat.thinkingFormat && compat.thinkingFormat !== 'auto') ||
       (compat.maxOutputTokens && compat.maxOutputTokens > 0) ||
-      (compat.effortWireMap && Object.keys(compat.effortWireMap).length > 0),
+      (compat.effortWireMap && Object.keys(compat.effortWireMap).length > 0) ||
+      (compat.costMultiplier != null && compat.costMultiplier > 0 && compat.costMultiplier !== 1),
   );
 }
 
@@ -763,6 +764,30 @@ export function SettingsSubView({
                 <div className="sudex-codex-flat-group">
                   <div className="sudex-codex-section-heading">对话与导航</div>
                   <div className="sudex-codex-flat-rows">
+                    <div className="sudex-codex-flat-row">
+                      <div className="sudex-codex-flat-meta">
+                        <div className="sudex-codex-flat-label">打开全局命令面板</div>
+                        <div className="sudex-codex-flat-hint">
+                          搜索并一键执行新建对话、切换模型/思考档位、打开 Git 抽屉或压缩上下文
+                        </div>
+                      </div>
+                      <Inline gap={1}>
+                        <Kbd>Ctrl</Kbd>
+                        <Kbd>K</Kbd>
+                      </Inline>
+                    </div>
+                    <div className="sudex-codex-flat-row">
+                      <div className="sudex-codex-flat-meta">
+                        <div className="sudex-codex-flat-label">会话内全文查找</div>
+                        <div className="sudex-codex-flat-hint">
+                          在当前对话与已折叠的执行过程中定位关键词并上下跳转
+                        </div>
+                      </div>
+                      <Inline gap={1}>
+                        <Kbd>Ctrl</Kbd>
+                        <Kbd>F</Kbd>
+                      </Inline>
+                    </div>
                     <div className="sudex-codex-flat-row">
                       <div className="sudex-codex-flat-meta">
                         <div className="sudex-codex-flat-label">发送消息</div>
@@ -1601,21 +1626,46 @@ export function SettingsSubView({
                                 />
                               </div>
 
-                              <TextField
-                                label="思考档位字段映射（可选）"
-                                hint="部分网关将极高/高档映射为自定义词，格式如 xhigh=max, high=high"
-                                placeholder="如 xhigh=max"
-                                value={effortWireMapDraft}
-                                onChange={(e) => {
-                                  const raw = e.target.value;
-                                  onEffortWireMapDraftChange(raw);
-                                  onUpdateFormCompat((cur) => ({
-                                    ...cur,
-                                    effortWireMap: parseEffortWireMapInput(raw),
-                                  }));
-                                }}
-                                data-testid="sudex-compat-effort-map"
-                              />
+                              <div className="sudex-form-two-col">
+                                <TextField
+                                  label="思考档位字段映射（可选）"
+                                  hint="部分网关将极高/高档映射为自定义词，格式如 xhigh=max, high=high"
+                                  placeholder="如 xhigh=max"
+                                  value={effortWireMapDraft}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    onEffortWireMapDraftChange(raw);
+                                    onUpdateFormCompat((cur) => ({
+                                      ...cur,
+                                      effortWireMap: parseEffortWireMapInput(raw),
+                                    }));
+                                  }}
+                                  data-testid="sudex-compat-effort-map"
+                                />
+
+                                <TextField
+                                  label="参考计费倍率（可选）"
+                                  hint="按官方参考单价乘以中转分组倍率估算开销，留空默认 1.0x"
+                                  placeholder="如 0.5 或 1.5"
+                                  value={
+                                    formCapabilities?.compat?.costMultiplier != null
+                                      ? String(formCapabilities.compat.costMultiplier)
+                                      : ''
+                                  }
+                                  onChange={(e) => {
+                                    const cleaned = e.target.value.replace(/[^\d.]/g, '');
+                                    const num = cleaned ? Number(cleaned) : null;
+                                    onUpdateFormCompat((cur) => ({
+                                      ...cur,
+                                      costMultiplier:
+                                        num !== null && Number.isFinite(num) && num >= 0
+                                          ? Math.min(100, num)
+                                          : null,
+                                    }));
+                                  }}
+                                  data-testid="sudex-compat-cost-multiplier"
+                                />
+                              </div>
                             </Stack>
                           </Collapsible>
                         </div>

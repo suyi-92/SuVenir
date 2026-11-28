@@ -22,6 +22,7 @@ pub struct FileChangeRow {
     pub undo_token: Option<String>,
     pub file_path: String,
     pub existed_before: bool,
+    pub existed_after: bool,
     pub old_sha256: String,
     pub new_sha256: String,
     pub source: FileChangeSource,
@@ -207,6 +208,7 @@ impl HistoryStore {
                 undo_token TEXT,
                 file_path TEXT NOT NULL,
                 existed_before INTEGER NOT NULL DEFAULT 1,
+                existed_after INTEGER NOT NULL DEFAULT 1,
                 old_sha256 TEXT NOT NULL,
                 new_sha256 TEXT NOT NULL,
                 source TEXT NOT NULL DEFAULT 'fileEdit',
@@ -299,6 +301,24 @@ impl HistoryStore {
             let _ = self
                 .conn
                 .execute("ALTER TABLE threads ADD COLUMN worktree_base_root TEXT", []);
+        }
+
+        let mut fchg_stmt = self
+            .conn
+            .prepare("PRAGMA table_info(thread_file_changes)")
+            .map_err(|e| format!("检查文件变更表结构失败：{e}"))?;
+        let fchg_cols: HashSet<String> = fchg_stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| format!("遍历文件变更表字段失败：{e}"))?
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("读取文件变更表字段失败：{e}"))?;
+        drop(fchg_stmt);
+
+        if !fchg_cols.contains("existed_after") {
+            let _ = self.conn.execute(
+                "ALTER TABLE thread_file_changes ADD COLUMN existed_after INTEGER NOT NULL DEFAULT 1",
+                [],
+            );
         }
         Ok(())
     }
@@ -1544,8 +1564,8 @@ impl HistoryStore {
             .execute(
                 "INSERT INTO thread_file_changes (
                     id, thread_id, turn_id, action_item_id, undo_token, file_path,
-                    existed_before, old_sha256, new_sha256, source, undone, created_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    existed_before, existed_after, old_sha256, new_sha256, source, undone, created_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     row.id,
                     row.thread_id,
@@ -1554,6 +1574,7 @@ impl HistoryStore {
                     row.undo_token,
                     row.file_path,
                     i32::from(row.existed_before),
+                    i32::from(row.existed_after),
                     row.old_sha256,
                     row.new_sha256,
                     row.source.as_str(),
@@ -1570,7 +1591,7 @@ impl HistoryStore {
             .conn
             .prepare(
                 "SELECT id, thread_id, turn_id, action_item_id, undo_token, file_path,
-                        existed_before, old_sha256, new_sha256, source, undone, created_at
+                        existed_before, existed_after, old_sha256, new_sha256, source, undone, created_at
                  FROM thread_file_changes
                  WHERE thread_id = ?1
                  ORDER BY created_at ASC, rowid ASC",
@@ -1578,7 +1599,7 @@ impl HistoryStore {
             .map_err(|e| format!("查询文件变更账本失败：{e}"))?;
         let rows = stmt
             .query_map(params![thread_id], |r| {
-                let src_raw: String = r.get(9)?;
+                let src_raw: String = r.get(10)?;
                 Ok(FileChangeRow {
                     id: r.get(0)?,
                     thread_id: r.get(1)?,
@@ -1587,11 +1608,12 @@ impl HistoryStore {
                     undo_token: r.get(4)?,
                     file_path: r.get(5)?,
                     existed_before: r.get::<_, i32>(6)? != 0,
-                    old_sha256: r.get(7)?,
-                    new_sha256: r.get(8)?,
+                    existed_after: r.get::<_, i32>(7)? != 0,
+                    old_sha256: r.get(8)?,
+                    new_sha256: r.get(9)?,
                     source: FileChangeSource::from_db(&src_raw),
-                    undone: r.get::<_, i32>(10)? != 0,
-                    created_at: r.get(11)?,
+                    undone: r.get::<_, i32>(11)? != 0,
+                    created_at: r.get(12)?,
                 })
             })
             .map_err(|e| format!("遍历文件变更账本失败：{e}"))?
@@ -1600,39 +1622,55 @@ impl HistoryStore {
         Ok(rows)
     }
 
+    pub fn list_file_changes_by_undo_token(
+        &self,
+        thread_id: &str,
+        undo_token: &str,
+    ) -> Result<Vec<FileChangeRow>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, thread_id, turn_id, action_item_id, undo_token, file_path,
+                        existed_before, existed_after, old_sha256, new_sha256, source, undone, created_at
+                 FROM thread_file_changes
+                 WHERE thread_id = ?1 AND undo_token = ?2
+                 ORDER BY created_at ASC, rowid ASC",
+            )
+            .map_err(|e| format!("按撤销令牌查询文件变更账本失败：{e}"))?;
+        let rows = stmt
+            .query_map(params![thread_id, undo_token], |r| {
+                let src_raw: String = r.get(10)?;
+                Ok(FileChangeRow {
+                    id: r.get(0)?,
+                    thread_id: r.get(1)?,
+                    turn_id: r.get(2)?,
+                    action_item_id: r.get(3)?,
+                    undo_token: r.get(4)?,
+                    file_path: r.get(5)?,
+                    existed_before: r.get::<_, i32>(6)? != 0,
+                    existed_after: r.get::<_, i32>(7)? != 0,
+                    old_sha256: r.get(8)?,
+                    new_sha256: r.get(9)?,
+                    source: FileChangeSource::from_db(&src_raw),
+                    undone: r.get::<_, i32>(11)? != 0,
+                    created_at: r.get(12)?,
+                })
+            })
+            .map_err(|e| format!("遍历撤销令牌变更记录失败：{e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("读取撤销令牌变更记录失败：{e}"))?;
+        Ok(rows)
+    }
+
     pub fn get_file_change_by_undo_token(
         &self,
         thread_id: &str,
         undo_token: &str,
     ) -> Result<Option<FileChangeRow>, String> {
-        self.conn
-            .query_row(
-                "SELECT id, thread_id, turn_id, action_item_id, undo_token, file_path,
-                        existed_before, old_sha256, new_sha256, source, undone, created_at
-                 FROM thread_file_changes
-                 WHERE thread_id = ?1 AND undo_token = ?2
-                 LIMIT 1",
-                params![thread_id, undo_token],
-                |r| {
-                    let src_raw: String = r.get(9)?;
-                    Ok(FileChangeRow {
-                        id: r.get(0)?,
-                        thread_id: r.get(1)?,
-                        turn_id: r.get(2)?,
-                        action_item_id: r.get(3)?,
-                        undo_token: r.get(4)?,
-                        file_path: r.get(5)?,
-                        existed_before: r.get::<_, i32>(6)? != 0,
-                        old_sha256: r.get(7)?,
-                        new_sha256: r.get(8)?,
-                        source: FileChangeSource::from_db(&src_raw),
-                        undone: r.get::<_, i32>(10)? != 0,
-                        created_at: r.get(11)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(|e| format!("按撤销令牌查询文件变更账本失败：{e}"))
+        Ok(self
+            .list_file_changes_by_undo_token(thread_id, undo_token)?
+            .into_iter()
+            .next())
     }
 
     pub fn mark_file_changes_undone(
@@ -1660,6 +1698,16 @@ impl HistoryStore {
         let mut seen_action_ids = HashSet::new();
         for aid in action_item_ids {
             if !seen_action_ids.insert(aid.as_str()) {
+                continue;
+            }
+            let remaining_active: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM thread_file_changes WHERE thread_id = ?1 AND action_item_id = ?2 AND undone = 0",
+                    params![thread_id, aid],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if remaining_active > 0 {
                 continue;
             }
             let raw_opt: Option<String> = tx

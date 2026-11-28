@@ -5,7 +5,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use sudex_protocol::{
     BackgroundProcessInfo, FilePreviewResult, GitCommitResult, GitWorkingTreeOverview,
-    OperationState, WorkspaceInfo, WorktreeMergeOutcome,
+    OperationState, PreviewFileApplyResult, WorkspaceInfo, WorktreeMergeOutcome,
 };
 use tokio::sync::watch;
 
@@ -23,6 +23,7 @@ pub struct RecordedFileEdit {
     pub undo_token: String,
     pub file_path: String,
     pub existed_before: bool,
+    pub existed_after: bool,
     pub old_sha256: String,
     pub new_sha256: String,
     pub old_bytes: Vec<u8>,
@@ -259,6 +260,16 @@ pub trait ToolProvider: Send + Sync {
         None
     }
 
+    fn take_edit_ledger_entries(
+        &self,
+        turn_id: &str,
+        tool_call_id: &str,
+    ) -> Vec<RecordedFileEdit> {
+        self.take_edit_ledger_entry(turn_id, tool_call_id)
+            .into_iter()
+            .collect()
+    }
+
     fn restore_file_bytes_in(
         &self,
         _workspace_root: Option<&str>,
@@ -269,6 +280,50 @@ pub trait ToolProvider: Send + Sync {
         _target_sha256: &str,
     ) -> Result<UndoEditResult, String> {
         Err("当前工具提供方不支持按持久化快照恢复文件".into())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn restore_file_state_in(
+        &self,
+        workspace_root: Option<&str>,
+        rel_path: &str,
+        existed_currently: bool,
+        expected_current_sha256: &str,
+        existed_before: bool,
+        target_bytes: &[u8],
+        target_sha256: &str,
+    ) -> Result<UndoEditResult, String> {
+        if existed_currently {
+            self.restore_file_bytes_in(
+                workspace_root,
+                rel_path,
+                expected_current_sha256,
+                existed_before,
+                target_bytes,
+                target_sha256,
+            )
+        } else {
+            Err("当前工具提供方不支持恢复已删除的工作区文件".into())
+        }
+    }
+
+    fn preview_file_apply_in(
+        &self,
+        _workspace_root: Option<&str>,
+        _rel_path: &str,
+        _new_content: &str,
+    ) -> Result<PreviewFileApplyResult, String> {
+        Err("当前工具提供方不支持预览代码块写入差异".into())
+    }
+
+    fn apply_file_content_in(
+        &self,
+        _workspace_root: Option<&str>,
+        _rel_path: &str,
+        _new_content: &str,
+        _expected_base_sha256: Option<&str>,
+    ) -> Result<(RecordedFileEdit, String, u32, u32), String> {
+        Err("当前工具提供方不支持受控应用代码块到工作区".into())
     }
 
     fn inspect_workspace_file_sha256(

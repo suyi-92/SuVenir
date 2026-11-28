@@ -4,6 +4,8 @@ import {
   createInMemorySuDexClient,
   createReplayEventSequencer,
   type AllowedPrefixesOverview,
+  type ApplyFileContentInput,
+  type ApplyFileContentResult,
   type BackgroundProcessInfo,
   type CancelQueuedPromptInput,
   type CompactThreadInput,
@@ -28,6 +30,8 @@ import {
   type McpServerTestResult,
   type MergeThreadWorktreeInput,
   type MergeThreadWorktreeResult,
+  type PreviewFileApplyInput,
+  type PreviewFileApplyResult,
   type PromptsOverview,
   type ProviderProfile,
   type ProviderTestResult,
@@ -175,6 +179,12 @@ export function createTauriSuDexClient(): SuDexClient {
     },
     readFilePreview(input: ReadFilePreviewInput) {
       return invoke<FilePreviewResult>('sudex_read_file_preview', { input });
+    },
+    previewFileApply(input: PreviewFileApplyInput) {
+      return invoke<PreviewFileApplyResult>('sudex_preview_file_apply', { input });
+    },
+    applyFileContent(input: ApplyFileContentInput) {
+      return invoke<ApplyFileContentResult>('sudex_apply_file_content', { input });
     },
     selectModel(input: SelectModelInput) {
       return invoke<SelectModelResult>('sudex_select_model', { input });

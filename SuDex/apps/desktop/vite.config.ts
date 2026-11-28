@@ -31,10 +31,24 @@ export default defineConfig({
           if (id.includes('mockClient')) {
             return 'mock-client';
           }
+          if (id.includes('SuDexPanel')) {
+            return 'sudex-panel';
+          }
+          if (
+            id.includes('modelCapabilities') ||
+            id.includes('endpointPreview') ||
+            id.includes('workspacePath') ||
+            id.includes('eventSequencer')
+          ) {
+            return 'model-registry';
+          }
           if (
             id.includes('GitWorkingTreePane') ||
             id.includes('ArtifactPreviewPane') ||
             id.includes('DiffSplitView') ||
+            id.includes('InspectorRail') ||
+            id.includes('UserInputRequestCard') ||
+            id.includes('markdown') ||
             id.includes('codeHighlight')
           ) {
             return 'code-diff';

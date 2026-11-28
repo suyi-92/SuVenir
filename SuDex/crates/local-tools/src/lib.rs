@@ -1,6 +1,7 @@
 pub mod bg_process;
 pub mod diff;
 pub mod execpolicy;
+pub mod patch;
 pub mod path_guard;
 pub mod process;
 pub mod sukit;
@@ -11,6 +12,7 @@ use crate::diff::generate_unified_diff;
 use crate::execpolicy::{
     command_matches_allowed_prefix, extract_safe_command_prefix, normalize_prefix_rule,
 };
+use crate::patch::{stage_multi_patch, StagedMultiPatch, EMPTY_FILE_SHA256};
 use crate::path_guard::{
     check_command_cwd_safety, resolve_workspace_path, strip_verbatim_prefix, AccessMode,
 };
@@ -29,14 +31,15 @@ use crate::worktree::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sudex_protocol::{
     BackgroundProcessInfo, FilePreviewLine, FilePreviewResult, GitCommitResult,
-    GitWorkingTreeOverview, OperationState, WorkspaceInfo, WorktreeMergeOutcome,
+    GitWorkingTreeOverview, OperationState, PreviewFileApplyResult, WorkspaceInfo,
+    WorktreeMergeOutcome,
 };
 use sudex_runtime::tools::{
     BoxToolFuture, ExecutionPermit, OutputChunkSink, PreparedAction, RecordedFileEdit,
@@ -100,6 +103,7 @@ struct UndoFileEditRecord {
     full_path: PathBuf,
     rel_posix: String,
     existed_before: bool,
+    existed_after: bool,
     old_sha256: String,
     new_sha256: String,
     old_bytes: Vec<u8>,
@@ -116,13 +120,15 @@ struct StagedCommandRun {
 pub struct LocalCodingToolProvider {
     workspace_root: RwLock<Option<PathBuf>>,
     staged_edits: Mutex<(VecDeque<(String, String)>, HashMap<(String, String), StagedFileEdit>)>,
+    staged_patches:
+        Mutex<(VecDeque<(String, String)>, HashMap<(String, String), StagedMultiPatch>)>,
     staged_commands:
         Mutex<(VecDeque<(String, String)>, HashMap<(String, String), StagedCommandRun>)>,
     bg_processes: BackgroundProcessRegistry,
-    undo_records: Mutex<(VecDeque<String>, HashMap<String, UndoFileEditRecord>)>,
+    undo_records: Mutex<(VecDeque<String>, HashMap<String, Vec<UndoFileEditRecord>>)>,
     call_undo_tokens: Mutex<(VecDeque<(String, String)>, HashMap<(String, String), String>)>,
     call_ledger_entries:
-        Mutex<(VecDeque<(String, String)>, HashMap<(String, String), RecordedFileEdit>)>,
+        Mutex<(VecDeque<(String, String)>, HashMap<(String, String), Vec<RecordedFileEdit>>)>,
     path_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
     undo_exec_lock: Mutex<()>,
     undo_seq: AtomicU64,
@@ -139,6 +145,7 @@ impl LocalCodingToolProvider {
         let provider = Self {
             workspace_root: RwLock::new(None),
             staged_edits: Mutex::new((VecDeque::new(), HashMap::new())),
+            staged_patches: Mutex::new((VecDeque::new(), HashMap::new())),
             staged_commands: Mutex::new((VecDeque::new(), HashMap::new())),
             bg_processes: BackgroundProcessRegistry::new(),
             undo_records: Mutex::new((VecDeque::new(), HashMap::new())),
@@ -317,28 +324,59 @@ impl LocalCodingToolProvider {
         map.remove(key)
     }
 
-    fn record_undo_entry(
-        &self,
-        call_key: (String, String),
-        entry: UndoFileEditRecord,
-        new_bytes: Vec<u8>,
-    ) -> String {
+    fn cache_staged_patch(&self, key: (String, String), plan: StagedMultiPatch) {
+        if let Ok(mut guard) = self.staged_patches.lock() {
+            let (order, map) = &mut *guard;
+            if !map.contains_key(&key) {
+                if order.len() >= MAX_STAGED_EDITS_CACHE {
+                    if let Some(oldest) = order.pop_front() {
+                        map.remove(&oldest);
+                    }
+                }
+                order.push_back(key.clone());
+            }
+            map.insert(key, plan);
+        }
+    }
+
+    fn take_staged_patch(&self, key: &(String, String)) -> Option<StagedMultiPatch> {
+        let mut guard = self.staged_patches.lock().ok()?;
+        let (order, map) = &mut *guard;
+        order.retain(|k| k != key);
+        map.remove(key)
+    }
+
+    fn mint_undo_token(&self) -> String {
         let seq = self.undo_seq.fetch_add(1, Ordering::Relaxed);
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        let token = format!("undo-{ts}-{seq}");
+        format!("undo-{ts}-{seq}")
+    }
 
-        let ledger = RecordedFileEdit {
-            undo_token: token.clone(),
-            file_path: entry.rel_posix.clone(),
-            existed_before: entry.existed_before,
-            old_sha256: entry.old_sha256.clone(),
-            new_sha256: entry.new_sha256.clone(),
-            old_bytes: entry.old_bytes.clone(),
-            new_bytes,
-        };
+    fn record_undo_entries(
+        &self,
+        call_key: (String, String),
+        items: Vec<(UndoFileEditRecord, Vec<u8>)>,
+    ) -> String {
+        let token = self.mint_undo_token();
+        let mut undo_batch = Vec::with_capacity(items.len());
+        let mut ledger_batch = Vec::with_capacity(items.len());
+
+        for (entry, new_bytes) in items {
+            ledger_batch.push(RecordedFileEdit {
+                undo_token: token.clone(),
+                file_path: entry.rel_posix.clone(),
+                existed_before: entry.existed_before,
+                existed_after: entry.existed_after,
+                old_sha256: entry.old_sha256.clone(),
+                new_sha256: entry.new_sha256.clone(),
+                old_bytes: entry.old_bytes.clone(),
+                new_bytes,
+            });
+            undo_batch.push(entry);
+        }
 
         if let Ok(mut guard) = self.undo_records.lock() {
             let (order, map) = &mut *guard;
@@ -348,7 +386,7 @@ impl LocalCodingToolProvider {
                 }
             }
             order.push_back(token.clone());
-            map.insert(token.clone(), entry);
+            map.insert(token.clone(), undo_batch);
         }
 
         if let Ok(mut guard) = self.call_undo_tokens.lock() {
@@ -374,10 +412,19 @@ impl LocalCodingToolProvider {
                 }
                 order.push_back(call_key.clone());
             }
-            map.insert(call_key, ledger);
+            map.insert(call_key, ledger_batch);
         }
 
         token
+    }
+
+    fn record_undo_entry(
+        &self,
+        call_key: (String, String),
+        entry: UndoFileEditRecord,
+        new_bytes: Vec<u8>,
+    ) -> String {
+        self.record_undo_entries(call_key, vec![(entry, new_bytes)])
     }
 
     fn prepare_file_edit(
@@ -662,6 +709,7 @@ impl LocalCodingToolProvider {
                 full_path: rechecked.full_path,
                 rel_posix: staged.rel_posix.clone(),
                 existed_before: staged.existed_at_prepare,
+                existed_after: true,
                 old_sha256: staged.old_sha256.clone(),
                 new_sha256: disk_new_sha.clone(),
                 old_bytes: staged.old_bytes,
@@ -692,6 +740,221 @@ impl LocalCodingToolProvider {
             diff_preview: Some(staged.unified_diff),
             exit_code: Some(0),
             artifact_ref: Some(staged.rel_posix),
+        })
+    }
+
+    fn prepare_apply_patch(
+        &self,
+        root: &Path,
+        call: &ToolCallRequest,
+    ) -> Result<PreparedAction, String> {
+        let staged = stage_multi_patch(root, &call.arguments)?;
+        let detail = format!(
+            "涉及 {} 项路径变更 · +{} / -{} 行",
+            staged.mutations.len(),
+            staged.total_added,
+            staged.total_removed
+        );
+        let mut steps = staged.summary_steps.clone();
+        steps.push("提交前统一锁定全部目标路径并二次校验磁盘 SHA-256（All-or-Nothing 原子回滚保护）".into());
+        let verb = staged.verb.clone();
+        let target_label = staged.target_label.clone();
+        let plan_digest = staged.plan_digest.clone();
+        let diff_preview = staged.combined_diff.clone();
+
+        self.cache_staged_patch((call.turn_id.clone(), call.tool_call_id.clone()), staged);
+
+        Ok(PreparedAction {
+            verb: verb.clone(),
+            target_label: target_label.clone(),
+            detail: Some(detail),
+            requires_approval: true,
+            approval_category: Some("file_edit".into()),
+            approval_title: Some(format!("确认{} {}", verb, target_label)),
+            approval_steps: steps,
+            plan_digest: Some(plan_digest),
+            diff_preview: Some(diff_preview),
+        })
+    }
+
+    fn execute_apply_patch(
+        &self,
+        root: &Path,
+        call: &ToolCallRequest,
+        permit: &ExecutionPermit,
+    ) -> Result<ToolExecutionOutput, String> {
+        if permit.turn_id() != call.turn_id || permit.tool_call_id() != call.tool_call_id {
+            return Err("安全拦截：ExecutionPermit 令牌与当前工具调用不匹配".into());
+        }
+
+        let staged = match self.take_staged_patch(&(call.turn_id.clone(), call.tool_call_id.clone()))
+        {
+            Some(s) => s,
+            None => stage_multi_patch(root, &call.arguments)?,
+        };
+
+        if root != staged.prepared_workspace_root {
+            return Err(
+                "TOCTOU 工作区越界拦截：审批期间绑定的工作区根目录已切换，已中止批量补丁".into(),
+            );
+        }
+
+        for m in &staged.mutations {
+            reject_lexical_symlinks_under_root(root, &m.rel_posix)?;
+            let rechecked =
+                resolve_workspace_path(root, Some(&m.rel_posix), false, AccessMode::Write)?;
+            if rechecked.full_path != m.full_path {
+                return Err(format!(
+                    "TOCTOU 路径漂移拦截：目标文件真实物理路径已变化 ({})",
+                    m.rel_posix
+                ));
+            }
+        }
+
+        // Lock all involved paths in deterministic sorted order to prevent deadlocks
+        let sorted_paths: BTreeSet<PathBuf> =
+            staged.mutations.iter().map(|m| m.full_path.clone()).collect();
+        let lock_arcs: Vec<Arc<Mutex<()>>> =
+            sorted_paths.iter().map(|p| self.lock_for_path(p)).collect();
+        let mut guards = Vec::with_capacity(lock_arcs.len());
+        for arc in &lock_arcs {
+            guards.push(
+                arc.lock()
+                    .map_err(|_| "获取多文件补丁串行写入锁失败".to_string())?,
+            );
+        }
+
+        // Phase 1: Pre-flight TOCTOU verification across ALL files BEFORE touching disk
+        for m in &staged.mutations {
+            if m.existed_before {
+                if !m.full_path.is_file() {
+                    return Err(format!(
+                        "TOCTOU 冲突拦截：等待审批期间目标文件 `{}` 已被外部移除，整批补丁未执行",
+                        m.rel_posix
+                    ));
+                }
+                let cur_bytes = std::fs::read(&m.full_path)
+                    .map_err(|e| format!("补丁写入前重读 `{}` 失败：{e}", m.rel_posix))?;
+                let cur_sha = sha256_hex(&cur_bytes);
+                if !cur_sha.eq_ignore_ascii_case(&m.old_sha256) {
+                    return Err(format!(
+                        "TOCTOU 冲突拦截：文件 `{}` 已在外部被修改（准备阶段 sha256={}，当前 sha256={}），整批补丁已中止",
+                        m.rel_posix,
+                        safe_char_prefix(&m.old_sha256, 12),
+                        safe_char_prefix(&cur_sha, 12)
+                    ));
+                }
+            } else if m.full_path.exists() {
+                return Err(format!(
+                    "TOCTOU 冲突拦截：目标路径 `{}` 在审批期间已被新建，整批补丁已中止",
+                    m.rel_posix
+                ));
+            }
+        }
+
+        // Phase 2: Execute mutations with automatic rollback on any mid-batch I/O failure
+        let mut completed_count = 0usize;
+        let mut batch_err: Option<String> = None;
+
+        for (idx, m) in staged.mutations.iter().enumerate() {
+            let step_res: Result<(), String> = if m.existed_after {
+                self.atomic_write_bytes(&m.full_path, &m.rel_posix, &m.final_bytes)
+                    .and_then(|()| {
+                        let verify = std::fs::read(&m.full_path)
+                            .map_err(|e| format!("写入后核对 `{}` 失败：{e}", m.rel_posix))?;
+                        if !sha256_hex(&verify).eq_ignore_ascii_case(&m.new_sha256) {
+                            Err(format!("`{}` 写入后 SHA-256 校验不一致", m.rel_posix))
+                        } else {
+                            Ok(())
+                        }
+                    })
+            } else {
+                std::fs::remove_file(&m.full_path)
+                    .map_err(|e| format!("删除 `{}` 失败：{e}", m.rel_posix))
+            };
+
+            match step_res {
+                Ok(()) => {
+                    completed_count = idx + 1;
+                }
+                Err(e) => {
+                    batch_err = Some(e);
+                    break;
+                }
+            }
+        }
+
+        if let Some(err_msg) = batch_err {
+            for prev in staged.mutations[..completed_count].iter().rev() {
+                if prev.existed_before {
+                    let _ = self.atomic_write_bytes(
+                        &prev.full_path,
+                        &prev.rel_posix,
+                        &prev.old_bytes,
+                    );
+                } else if prev.full_path.is_file() {
+                    let _ = std::fs::remove_file(&prev.full_path);
+                }
+            }
+            return Err(format!(
+                "批量补丁写入异常，已自动回滚前 {completed_count} 项修改：{err_msg}"
+            ));
+        }
+
+        drop(guards);
+
+        let mut undo_items = Vec::with_capacity(staged.mutations.len());
+        let mut touched_paths = Vec::with_capacity(staged.mutations.len());
+        for m in staged.mutations {
+            touched_paths.push(json!({
+                "path": m.rel_posix,
+                "existedBefore": m.existed_before,
+                "existedAfter": m.existed_after,
+                "oldSha256": m.old_sha256,
+                "newSha256": m.new_sha256,
+            }));
+            undo_items.push((
+                UndoFileEditRecord {
+                    prepared_workspace_root: staged.prepared_workspace_root.clone(),
+                    full_path: m.full_path,
+                    rel_posix: m.rel_posix,
+                    existed_before: m.existed_before,
+                    existed_after: m.existed_after,
+                    old_sha256: m.old_sha256,
+                    new_sha256: m.new_sha256,
+                    old_bytes: m.old_bytes,
+                },
+                m.final_bytes,
+            ));
+        }
+
+        let _undo_token = self.record_undo_entries(
+            (call.turn_id.clone(), call.tool_call_id.clone()),
+            undo_items,
+        );
+
+        let output_json = serde_json::to_string_pretty(&json!({
+            "ok": true,
+            "filesChanged": touched_paths.len(),
+            "addedLines": staged.total_added,
+            "removedLines": staged.total_removed,
+            "changes": touched_paths,
+        }))
+        .unwrap_or_default();
+
+        Ok(ToolExecutionOutput {
+            operation_id: None,
+            state: OperationState::Succeeded,
+            output_text: output_json,
+            detail: Some(format!(
+                "已原子应用 {} 项变更（+{} / -{} 行）",
+                touched_paths.len(),
+                staged.total_added,
+                staged.total_removed
+            )),
+            diff_preview: Some(staged.combined_diff),
+            exit_code: Some(0),
+            artifact_ref: Some(staged.target_label),
         })
     }
 
@@ -895,6 +1158,7 @@ impl LocalCodingToolProvider {
                     })
                 }
                 "file_edit" => self.execute_file_edit(&root, call, &permit),
+                "apply_patch" => self.execute_apply_patch(&root, call, &permit),
                 "sukit_check" => {
                     let project_path = call.arguments.get("project_path").and_then(Value::as_str);
                     let files: Vec<String> = call
@@ -1183,7 +1447,7 @@ impl ToolProvider for LocalCodingToolProvider {
                      - 运行系统：Windows（命令工具默认在 PowerShell 下执行）\n\
                      [工具与协作准则]\n\
                      - 浏览或定位代码优先使用最小范围的 `workspace_list` 与 `workspace_search`，避免无差别全量遍历。\n\
-                     - 修改现有文件前必须先调用 `file_read` 获取最新内容与精确 `sha256`，再通过 `file_edit` 提交补丁。\n\
+                     - 单文件精确编辑可先调用 `file_read` 获取 `sha256` 后调用 `file_edit`；涉及多文件同时增、删、改、重命名时优先使用单次原子工具 `apply_patch`（`*** Begin Patch` ... `*** End Patch`）。\n\
                      - 常规测试或构建使用 `command_run`；需持续驻留的本地服务或监听进程使用 `command_bg_start` / `command_bg_poll` / `command_bg_stop`，用毕及时停止。\n\
                      - 严禁基于猜测编造文件内容、行号或命令输出；回答保持精炼清晰。{sukit_note}"
                 ))
@@ -1284,6 +1548,44 @@ impl ToolProvider for LocalCodingToolProvider {
                         }
                     },
                     "required": ["path", "edits"]
+                }),
+            },
+            ToolSpec {
+                name: "apply_patch".into(),
+                description: "在一个原子事务内对工作区多个文件执行新建、上下文局部修改、移动/重命名或删除（支持 `*** Begin Patch` ... `*** End Patch` V4A 补丁语法或结构化 `operations` 数组，含 4 级渐进模糊上下文匹配、自动回滚与全量可撤销账本）。".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "patch": {
+                            "type": "string",
+                            "description": "V4A 格式多文件补丁文本，以 `*** Begin Patch` 开头、`*** End Patch` 结尾，支持 `*** Add File: <path>`、`*** Update File: <path>`（可选 `*** Move to: <new_path>` 与 `@@` 上下文块）及 `*** Delete File: <path>`。"
+                        },
+                        "operations": {
+                            "type": "array",
+                            "description": "可选的结构化文件补丁操作数组（未传 `patch` 时使用）",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "op": { "type": "string", "enum": ["add", "update", "delete", "move"] },
+                                    "path": { "type": "string" },
+                                    "move_to": { "type": "string" },
+                                    "content": { "type": "string" },
+                                    "edits": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {
+                                                "old_text": { "type": "string" },
+                                                "new_text": { "type": "string" }
+                                            },
+                                            "required": ["old_text", "new_text"]
+                                        }
+                                    }
+                                },
+                                "required": ["op", "path"]
+                            }
+                        }
+                    }
                 }),
             },
             ToolSpec {
@@ -1516,10 +1818,10 @@ impl ToolProvider for LocalCodingToolProvider {
         call: &ToolCallRequest,
         prepared: &PreparedAction,
     ) -> bool {
-        // Only workspace-scoped `file_edit` that has already passed `prepare_file_edit`
-        // (path confinement, protected-path hard rejection, and SHA-256 optimistic lock)
+        // Only workspace-scoped `file_edit` or `apply_patch` that has already passed prepare
+        // (path confinement, protected-path hard rejection, and SHA-256 optimistic / TOCTOU lock)
         // is eligible for WorkspaceAuto. PowerShell `command_run` ALWAYS requires user approval.
-        call.name == "file_edit"
+        matches!(call.name.as_str(), "file_edit" | "apply_patch")
             && prepared.requires_approval
             && prepared.approval_category.as_deref() == Some("file_edit")
             && self
@@ -1796,6 +2098,7 @@ impl ToolProvider for LocalCodingToolProvider {
                     })
                 }
                 "file_edit" => self.prepare_file_edit(&root, call),
+                "apply_patch" => self.prepare_apply_patch(&root, call),
                 "sukit_check" => {
                     let project_path = call.arguments.get("project_path").and_then(Value::as_str);
                     if let Some(p) = project_path {
@@ -2064,7 +2367,7 @@ impl ToolProvider for LocalCodingToolProvider {
             .lock()
             .map_err(|_| "撤销执行串行锁异常".to_string())?;
         let current_root = self.resolve_call_workspace_root(workspace_root)?;
-        let record = {
+        let records = {
             let guard = self
                 .undo_records
                 .lock()
@@ -2077,62 +2380,80 @@ impl ToolProvider for LocalCodingToolProvider {
                     "未找到对应的撤销快照（可能已撤销、超出近期保留上限或应用已重启）".to_string()
                 })?
         };
-
-        if current_root != record.prepared_workspace_root {
-            return Err(
-                "安全拒绝撤销：当前绑定的工作区与执行修改时的工作区不一致，请切回原工作区后再试"
-                    .into(),
-            );
+        if records.is_empty() {
+            return Err("撤销快照为空".into());
         }
 
-        let rechecked =
-            resolve_workspace_path(&current_root, Some(&record.rel_posix), false, AccessMode::Write)?;
-        if rechecked.full_path != record.full_path {
-            return Err(format!(
-                "安全拒绝撤销：目标文件真实物理路径已变化 ({})",
-                record.rel_posix
-            ));
-        }
-        if !rechecked.full_path.is_file() {
-            return Err(format!(
-                "安全拒绝撤销：文件 `{}` 已不存在，无法校验当前内容状态",
-                record.rel_posix
-            ));
-        }
-
-        let path_lock = self.lock_for_path(&rechecked.full_path);
-        let _file_guard = path_lock
-            .lock()
-            .map_err(|_| format!("获取文件撤销锁失败 ({})", record.rel_posix))?;
-
-        let current_bytes = std::fs::read(&rechecked.full_path)
-            .map_err(|e| format!("撤销前读取文件失败 ({})：{e}", record.rel_posix))?;
-        let current_sha = sha256_hex(&current_bytes);
-        if current_sha != record.new_sha256 {
-            return Err(format!(
-                "安全拒绝撤销：文件 `{}` 已被你或后续操作修改（当前 sha256 {} 与该次修改结果 {} 不一致），为防覆盖最新改动已中止撤销",
-                record.rel_posix,
-                safe_char_prefix(&current_sha, 12),
-                safe_char_prefix(&record.new_sha256, 12)
-            ));
-        }
-
-        let detail = if record.existed_before {
-            self.atomic_write_bytes(&rechecked.full_path, &record.rel_posix, &record.old_bytes)?;
-            let verify_bytes = std::fs::read(&rechecked.full_path)
-                .map_err(|e| format!("撤销后校验文件失败 ({})：{e}", record.rel_posix))?;
-            if sha256_hex(&verify_bytes) != record.old_sha256 {
-                return Err("撤销写回后 SHA-256 与原始快照不一致".into());
+        // Pre-flight check all records in the batch BEFORE mutating disk
+        let mut rechecked_paths = Vec::with_capacity(records.len());
+        for record in &records {
+            if current_root != record.prepared_workspace_root {
+                return Err(
+                    "安全拒绝撤销：当前绑定的工作区与执行修改时的工作区不一致，请切回原工作区后再试"
+                        .into(),
+                );
             }
-            format!(
-                "已恢复至原内容 sha256 {}",
-                safe_char_prefix(&record.old_sha256, 12)
-            )
-        } else {
-            std::fs::remove_file(&rechecked.full_path)
-                .map_err(|e| format!("删除新建文件失败 ({})：{e}", record.rel_posix))?;
-            "已删除本次新建的文件".to_string()
-        };
+            reject_lexical_symlinks_under_root(&current_root, &record.rel_posix)?;
+            let rechecked = resolve_workspace_path(
+                &current_root,
+                Some(&record.rel_posix),
+                false,
+                AccessMode::Write,
+            )?;
+            if rechecked.full_path != record.full_path {
+                return Err(format!(
+                    "安全拒绝撤销：目标文件真实物理路径已变化 ({})",
+                    record.rel_posix
+                ));
+            }
+            if record.existed_after {
+                if !rechecked.full_path.is_file() {
+                    return Err(format!(
+                        "安全拒绝撤销：文件 `{}` 已不存在，无法校验当前内容状态",
+                        record.rel_posix
+                    ));
+                }
+                let current_bytes = std::fs::read(&rechecked.full_path)
+                    .map_err(|e| format!("撤销前读取文件失败 ({})：{e}", record.rel_posix))?;
+                let current_sha = sha256_hex(&current_bytes);
+                if current_sha != record.new_sha256 {
+                    return Err(format!(
+                        "安全拒绝撤销：文件 `{}` 已被你或后续操作修改（当前 sha256 {} 与该次修改结果 {} 不一致），为防覆盖最新改动已中止撤销",
+                        record.rel_posix,
+                        safe_char_prefix(&current_sha, 12),
+                        safe_char_prefix(&record.new_sha256, 12)
+                    ));
+                }
+            } else if rechecked.full_path.exists() {
+                return Err(format!(
+                    "安全拒绝撤销：已删除路径 `{}` 下已被外部重新创建文件，为防覆盖已中止恢复",
+                    record.rel_posix
+                ));
+            }
+            rechecked_paths.push(rechecked.full_path);
+        }
+
+        // Restore in reverse order
+        let mut labels = Vec::with_capacity(records.len());
+        for (record, full_path) in records.iter().zip(rechecked_paths.iter()).rev() {
+            let path_lock = self.lock_for_path(full_path);
+            let _file_guard = path_lock
+                .lock()
+                .map_err(|_| format!("获取文件撤销锁失败 ({})", record.rel_posix))?;
+            if record.existed_before {
+                self.atomic_write_bytes(full_path, &record.rel_posix, &record.old_bytes)?;
+                let verify_bytes = std::fs::read(full_path)
+                    .map_err(|e| format!("撤销后校验文件失败 ({})：{e}", record.rel_posix))?;
+                if sha256_hex(&verify_bytes) != record.old_sha256 {
+                    return Err("撤销写回后 SHA-256 与原始快照不一致".into());
+                }
+            } else if full_path.is_file() {
+                std::fs::remove_file(full_path)
+                    .map_err(|e| format!("删除新建文件失败 ({})：{e}", record.rel_posix))?;
+            }
+            labels.push(record.rel_posix.clone());
+        }
+        labels.reverse();
 
         if let Ok(mut guard) = self.undo_records.lock() {
             let (order, map) = &mut *guard;
@@ -2140,24 +2461,72 @@ impl ToolProvider for LocalCodingToolProvider {
             map.remove(undo_token);
         }
 
-        Ok(UndoEditResult {
-            file_path: record.rel_posix,
-            detail,
-        })
+        let (file_path, detail) = if labels.len() == 1 {
+            let r = &records[0];
+            let d = if r.existed_before {
+                format!(
+                    "已恢复至原内容 sha256 {}",
+                    safe_char_prefix(&r.old_sha256, 12)
+                )
+            } else {
+                "已删除本次新建的文件".to_string()
+            };
+            (labels[0].clone(), d)
+        } else {
+            (
+                labels.join("、"),
+                format!("已原子恢复 {} 项文件变更", labels.len()),
+            )
+        };
+
+        Ok(UndoEditResult { file_path, detail })
     }
 
     fn take_edit_ledger_entry(&self, turn_id: &str, tool_call_id: &str) -> Option<RecordedFileEdit> {
-        let mut guard = self.call_ledger_entries.lock().ok()?;
+        self.take_edit_ledger_entries(turn_id, tool_call_id)
+            .into_iter()
+            .next()
+    }
+
+    fn take_edit_ledger_entries(
+        &self,
+        turn_id: &str,
+        tool_call_id: &str,
+    ) -> Vec<RecordedFileEdit> {
+        let Ok(mut guard) = self.call_ledger_entries.lock() else {
+            return Vec::new();
+        };
         let key = (turn_id.to_string(), tool_call_id.to_string());
         let (order, map) = &mut *guard;
         order.retain(|k| k != &key);
-        map.remove(&key)
+        map.remove(&key).unwrap_or_default()
     }
 
     fn restore_file_bytes_in(
         &self,
         workspace_root: Option<&str>,
         rel_path: &str,
+        expected_current_sha256: &str,
+        existed_before: bool,
+        target_bytes: &[u8],
+        target_sha256: &str,
+    ) -> Result<UndoEditResult, String> {
+        self.restore_file_state_in(
+            workspace_root,
+            rel_path,
+            true,
+            expected_current_sha256,
+            existed_before,
+            target_bytes,
+            target_sha256,
+        )
+    }
+
+    fn restore_file_state_in(
+        &self,
+        workspace_root: Option<&str>,
+        rel_path: &str,
+        existed_currently: bool,
         expected_current_sha256: &str,
         existed_before: bool,
         target_bytes: &[u8],
@@ -2177,22 +2546,28 @@ impl ToolProvider for LocalCodingToolProvider {
             .lock()
             .map_err(|_| format!("获取文件恢复锁失败 ({})", rechecked.rel_posix))?;
 
-        if !rechecked.full_path.is_file() {
+        if existed_currently {
+            if !rechecked.full_path.is_file() {
+                return Err(format!(
+                    "安全拒绝回退：文件 `{}` 当前不存在，可能已被外部删除或移动",
+                    rechecked.rel_posix
+                ));
+            }
+            let current_bytes = std::fs::read(&rechecked.full_path)
+                .map_err(|e| format!("回退前读取文件失败 ({})：{e}", rechecked.rel_posix))?;
+            let current_sha = sha256_hex(&current_bytes);
+            if !current_sha.eq_ignore_ascii_case(expected_current_sha256) {
+                return Err(format!(
+                    "安全拒绝回退：文件 `{}` 已被外部或后续操作修改（当前 sha256 {} 与账本最新摘要 {} 不一致），已中止回退以保护最新内容",
+                    rechecked.rel_posix,
+                    safe_char_prefix(&current_sha, 12),
+                    safe_char_prefix(expected_current_sha256, 12)
+                ));
+            }
+        } else if rechecked.full_path.exists() {
             return Err(format!(
-                "安全拒绝回退：文件 `{}` 当前不存在，可能已被外部删除或移动",
+                "安全拒绝回退：已删除路径 `{}` 下已被外部重新创建文件，已中止恢复以保护新内容",
                 rechecked.rel_posix
-            ));
-        }
-
-        let current_bytes = std::fs::read(&rechecked.full_path)
-            .map_err(|e| format!("回退前读取文件失败 ({})：{e}", rechecked.rel_posix))?;
-        let current_sha = sha256_hex(&current_bytes);
-        if !current_sha.eq_ignore_ascii_case(expected_current_sha256) {
-            return Err(format!(
-                "安全拒绝回退：文件 `{}` 已被外部或后续操作修改（当前 sha256 {} 与账本最新摘要 {} 不一致），已中止回退以保护最新内容",
-                rechecked.rel_posix,
-                safe_char_prefix(&current_sha, 12),
-                safe_char_prefix(expected_current_sha256, 12)
             ));
         }
 
@@ -2208,8 +2583,10 @@ impl ToolProvider for LocalCodingToolProvider {
                 safe_char_prefix(target_sha256, 12)
             )
         } else {
-            std::fs::remove_file(&rechecked.full_path)
-                .map_err(|e| format!("删除新建文件失败 ({})：{e}", rechecked.rel_posix))?;
+            if rechecked.full_path.is_file() {
+                std::fs::remove_file(&rechecked.full_path)
+                    .map_err(|e| format!("删除新建文件失败 ({})：{e}", rechecked.rel_posix))?;
+            }
             "已移除由会话新建的文件".to_string()
         };
 
@@ -2217,6 +2594,193 @@ impl ToolProvider for LocalCodingToolProvider {
             file_path: rechecked.rel_posix,
             detail,
         })
+    }
+
+    fn preview_file_apply_in(
+        &self,
+        workspace_root: Option<&str>,
+        rel_path: &str,
+        new_content: &str,
+    ) -> Result<PreviewFileApplyResult, String> {
+        let root = self.resolve_call_workspace_root(workspace_root)?;
+        reject_lexical_symlinks_under_root(&root, rel_path)?;
+        let resolved = resolve_workspace_path(&root, Some(rel_path), false, AccessMode::Write)?;
+
+        let existed_before = resolved.full_path.exists();
+        let (old_clean, base_sha256) = if existed_before {
+            if !resolved.full_path.is_file() {
+                return Err(format!("目标路径不是普通文件：{}", resolved.rel_posix));
+            }
+            let raw_bytes = std::fs::read(&resolved.full_path)
+                .map_err(|e| format!("读取目标文件失败 ({})：{e}", resolved.rel_posix))?;
+            if is_probably_binary(&raw_bytes) {
+                return Err(format!(
+                    "安全拒绝：目标路径为二进制文件 ({})",
+                    resolved.rel_posix
+                ));
+            }
+            let text = std::str::from_utf8(&raw_bytes)
+                .map_err(|_| format!("目标文件不是有效 UTF-8 文本 ({})", resolved.rel_posix))?;
+            let clean = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+            (clean.to_string(), sha256_hex(&raw_bytes))
+        } else {
+            (String::new(), EMPTY_FILE_SHA256.to_string())
+        };
+
+        let mut clean_new = new_content
+            .strip_prefix('\u{FEFF}')
+            .unwrap_or(new_content)
+            .replace("\r\n", "\n");
+        if !clean_new.is_empty() && !clean_new.ends_with('\n') {
+            clean_new.push('\n');
+        }
+        let diff = generate_unified_diff(&resolved.rel_posix, &old_clean, &clean_new, 3);
+
+        Ok(PreviewFileApplyResult {
+            file_path: resolved.rel_posix,
+            existed_before,
+            added_lines: diff.added_lines as u32,
+            removed_lines: diff.removed_lines as u32,
+            unified_diff: diff.unified_diff,
+            base_sha256,
+        })
+    }
+
+    fn apply_file_content_in(
+        &self,
+        workspace_root: Option<&str>,
+        rel_path: &str,
+        new_content: &str,
+        expected_base_sha256: Option<&str>,
+    ) -> Result<(RecordedFileEdit, String, u32, u32), String> {
+        let root = self.resolve_call_workspace_root(workspace_root)?;
+        reject_lexical_symlinks_under_root(&root, rel_path)?;
+        let resolved = resolve_workspace_path(&root, Some(rel_path), false, AccessMode::Write)?;
+
+        let path_lock = self.lock_for_path(&resolved.full_path);
+        let _file_guard = path_lock
+            .lock()
+            .map_err(|_| format!("获取文件写入锁失败 ({})", resolved.rel_posix))?;
+
+        let existed_before = resolved.full_path.exists();
+        let (old_bytes, old_sha256, old_clean, has_bom, uses_crlf) = if existed_before {
+            if !resolved.full_path.is_file() {
+                return Err(format!("目标路径不是普通文件：{}", resolved.rel_posix));
+            }
+            let raw_bytes = std::fs::read(&resolved.full_path)
+                .map_err(|e| format!("读取目标文件失败 ({})：{e}", resolved.rel_posix))?;
+            if is_probably_binary(&raw_bytes) {
+                return Err(format!(
+                    "安全拒绝：目标路径为二进制文件 ({})",
+                    resolved.rel_posix
+                ));
+            }
+            let text = std::str::from_utf8(&raw_bytes)
+                .map_err(|_| format!("目标文件不是有效 UTF-8 文本 ({})", resolved.rel_posix))?;
+            let actual_sha = sha256_hex(&raw_bytes);
+            if let Some(exp) = expected_base_sha256.map(str::trim).filter(|s| !s.is_empty()) {
+                if !exp.eq_ignore_ascii_case(&actual_sha) {
+                    return Err(format!(
+                        "TOCTOU 冲突拦截：预览期间文件 `{}` 已在外部被修改，请重新点击「预览并应用」核对最新差异",
+                        resolved.rel_posix
+                    ));
+                }
+            }
+            let (bom, clean) = match text.strip_prefix('\u{FEFF}') {
+                Some(s) => (true, s),
+                None => (false, text),
+            };
+            let crlf = clean.contains("\r\n");
+            let old_clean_owned = clean.to_string();
+            (raw_bytes, actual_sha, old_clean_owned, bom, crlf)
+        } else {
+            if let Some(exp) = expected_base_sha256.map(str::trim).filter(|s| !s.is_empty()) {
+                if !exp.eq_ignore_ascii_case(EMPTY_FILE_SHA256) {
+                    return Err(format!(
+                        "TOCTOU 冲突拦截：预览期间文件 `{}` 已被外部移除，请重新预览",
+                        resolved.rel_posix
+                    ));
+                }
+            }
+            #[cfg(windows)]
+            let default_crlf = true;
+            #[cfg(not(windows))]
+            let default_crlf = false;
+            (
+                Vec::new(),
+                EMPTY_FILE_SHA256.to_string(),
+                String::new(),
+                false,
+                default_crlf,
+            )
+        };
+
+        let mut clean_new_lf = new_content
+            .strip_prefix('\u{FEFF}')
+            .unwrap_or(new_content)
+            .replace("\r\n", "\n");
+        if !clean_new_lf.is_empty() && !clean_new_lf.ends_with('\n') {
+            clean_new_lf.push('\n');
+        }
+        let diff = generate_unified_diff(&resolved.rel_posix, &old_clean, &clean_new_lf, 3);
+        let formatted_body = if uses_crlf {
+            clean_new_lf.replace('\n', "\r\n")
+        } else {
+            clean_new_lf
+        };
+        let final_text = if has_bom {
+            format!("\u{FEFF}{formatted_body}")
+        } else {
+            formatted_body
+        };
+        let final_bytes = final_text.as_bytes().to_vec();
+
+        self.atomic_write_bytes(&resolved.full_path, &resolved.rel_posix, &final_bytes)?;
+        let verify_bytes = std::fs::read(&resolved.full_path)
+            .map_err(|e| format!("写入后核对文件失败 ({})：{e}", resolved.rel_posix))?;
+        let new_sha256 = sha256_hex(&verify_bytes);
+
+        let token = self.mint_undo_token();
+        if let Ok(mut guard) = self.undo_records.lock() {
+            let (order, map) = &mut *guard;
+            if order.len() >= MAX_UNDO_RECORDS {
+                if let Some(oldest) = order.pop_front() {
+                    map.remove(&oldest);
+                }
+            }
+            order.push_back(token.clone());
+            map.insert(
+                token.clone(),
+                vec![UndoFileEditRecord {
+                    prepared_workspace_root: root,
+                    full_path: resolved.full_path,
+                    rel_posix: resolved.rel_posix.clone(),
+                    existed_before,
+                    existed_after: true,
+                    old_sha256: old_sha256.clone(),
+                    new_sha256: new_sha256.clone(),
+                    old_bytes: old_bytes.clone(),
+                }],
+            );
+        }
+
+        let rec = RecordedFileEdit {
+            undo_token: token,
+            file_path: resolved.rel_posix,
+            existed_before,
+            existed_after: true,
+            old_sha256,
+            new_sha256,
+            old_bytes,
+            new_bytes: verify_bytes,
+        };
+
+        Ok((
+            rec,
+            diff.unified_diff,
+            diff.added_lines as u32,
+            diff.removed_lines as u32,
+        ))
     }
 
     fn inspect_workspace_file_sha256(

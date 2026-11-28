@@ -13,6 +13,7 @@ pub mod spill;
 pub mod sse;
 pub mod subagent;
 pub mod tools;
+pub mod web_fetch;
 
 use crate::attachments::{AttachmentStore, MAX_ATTACHMENTS_PER_TURN};
 use crate::codex_import::{
@@ -58,25 +59,27 @@ use crate::tools::{
     ExecutionPermit, NoopToolProvider, OutputChunkSink, PreparedAction, ToolCallRequest,
     ToolExecutionOutput, ToolProvider, ToolSpec,
 };
+use crate::web_fetch::{execute_builtin_web_fetch, prepare_builtin_web_fetch, web_fetch_spec};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sudex_protocol::{
-    ActionState, AllowedPrefixesOverview, ApprovalChoice, ApprovalMode, BackgroundProcessInfo,
-    CancelQueuedPromptInput, CompactThreadInput, CompactThreadResult, ConversationItem,
-    CreateThreadInput, EnqueuePromptInput, FetchModelsResult, FetchProviderModelsInput,
-    FileChangeSource, FileNetDiffEntry, FilePreviewResult, ForkThreadInput, GitCommitInput,
-    GitCommitResult, GitWorkingTreeOverview, HistoryOverview, HistorySearchResult,
-    ImageAttachmentMeta, ImportCodexConfigResult, ImportCodexMcpResult, InboxDeliveryMode,
-    InspectGitWorkingTreeInput, IsolateThreadWorktreeInput, McpApprovalPolicy, McpServerProfile,
-    McpServerTestResult, McpToolInfo, McpTransportKind, MergeThreadWorktreeInput,
-    MergeThreadWorktreeResult, ModelSelection, NoticeTone, OperationState, PromptPreset,
-    PromptsOverview, ProviderProfile, ProviderTestResult, QueuedPromptItem, ReadFilePreviewInput,
-    ReasoningEffort, RespondApprovalInput, RespondUserInput, RevertFileInput, RevertFileResult,
-    RuntimeEvent, RuntimeEventPayload, SaveMcpServerInput, SavePromptPresetInput,
+    ActionState, AllowedPrefixesOverview, ApplyFileContentInput, ApplyFileContentResult,
+    ApprovalChoice, ApprovalMode, BackgroundProcessInfo, CancelQueuedPromptInput,
+    CompactThreadInput, CompactThreadResult, ConversationItem, CreateThreadInput,
+    EnqueuePromptInput, FetchModelsResult, FetchProviderModelsInput, FileChangeSource,
+    FileNetDiffEntry, FilePreviewResult, ForkThreadInput, GitCommitInput, GitCommitResult,
+    GitWorkingTreeOverview, HistoryOverview, HistorySearchResult, ImageAttachmentMeta,
+    ImportCodexConfigResult, ImportCodexMcpResult, InboxDeliveryMode, InspectGitWorkingTreeInput,
+    IsolateThreadWorktreeInput, McpApprovalPolicy, McpServerProfile, McpServerTestResult,
+    McpToolInfo, McpTransportKind, MergeThreadWorktreeInput, MergeThreadWorktreeResult,
+    ModelSelection, NoticeTone, OperationState, PreviewFileApplyInput, PreviewFileApplyResult,
+    PromptPreset, PromptsOverview, ProviderProfile, ProviderTestResult, QueuedPromptItem,
+    ReadFilePreviewInput, ReasoningEffort, RespondApprovalInput, RespondUserInput, RevertFileInput,
+    RevertFileResult, RuntimeEvent, RuntimeEventPayload, SaveMcpServerInput, SavePromptPresetInput,
     SaveProviderInput, SelectModelInput, SelectModelResult, SetWorkspaceInput, SkillEntry,
     SkillsOverview, StartTurnInput, StartTurnOutcome, StopBackgroundProcessInput,
     TestProviderDraftInput, ThreadSnapshot, ThreadSummary, TodoItem, TodoStatus, TurnRecord,
@@ -109,6 +112,7 @@ enum ToolDispatchRoute {
     BuiltinTodoWrite,
     BuiltinSubagent,
     BuiltinAskUser,
+    BuiltinWebFetch,
     ExternalMcp {
         server: McpServerRecord,
         tool: McpToolInfo,
@@ -601,6 +605,7 @@ pub struct SuDexRuntime {
     http: reqwest::Client,
     http_h1: reqwest::Client,
     http_loopback: reqwest::Client,
+    allow_loopback_web_fetch_for_tests: AtomicBool,
     seq_counter: AtomicU64,
     id_counter: AtomicU64,
     event_ring: Mutex<VecDeque<RuntimeEvent>>,
@@ -782,12 +787,18 @@ impl SuDexRuntime {
             http,
             http_h1,
             http_loopback,
+            allow_loopback_web_fetch_for_tests: AtomicBool::new(false),
             seq_counter: AtomicU64::new(0),
             id_counter: AtomicU64::new(1),
             event_ring: Mutex::new(VecDeque::with_capacity(EVENT_RING_CAPACITY)),
             event_tx,
             turn_done_notify: Notify::new(),
         }))
+    }
+
+    pub fn set_allow_loopback_web_fetch_for_tests(&self, allow: bool) {
+        self.allow_loopback_web_fetch_for_tests
+            .store(allow, Ordering::Release);
     }
 
     fn http_for_endpoint(&self, endpoint: &str) -> &reqwest::Client {
@@ -4462,7 +4473,7 @@ impl SuDexRuntime {
             "当前对话正在运行或等待审批，请等待完成或停止后再撤销文件修改",
         )?;
 
-        let (token, thread_ws_root, ledger_row_opt) = {
+        let (token, thread_ws_root, ledger_rows, all_active_rows) = {
             let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
             let row_ws = guard
                 .store
@@ -4490,34 +4501,105 @@ impl SuDexRuntime {
                 }
                 _ => return Err("指定条目不是可撤销的文件修改操作".into()),
             };
-            let ledger_row = guard
+            let rows_for_tok = guard
                 .store
-                .get_file_change_by_undo_token(&input.thread_id, &tok)?;
-            (tok, row_ws, ledger_row)
+                .list_file_changes_by_undo_token(&input.thread_id, &tok)?;
+            let all_active: Vec<FileChangeRow> = guard
+                .store
+                .list_file_changes(&input.thread_id)?
+                .into_iter()
+                .filter(|r| !r.undone)
+                .collect();
+            (tok, row_ws, rows_for_tok, all_active)
         };
 
-        let undo_res = if let Some(ref lrow) = ledger_row_opt {
-            if lrow.undone {
+        let active_tok_rows: Vec<&FileChangeRow> =
+            ledger_rows.iter().filter(|r| !r.undone).collect();
+
+        let (undo_res, reverted_change_ids) = if !ledger_rows.is_empty() {
+            if active_tok_rows.is_empty() {
                 return Err("该次文件修改已经被撤销，无需重复操作".into());
             }
-            let old_bytes = if lrow.existed_before {
-                self.edit_blobs
-                    .get_bytes(&lrow.old_sha256)
-                    .ok_or_else(|| "未找到持久化编辑前快照文件，无法恢复".to_string())?
+
+            // Pre-flight check ALL active rows in this action batch BEFORE mutating disk
+            let mut restore_plans = Vec::with_capacity(active_tok_rows.len());
+            for lrow in &active_tok_rows {
+                if let Some(latest_for_file) = all_active_rows
+                    .iter()
+                    .rev()
+                    .find(|r| r.file_path == lrow.file_path)
+                {
+                    if latest_for_file.id != lrow.id {
+                        return Err(format!(
+                            "安全拒绝撤销：文件 `{}` 在该次操作后又有后续修改，请先回退后续修改或按单文件回退",
+                            lrow.file_path
+                        ));
+                    }
+                }
+                let live_sha = self
+                    .tools
+                    .inspect_workspace_file_sha256(thread_ws_root.as_deref(), &lrow.file_path)?;
+                if lrow.existed_after {
+                    if live_sha.as_deref() != Some(lrow.new_sha256.as_str()) {
+                        return Err(format!(
+                            "安全拒绝撤销：文件 `{}` 磁盘 SHA-256 不一致（已在外部被手动修改或移除），已中止撤销以保护最新内容",
+                            lrow.file_path
+                        ));
+                    }
+                } else if live_sha.is_some() {
+                    return Err(format!(
+                        "安全拒绝撤销：已删除路径 `{}` 下已被外部重新创建文件，已中止恢复以保护新内容",
+                        lrow.file_path
+                    ));
+                }
+
+                let old_bytes = if lrow.existed_before {
+                    self.edit_blobs
+                        .get_bytes(&lrow.old_sha256)
+                        .ok_or_else(|| {
+                            format!("未找到 `{}` 的持久化编辑前快照，无法恢复", lrow.file_path)
+                        })?
+                } else {
+                    Vec::new()
+                };
+                restore_plans.push((*lrow, old_bytes));
+            }
+
+            let mut file_labels = Vec::with_capacity(restore_plans.len());
+            let mut last_detail = String::new();
+            for (lrow, old_bytes) in restore_plans.into_iter().rev() {
+                let res = self.tools.restore_file_state_in(
+                    thread_ws_root.as_deref(),
+                    &lrow.file_path,
+                    lrow.existed_after,
+                    &lrow.new_sha256,
+                    lrow.existed_before,
+                    &old_bytes,
+                    &lrow.old_sha256,
+                )?;
+                last_detail = res.detail;
+                file_labels.push(res.file_path);
+            }
+            file_labels.reverse();
+
+            let change_ids: Vec<String> = active_tok_rows.iter().map(|r| r.id.clone()).collect();
+            let summary_res = if file_labels.len() == 1 {
+                crate::tools::UndoEditResult {
+                    file_path: file_labels[0].clone(),
+                    detail: last_detail,
+                }
             } else {
-                Vec::new()
+                crate::tools::UndoEditResult {
+                    file_path: file_labels.join("、"),
+                    detail: format!("已原子撤销 {} 项文件变更", file_labels.len()),
+                }
             };
-            self.tools.restore_file_bytes_in(
-                thread_ws_root.as_deref(),
-                &lrow.file_path,
-                &lrow.new_sha256,
-                lrow.existed_before,
-                &old_bytes,
-                &lrow.old_sha256,
-            )?
+            (summary_res, change_ids)
         } else {
-            self.tools
-                .undo_file_edit_in(thread_ws_root.as_deref(), &token)?
+            let res = self
+                .tools
+                .undo_file_edit_in(thread_ws_root.as_deref(), &token)?;
+            (res, Vec::new())
         };
         let sys_instructions = self.compose_system_instructions_for(thread_ws_root.as_deref());
 
@@ -4537,14 +4619,10 @@ impl SuDexRuntime {
                 ),
                 created_at: now_ms,
             };
-            let change_ids: Vec<String> = ledger_row_opt
-                .iter()
-                .map(|r| r.id.clone())
-                .collect();
             let action_ids = vec![input.item_id.clone()];
             let updated_actions = guard.store.mark_file_changes_undone(
                 &input.thread_id,
-                &change_ids,
+                &reverted_change_ids,
                 &action_ids,
                 &notice_item,
                 now_ms,
@@ -4641,9 +4719,10 @@ impl SuDexRuntime {
             Vec::new()
         };
 
-        let undo_res = self.tools.restore_file_bytes_in(
+        let undo_res = self.tools.restore_file_state_in(
             thread_ws_root.as_deref(),
             &first.file_path,
+            last.existed_after,
             &last.new_sha256,
             first.existed_before,
             &baseline_bytes,
@@ -4753,6 +4832,7 @@ impl SuDexRuntime {
         // Phase 1: Pre-flight conflict verification across ALL files in this turn BEFORE mutating disk!
         struct FileRestorePlan {
             file_path: String,
+            existed_after: bool,
             expected_current_sha: String,
             existed_before: bool,
             target_bytes: Vec<u8>,
@@ -4781,9 +4861,15 @@ impl SuDexRuntime {
             let live_sha = self
                 .tools
                 .inspect_workspace_file_sha256(thread_ws_root.as_deref(), fp)?;
-            if live_sha.as_deref() != Some(last.new_sha256.as_str()) {
+            if last.existed_after {
+                if live_sha.as_deref() != Some(last.new_sha256.as_str()) {
+                    return Err(format!(
+                        "安全拒绝整轮回退：文件 `{fp}` 已在外部被修改或移除，已中止整轮回退以防产生部分写入状态"
+                    ));
+                }
+            } else if live_sha.is_some() {
                 return Err(format!(
-                    "安全拒绝整轮回退：文件 `{fp}` 已在外部被修改或移除，已中止整轮回退以防产生部分写入状态"
+                    "安全拒绝整轮回退：已删除路径 `{fp}` 下已被外部新建文件，已中止整轮回退以保护新内容"
                 ));
             }
             let target_bytes = if first.existed_before {
@@ -4795,6 +4881,7 @@ impl SuDexRuntime {
             };
             plans.push(FileRestorePlan {
                 file_path: fp.clone(),
+                existed_after: last.existed_after,
                 expected_current_sha: last.new_sha256.clone(),
                 existed_before: first.existed_before,
                 target_bytes,
@@ -4809,9 +4896,10 @@ impl SuDexRuntime {
         let mut all_change_ids = Vec::new();
         let mut all_action_ids = Vec::new();
         for plan in plans.into_iter().rev() {
-            let res = self.tools.restore_file_bytes_in(
+            let res = self.tools.restore_file_state_in(
                 thread_ws_root.as_deref(),
                 &plan.file_path,
+                plan.existed_after,
                 &plan.expected_current_sha,
                 plan.existed_before,
                 &plan.target_bytes,
@@ -4882,6 +4970,175 @@ impl SuDexRuntime {
         Ok(UndoTurnResult {
             reverted_files,
             detail: detail_msg,
+            snapshot,
+        })
+    }
+
+    pub fn preview_workspace_file_apply(
+        &self,
+        input: PreviewFileApplyInput,
+    ) -> Result<PreviewFileApplyResult, String> {
+        let ws_override = match input
+            .workspace_root
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(explicit) => Some(explicit.to_string()),
+            None => match input
+                .thread_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(tid) => {
+                    let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+                    guard
+                        .store
+                        .get_thread_row(tid)?
+                        .and_then(|r| r.workspace_root)
+                        .filter(|s| !s.trim().is_empty())
+                }
+                None => None,
+            },
+        };
+        self.tools.preview_file_apply_in(
+            ws_override.as_deref(),
+            &input.file_path,
+            &input.new_content,
+        )
+    }
+
+    pub fn apply_workspace_file_content(
+        &self,
+        input: ApplyFileContentInput,
+    ) -> Result<ApplyFileContentResult, String> {
+        let _busy_guard = self.acquire_thread_busy_guard(
+            &input.thread_id,
+            "当前对话正在运行或等待审批，请先等待完成或停止后再受控应用代码块",
+        )?;
+
+        let (thread_ws_root, latest_turn_id) = {
+            let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let row = guard
+                .store
+                .get_thread_row(&input.thread_id)?
+                .ok_or_else(|| format!("未找到会话：{}", input.thread_id))?;
+            let snap = guard.store.load_snapshot(&input.thread_id, 0)?;
+            let last_tid = snap
+                .and_then(|s| s.turns.last().map(|t| t.id.clone()))
+                .unwrap_or_else(|| "manual-apply".to_string());
+            (
+                row.workspace_root.filter(|s| !s.trim().is_empty()),
+                last_tid,
+            )
+        };
+
+        let (rec, unified_diff, added_lines, removed_lines) = self.tools.apply_file_content_in(
+            thread_ws_root.as_deref(),
+            &input.file_path,
+            &input.new_content,
+            input.expected_base_sha256.as_deref(),
+        )?;
+
+        if rec.existed_before {
+            let _ = self.edit_blobs.put_bytes(&rec.old_bytes);
+        }
+        if rec.existed_after {
+            let _ = self.edit_blobs.put_bytes(&rec.new_bytes);
+        }
+
+        let sys_instructions = self.compose_system_instructions_for(thread_ws_root.as_deref());
+        let now_ms = now_millis();
+        let action_item_id = self.next_id("item");
+        let detail = format!(
+            "+{added_lines} / -{removed_lines} 行 · 已写入 `{}`（支持一键回退）",
+            rec.file_path
+        );
+        let action_item = ConversationItem::Action {
+            id: action_item_id.clone(),
+            turn_id: latest_turn_id.clone(),
+            assistant_item_id: None,
+            tool_call_id: self.next_id("apply"),
+            tool_name: Some("code_block_apply".into()),
+            arguments_json: Some(
+                serde_json::json!({ "path": rec.file_path }).to_string(),
+            ),
+            verb: if rec.existed_before {
+                "应用代码块".into()
+            } else {
+                "应用新建文件".into()
+            },
+            target_label: rec.file_path.clone(),
+            detail: Some(detail.clone()),
+            output_text: Some(format!(
+                "已受控写入工作区文件 `{}`（+{added_lines} / -{removed_lines} 行）",
+                rec.file_path
+            )),
+            diff_preview: Some(unified_diff),
+            exit_code: Some(0),
+            state: ActionState::Succeeded,
+            operation_id: None,
+            artifact_ref: Some(rec.file_path.clone()),
+            undo_token: Some(rec.undo_token.clone()),
+            undone: false,
+            created_at: now_ms,
+        };
+
+        let fchg = FileChangeRow {
+            id: self.next_id("fchg"),
+            thread_id: input.thread_id.clone(),
+            turn_id: latest_turn_id,
+            action_item_id: action_item_id.clone(),
+            undo_token: Some(rec.undo_token),
+            file_path: rec.file_path.clone(),
+            existed_before: rec.existed_before,
+            existed_after: rec.existed_after,
+            old_sha256: rec.old_sha256,
+            new_sha256: rec.new_sha256,
+            source: FileChangeSource::FileEdit,
+            undone: false,
+            created_at: now_ms,
+        };
+
+        let (summary, mut snapshot) = {
+            let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            guard.store.upsert_item(&input.thread_id, &action_item)?;
+            guard.store.insert_file_change(&fchg)?;
+            let summary = guard
+                .store
+                .get_thread_summary(&input.thread_id, None)?
+                .ok_or_else(|| "应用代码块后读取会话摘要失败".to_string())?;
+            let mut snap = guard
+                .store
+                .load_snapshot(&input.thread_id, self.current_seq())?
+                .ok_or_else(|| "应用代码块后读取会话快照失败".to_string())?;
+            guard.populate_snapshot_metadata(
+                &mut snap,
+                self.tools.as_ref(),
+                self.secrets.as_ref(),
+                sys_instructions.as_deref(),
+            );
+            (summary, snap)
+        };
+        drop(_busy_guard);
+        hydrate_snapshot_attachments(&mut snapshot, self.attachments.as_ref());
+
+        self.emit_event(
+            &input.thread_id,
+            RuntimeEventPayload::ItemUpserted { item: action_item },
+        );
+        let ev = self.emit_event(
+            &input.thread_id,
+            RuntimeEventPayload::ThreadSummaryUpdated { summary },
+        );
+        snapshot.latest_seq = ev.seq;
+
+        Ok(ApplyFileContentResult {
+            file_path: rec.file_path,
+            added_lines,
+            removed_lines,
+            detail,
             snapshot,
         })
     }
@@ -5387,7 +5644,8 @@ impl SuDexRuntime {
                                     | ToolDispatchRoute::BuiltinToolOutputRead
                                     | ToolDispatchRoute::BuiltinSubagent => true,
                                     ToolDispatchRoute::BuiltinTodoWrite
-                                    | ToolDispatchRoute::BuiltinAskUser => false,
+                                    | ToolDispatchRoute::BuiltinAskUser
+                                    | ToolDispatchRoute::BuiltinWebFetch => false,
                                     ToolDispatchRoute::ExternalMcp { tool, .. } => {
                                         tool.read_only_hint && !tool.destructive_hint
                                     }
@@ -5406,7 +5664,8 @@ impl SuDexRuntime {
                                     | ToolDispatchRoute::BuiltinToolOutputRead
                                     | ToolDispatchRoute::BuiltinTodoWrite
                                     | ToolDispatchRoute::BuiltinSubagent
-                                    | ToolDispatchRoute::BuiltinAskUser => true,
+                                    | ToolDispatchRoute::BuiltinAskUser
+                                    | ToolDispatchRoute::BuiltinWebFetch => true,
                                     ToolDispatchRoute::ExternalMcp { server, tool } => {
                                         !mcp_tool_requires_approval(server, tool)
                                             && tool.read_only_hint
@@ -5481,6 +5740,12 @@ impl SuDexRuntime {
                             } else if tc.name == "ask_user" {
                                 let prep = prepare_builtin_ask_user(&req);
                                 (ToolDispatchRoute::BuiltinAskUser, prep)
+                            } else if tc.name == "web_fetch" {
+                                let allow_lb = self
+                                    .allow_loopback_web_fetch_for_tests
+                                    .load(Ordering::Acquire);
+                                let prep = prepare_builtin_web_fetch(&req, allow_lb);
+                                (ToolDispatchRoute::BuiltinWebFetch, prep)
                             } else if tc.name.starts_with("mcp__") {
                                 match resolve_round_mcp_tool(
                                     &round_mcp_map,
@@ -5841,7 +6106,8 @@ impl SuDexRuntime {
                                                                 .await
                                                         }
                                                         ToolDispatchRoute::BuiltinTodoWrite
-                                                        | ToolDispatchRoute::BuiltinAskUser => {
+                                                        | ToolDispatchRoute::BuiltinAskUser
+                                                        | ToolDispatchRoute::BuiltinWebFetch => {
                                                             Err("该内置工具不参与只读并行批次".into())
                                                         }
                                                         ToolDispatchRoute::ExternalMcp {
@@ -6970,6 +7236,31 @@ impl SuDexRuntime {
                                         ToolDispatchRoute::BuiltinAskUser => {
                                             Err("ask_user 已由前置交互门禁处理".into())
                                         }
+                                        ToolDispatchRoute::BuiltinWebFetch => {
+                                            let allow_lb = self
+                                                .allow_loopback_web_fetch_for_tests
+                                                .load(Ordering::Acquire);
+                                            let ws_for_domain = turn_workspace_root.clone();
+                                            let th_for_domain = thread_id.clone();
+                                            execute_builtin_web_fetch(
+                                                &req,
+                                                allow_lb,
+                                                |domain| {
+                                                    self.state
+                                                        .lock()
+                                                        .ok()
+                                                        .is_some_and(|g| {
+                                                            g.thread_approvals.contains(&(
+                                                                th_for_domain.clone(),
+                                                                ws_for_domain.clone(),
+                                                                format!("web_fetch:{domain}"),
+                                                            ))
+                                                        })
+                                                },
+                                                &mut cancel_rx,
+                                            )
+                                            .await
+                                        }
                                         ToolDispatchRoute::ExternalMcp {
                                             ref server,
                                             ref tool,
@@ -7222,19 +7513,21 @@ impl SuDexRuntime {
                                         }
                                     };
 
-                                    let recorded_edit_opt = if final_state == ActionState::Succeeded
-                                    {
-                                        self.tools.take_edit_ledger_entry(&turn_id, &tc.call_id)
+                                    let recorded_edits = if final_state == ActionState::Succeeded {
+                                        self.tools.take_edit_ledger_entries(&turn_id, &tc.call_id)
                                     } else {
-                                        let _ =
-                                            self.tools.take_edit_ledger_entry(&turn_id, &tc.call_id);
-                                        None
+                                        let _ = self
+                                            .tools
+                                            .take_edit_ledger_entries(&turn_id, &tc.call_id);
+                                        Vec::new()
                                     };
-                                    if let Some(ref rec) = recorded_edit_opt {
+                                    for rec in &recorded_edits {
                                         if rec.existed_before {
                                             let _ = self.edit_blobs.put_bytes(&rec.old_bytes);
                                         }
-                                        let _ = self.edit_blobs.put_bytes(&rec.new_bytes);
+                                        if rec.existed_after {
+                                            let _ = self.edit_blobs.put_bytes(&rec.new_bytes);
+                                        }
                                     }
 
                                     let mut shell_dirty_rows: Vec<FileChangeRow> = Vec::new();
@@ -7260,6 +7553,9 @@ impl SuDexRuntime {
                                                     let existed_before = before_entry
                                                         .and_then(|d| d.sha256.as_ref())
                                                         .is_some();
+                                                    let existed_after = after_entry
+                                                        .and_then(|d| d.sha256.as_ref())
+                                                        .is_some();
                                                     let old_sha = before_entry
                                                         .and_then(|d| d.sha256.clone())
                                                         .unwrap_or_else(|| EMPTY_SHA256.to_string());
@@ -7274,6 +7570,7 @@ impl SuDexRuntime {
                                                         undo_token: None,
                                                         file_path: (*path_key).clone(),
                                                         existed_before,
+                                                        existed_after,
                                                         old_sha256: old_sha,
                                                         new_sha256: new_sha,
                                                         source: FileChangeSource::ShellDetected,
@@ -7325,15 +7622,18 @@ impl SuDexRuntime {
                                             let _ = guard.store.delete_operation(&op_id);
                                         }
                                         let _ = guard.store.upsert_item(&thread_id, &done_action);
-                                        if let Some(rec) = recorded_edit_opt {
+                                        for rec in recorded_edits {
                                             let _ = guard.store.insert_file_change(&FileChangeRow {
                                                 id: self.next_id("fchg"),
                                                 thread_id: thread_id.clone(),
                                                 turn_id: turn_id.clone(),
                                                 action_item_id: action_item_id.clone(),
-                                                undo_token: undo_token_out.or(Some(rec.undo_token)),
+                                                undo_token: undo_token_out
+                                                    .clone()
+                                                    .or(Some(rec.undo_token)),
                                                 file_path: rec.file_path,
                                                 existed_before: rec.existed_before,
+                                                existed_after: rec.existed_after,
                                                 old_sha256: rec.old_sha256,
                                                 new_sha256: rec.new_sha256,
                                                 source: FileChangeSource::FileEdit,
@@ -8549,6 +8849,13 @@ impl SuDexRuntime {
         {
             tool_specs.push(ask_user_spec());
         }
+        if (!tool_specs.is_empty()
+            || !enabled_mcp_servers.is_empty()
+            || approval_mode == ApprovalMode::PlanOnly)
+            && !tool_specs.iter().any(|t| t.name == "web_fetch")
+        {
+            tool_specs.push(web_fetch_spec());
+        }
         if !enabled_skills.is_empty() && !tool_specs.iter().any(|t| t.name == "skill_read") {
             tool_specs.push(ToolSpec {
                 name: "skill_read".into(),
@@ -8634,6 +8941,7 @@ impl SuDexRuntime {
                     || t.name == "todo_write"
                     || t.name == "delegate_subagent"
                     || t.name == "ask_user"
+                    || t.name == "web_fetch"
                 {
                     return true;
                 }
@@ -8903,6 +9211,7 @@ fn build_net_file_diffs(
 
         // If net edits returned file to exact baseline AND disk matches baseline, omit zero-net-change noise
         if first.existed_before
+            && last.existed_after
             && first.old_sha256.eq_ignore_ascii_case(&last.new_sha256)
             && live_sha
                 .as_deref()
@@ -8934,17 +9243,26 @@ fn build_net_file_diffs(
                 false,
                 Some("该文件在编辑后又被命令行工具修改，回退已锁定以防覆盖".into()),
             )
-        } else if live_sha
-            .as_deref()
-            .is_some_and(|s| s.eq_ignore_ascii_case(&last.new_sha256))
-        {
-            (true, None)
+        } else if last.existed_after {
+            if live_sha
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&last.new_sha256))
+            {
+                (true, None)
+            } else if live_sha.is_none() {
+                (false, Some("文件已在工作区外部被移除".into()))
+            } else {
+                (
+                    false,
+                    Some("文件已在外部被修改，回退已锁定以保护最新内容".into()),
+                )
+            }
         } else if live_sha.is_none() {
-            (false, Some("文件已在工作区外部被移除".into()))
+            (true, None)
         } else {
             (
                 false,
-                Some("文件已在外部被修改，回退已锁定以保护最新内容".into()),
+                Some("已删除文件路径下已被外部新建文件，回退已锁定以保护新内容".into()),
             )
         };
 
@@ -8953,7 +9271,11 @@ fn build_net_file_diffs(
         } else {
             Some(Vec::new())
         };
-        let new_bytes_opt = edit_blobs.get_bytes(&last.new_sha256);
+        let new_bytes_opt = if last.existed_after {
+            edit_blobs.get_bytes(&last.new_sha256)
+        } else {
+            Some(Vec::new())
+        };
 
         let (unified_diff, added_lines, removed_lines) = match (old_bytes_opt, new_bytes_opt) {
             (Some(ob), Some(nb)) => match (std::str::from_utf8(&ob), std::str::from_utf8(&nb)) {
@@ -14741,6 +15063,7 @@ mod tests {
                             undo_token: undo_tok,
                             file_path: rel.clone(),
                             existed_before,
+                            existed_after: true,
                             old_sha256: Self::sha256_bytes(&old_bytes),
                             new_sha256: Self::sha256_bytes(&new_bytes),
                             old_bytes,

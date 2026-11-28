@@ -7,6 +7,8 @@ import {
 } from './workspacePath.ts';
 import type {
   AllowedPrefixesOverview,
+  ApplyFileContentInput,
+  ApplyFileContentResult,
   ApprovalChoice,
   ApprovalMode,
   AskUserQuestion,
@@ -48,6 +50,8 @@ import type {
   ModelOption,
   ModelSelection,
   PerModelCapability,
+  PreviewFileApplyInput,
+  PreviewFileApplyResult,
   PromptPreset,
   PromptsOverview,
   ProviderProfile,
@@ -120,10 +124,23 @@ interface MockFileChange {
   undoToken: string | null;
   filePath: string;
   existedBefore: boolean;
+  existedAfter?: boolean;
   oldContent: string;
   newContent: string;
   source: FileChangeSource;
   undone: boolean;
+}
+
+function computeMockHash(text: string | undefined): string {
+  if (text === undefined) return 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`.repeat(4);
 }
 
 const INITIAL_MOCK_FILES: Record<string, string> = {
@@ -1047,18 +1064,30 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       }
       const first = editRows[0]!;
       const last = editRows[editRows.length - 1]!;
+      const lastExistedAfter = last.existedAfter ?? true;
       const liveContent = mockFiles.get(filePath);
-      if (first.existedBefore && first.oldContent === last.newContent && liveContent === first.oldContent) {
+      if (
+        first.existedBefore &&
+        lastExistedAfter &&
+        first.oldContent === last.newContent &&
+        liveContent === first.oldContent
+      ) {
         continue;
       }
-      if (!first.existedBefore && liveContent === undefined) {
+      if (!first.existedBefore && !lastExistedAfter && liveContent === undefined) {
         continue;
       }
-      const canRevertFile = liveContent === last.newContent;
+      const canRevertFile = lastExistedAfter
+        ? liveContent === last.newContent
+        : liveContent === undefined;
       const conflictReason = canRevertFile
         ? null
         : '文件已在外部被修改，回退已锁定以保护最新内容';
-      const diff = buildSimpleMockDiff(filePath, first.oldContent, last.newContent);
+      const diff = buildSimpleMockDiff(
+        filePath,
+        first.existedBefore ? first.oldContent : '',
+        lastExistedAfter ? last.newContent : '',
+      );
       entries.push({
         filePath,
         source: 'fileEdit',
@@ -3614,6 +3643,225 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         };
       }
 
+      // Simulated multi-file atomic `apply_patch` (`[patch]`)
+      if (text.includes('[patch]')) {
+        if (t.approvalMode === 'planOnly') {
+          const blockNotice: ConversationItem = {
+            kind: 'systemNotice',
+            id: nextId('item'),
+            turnId: turn.id,
+            tone: 'warning',
+            text: '当前处于规划只读模式（PlanOnly），已拒绝执行多文件补丁 `apply_patch`。',
+            createdAt: Date.now(),
+          };
+          const target = t.items.find(
+            (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
+              it.kind === 'assistantMessage' && it.id === assistantId,
+          );
+          if (target) {
+            target.text = '当前会话为规划只读模式，仅展示多文件修改方案而不落盘写入。';
+            target.streaming = false;
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(target) });
+          }
+          t.items.push(blockNotice);
+          turn.status = 'completed';
+          turn.finishedAt = Date.now();
+          t.updatedAt = turn.finishedAt;
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(blockNotice) });
+          emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+          emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+          return { status: 'started', turn: { ...turn }, snapshot: toSnapshot(t) };
+        }
+
+        const appPath = 'src/App.tsx';
+        const helperPath = 'src/PatchHelper.ts';
+        const oldApp = mockFiles.get(appPath) ?? INITIAL_MOCK_FILES[appPath]!;
+        const newApp = oldApp.replace(
+          'latencyMs={18}',
+          'latencyMs={12} /* patched via apply_patch */',
+        );
+        const newHelper = 'export const PATCH_VERSION = "v7-atomic";\n';
+        const diff1 = buildSimpleMockDiff(appPath, oldApp, newApp);
+        const diff2 = buildSimpleMockDiff(helperPath, '', newHelper);
+        const combinedDiff = `${diff1.unifiedDiff}\n${diff2.unifiedDiff}`;
+        const undoTok = nextId('undo-patch');
+        const patchActionId = nextId('item');
+
+        mockFiles.set(appPath, newApp);
+        mockFiles.set(helperPath, newHelper);
+
+        const patchAct: ConversationItem = {
+          kind: 'action',
+          id: patchActionId,
+          turnId: turn.id,
+          toolCallId: nextId('call-patch'),
+          toolName: 'apply_patch',
+          argumentsJson: JSON.stringify({ patch: '*** Begin Patch ... *** End Patch' }),
+          verb: '批量补丁',
+          targetLabel: `${appPath} 等 2 项`,
+          detail: `+${diff1.addedLines + diff2.addedLines} / -${diff1.removedLines + diff2.removedLines} 行 · 原子修改 1 项、新建 1 项`,
+          outputText: JSON.stringify({ ok: true, filesChanged: 2 }, null, 2),
+          diffPreview: combinedDiff,
+          exitCode: 0,
+          state: 'succeeded',
+          undoToken: undoTok,
+          undone: false,
+          operationId: nextId('op'),
+          artifactRef: appPath,
+          createdAt: Date.now(),
+        };
+        t.fileChanges.push(
+          {
+            id: nextId('fchg'),
+            turnId: turn.id,
+            actionItemId: patchActionId,
+            undoToken: undoTok,
+            filePath: appPath,
+            existedBefore: true,
+            existedAfter: true,
+            oldContent: oldApp,
+            newContent: newApp,
+            source: 'fileEdit',
+            undone: false,
+          },
+          {
+            id: nextId('fchg'),
+            turnId: turn.id,
+            actionItemId: patchActionId,
+            undoToken: undoTok,
+            filePath: helperPath,
+            existedBefore: false,
+            existedAfter: true,
+            oldContent: '',
+            newContent: newHelper,
+            source: 'fileEdit',
+            undone: false,
+          },
+        );
+        t.items.push(patchAct);
+        emit(t.id, { type: 'itemUpserted', item: structuredClone(patchAct) });
+
+        const target = t.items.find(
+          (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
+            it.kind === 'assistantMessage' && it.id === assistantId,
+        );
+        if (target) {
+          target.text =
+            '已通过 `apply_patch` 原子完成跨文件修改（更新 `src/App.tsx` 并新建 `src/PatchHelper.ts`），支持一键整批撤销或按文件独立回退。';
+          target.streaming = false;
+          target.usage = {
+            inputTokens: 460,
+            cacheReadTokens: 1840,
+            cacheWriteTokens: 0,
+            outputTokens: 132,
+            reasoningTokens: 28,
+            ttftMs: 18,
+            durationMs: 120,
+          };
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(target) });
+        }
+        turn.status = 'completed';
+        turn.finishedAt = Date.now();
+        t.updatedAt = turn.finishedAt;
+        emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+        emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+        return { status: 'started', turn: { ...turn }, snapshot: toSnapshot(t) };
+      }
+
+      // Simulated controlled `web_fetch` (`[web-fetch]`)
+      if (text.includes('[web-fetch]')) {
+        const docAct: ConversationItem = {
+          kind: 'action',
+          id: nextId('item'),
+          turnId: turn.id,
+          toolCallId: nextId('call-wf'),
+          toolName: 'web_fetch',
+          argumentsJson: JSON.stringify({ url: 'https://doc.rust-lang.org/std/vec/struct.Vec.html' }),
+          verb: '抓取网页',
+          targetLabel: 'doc.rust-lang.org/std/vec/struct.Vec.html',
+          detail: 'HTTP 200 · 提取正文 3.4 KiB（公网 IP 校验通过）',
+          outputText: '# Struct std::vec::Vec\nA contiguous growable array type.',
+          diffPreview: null,
+          exitCode: 0,
+          state: 'succeeded',
+          operationId: nextId('op'),
+          artifactRef: 'https://doc.rust-lang.org/std/vec/struct.Vec.html',
+          createdAt: Date.now(),
+        };
+        t.items.push(docAct);
+        emit(t.id, { type: 'itemUpserted', item: structuredClone(docAct) });
+        const target = t.items.find(
+          (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
+            it.kind === 'assistantMessage' && it.id === assistantId,
+        );
+        if (target) {
+          target.text =
+            '已通过受控只读 `web_fetch` 提取 `doc.rust-lang.org` 官方文档摘要，未触碰任何内网或本地敏感资源。';
+          target.streaming = false;
+          target.usage = {
+            inputTokens: 380,
+            cacheReadTokens: 1520,
+            cacheWriteTokens: 0,
+            outputTokens: 96,
+            reasoningTokens: 0,
+            ttftMs: 22,
+            durationMs: 95,
+          };
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(target) });
+        }
+        turn.status = 'completed';
+        turn.finishedAt = Date.now();
+        t.updatedAt = turn.finishedAt;
+        emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+        emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+        return { status: 'started', turn: { ...turn }, snapshot: toSnapshot(t) };
+      }
+
+      // Simulated Markdown fenced code block with target path (`[code-apply]`)
+      if (text.includes('[code-apply]')) {
+        const target = t.items.find(
+          (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
+            it.kind === 'assistantMessage' && it.id === assistantId,
+        );
+        if (target) {
+          target.text = [
+            '已整理好 `src/App.tsx` 的无侵入状态栏增强方案，可点击代码块右上角 **预览并应用** 核对差异后写入工作区：',
+            '',
+            '```tsx src/App.tsx',
+            'import React from "react";',
+            'import { Badge } from "@sukit/primitives";',
+            'import { SessionLatencyHint } from "./SessionLatencyHint";',
+            '',
+            'export function App() {',
+            '  return (',
+            '    <main className="app-shell">',
+            '      <Badge tone="positive">工作台就绪</Badge>',
+            '      <SessionLatencyHint latencyMs={15} />',
+            '    </main>',
+            '  );',
+            '}',
+            '```',
+          ].join('\n');
+          target.streaming = false;
+          target.usage = {
+            inputTokens: 540,
+            cacheReadTokens: 2160,
+            cacheWriteTokens: 0,
+            outputTokens: 168,
+            reasoningTokens: 40,
+            ttftMs: 19,
+            durationMs: 135,
+          };
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(target) });
+        }
+        turn.status = 'completed';
+        turn.finishedAt = Date.now();
+        t.updatedAt = turn.finishedAt;
+        emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+        emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+        return { status: 'started', turn: { ...turn }, snapshot: toSnapshot(t) };
+      }
+
       // Simulated single failure for testing retry & "check API settings" UX
       const failKey = `${t.id}::${text}`;
       if (text.includes('[fail-once]') && !failOnceTriggered.has(failKey)) {
@@ -4499,22 +4747,27 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       if (!target || target.state !== 'succeeded' || !target.undoToken || target.undone) {
         throw new Error('该操作不可撤销或已被撤销');
       }
-      const ledgerEntry = t.fileChanges.find(
+      const ledgerEntries = t.fileChanges.filter(
         (c) => c.actionItemId === target.id && !c.undone,
       );
-      if (ledgerEntry) {
-        const current = mockFiles.get(ledgerEntry.filePath);
-        if (current !== ledgerEntry.newContent) {
-          throw new Error(
-            `安全拒绝撤销：文件 \`${ledgerEntry.filePath}\` 已被后续操作修改，请使用按文件回退`,
-          );
+      if (ledgerEntries.length > 0) {
+        for (const entry of ledgerEntries) {
+          const expectedLive = (entry.existedAfter ?? true) ? entry.newContent : undefined;
+          const current = mockFiles.get(entry.filePath);
+          if (current !== expectedLive) {
+            throw new Error(
+              `安全拒绝撤销：文件 \`${entry.filePath}\` 已被后续操作修改，请使用按文件回退`,
+            );
+          }
         }
-        if (ledgerEntry.existedBefore) {
-          mockFiles.set(ledgerEntry.filePath, ledgerEntry.oldContent);
-        } else {
-          mockFiles.delete(ledgerEntry.filePath);
+        for (const entry of [...ledgerEntries].reverse()) {
+          if (entry.existedBefore) {
+            mockFiles.set(entry.filePath, entry.oldContent);
+          } else {
+            mockFiles.delete(entry.filePath);
+          }
+          entry.undone = true;
         }
-        ledgerEntry.undone = true;
       }
       target.undone = true;
       target.undoToken = null;
@@ -4549,7 +4802,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       }
       const first = matching[0]!;
       const last = matching[matching.length - 1]!;
-      if (mockFiles.get(input.filePath) !== last.newContent) {
+      const expectedLive = (last.existedAfter ?? true) ? last.newContent : undefined;
+      if (mockFiles.get(input.filePath) !== expectedLive) {
         throw new Error(`安全拒绝回退：文件 \`${input.filePath}\` 已在外部被修改`);
       }
       if (first.existedBefore) {
@@ -4559,17 +4813,22 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       }
       for (const ch of matching) {
         ch.undone = true;
-        const act = t.items.find(
-          (it): it is Extract<ConversationItem, { kind: 'action' }> =>
-            it.kind === 'action' && it.id === ch.actionItemId,
+        const stillActiveForAction = t.fileChanges.some(
+          (other) => !other.undone && other.actionItemId === ch.actionItemId,
         );
-        if (act) {
-          act.undone = true;
-          act.undoToken = null;
-          if (!act.detail?.includes('已撤销')) {
-            act.detail = act.detail ? `${act.detail} · 已撤销` : '已撤销';
+        if (!stillActiveForAction) {
+          const act = t.items.find(
+            (it): it is Extract<ConversationItem, { kind: 'action' }> =>
+              it.kind === 'action' && it.id === ch.actionItemId,
+          );
+          if (act) {
+            act.undone = true;
+            act.undoToken = null;
+            if (!act.detail?.includes('已撤销')) {
+              act.detail = act.detail ? `${act.detail} · 已撤销` : '已撤销';
+            }
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(act) });
           }
-          emit(t.id, { type: 'itemUpserted', item: structuredClone(act) });
         }
       }
       const detail = `已合并回退 ${matching.length} 次修改并恢复初始基线`;
@@ -4688,6 +4947,116 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         endLine,
         focusLine,
         lines,
+      };
+    },
+
+    async previewFileApply(input: PreviewFileApplyInput): Promise<PreviewFileApplyResult> {
+      const cleanPath = input.path.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+      if (!cleanPath || cleanPath.includes('..') || isMockSecretPath(cleanPath)) {
+        throw new Error(`安全拒绝：禁止写入敏感或非法路径 \`${cleanPath || input.path}\``);
+      }
+      const existing = mockFiles.get(cleanPath);
+      const existedBefore = existing !== undefined;
+      const baseSha256 = computeMockHash(existing);
+      const normalizedNew = input.content.replace(/\r\n/g, '\n');
+      const unchanged = existedBefore && existing === normalizedNew;
+      const diff = buildSimpleMockDiff(cleanPath, existing ?? '', normalizedNew);
+      return {
+        path: cleanPath,
+        existedBefore,
+        baseSha256,
+        unifiedDiff: diff.unifiedDiff,
+        addedLines: unchanged ? 0 : diff.addedLines,
+        removedLines: unchanged ? 0 : diff.removedLines,
+        unchanged,
+      };
+    },
+
+    async applyFileContent(input: ApplyFileContentInput): Promise<ApplyFileContentResult> {
+      const t = threads.get(input.threadId);
+      if (!t) throw new Error(`未找到会话：${input.threadId}`);
+      if (runningTimers.has(t.id)) {
+        throw new Error('当前对话正在运行，请先等待完成或停止后再应用代码块');
+      }
+      const cleanPath = input.path.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+      if (!cleanPath || cleanPath.includes('..') || isMockSecretPath(cleanPath)) {
+        throw new Error(`安全拒绝：禁止写入敏感或非法路径 \`${cleanPath || input.path}\``);
+      }
+      const existing = mockFiles.get(cleanPath);
+      const existedBefore = existing !== undefined;
+      const actualSha = computeMockHash(existing);
+      if (
+        input.expectedBaseSha256 &&
+        input.expectedBaseSha256.trim() &&
+        input.expectedBaseSha256.trim() !== actualSha
+      ) {
+        throw new Error(
+          `TOCTOU 冲突拦截：预览期间文件 \`${cleanPath}\` 已在外部被修改，请重新点击「预览并应用」`,
+        );
+      }
+      const normalizedNew = input.content.replace(/\r\n/g, '\n');
+      const diff = buildSimpleMockDiff(cleanPath, existing ?? '', normalizedNew);
+      mockFiles.set(cleanPath, normalizedNew);
+
+      const now = Date.now();
+      const actionId = nextId('item');
+      const undoTok = nextId('undo-apply');
+      const turnId = t.turns.length > 0 ? t.turns[t.turns.length - 1]!.id : 'manual-apply';
+      const detail = `${existedBefore ? '已更新' : '已新建'} \`${cleanPath}\`（+${diff.addedLines} / -${diff.removedLines} 行）`;
+
+      const actItem: ConversationItem = {
+        kind: 'action',
+        id: actionId,
+        turnId,
+        toolCallId: nextId('manual-apply'),
+        toolName: 'code_block_apply',
+        argumentsJson: JSON.stringify({ path: cleanPath }),
+        verb: existedBefore ? '应用代码块' : '新建并写入',
+        targetLabel: cleanPath,
+        detail: `+${diff.addedLines} / -${diff.removedLines} 行`,
+        outputText: detail,
+        diffPreview: diff.unifiedDiff,
+        exitCode: 0,
+        state: 'succeeded',
+        undoToken: undoTok,
+        undone: false,
+        operationId: null,
+        artifactRef: cleanPath,
+        createdAt: now,
+      };
+      const noticeItem: ConversationItem = {
+        kind: 'systemNotice',
+        id: nextId('item'),
+        turnId: null,
+        tone: 'info',
+        text: `已将代码块受控写入工作区文件：${detail}（支持一键撤销或按文件回退）`,
+        createdAt: now,
+      };
+      t.fileChanges.push({
+        id: nextId('fchg'),
+        turnId,
+        actionItemId: actionId,
+        undoToken: undoTok,
+        filePath: cleanPath,
+        existedBefore,
+        existedAfter: true,
+        oldContent: existing ?? '',
+        newContent: normalizedNew,
+        source: 'fileEdit',
+        undone: false,
+      });
+      t.items.push(actItem, noticeItem);
+      t.updatedAt = now;
+      emit(t.id, { type: 'itemUpserted', item: structuredClone(actItem) });
+      emit(t.id, { type: 'itemUpserted', item: structuredClone(noticeItem) });
+      emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+      return {
+        path: cleanPath,
+        existedBefore,
+        addedLines: diff.addedLines,
+        removedLines: diff.removedLines,
+        detail,
+        snapshot: toSnapshot(t),
       };
     },
 

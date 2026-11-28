@@ -72,6 +72,7 @@ export interface ProviderCompatConfig {
   thinkingFormat?: ThinkingWireFormat;
   maxOutputTokens?: number | null;
   effortWireMap?: Record<string, string>;
+  costMultiplier?: number | null;
 }
 
 export interface ModelCapabilities {
@@ -935,6 +936,39 @@ export interface StopBackgroundProcessInput {
   handleId: string;
 }
 
+export interface PreviewFileApplyInput {
+  threadId?: string | null;
+  workspaceRoot?: string | null;
+  path: string;
+  content: string;
+}
+
+export interface PreviewFileApplyResult {
+  path: string;
+  existedBefore: boolean;
+  baseSha256: string;
+  unifiedDiff: string;
+  addedLines: number;
+  removedLines: number;
+  unchanged: boolean;
+}
+
+export interface ApplyFileContentInput {
+  threadId: string;
+  path: string;
+  content: string;
+  expectedBaseSha256?: string | null;
+}
+
+export interface ApplyFileContentResult {
+  path: string;
+  existedBefore: boolean;
+  addedLines: number;
+  removedLines: number;
+  detail: string;
+  snapshot: ThreadSnapshot;
+}
+
 export interface SubscribeOptions {
   afterSeq?: number;
   threadId?: string;
@@ -976,6 +1010,8 @@ export interface SuDexClient {
   revertFile?(input: RevertFileInput): Promise<RevertFileResult>;
   undoTurnEdits?(input: UndoTurnInput): Promise<UndoTurnResult>;
   readFilePreview?(input: ReadFilePreviewInput): Promise<FilePreviewResult>;
+  previewFileApply?(input: PreviewFileApplyInput): Promise<PreviewFileApplyResult>;
+  applyFileContent?(input: ApplyFileContentInput): Promise<ApplyFileContentResult>;
   selectModel(input: SelectModelInput): Promise<SelectModelResult>;
   updateThreadSettings?(input: UpdateThreadSettingsInput): Promise<ThreadSnapshot>;
   grantExternalDestination(providerId: string): Promise<ProviderProfile>;

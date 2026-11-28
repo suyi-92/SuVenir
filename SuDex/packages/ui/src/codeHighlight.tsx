@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, FileDiff } from 'lucide-react';
 import { cx } from '@sukit/primitives';
 
 export type SyntaxTokenKind =
@@ -190,20 +190,24 @@ export interface HighlightedCodeCardProps {
   code: string;
   language?: string;
   filename?: string;
+  applyTargetPath?: string | null;
   showLineNumbers?: boolean;
   copyable?: boolean;
   className?: string;
   onCopyCode?: (code: string) => void;
+  onRequestApply?: (filePath: string, code: string) => void;
 }
 
 export function HighlightedCodeCard({
   code,
   language,
   filename,
+  applyTargetPath,
   showLineNumbers = false,
   copyable = true,
   className,
   onCopyCode,
+  onRequestApply,
 }: HighlightedCodeCardProps) {
   const [copied, setCopied] = React.useState(false);
   const lines = React.useMemo(() => code.replace(/\r\n/g, '\n').split('\n'), [code]);
@@ -223,6 +227,8 @@ export function HighlightedCodeCard({
     }
   };
 
+  const displayMeta = filename || applyTargetPath || language || 'code';
+
   return (
     <div
       className={cx('sudex-hl-code-card', className)}
@@ -230,18 +236,33 @@ export function HighlightedCodeCard({
       data-testid="sudex-highlighted-code-card"
     >
       <div className="sudex-hl-code-head">
-        <span className="sudex-hl-code-meta">{filename || language || 'code'}</span>
-        {copyable ? (
-          <button
-            type="button"
-            className="sudex-hl-code-copy"
-            onClick={() => void handleCopy()}
-            aria-label={copied ? '已复制代码' : '复制代码'}
-          >
-            {copied ? <Check size={12} strokeWidth={2} /> : <Copy size={12} strokeWidth={1.75} />}
-            <span>{copied ? '已复制' : '复制'}</span>
-          </button>
-        ) : null}
+        <span className="sudex-hl-code-meta">{displayMeta}</span>
+        <div className="sudex-hl-code-actions">
+          {applyTargetPath && onRequestApply ? (
+            <button
+              type="button"
+              className="sudex-hl-code-apply"
+              title={`预览差异并受控写入 ${applyTargetPath}`}
+              onClick={() => onRequestApply(applyTargetPath, code)}
+              data-filepath={applyTargetPath}
+              data-testid="sudex-codeblock-apply-btn"
+            >
+              <FileDiff size={12} strokeWidth={1.8} />
+              <span>预览并应用</span>
+            </button>
+          ) : null}
+          {copyable ? (
+            <button
+              type="button"
+              className="sudex-hl-code-copy"
+              onClick={() => void handleCopy()}
+              aria-label={copied ? '已复制代码' : '复制代码'}
+            >
+              {copied ? <Check size={12} strokeWidth={2} /> : <Copy size={12} strokeWidth={1.75} />}
+              <span>{copied ? '已复制' : '复制'}</span>
+            </button>
+          ) : null}
+        </div>
       </div>
       <pre className="sudex-hl-code-pre sk-scroll">
         <code>

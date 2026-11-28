@@ -3537,6 +3537,7 @@ mod tests {
             thinking_format: ThinkingWireFormat::DeepSeekThinking,
             max_output_tokens: Some(8192),
             effort_wire_map: effort_map.clone(),
+            cost_multiplier: None,
         };
 
         let ds_provider = ProviderProfile {
@@ -3593,6 +3594,7 @@ mod tests {
             thinking_format: ThinkingWireFormat::OpenAiReasoningEffort,
             max_output_tokens: Some(16384),
             effort_wire_map: effort_map,
+            cost_multiplier: None,
         };
         let relay_provider = ProviderProfile {
             capabilities: oai_caps,

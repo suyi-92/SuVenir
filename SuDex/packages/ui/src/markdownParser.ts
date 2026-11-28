@@ -59,7 +59,7 @@ export interface MarkdownListItem {
 }
 
 export type MarkdownBlock =
-  | { type: 'code'; language: string; code: string }
+  | { type: 'code'; language: string; code: string; filePath?: string }
   | { type: 'heading'; level: 1 | 2 | 3 | 4 | 5 | 6; tokens: InlineToken[] }
   | { type: 'ul'; items: MarkdownListItem[] }
   | { type: 'ol'; items: MarkdownListItem[] }
@@ -190,15 +190,162 @@ function computeListIndent(rawLine: string): number {
   return Math.min(3, Math.floor(expanded.length / 2));
 }
 
-function matchCodeFenceStart(line: string): string | null {
+const ROOT_APPLYABLE_FILENAMES = new Set([
+  'readme.md',
+  'agents.md',
+  'claude.md',
+  'cargo.toml',
+  'package.json',
+  'tsconfig.json',
+  'vite.config.ts',
+  'vite.config.js',
+  'playwright.config.ts',
+  'dockerfile',
+  'makefile',
+]);
+
+const CODE_FILE_EXT_RE =
+  /^(?:\.\/)?([A-Za-z0-9_.\-/\\]+\.(?:ts|tsx|js|jsx|mjs|cjs|css|scss|less|html|vue|svelte|rs|toml|json|yaml|yml|md|py|go|java|kt|c|cc|cpp|h|hpp|cs|sh|ps1|sql|xml))(?::\d+(?::\d+|-\d+)?|#L\d+(?:-L?\d+)?)?$/i;
+
+function isProtectedSecretTarget(relPosix: string): boolean {
+  const lower = relPosix.toLowerCase();
+  const segments = lower.split('/');
+  if (segments.includes('.git') || segments.includes('.ssh') || segments.includes('node_modules')) {
+    return true;
+  }
+  const base = segments[segments.length - 1] ?? lower;
+  if (
+    base === '.env' ||
+    (base.startsWith('.env.') &&
+      base !== '.env.example' &&
+      base !== '.env.sample' &&
+      base !== '.env.template')
+  ) {
+    return true;
+  }
+  return (
+    base === 'id_rsa' ||
+    base === 'id_ed25519' ||
+    base === 'credentials.json' ||
+    base.endsWith('.pem') ||
+    base.endsWith('.key') ||
+    base.endsWith('.pfx')
+  );
+}
+
+/**
+ * Validates and normalizes a workspace-relative file target extracted from code fence metadata
+ * or a leading path comment. Rejects URLs, absolute paths, traversal segments, and secret files.
+ */
+export function normalizeCodeBlockFilePath(raw: string): string | null {
+  const unquoted = raw
+    .trim()
+    .replace(/^['"`]+|['"`]+$/g, '')
+    .trim();
+  if (
+    !unquoted ||
+    unquoted.length > 200 ||
+    unquoted.includes('://') ||
+    unquoted.startsWith('/') ||
+    unquoted.startsWith('\\') ||
+    unquoted.startsWith('-') ||
+    /^[A-Za-z]:/.test(unquoted) ||
+    /\s/.test(unquoted)
+  ) {
+    return null;
+  }
+  const normalizedSlash = unquoted.replace(/\\/g, '/').replace(/^\.\//, '');
+  const lowerBaseOnly = normalizedSlash.toLowerCase();
+  let candidatePath: string | null = null;
+  if (!normalizedSlash.includes('/') && ROOT_APPLYABLE_FILENAMES.has(lowerBaseOnly)) {
+    candidatePath = normalizedSlash;
+  } else {
+    const m = CODE_FILE_EXT_RE.exec(normalizedSlash);
+    if (!m) return null;
+    candidatePath = (m[1] ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
+  }
+  const segments = candidatePath.split('/').filter(Boolean);
+  if (segments.length === 0 || segments.includes('..') || segments.includes('.')) {
+    return null;
+  }
+  if (segments.length < 2 && !ROOT_APPLYABLE_FILENAMES.has(segments[0]!.toLowerCase())) {
+    return null;
+  }
+  const relPosix = segments.join('/');
+  if (isProtectedSecretTarget(relPosix)) {
+    return null;
+  }
+  return relPosix;
+}
+
+function extractFenceHeaderInfo(line: string): { language: string; fenceFilePath: string | null } | null {
   const m = line.match(/^\s*```(.*)$/);
   if (!m) return null;
   const info = m[1].trim();
   // CommonMark: backtick info strings cannot contain backticks (otherwise inline ```` ```foo``` ````)
   if (info.includes('`')) return null;
-  const firstWord = info.split(/\s+/)[0] ?? '';
-  const cleanLang = firstWord.replace(/[^\w.+-]/g, '');
-  return cleanLang || 'text';
+  if (!info) {
+    return { language: 'text', fenceFilePath: null };
+  }
+
+  let fenceFilePath: string | null = null;
+  const kvMatch = info.match(/(?:^|\s)(?:file|filepath|path|title)\s*=\s*(?:"([^"]+)"|'([^']+)'|(\S+))/i);
+  if (kvMatch) {
+    fenceFilePath = normalizeCodeBlockFilePath(kvMatch[1] ?? kvMatch[2] ?? kvMatch[3] ?? '');
+  }
+
+  const tokens = info.split(/\s+/).filter(Boolean);
+  const firstToken = tokens[0] ?? '';
+  const firstAsPath = normalizeCodeBlockFilePath(firstToken);
+  if (firstAsPath) {
+    const ext = firstAsPath.split('.').pop()?.toLowerCase() ?? 'text';
+    return { language: ext, fenceFilePath: firstAsPath };
+  }
+
+  if (!fenceFilePath && tokens.length >= 2) {
+    for (const tok of tokens.slice(1)) {
+      if (tok.includes('=')) continue;
+      const parsed = normalizeCodeBlockFilePath(tok);
+      if (parsed) {
+        fenceFilePath = parsed;
+        break;
+      }
+    }
+  }
+
+  const cleanLang = firstToken.replace(/[^\w.+-]/g, '');
+  return { language: cleanLang || 'text', fenceFilePath };
+}
+
+function extractLeadingCommentFilePath(codeLines: string[]): string | null {
+  let firstNonEmpty = '';
+  for (const ln of codeLines) {
+    const t = ln.trim();
+    if (t) {
+      firstNonEmpty = t;
+      break;
+    }
+  }
+  if (!firstNonEmpty || firstNonEmpty.startsWith('#!') || firstNonEmpty.startsWith('#[')) {
+    return null;
+  }
+  const slashMatch = firstNonEmpty.match(/^\/\/\s*(?:(?:file|filepath|path)\s*:\s*)?(\S+)\s*$/i);
+  if (slashMatch) {
+    return normalizeCodeBlockFilePath(slashMatch[1] ?? '');
+  }
+  const blockMatch = firstNonEmpty.match(/^\/\*\s*(?:(?:file|filepath|path)\s*:\s*)?(\S+?)\s*\*\/$/i);
+  if (blockMatch) {
+    return normalizeCodeBlockFilePath(blockMatch[1] ?? '');
+  }
+  const htmlMatch = firstNonEmpty.match(/^<!--\s*(?:(?:file|filepath|path)\s*:\s*)?(\S+?)\s*-->$/i);
+  if (htmlMatch) {
+    return normalizeCodeBlockFilePath(htmlMatch[1] ?? '');
+  }
+  const hashMatch = firstNonEmpty.match(/^#\s*(?:(?:file|filepath|path)\s*:\s*)?(\S+)\s*$/i);
+  if (hashMatch) {
+    return normalizeCodeBlockFilePath(hashMatch[1] ?? '');
+  }
+  return null;
 }
 
 export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
@@ -211,8 +358,8 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
     const loopStart = i;
     const line = lines[i];
 
-    const fenceLang = matchCodeFenceStart(line);
-    if (fenceLang !== null) {
+    const fenceHeader = extractFenceHeaderInfo(line);
+    if (fenceHeader !== null) {
       const codeLines: string[] = [];
       i += 1;
       while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) {
@@ -222,10 +369,13 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       if (i < lines.length) {
         i += 1;
       }
+      const detectedPath =
+        fenceHeader.fenceFilePath ?? extractLeadingCommentFilePath(codeLines);
       blocks.push({
         type: 'code',
-        language: fenceLang,
+        language: fenceHeader.language,
         code: codeLines.join('\n'),
+        ...(detectedPath ? { filePath: detectedPath } : {}),
       });
       continue;
     }
@@ -288,7 +438,7 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
     while (
       i < lines.length &&
       lines[i].trim() !== '' &&
-      matchCodeFenceStart(lines[i]) === null &&
+      extractFenceHeaderInfo(lines[i]) === null &&
       !/^\s*(#{1,6})\s+/.test(lines[i]) &&
       !/^\s*[-*]\s+/.test(lines[i]) &&
       !/^\s*\d+\.\s+/.test(lines[i]) &&

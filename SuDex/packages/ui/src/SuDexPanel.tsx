@@ -3,9 +3,12 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Clock,
   Code2,
+  Command,
   Copy,
   CornerDownRight,
   Eye,
@@ -18,17 +21,20 @@ import {
   Layers,
   ListTodo,
   Lock,
+  Moon,
   MoreHorizontal,
   PanelRight,
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   Settings,
   Share,
   ShieldAlert,
   Sparkles,
   Square,
   SquarePen,
+  Sun,
   Terminal,
   X,
 } from 'lucide-react';
@@ -40,6 +46,7 @@ import {
   EmptyState,
   IconButton,
   Inline,
+  Kbd,
   NavItem,
   Notice,
   Popover,
@@ -78,15 +85,21 @@ const LazyHistorySubView = React.lazy(() =>
 const LazySettingsSubView = React.lazy(() =>
   import('./panel/SettingsSubView.tsx').then((m) => ({ default: m.SettingsSubView })),
 );
+const LazyCommandPalette = React.lazy(() =>
+  import('./panel/CommandPalette.tsx').then((m) => ({ default: m.CommandPalette })),
+);
+import type { CommandPaletteAction } from './panel/CommandPalette.tsx';
 import {
   MarkdownContent,
   parseMarkdownBlocks,
   serializeMarkdownTable,
 } from './markdown.tsx';
 import {
+  estimateUsageCostBreakdown,
   formatContextWindowShort,
   formatModelDisplayLabel,
   formatProviderGroupHeader,
+  formatUsdCost,
   getModelReasoningMenuMeta,
   resolveCompatibleReasoningEffort,
   resolveModelCapabilities,
@@ -112,6 +125,7 @@ import type {
   ModelOption,
   NoticeTone,
   PerModelCapability,
+  PreviewFileApplyResult,
   PromptsOverview,
   ProviderCompatConfig,
   ProviderProfile,
@@ -525,7 +539,8 @@ function hasNonDefaultCompat(compat?: ProviderCompatConfig | null): boolean {
       (compat.maxTokensField && compat.maxTokensField !== 'auto') ||
       (compat.thinkingFormat && compat.thinkingFormat !== 'auto') ||
       (compat.maxOutputTokens && compat.maxOutputTokens > 0) ||
-      (compat.effortWireMap && Object.keys(compat.effortWireMap).length > 0),
+      (compat.effortWireMap && Object.keys(compat.effortWireMap).length > 0) ||
+      (compat.costMultiplier != null && compat.costMultiplier > 0 && compat.costMultiplier !== 1),
   );
 }
 
@@ -624,18 +639,24 @@ function buildProcessGroupSummary(
       searchCount += 1;
     } else if (
       tName === 'file_read' ||
+      tName === 'web_fetch' ||
       tName === 'tool_output_read' ||
       tName === 'skill_read' ||
       tName === 'sukit_context' ||
       verb.includes('读取') ||
+      verb.includes('抓取') ||
       verb.includes('查阅') ||
       verb.includes('检查配置')
     ) {
       readCount += 1;
     } else if (
       tName === 'file_edit' ||
+      tName === 'apply_patch' ||
+      tName === 'code_block_apply' ||
       tName === 'file_write' ||
       verb.includes('修改') ||
+      verb.includes('补丁') ||
+      verb.includes('应用代码块') ||
       verb.includes('写入')
     ) {
       editCount += 1;
@@ -1568,6 +1589,19 @@ export function SuDexPanel({
   const [filePreview, setFilePreview] = React.useState<FilePreviewResult | null>(null);
   const [filePreviewLoading, setFilePreviewLoading] = React.useState(false);
   const [filePreviewError, setFilePreviewError] = React.useState<string | null>(null);
+  const [codeApplyDraft, setCodeApplyDraft] = React.useState<{
+    path: string;
+    content: string;
+    preview: PreviewFileApplyResult | null;
+    loading: boolean;
+    applying: boolean;
+    error: string | null;
+  } | null>(null);
+  const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false);
+  const [threadFindOpen, setThreadFindOpen] = React.useState(false);
+  const [threadFindQuery, setThreadFindQuery] = React.useState('');
+  const [threadFindActiveIdx, setThreadFindActiveIdx] = React.useState(0);
+  const threadFindInputRef = React.useRef<HTMLInputElement | null>(null);
   const previewContainerRef = React.useRef<HTMLDivElement | null>(null);
   const [inspectorCardOpen, setInspectorCardOpen] = React.useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth > 900 : true,
@@ -1647,9 +1681,13 @@ export function SuDexPanel({
     setFilePreview(null);
     setFilePreviewError(null);
     setFilePreviewLoading(false);
+    setCodeApplyDraft(null);
     setSelectedArtifactId(null);
     setSelectedBgLogArtifact(null);
     setShowAllTranscript(false);
+    setThreadFindOpen(false);
+    setThreadFindQuery('');
+    setThreadFindActiveIdx(0);
     setChangesDrawerTab((cur) => (cur === 'preview' || cur === 'artifact' ? 'net' : cur));
   }, [snapshot?.id]);
 
@@ -2334,16 +2372,62 @@ export function SuDexPanel({
     setView((cur) => (cur === 'history' ? 'chat' : 'history'));
   }, []);
 
+  const openThreadFindBar = React.useCallback(() => {
+    setCommandPaletteOpen(false);
+    setView('chat');
+    setThreadFindOpen(true);
+    if (typeof window !== 'undefined') {
+      requestAnimationFrame(() => {
+        threadFindInputRef.current?.focus();
+        threadFindInputRef.current?.select();
+      });
+    }
+  }, [setView]);
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const lower = e.key.toLowerCase();
+      if (!e.shiftKey && lower === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((cur) => !cur);
+        return;
+      }
+      if (!e.shiftKey && lower === 'f' && viewRef.current === 'chat') {
+        e.preventDefault();
+        openThreadFindBar();
+        return;
+      }
+      if (!e.shiftKey && e.key === ',') {
+        e.preventDefault();
+        setCommandPaletteOpen(false);
+        setView('settings');
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, [openThreadFindBar, setView]);
+
   const handlePanelKeyDown = React.useCallback(
     (e: React.KeyboardEvent<HTMLElement>) => {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'h') {
-        e.preventDefault();
-        setHistoryQuery('');
-        setSearchResult(null);
-        setView('history');
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+        const lower = e.key.toLowerCase();
+        if (lower === 'h') {
+          e.preventDefault();
+          setHistoryQuery('');
+          setSearchResult(null);
+          setView('history');
+        } else if (lower === 'k') {
+          e.preventDefault();
+          setCommandPaletteOpen((cur) => !cur);
+        } else if (lower === 'f' && viewRef.current === 'chat') {
+          e.preventDefault();
+          openThreadFindBar();
+        }
       }
     },
-    [],
+    [openThreadFindBar, setView],
   );
 
   const runningTurnIds = React.useMemo(() => {
@@ -2648,6 +2732,7 @@ export function SuDexPanel({
     async (relPath: string, line: number | null) => {
       if (!client.readFilePreview) return;
       const wsRoot = snapshot?.workspaceRoot?.trim() || defaultWorkspaceRoot?.trim() || null;
+      setCodeApplyDraft(null);
       setChangesDrawerOpen(true);
       setChangesDrawerTab('preview');
       setFilePreviewLoading(true);
@@ -2669,6 +2754,73 @@ export function SuDexPanel({
     },
     [client, defaultWorkspaceRoot, snapshot?.workspaceRoot],
   );
+
+  const handleRequestApplyCodeBlock = React.useCallback(
+    async (filePath: string, code: string) => {
+      if (!client.previewFileApply) return;
+      const wsRoot = snapshot?.workspaceRoot?.trim() || defaultWorkspaceRoot?.trim() || null;
+      setChangesDrawerOpen(true);
+      setChangesDrawerTab('preview');
+      setCodeApplyDraft({
+        path: filePath,
+        content: code,
+        preview: null,
+        loading: true,
+        applying: false,
+        error: null,
+      });
+      try {
+        const preview = await client.previewFileApply({
+          threadId: snapshot?.id ?? null,
+          workspaceRoot: wsRoot,
+          path: filePath,
+          content: code,
+        });
+        setCodeApplyDraft((cur) =>
+          cur && cur.path === filePath && cur.content === code
+            ? { ...cur, preview, loading: false, error: null }
+            : cur,
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setCodeApplyDraft((cur) =>
+          cur && cur.path === filePath ? { ...cur, loading: false, error: msg } : cur,
+        );
+      }
+    },
+    [client, defaultWorkspaceRoot, snapshot?.id, snapshot?.workspaceRoot],
+  );
+
+  const handleConfirmApplyCodeBlock = React.useCallback(async () => {
+    if (!codeApplyDraft || !codeApplyDraft.preview || !client.applyFileContent || !snapshot) {
+      return;
+    }
+    const targetThreadId = snapshot.id;
+    const expectedSha = codeApplyDraft.preview.baseSha256;
+    const targetPath = codeApplyDraft.path;
+    const targetContent = codeApplyDraft.content;
+    setCodeApplyDraft((cur) => (cur ? { ...cur, applying: true, error: null } : cur));
+    try {
+      const res = await client.applyFileContent({
+        threadId: targetThreadId,
+        path: targetPath,
+        content: targetContent,
+        expectedBaseSha256: expectedSha,
+      });
+      if (activeThreadIdRef.current === targetThreadId) {
+        latestSeqRef.current = Math.max(latestSeqRef.current, res.snapshot.latestSeq);
+        setSnapshot(res.snapshot);
+      }
+      setCodeApplyDraft(null);
+      setChangesDrawerTab('net');
+      onThreadsChangedRef.current?.();
+      refreshGitAndBgRef.current();
+      toast(res.detail, { tone: 'positive' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setCodeApplyDraft((cur) => (cur ? { ...cur, applying: false, error: msg } : cur));
+    }
+  }, [client, codeApplyDraft, snapshot, toast]);
 
   const handlePickImages = React.useCallback(async () => {
     if (!client.pickImageFiles) return;
@@ -5558,6 +5710,391 @@ export function SuDexPanel({
     };
   }, [activeModelCaps, draftContextWindowOverride, snapshot?.contextUsage]);
 
+  const providerById = React.useMemo(() => {
+    const map = new Map<string, ProviderProfile>();
+    for (const p of providers) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [providers]);
+
+  const sessionCostSummary = React.useMemo(() => {
+    const usageItems = (snapshot?.items ?? []).filter(
+      (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
+        it.kind === 'assistantMessage' && Boolean(it.usage),
+    );
+    if (usageItems.length > 0) {
+      let estimatedCostUsd = 0;
+      let uncachedEquivalentUsd = 0;
+      let cacheSavedUsd = 0;
+      let totalInputTokens = 0;
+      let cacheReadTokens = 0;
+      let outputTokens = 0;
+      let allLocalFree = true;
+      for (const it of usageItems) {
+        const u = it.usage!;
+        const prov = providerById.get(it.providerId) ?? activeProvider;
+        const step = estimateUsageCostBreakdown({
+          protocol: prov?.protocol ?? 'openAiResponses',
+          modelId: it.modelId || activeModelId,
+          isLocalLoopback: prov?.isLocalLoopback,
+          costMultiplier: prov?.capabilities?.compat?.costMultiplier,
+          uncachedInputTokens: u.inputTokens,
+          cacheReadTokens: u.cacheReadTokens ?? 0,
+          cacheWriteTokens: u.cacheWriteTokens ?? 0,
+          outputTokens: u.outputTokens,
+        });
+        if (!step.isLocalFree) {
+          allLocalFree = false;
+        }
+        estimatedCostUsd += step.estimatedCostUsd;
+        uncachedEquivalentUsd += step.uncachedEquivalentUsd;
+        cacheSavedUsd += step.cacheSavedUsd;
+        totalInputTokens += step.totalInputTokens;
+        cacheReadTokens += step.cacheReadTokens;
+        outputTokens += step.outputTokens;
+      }
+      const cacheHitPercent =
+        totalInputTokens > 0 ? Math.min(100, Math.round((cacheReadTokens / totalInputTokens) * 100)) : 0;
+      const activeMult = activeProvider?.capabilities?.compat?.costMultiplier;
+      return {
+        isLocalFree: allLocalFree,
+        hasUsage: totalInputTokens > 0 || outputTokens > 0,
+        multiplier:
+          typeof activeMult === 'number' && Number.isFinite(activeMult) && activeMult >= 0
+            ? activeMult
+            : 1,
+        estimatedCostUsd,
+        uncachedEquivalentUsd,
+        cacheSavedUsd,
+        cacheHitPercent,
+      };
+    }
+
+    const totalIn = displayContextUsage?.sessionInputTokens ?? 0;
+    const cacheRead = displayContextUsage?.sessionCacheReadTokens ?? 0;
+    const uncached = Math.max(0, totalIn - cacheRead);
+    const outTok = displayContextUsage?.sessionOutputTokens ?? 0;
+    return estimateUsageCostBreakdown({
+      protocol: activeProvider?.protocol ?? 'openAiResponses',
+      modelId: activeModelId,
+      isLocalLoopback: activeProvider?.isLocalLoopback,
+      costMultiplier: activeProvider?.capabilities?.compat?.costMultiplier,
+      uncachedInputTokens: uncached,
+      cacheReadTokens: cacheRead,
+      cacheWriteTokens: 0,
+      outputTokens: outTok,
+    });
+  }, [activeModelId, activeProvider, displayContextUsage, providerById, snapshot?.items]);
+
+  const threadFindMatches = React.useMemo(() => {
+    const needle = threadFindQuery.trim().toLowerCase();
+    if (!threadFindOpen || !needle || !snapshot) {
+      return [] as Array<{ itemId: string; hasReasoningMatch: boolean }>;
+    }
+    const hits: Array<{ itemId: string; hasReasoningMatch: boolean }> = [];
+    for (const item of snapshot.items) {
+      let matched = false;
+      let hasReasoningMatch = false;
+      if (item.kind === 'userMessage') {
+        const hay = `${item.text}\n${item.contextLabel ?? ''}\n${(item.referencedFiles ?? []).join(' ')}`.toLowerCase();
+        matched = hay.includes(needle);
+      } else if (item.kind === 'assistantMessage') {
+        if (item.reasoningText && item.reasoningText.toLowerCase().includes(needle)) {
+          matched = true;
+          hasReasoningMatch = true;
+        }
+        if (item.text && item.text.toLowerCase().includes(needle)) {
+          matched = true;
+        }
+      } else if (item.kind === 'action') {
+        const hay = `${item.verb} ${item.targetLabel}\n${item.detail ?? ''}\n${item.outputText ?? ''}\n${item.diffPreview ?? ''}`.toLowerCase();
+        matched = hay.includes(needle);
+      } else if (item.kind === 'approval') {
+        const hay = `${item.title}\n${item.scopeLabel}\n${item.steps.join('\n')}`.toLowerCase();
+        matched = hay.includes(needle);
+      } else if (item.kind === 'userInputRequest') {
+        const hay = `${item.title}\n${item.questions.map((q) => q.question).join('\n')}`.toLowerCase();
+        matched = hay.includes(needle);
+      } else if (item.kind === 'systemNotice') {
+        matched = item.text.toLowerCase().includes(needle);
+      } else if (item.kind === 'modelSwitch') {
+        matched = item.toLabel.toLowerCase().includes(needle);
+      }
+      if (matched) {
+        hits.push({ itemId: item.id, hasReasoningMatch });
+      }
+    }
+    return hits;
+  }, [snapshot, threadFindOpen, threadFindQuery]);
+
+  React.useEffect(() => {
+    setThreadFindActiveIdx(0);
+  }, [threadFindQuery]);
+
+  const safeFindIdx =
+    threadFindMatches.length > 0
+      ? Math.min(threadFindActiveIdx, threadFindMatches.length - 1)
+      : 0;
+  const activeFindHit = threadFindMatches[safeFindIdx] ?? null;
+
+  React.useEffect(() => {
+    if (!threadFindOpen || !activeFindHit) return;
+    const container = transcriptRef.current;
+    if (!container) return;
+    const target = container.querySelector<HTMLElement>(
+      `[data-sudex-item-id="${CSS.escape(activeFindHit.itemId)}"]`,
+    );
+    if (!target && !showAllTranscript && (snapshot?.items.length ?? 0) > TRANSCRIPT_WINDOW_SIZE) {
+      setShowAllTranscript(true);
+      return;
+    }
+    if (target) {
+      programmaticScrollRef.current = true;
+      target.scrollIntoView({ block: 'center' });
+      requestAnimationFrame(() => {
+        programmaticScrollRef.current = false;
+      });
+    }
+  }, [activeFindHit, showAllTranscript, snapshot?.items.length, threadFindOpen]);
+
+  const commandPaletteActions = React.useMemo<CommandPaletteAction[]>(() => {
+    if (!commandPaletteOpen) return [];
+    const list: CommandPaletteAction[] = [
+      {
+        id: 'new-thread',
+        group: '会话与工作流',
+        label: '新建对话',
+        hint: '开启一段全新的工作区会话',
+        keywords: 'new clear 新建 清空 对话',
+        shortcut: ['/', 'new'],
+        icon: <Plus size={14} strokeWidth={1.85} />,
+        onSelect: () => handleNewThread(),
+      },
+    ];
+    if (client.isolateThreadWorktree && threadProjectRoot) {
+      list.push({
+        id: 'new-worktree-thread',
+        group: '会话与工作流',
+        label: '开启独立 Git Worktree 隔离对话',
+        hint: '在独立工作树分支并行改码，不污染主目录',
+        keywords: 'worktree branch 隔离 分支 并行',
+        icon: <GitBranch size={14} strokeWidth={1.8} />,
+        onSelect: async () => {
+          if (snapshot && snapshot.turns.length === 0 && !snapshot.worktreeBranch) {
+            await handleToggleOrIsolateWorktree();
+          } else {
+            enterDraftSession({ focusInput: true, notifyHost: true, resetTargetDraft: true });
+            setDraftIsolateWorktree(true);
+          }
+        },
+      });
+    }
+    list.push({
+      id: 'find-in-thread',
+      group: '会话与工作流',
+      label: '在当前会话中查找',
+      hint: '搜索对话内容并自动展开匹配的折叠步骤',
+      keywords: 'find search 查找 搜索 页内',
+      shortcut: ['Ctrl', 'F'],
+      icon: <Search size={14} strokeWidth={1.8} />,
+      onSelect: openThreadFindBar,
+    });
+    if (client.inspectGitWorkingTree) {
+      list.push({
+        id: 'open-git-drawer',
+        group: '会话与工作流',
+        label: '打开 Git 工作树与提交面板',
+        hint: gitFileCount > 0 ? `当前有 ${gitFileCount} 个未提交文件` : '查看工作树变更与本地提交',
+        keywords: 'git status diff commit 工作树 提交 变更',
+        icon: <GitBranch size={14} strokeWidth={1.8} />,
+        onSelect: () => {
+          setView('chat');
+          setChangesDrawerOpen(true);
+          setChangesDrawerTab('git');
+        },
+      });
+    }
+    list.push({
+      id: 'open-net-diff',
+      group: '会话与工作流',
+      label: '查看本会话文件净变更',
+      hint: changesCount > 0 ? `共 ${changesCount} 个受管变更文件` : '按文件聚合查看 Unified / 并排对比',
+      keywords: 'diff changes 变更 对比 回退',
+      icon: <FileDiff size={14} strokeWidth={1.8} />,
+      onSelect: () => {
+        setView('chat');
+        setChangesDrawerOpen(true);
+        setChangesDrawerTab('net');
+      },
+    });
+    if (client.compactThread && snapshot) {
+      list.push({
+        id: 'compact-context',
+        group: '会话与工作流',
+        label: '压缩历史上下文 (/compact)',
+        hint: '提炼历史摘要释放上下文窗口，原记录本地无损保留',
+        keywords: 'compact context 压缩 上下文 摘要',
+        disabled: isStreaming || isAwaitingApproval || compacting,
+        icon: <Layers size={14} strokeWidth={1.8} />,
+        onSelect: () => handleCompactThread(),
+      });
+    }
+    if (snapshot && snapshot.items.length > 0) {
+      list.push({
+        id: 'export-markdown',
+        group: '会话与工作流',
+        label: '导出当前会话 Markdown',
+        hint: '复制整段问答记录至系统剪贴板',
+        keywords: 'export markdown copy 导出 复制',
+        icon: <Share size={14} strokeWidth={1.8} />,
+        onSelect: handleExportThreadMarkdown,
+      });
+    }
+    list.push({
+      id: 'open-history',
+      group: '会话与工作流',
+      label: '历史对话与全文检索',
+      hint: '按中文短词或代码片段秒搜全部历史会话',
+      keywords: 'history search 历史 搜索 记录',
+      shortcut: ['Ctrl', 'H'],
+      icon: <Clock size={14} strokeWidth={1.8} />,
+      onSelect: openHistoryView,
+    });
+
+    if (supportsApprovalModeToggle) {
+      for (const opt of APPROVAL_MODE_OPTIONS) {
+        list.push({
+          id: `approval-${opt.value}`,
+          group: '审批与思考控制',
+          label: `切换审批策略 · ${opt.label}`,
+          hint: opt.description,
+          keywords: `approval mode 审批 权限 ${opt.value} ${opt.label}`,
+          active: approvalMode === opt.value,
+          icon:
+            opt.value === 'planOnly' ? (
+              <ListTodo size={14} strokeWidth={1.8} />
+            ) : opt.value === 'fullAccess' ? (
+              <ShieldAlert size={14} strokeWidth={1.8} />
+            ) : opt.value === 'workspaceAuto' ? (
+              <Terminal size={14} strokeWidth={1.8} />
+            ) : (
+              <Hand size={14} strokeWidth={1.8} />
+            ),
+          onSelect: () => handleSelectApprovalMode(opt.value),
+        });
+      }
+    }
+
+    if (activeModelCaps?.supportsReasoning) {
+      list.push({
+        id: 'toggle-fast-mode',
+        group: '审批与思考控制',
+        label: fastMode ? '关闭快速模式 (Fast Mode)' : '开启快速模式 (Fast Mode)',
+        hint: '优先低延迟服务档位加速流式输出',
+        keywords: 'fast speed 闪电 快速 加速',
+        active: fastMode,
+        icon: <CodexBoltIcon active={fastMode} size={14} />,
+        onSelect: () => handleToggleFastMode(),
+      });
+      for (const opt of allowedReasoningOptions) {
+        list.push({
+          id: `effort-${opt.value}`,
+          group: '审批与思考控制',
+          label: `思考强度 · ${opt.label}`,
+          hint: opt.hint,
+          keywords: `reasoning effort thinking 思考 推理 ${opt.value} ${opt.sliderTitle}`,
+          active: effectiveReasoningEffort === opt.value,
+          icon: <Sparkles size={14} strokeWidth={1.8} />,
+          onSelect: () => handleSelectReasoningEffort(opt.value),
+        });
+      }
+    }
+
+    for (const sec of groupedModelSections) {
+      for (const m of sec.models) {
+        list.push({
+          id: `model-${sec.providerId}-${m.id}`,
+          group: '切换模型',
+          label: m.displayLabel,
+          hint: sec.providerName,
+          keywords: `model switch 模型 切换 ${sec.providerName} ${m.id} ${m.displayLabel}`,
+          active: m.isCurrent,
+          icon: <Code2 size={14} strokeWidth={1.8} />,
+          onSelect: () => handleSelectModel(sec.providerId, m.id),
+        });
+      }
+    }
+
+    list.push(
+      {
+        id: 'theme-light',
+        group: '外观与设置',
+        label: '切换为浅色主题 (Light)',
+        keywords: 'theme light 浅色 亮色 明亮 主题 外观',
+        active: themeMode === 'light',
+        icon: <Sun size={14} strokeWidth={1.8} />,
+        onSelect: () => setThemeMode('light'),
+      },
+      {
+        id: 'theme-dark',
+        group: '外观与设置',
+        label: '切换为深色主题 (Dark)',
+        keywords: 'theme dark 深色 暗黑 夜间 主题 外观',
+        active: themeMode === 'dark',
+        icon: <Moon size={14} strokeWidth={1.8} />,
+        onSelect: () => setThemeMode('dark'),
+      },
+      {
+        id: 'open-settings-models',
+        group: '外观与设置',
+        label: '模型与 API 设置',
+        hint: '配置服务商接口、凭据箱密钥、兼容网关与计费倍率',
+        keywords: 'settings api key provider 设置 模型 密钥',
+        shortcut: ['Ctrl', ','],
+        icon: <Settings size={14} strokeWidth={1.8} />,
+        onSelect: () => handleOpenSettingsForProvider(activeProvider?.id, 'models'),
+      },
+    );
+
+    return list;
+  }, [
+    activeModelCaps?.supportsReasoning,
+    activeProvider?.id,
+    allowedReasoningOptions,
+    approvalMode,
+    changesCount,
+    client.compactThread,
+    client.inspectGitWorkingTree,
+    client.isolateThreadWorktree,
+    commandPaletteOpen,
+    compacting,
+    effectiveReasoningEffort,
+    enterDraftSession,
+    fastMode,
+    gitFileCount,
+    groupedModelSections,
+    handleCompactThread,
+    handleExportThreadMarkdown,
+    handleNewThread,
+    handleOpenSettingsForProvider,
+    handleSelectApprovalMode,
+    handleSelectModel,
+    handleSelectReasoningEffort,
+    handleToggleFastMode,
+    handleToggleOrIsolateWorktree,
+    isAwaitingApproval,
+    isStreaming,
+    openHistoryView,
+    openThreadFindBar,
+    setThemeMode,
+    setView,
+    snapshot,
+    supportsApprovalModeToggle,
+    themeMode,
+    threadProjectRoot,
+  ]);
+
   const composerPopupPlacement = isEmptyHero ? 'bottom' : 'top';
 
   const renderComposerFrame = () => (
@@ -6345,6 +6882,53 @@ export function SuDexPanel({
                       </div>
                     </div>
 
+                    <div
+                      className="sudex-usage-cost-card"
+                      data-testid="sudex-usage-cost-card"
+                    >
+                      <div className="sudex-usage-cost-head">
+                        <span className="sudex-usage-setting-label">预估费用与缓存节省</span>
+                        <Badge tone={sessionCostSummary.isLocalFree ? 'positive' : 'neutral'}>
+                          {sessionCostSummary.isLocalFree
+                            ? '本地免计费'
+                            : sessionCostSummary.multiplier !== 1
+                              ? `倍率 ${sessionCostSummary.multiplier}x`
+                              : '参考单价'}
+                        </Badge>
+                      </div>
+                      <div className="sudex-usage-cost-grid">
+                        <div className="sudex-usage-stat">
+                          <span className="sudex-usage-stat-label">本会话预估开销</span>
+                          <span
+                            className="sudex-usage-stat-value"
+                            data-testid="sudex-usage-estimated-cost"
+                          >
+                            {sessionCostSummary.isLocalFree
+                              ? '本地免计费 ($0.00)'
+                              : formatUsdCost(sessionCostSummary.estimatedCostUsd)}
+                          </span>
+                        </div>
+                        <div className="sudex-usage-stat">
+                          <span className="sudex-usage-stat-label">KV 缓存已省</span>
+                          <span
+                            className="sudex-usage-stat-value sudex-usage-cache-saved"
+                            data-positive={
+                              !sessionCostSummary.isLocalFree && sessionCostSummary.cacheSavedUsd > 0
+                                ? 'true'
+                                : undefined
+                            }
+                            data-testid="sudex-usage-cache-saved"
+                          >
+                            {sessionCostSummary.isLocalFree
+                              ? '—'
+                              : sessionCostSummary.cacheSavedUsd > 0
+                                ? `省 ${formatUsdCost(sessionCostSummary.cacheSavedUsd)} (${sessionCostSummary.cacheHitPercent}%)`
+                                : '$0.0000'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
                     {displayContextUsage.hasCompactionSummary ? (
                       <div className="sudex-usage-note">
                         已启用历史摘要压缩（原对话记录在本地无损保留）
@@ -6773,6 +7357,20 @@ export function SuDexPanel({
                     />
                   }
                   items={[
+                    {
+                      id: 'header-cmd-palette',
+                      label: '全局命令面板 (Ctrl+K)',
+                      icon: <Command size={14} strokeWidth={1.7} />,
+                      onSelect: () => {
+                        setCommandPaletteOpen(true);
+                      },
+                    },
+                    {
+                      id: 'header-find-in-thread',
+                      label: '在当前会话中查找 (Ctrl+F)',
+                      icon: <Search size={14} strokeWidth={1.7} />,
+                      onSelect: openThreadFindBar,
+                    },
                     ...(client.compactThread
                       ? [
                           {
@@ -6891,6 +7489,18 @@ export function SuDexPanel({
             {headerExtra ? (
               <div className="sudex-panel-header-extra">{headerExtra}</div>
             ) : null}
+            {!isSubViewChromeless ? (
+              <Tooltip content="全局命令面板 (Ctrl+K)" side="bottom">
+                <IconButton
+                  icon={<Command size={14.5} strokeWidth={1.8} />}
+                  label="全局命令面板 (Ctrl+K)"
+                  variant={commandPaletteOpen ? 'secondary' : 'ghost'}
+                  size="sm"
+                  onClick={() => setCommandPaletteOpen((v) => !v)}
+                  data-testid="sudex-command-palette-trigger"
+                />
+              </Tooltip>
+            ) : null}
             {hideHeaderNavigation ? null : (
               <>
                 <Tooltip content="新建对话">
@@ -6950,6 +7560,98 @@ export function SuDexPanel({
             className="sudex-chat-stage sk-scroll"
             data-empty-hero={isEmptyHero ? 'true' : undefined}
           >
+            {threadFindOpen ? (
+              <div
+                className="sudex-thread-find-bar"
+                role="search"
+                aria-label="当前会话内查找"
+                data-testid="sudex-thread-find-bar"
+              >
+                <Search
+                  size={13.5}
+                  strokeWidth={1.85}
+                  className="sudex-thread-find-icon"
+                  aria-hidden="true"
+                />
+                <input
+                  ref={threadFindInputRef}
+                  type="text"
+                  className="sudex-thread-find-input"
+                  aria-label="查找会话关键词"
+                  placeholder="在当前会话与执行记录中查找…"
+                  value={threadFindQuery}
+                  onChange={(e) => setThreadFindQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setThreadFindOpen(false);
+                      return;
+                    }
+                    if (e.key === 'Enter' && threadFindMatches.length > 0) {
+                      e.preventDefault();
+                      if (e.shiftKey) {
+                        setThreadFindActiveIdx(
+                          (idx) =>
+                            (idx - 1 + threadFindMatches.length) % threadFindMatches.length,
+                        );
+                      } else {
+                        setThreadFindActiveIdx((idx) => (idx + 1) % threadFindMatches.length);
+                      }
+                    }
+                  }}
+                  data-testid="sudex-thread-find-input"
+                />
+                <span
+                  className="sudex-thread-find-count"
+                  data-empty={
+                    threadFindQuery.trim() && threadFindMatches.length === 0 ? 'true' : undefined
+                  }
+                  data-testid="sudex-thread-find-count"
+                >
+                  {threadFindQuery.trim()
+                    ? threadFindMatches.length > 0
+                      ? `${safeFindIdx + 1} / ${threadFindMatches.length}`
+                      : '无匹配'
+                    : '输入关键词'}
+                </span>
+                <Inline gap={1}>
+                  <IconButton
+                    icon={<ChevronUp size={13.5} strokeWidth={1.9} />}
+                    label="上一个匹配 (Shift+Enter)"
+                    variant="ghost"
+                    size="xs"
+                    disabled={threadFindMatches.length === 0}
+                    onClick={() =>
+                      setThreadFindActiveIdx(
+                        (idx) =>
+                          (idx - 1 + threadFindMatches.length) % threadFindMatches.length,
+                      )
+                    }
+                    data-testid="sudex-thread-find-prev"
+                  />
+                  <IconButton
+                    icon={<ChevronDown size={13.5} strokeWidth={1.9} />}
+                    label="下一个匹配 (Enter)"
+                    variant="ghost"
+                    size="xs"
+                    disabled={threadFindMatches.length === 0}
+                    onClick={() =>
+                      setThreadFindActiveIdx((idx) => (idx + 1) % threadFindMatches.length)
+                    }
+                    data-testid="sudex-thread-find-next"
+                  />
+                  <IconButton
+                    icon={<X size={13.5} strokeWidth={1.9} />}
+                    label="关闭会话内查找 (Esc)"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setThreadFindOpen(false)}
+                    data-testid="sudex-thread-find-close"
+                  />
+                </Inline>
+              </div>
+            ) : null}
             <div
               ref={transcriptRef}
               className="sudex-transcript sk-scroll"
@@ -7120,7 +7822,13 @@ export function SuDexPanel({
                             turnDurationSec={
                               item.turnId ? (turnDurationSecMap.get(item.turnId) ?? null) : null
                             }
-                            highlighted={highlightedItemId === item.id}
+                            highlighted={
+                              highlightedItemId === item.id || activeFindHit?.itemId === item.id
+                            }
+                            forceOpenReasoning={Boolean(
+                              activeFindHit?.itemId === item.id && activeFindHit.hasReasoningMatch,
+                            )}
+                            providerById={providerById}
                             isTurnRunning={Boolean(item.turnId && runningTurnIds.has(item.turnId))}
                             isFailedTurn={Boolean(item.turnId && failedTurnIds.has(item.turnId))}
                             approvingId={approvingId}
@@ -7149,6 +7857,11 @@ export function SuDexPanel({
                             onCopyMessage={handleCopyPlainText}
                             onOpenFileRef={
                               client.readFilePreview ? handleOpenFileRef : undefined
+                            }
+                            onRequestApplyCode={
+                              client.previewFileApply && client.applyFileContent && snapshot
+                                ? handleRequestApplyCodeBlock
+                                : undefined
                             }
                             onForkFromTurn={handleForkFromTurn}
                             onRespondApproval={handleRespondApproval}
@@ -7186,8 +7899,10 @@ export function SuDexPanel({
                               return renderSingleItem(entry.item);
                             }
                             const containsHighlighted = Boolean(
-                              highlightedItemId &&
-                                entry.items.some((inner) => inner.id === highlightedItemId),
+                              (highlightedItemId &&
+                                entry.items.some((inner) => inner.id === highlightedItemId)) ||
+                                (activeFindHit &&
+                                  entry.items.some((inner) => inner.id === activeFindHit.itemId)),
                             );
                             return (
                               <TurnProcessGroup
@@ -7304,7 +8019,8 @@ export function SuDexPanel({
               data-wide={
                 diffRenderMode === 'split' ||
                 changesDrawerTab === 'artifact' ||
-                changesDrawerTab === 'git'
+                changesDrawerTab === 'git' ||
+                Boolean(codeApplyDraft)
                   ? 'true'
                   : undefined
               }
@@ -7316,7 +8032,11 @@ export function SuDexPanel({
                   {changesDrawerTab === 'artifact' ? (
                     <Eye size={14} strokeWidth={1.75} />
                   ) : changesDrawerTab === 'preview' ? (
-                    <FileCode2 size={14} strokeWidth={1.75} />
+                    codeApplyDraft ? (
+                      <FileDiff size={14} strokeWidth={1.75} />
+                    ) : (
+                      <FileCode2 size={14} strokeWidth={1.75} />
+                    )
                   ) : changesDrawerTab === 'git' ? (
                     <GitBranch size={14} strokeWidth={1.75} />
                   ) : (
@@ -7326,17 +8046,20 @@ export function SuDexPanel({
                     {changesDrawerTab === 'artifact'
                       ? '产物预览与源码'
                       : changesDrawerTab === 'preview'
-                        ? '源码证据预览'
+                        ? codeApplyDraft
+                          ? '代码块受控应用预览'
+                          : '源码证据预览'
                         : changesDrawerTab === 'git'
                           ? `Git 工作树 (${gitFileCount})`
                           : `本会话变更 (${changesCount})`}
                   </Text>
                 </Inline>
                 <Inline gap={1}>
-                  {(changesDrawerTab === 'net' ||
+                  {((changesDrawerTab === 'net' ||
                     changesDrawerTab === 'git' ||
                     changesDrawerTab === 'steps') &&
-                  (changesCount > 0 || gitFileCount > 0 || threadDiffActions.length > 0) ? (
+                    (changesCount > 0 || gitFileCount > 0 || threadDiffActions.length > 0)) ||
+                  (changesDrawerTab === 'preview' && Boolean(codeApplyDraft?.preview)) ? (
                     <SegmentedControl
                       size="sm"
                       aria-label="差异排版切换"
@@ -7362,6 +8085,7 @@ export function SuDexPanel({
               changesCount > 0 ||
               selectedArtifact !== null ||
               changesDrawerTab === 'artifact' ||
+              codeApplyDraft !== null ||
               filePreview !== null ||
               filePreviewLoading ||
               filePreviewError !== null ? (
@@ -7381,8 +8105,8 @@ export function SuDexPanel({
                         ? [{ value: 'git', label: `Git 工作树 (${gitFileCount})` }]
                         : []),
                       { value: 'steps', label: `逐次记录 (${threadDiffActions.length})` },
-                      ...(filePreview || filePreviewLoading || filePreviewError
-                        ? [{ value: 'preview', label: '源码预览' }]
+                      ...(codeApplyDraft || filePreview || filePreviewLoading || filePreviewError
+                        ? [{ value: 'preview', label: codeApplyDraft ? '应用预览' : '源码预览' }]
                         : []),
                       ...(selectedArtifact || changesDrawerTab === 'artifact'
                         ? [{ value: 'artifact', label: '产物预览' }]
@@ -7427,7 +8151,84 @@ export function SuDexPanel({
                     />
                   )
                 ) : changesDrawerTab === 'preview' ? (
-                  filePreviewLoading ? (
+                  codeApplyDraft ? (
+                    <div
+                      className="sudex-code-apply-preview-card"
+                      data-testid="sudex-code-apply-preview-card"
+                    >
+                      <div className="sudex-code-apply-head">
+                        <div className="sudex-code-apply-meta">
+                          <span className="sudex-file-preview-path">{codeApplyDraft.path}</span>
+                          {codeApplyDraft.preview ? (
+                            <Inline gap={1} wrap>
+                              <Badge tone={codeApplyDraft.preview.existedBefore ? 'accent' : 'positive'}>
+                                {codeApplyDraft.preview.existedBefore ? '覆盖更新' : '新建文件'}
+                              </Badge>
+                              <span className="sudex-net-diff-stats">
+                                <span className="sudex-diff-stat-add">{`+${codeApplyDraft.preview.addedLines}`}</span>
+                                <span className="sudex-diff-stat-del">{`-${codeApplyDraft.preview.removedLines}`}</span>
+                              </span>
+                            </Inline>
+                          ) : null}
+                        </div>
+                        <Inline gap={1}>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            disabled={codeApplyDraft.applying}
+                            onClick={() => {
+                              setCodeApplyDraft(null);
+                              setChangesDrawerTab('net');
+                            }}
+                            data-testid="sudex-cancel-code-apply-btn"
+                          >
+                            取消
+                          </Button>
+                          <Button
+                            variant="primary"
+                            size="xs"
+                            icon={<Check size={12} strokeWidth={2} />}
+                            loading={codeApplyDraft.applying}
+                            disabled={
+                              codeApplyDraft.loading ||
+                              !codeApplyDraft.preview ||
+                              codeApplyDraft.preview.unchanged ||
+                              approvalMode === 'planOnly' ||
+                              isStreaming ||
+                              isAwaitingApproval ||
+                              compacting
+                            }
+                            onClick={() => void handleConfirmApplyCodeBlock()}
+                            data-testid="sudex-confirm-code-apply-btn"
+                          >
+                            {codeApplyDraft.preview?.unchanged ? '内容一致无需写入' : '确认写入文件'}
+                          </Button>
+                        </Inline>
+                      </div>
+                      {approvalMode === 'planOnly' ? (
+                        <Notice tone="warning">
+                          当前为规划只读模式（PlanOnly），请先切换至请求批准或自动改码模式后再确认写入。
+                        </Notice>
+                      ) : null}
+                      {codeApplyDraft.error ? (
+                        <Notice tone="danger">{codeApplyDraft.error}</Notice>
+                      ) : null}
+                      {codeApplyDraft.loading ? (
+                        <div className="sudex-thinking-placeholder">
+                          <Spinner size={14} />
+                          <Text size="small" tone="muted">
+                            正在对比工作区文件并生成差异预览…
+                          </Text>
+                        </div>
+                      ) : codeApplyDraft.preview ? (
+                        <DiffViewerCard
+                          filename={codeApplyDraft.path}
+                          diff={codeApplyDraft.preview.unifiedDiff}
+                          mode={diffRenderMode}
+                        />
+                      ) : null}
+                    </div>
+                  ) : filePreviewLoading ? (
                     <div className="sudex-thinking-placeholder">
                       <Spinner size={14} />
                       <Text size="small" tone="muted">
@@ -7822,6 +8623,16 @@ export function SuDexPanel({
           />
         </React.Suspense>
       ) : null}
+
+      {commandPaletteOpen ? (
+        <React.Suspense fallback={null}>
+          <LazyCommandPalette
+            open={commandPaletteOpen}
+            onClose={() => setCommandPaletteOpen(false)}
+            actions={commandPaletteActions}
+          />
+        </React.Suspense>
+      ) : null}
     </section>
   );
 }
@@ -8004,17 +8815,25 @@ function ActionItemRow({
 function ReasoningDisclosure({
   title,
   text,
+  forceOpen = false,
 }: {
   title: string;
   text: string;
+  forceOpen?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
+  React.useEffect(() => {
+    if (forceOpen) {
+      setOpen(true);
+    }
+  }, [forceOpen]);
+  const effectiveOpen = forceOpen || open;
   return (
     <div className="sudex-reasoning-wrap" data-testid="sudex-reasoning-block">
       <button
         type="button"
         className="sudex-reasoning-trigger"
-        aria-expanded={open}
+        aria-expanded={effectiveOpen}
         onClick={() => setOpen((prev) => !prev)}
       >
         <span>{title}</span>
@@ -8022,11 +8841,11 @@ function ReasoningDisclosure({
           size={13}
           strokeWidth={1.8}
           className="sudex-reasoning-chevron"
-          data-open={open ? 'true' : undefined}
+          data-open={effectiveOpen ? 'true' : undefined}
           aria-hidden="true"
         />
       </button>
-      {open ? <div className="sudex-reasoning-text">{text}</div> : null}
+      {effectiveOpen ? <div className="sudex-reasoning-text">{text}</div> : null}
     </div>
   );
 }
@@ -8085,6 +8904,8 @@ function ConversationItemRow({
   userTimestampLabel,
   turnDurationSec,
   highlighted,
+  forceOpenReasoning,
+  providerById,
   isTurnRunning,
   isFailedTurn,
   approvingId,
@@ -8100,6 +8921,7 @@ function ConversationItemRow({
   onCopyCode,
   onCopyMessage,
   onOpenFileRef,
+  onRequestApplyCode,
   onForkFromTurn,
   onRespondApproval,
   onRespondUserInput,
@@ -8113,6 +8935,8 @@ function ConversationItemRow({
   userTimestampLabel?: string | null;
   turnDurationSec: number | null;
   highlighted: boolean;
+  forceOpenReasoning?: boolean;
+  providerById: ReadonlyMap<string, ProviderProfile>;
   isTurnRunning: boolean;
   isFailedTurn: boolean;
   approvingId: string | null;
@@ -8128,6 +8952,7 @@ function ConversationItemRow({
   onCopyCode: (code: string) => void;
   onCopyMessage: (content: string, label: string) => void;
   onOpenFileRef?: (path: string, line: number | null) => void;
+  onRequestApplyCode?: (filePath: string, code: string) => void;
   onForkFromTurn: (
     turnId: string,
     mode: ForkMode,
@@ -8307,13 +9132,18 @@ function ConversationItemRow({
         data-highlighted={highlighted ? 'true' : undefined}
       >
         {hasReasoning ? (
-          <ReasoningDisclosure title={reasoningTitle} text={item.reasoningText ?? ''} />
+          <ReasoningDisclosure
+            title={reasoningTitle}
+            text={item.reasoningText ?? ''}
+            forceOpen={forceOpenReasoning}
+          />
         ) : null}
         {item.text ? (
           <MarkdownContent
             text={item.text}
             onCopyCode={onCopyCode}
             onOpenFileRef={onOpenFileRef}
+            onRequestApplyCode={onRequestApplyCode}
           />
         ) : item.streaming ? (
           <div className="sudex-thinking-placeholder">
@@ -8458,19 +9288,37 @@ function ConversationItemRow({
                 ) : null}
               </div>
             ) : null}
-            {item.usage && item.usage.outputTokens > 0 ? (
-              <div className="sudex-assistant-telemetry" data-testid="sudex-assistant-telemetry">
-                <span>{`输入 ${formatCompactTokenCount(item.usage.inputTokens + (item.usage.cacheReadTokens ?? 0) + (item.usage.cacheWriteTokens ?? 0))}`}</span>
-                {(item.usage.cacheReadTokens ?? 0) > 0 ? (
-                  <span>{`缓存命中 ${formatCompactTokenCount(item.usage.cacheReadTokens ?? 0)}`}</span>
-                ) : null}
-                <span>{`输出 ${formatCompactTokenCount(item.usage.outputTokens)}`}</span>
-                {item.usage.durationMs && item.usage.durationMs > 0 ? (
-                  <span>{`${((item.usage.outputTokens * 1000) / item.usage.durationMs).toFixed(1)} tok/s`}</span>
-                ) : null}
-                {item.usage.ttftMs != null ? <span>{`首字 ${item.usage.ttftMs}ms`}</span> : null}
-              </div>
-            ) : null}
+            {item.usage && item.usage.outputTokens > 0 ? (() => {
+              const itemProv = providerById.get(item.providerId);
+              const stepCost = estimateUsageCostBreakdown({
+                protocol: itemProv?.protocol ?? 'openAiResponses',
+                modelId: item.modelId,
+                isLocalLoopback: itemProv?.isLocalLoopback,
+                costMultiplier: itemProv?.capabilities?.compat?.costMultiplier,
+                uncachedInputTokens: item.usage.inputTokens,
+                cacheReadTokens: item.usage.cacheReadTokens ?? 0,
+                cacheWriteTokens: item.usage.cacheWriteTokens ?? 0,
+                outputTokens: item.usage.outputTokens,
+              });
+              return (
+                <div className="sudex-assistant-telemetry" data-testid="sudex-assistant-telemetry">
+                  <span>{`输入 ${formatCompactTokenCount(item.usage.inputTokens + (item.usage.cacheReadTokens ?? 0) + (item.usage.cacheWriteTokens ?? 0))}`}</span>
+                  {(item.usage.cacheReadTokens ?? 0) > 0 ? (
+                    <span>{`缓存命中 ${formatCompactTokenCount(item.usage.cacheReadTokens ?? 0)}`}</span>
+                  ) : null}
+                  <span>{`输出 ${formatCompactTokenCount(item.usage.outputTokens)}`}</span>
+                  <span data-testid="sudex-turn-cost-pill">
+                    {stepCost.isLocalFree
+                      ? '本地免计费'
+                      : `约 ${formatUsdCost(stepCost.estimatedCostUsd)}`}
+                  </span>
+                  {item.usage.durationMs && item.usage.durationMs > 0 ? (
+                    <span>{`${((item.usage.outputTokens * 1000) / item.usage.durationMs).toFixed(1)} tok/s`}</span>
+                  ) : null}
+                  {item.usage.ttftMs != null ? <span>{`首字 ${item.usage.ttftMs}ms`}</span> : null}
+                </div>
+              );
+            })() : null}
           </div>
         ) : null}
       </div>

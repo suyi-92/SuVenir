@@ -1607,3 +1607,286 @@ export function getModelReasoningMenuMeta(
     defaultSliderValue,
   };
 }
+
+export interface ModelPricing {
+  inputPerMillionUsd: number;
+  cachedInputPerMillionUsd: number;
+  cacheWritePerMillionUsd: number;
+  outputPerMillionUsd: number;
+  pricingLabel: string;
+}
+
+export interface UsageCostBreakdown {
+  isLocalFree: boolean;
+  hasUsage: boolean;
+  multiplier: number;
+  estimatedCostUsd: number;
+  uncachedEquivalentUsd: number;
+  cacheSavedUsd: number;
+  cacheHitPercent: number;
+  totalInputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  pricingLabel: string;
+}
+
+export function resolveModelPricing(
+  protocol: WireProtocol,
+  modelId: string,
+  isLocalLoopback = false,
+): ModelPricing {
+  if (isLocalLoopback) {
+    return {
+      inputPerMillionUsd: 0,
+      cachedInputPerMillionUsd: 0,
+      cacheWritePerMillionUsd: 0,
+      outputPerMillionUsd: 0,
+      pricingLabel: '本地回环免计费',
+    };
+  }
+  const raw = modelId.trim().toLowerCase();
+  const bare = raw.includes('/') ? (raw.split('/').pop() ?? raw) : raw;
+
+  if (bare.startsWith('gpt-6.2-astra') || bare.startsWith('gpt-6.1-terra')) {
+    return {
+      inputPerMillionUsd: 2.5,
+      cachedInputPerMillionUsd: 0.25,
+      cacheWritePerMillionUsd: 2.5,
+      outputPerMillionUsd: 15.0,
+      pricingLabel: 'GPT-6 高阶参考单价',
+    };
+  }
+  if (
+    bare.startsWith('gpt-5.4-mini') ||
+    bare.startsWith('gpt-5-mini') ||
+    bare.startsWith('gpt-5-nano') ||
+    bare.startsWith('o4-mini') ||
+    bare.startsWith('o3-mini') ||
+    bare.startsWith('codex-mini') ||
+    bare.startsWith('gpt-4.1-mini') ||
+    bare.startsWith('gpt-4o-mini')
+  ) {
+    return {
+      inputPerMillionUsd: 0.4,
+      cachedInputPerMillionUsd: 0.04,
+      cacheWritePerMillionUsd: 0.4,
+      outputPerMillionUsd: 1.6,
+      pricingLabel: 'OpenAI 轻量模型参考单价',
+    };
+  }
+  if (bare.startsWith('gpt-') || bare.startsWith('o1') || bare.startsWith('o3') || bare.includes('codex')) {
+    return {
+      inputPerMillionUsd: 2.0,
+      cachedInputPerMillionUsd: 0.2,
+      cacheWritePerMillionUsd: 2.0,
+      outputPerMillionUsd: 10.0,
+      pricingLabel: 'OpenAI 主力模型参考单价',
+    };
+  }
+  if (bare.startsWith('claude-opus')) {
+    return {
+      inputPerMillionUsd: 15.0,
+      cachedInputPerMillionUsd: 1.5,
+      cacheWritePerMillionUsd: 18.75,
+      outputPerMillionUsd: 75.0,
+      pricingLabel: 'Claude Opus 参考单价',
+    };
+  }
+  if (bare.startsWith('claude-haiku') || bare.includes('haiku')) {
+    return {
+      inputPerMillionUsd: 0.8,
+      cachedInputPerMillionUsd: 0.08,
+      cacheWritePerMillionUsd: 1.0,
+      outputPerMillionUsd: 4.0,
+      pricingLabel: 'Claude Haiku 参考单价',
+    };
+  }
+  if (bare.startsWith('claude-')) {
+    return {
+      inputPerMillionUsd: 3.0,
+      cachedInputPerMillionUsd: 0.3,
+      cacheWritePerMillionUsd: 3.75,
+      outputPerMillionUsd: 15.0,
+      pricingLabel: 'Claude Sonnet 参考单价',
+    };
+  }
+  if (
+    bare.startsWith('deepseek-v4-pro') ||
+    bare.startsWith('deepseek-reasoner') ||
+    bare.startsWith('deepseek-r1') ||
+    bare.endsWith('-r1')
+  ) {
+    return {
+      inputPerMillionUsd: 0.55,
+      cachedInputPerMillionUsd: 0.14,
+      cacheWritePerMillionUsd: 0.55,
+      outputPerMillionUsd: 2.19,
+      pricingLabel: 'DeepSeek 推理模型参考单价',
+    };
+  }
+  if (bare.startsWith('deepseek-')) {
+    return {
+      inputPerMillionUsd: 0.27,
+      cachedInputPerMillionUsd: 0.07,
+      cacheWritePerMillionUsd: 0.27,
+      outputPerMillionUsd: 1.1,
+      pricingLabel: 'DeepSeek 对话模型参考单价',
+    };
+  }
+  if (bare.startsWith('gemini-') && bare.includes('flash')) {
+    return {
+      inputPerMillionUsd: 0.15,
+      cachedInputPerMillionUsd: 0.0375,
+      cacheWritePerMillionUsd: 0.15,
+      outputPerMillionUsd: 0.6,
+      pricingLabel: 'Gemini Flash 参考单价',
+    };
+  }
+  if (bare.startsWith('gemini-')) {
+    return {
+      inputPerMillionUsd: 1.25,
+      cachedInputPerMillionUsd: 0.3125,
+      cacheWritePerMillionUsd: 1.25,
+      outputPerMillionUsd: 10.0,
+      pricingLabel: 'Gemini Pro 参考单价',
+    };
+  }
+  if (bare.startsWith('grok-')) {
+    return {
+      inputPerMillionUsd: 3.0,
+      cachedInputPerMillionUsd: 0.75,
+      cacheWritePerMillionUsd: 3.0,
+      outputPerMillionUsd: 15.0,
+      pricingLabel: 'xAI Grok 参考单价',
+    };
+  }
+  if (bare.startsWith('qwen') && (bare.includes('flash') || bare.includes('plus'))) {
+    return {
+      inputPerMillionUsd: 0.3,
+      cachedInputPerMillionUsd: 0.06,
+      cacheWritePerMillionUsd: 0.3,
+      outputPerMillionUsd: 1.2,
+      pricingLabel: 'Qwen 轻量参考单价',
+    };
+  }
+  if (bare.startsWith('qwen') || bare.startsWith('qwq')) {
+    return {
+      inputPerMillionUsd: 1.2,
+      cachedInputPerMillionUsd: 0.24,
+      cacheWritePerMillionUsd: 1.2,
+      outputPerMillionUsd: 4.8,
+      pricingLabel: 'Qwen Max 参考单价',
+    };
+  }
+  if (bare.startsWith('kimi-') || bare.startsWith('glm-') || bare.startsWith('minimax')) {
+    return {
+      inputPerMillionUsd: 0.6,
+      cachedInputPerMillionUsd: 0.15,
+      cacheWritePerMillionUsd: 0.6,
+      outputPerMillionUsd: 2.4,
+      pricingLabel: '国产模型参考单价',
+    };
+  }
+  if (protocol === 'anthropicMessages') {
+    return {
+      inputPerMillionUsd: 3.0,
+      cachedInputPerMillionUsd: 0.3,
+      cacheWritePerMillionUsd: 3.75,
+      outputPerMillionUsd: 15.0,
+      pricingLabel: 'Anthropic 协议通用参考单价',
+    };
+  }
+  if (protocol === 'openAiResponses') {
+    return {
+      inputPerMillionUsd: 2.0,
+      cachedInputPerMillionUsd: 0.2,
+      cacheWritePerMillionUsd: 2.0,
+      outputPerMillionUsd: 10.0,
+      pricingLabel: 'OpenAI Responses 通用参考单价',
+    };
+  }
+  return {
+    inputPerMillionUsd: 1.0,
+    cachedInputPerMillionUsd: 0.25,
+    cacheWritePerMillionUsd: 1.0,
+    outputPerMillionUsd: 4.0,
+    pricingLabel: '兼容接口通用参考单价',
+  };
+}
+
+export function estimateUsageCostBreakdown(params: {
+  protocol: WireProtocol;
+  modelId: string;
+  isLocalLoopback?: boolean;
+  costMultiplier?: number | null;
+  uncachedInputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  outputTokens: number;
+}): UsageCostBreakdown {
+  const isLocalFree = Boolean(params.isLocalLoopback);
+  const rawMult = params.costMultiplier;
+  const multiplier =
+    typeof rawMult === 'number' && Number.isFinite(rawMult) && rawMult >= 0 ? rawMult : 1;
+  const uncached = Math.max(0, params.uncachedInputTokens || 0);
+  const cacheRead = Math.max(0, params.cacheReadTokens || 0);
+  const cacheWrite = Math.max(0, params.cacheWriteTokens || 0);
+  const output = Math.max(0, params.outputTokens || 0);
+  const totalInput = uncached + cacheRead + cacheWrite;
+  const hasUsage = totalInput > 0 || output > 0;
+  const cacheHitPercent =
+    totalInput > 0 ? Math.min(100, Math.round((cacheRead / totalInput) * 100)) : 0;
+
+  const pricing = resolveModelPricing(params.protocol, params.modelId, isLocalFree);
+  if (isLocalFree || multiplier === 0) {
+    return {
+      isLocalFree: isLocalFree || multiplier === 0,
+      hasUsage,
+      multiplier,
+      estimatedCostUsd: 0,
+      uncachedEquivalentUsd: 0,
+      cacheSavedUsd: 0,
+      cacheHitPercent,
+      totalInputTokens: totalInput,
+      cacheReadTokens: cacheRead,
+      outputTokens: output,
+      pricingLabel: isLocalFree ? '本地回环免计费' : '倍率 0x 免计费',
+    };
+  }
+
+  const actualUsd =
+    ((uncached * pricing.inputPerMillionUsd +
+      cacheRead * pricing.cachedInputPerMillionUsd +
+      cacheWrite * pricing.cacheWritePerMillionUsd +
+      output * pricing.outputPerMillionUsd) /
+      1_000_000) *
+    multiplier;
+
+  const uncachedEquivalentUsd =
+    ((totalInput * pricing.inputPerMillionUsd + output * pricing.outputPerMillionUsd) /
+      1_000_000) *
+    multiplier;
+
+  const cacheSavedUsd = Math.max(0, uncachedEquivalentUsd - actualUsd);
+  return {
+    isLocalFree: false,
+    hasUsage,
+    multiplier,
+    estimatedCostUsd: actualUsd,
+    uncachedEquivalentUsd,
+    cacheSavedUsd,
+    cacheHitPercent,
+    totalInputTokens: totalInput,
+    cacheReadTokens: cacheRead,
+    outputTokens: output,
+    pricingLabel: pricing.pricingLabel,
+  };
+}
+
+export function formatUsdCost(usd: number): string {
+  if (!Number.isFinite(usd) || usd <= 0) return '$0.0000';
+  if (usd < 0.0001) return '<$0.0001';
+  if (usd < 0.01) return `$${usd.toFixed(4)}`;
+  if (usd < 1) return `$${usd.toFixed(3)}`;
+  return `$${usd.toFixed(2)}`;
+}

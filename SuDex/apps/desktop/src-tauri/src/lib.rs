@@ -4,13 +4,14 @@ use std::sync::Arc;
 use window_state::WindowStateManager;
 use sudex_local_tools::LocalCodingToolProvider;
 use sudex_protocol::{
-    AllowedPrefixesOverview, BackgroundProcessInfo, CancelQueuedPromptInput, CompactThreadInput,
-    CompactThreadResult, CreateThreadInput, EnqueuePromptInput, FetchModelsResult,
-    FetchProviderModelsInput, FilePreviewResult, ForkThreadInput, GitCommitInput, GitCommitResult,
-    GitWorkingTreeOverview, HistoryOverview, HistorySearchResult, ImageAttachmentInput,
-    ImportCodexConfigResult, ImportCodexMcpResult, InspectGitWorkingTreeInput,
-    IsolateThreadWorktreeInput, McpServerProfile, McpServerTestResult, MergeThreadWorktreeInput,
-    MergeThreadWorktreeResult, PromptsOverview, ProviderProfile, ProviderTestResult,
+    AllowedPrefixesOverview, ApplyFileContentInput, ApplyFileContentResult, BackgroundProcessInfo,
+    CancelQueuedPromptInput, CompactThreadInput, CompactThreadResult, CreateThreadInput,
+    EnqueuePromptInput, FetchModelsResult, FetchProviderModelsInput, FilePreviewResult,
+    ForkThreadInput, GitCommitInput, GitCommitResult, GitWorkingTreeOverview, HistoryOverview,
+    HistorySearchResult, ImageAttachmentInput, ImportCodexConfigResult, ImportCodexMcpResult,
+    InspectGitWorkingTreeInput, IsolateThreadWorktreeInput, McpServerProfile, McpServerTestResult,
+    MergeThreadWorktreeInput, MergeThreadWorktreeResult, PreviewFileApplyInput,
+    PreviewFileApplyResult, PromptsOverview, ProviderProfile, ProviderTestResult,
     ReadFilePreviewInput, RespondApprovalInput, RespondUserInput, RevertFileInput,
     RevertFileResult, RuntimeEvent, SaveMcpServerInput, SavePromptPresetInput, SaveProviderInput,
     SelectModelInput, SelectModelResult, SetThreadPinnedInput, SetWorkspaceInput, SkillsOverview,
@@ -539,6 +540,22 @@ async fn sudex_stop_background_process(
     runtime.stop_background_process(input).await
 }
 
+#[tauri::command]
+fn sudex_preview_file_apply(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: PreviewFileApplyInput,
+) -> Result<PreviewFileApplyResult, String> {
+    runtime.preview_workspace_file_apply(input)
+}
+
+#[tauri::command]
+fn sudex_apply_file_content(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: ApplyFileContentInput,
+) -> Result<ApplyFileContentResult, String> {
+    runtime.apply_workspace_file_content(input)
+}
+
 pub fn run() {
     let app = tauri::Builder::default()
         .on_window_event(|window, event| {
@@ -688,6 +705,8 @@ pub fn run() {
             sudex_clear_allowed_command_prefixes,
             sudex_list_background_processes,
             sudex_stop_background_process,
+            sudex_preview_file_apply,
+            sudex_apply_file_content,
         ])
         .build(tauri::generate_context!())
         .expect("error while building SuDex application");

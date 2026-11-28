@@ -259,7 +259,7 @@ pub enum ThinkingWireFormat {
     DeepSeekThinking,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderCompatConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -272,7 +272,27 @@ pub struct ProviderCompatConfig {
     pub max_output_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub effort_wire_map: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_multiplier: Option<f64>,
 }
+
+impl PartialEq for ProviderCompatConfig {
+    fn eq(&self, other: &Self) -> bool {
+        let mult_eq = match (self.cost_multiplier, other.cost_multiplier) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.to_bits() == b.to_bits(),
+            _ => false,
+        };
+        self.supports_developer_role == other.supports_developer_role
+            && self.max_tokens_field == other.max_tokens_field
+            && self.thinking_format == other.thinking_format
+            && self.max_output_tokens == other.max_output_tokens
+            && self.effort_wire_map == other.effort_wire_map
+            && mult_eq
+    }
+}
+
+impl Eq for ProviderCompatConfig {}
 
 impl ProviderCompatConfig {
     pub fn is_default(&self) -> bool {
@@ -281,6 +301,7 @@ impl ProviderCompatConfig {
             && self.thinking_format == ThinkingWireFormat::Auto
             && self.max_output_tokens.is_none()
             && self.effort_wire_map.is_empty()
+            && self.cost_multiplier.is_none()
     }
 }
 
@@ -3014,6 +3035,52 @@ pub struct StopBackgroundProcessInput {
     #[serde(default)]
     pub workspace_root: Option<String>,
     pub handle_id: String,
+}
+
+// ---------------------------------------------------------------------------
+// Batch 7: Controlled Code Block Apply & Preview DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewFileApplyInput {
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
+    pub file_path: String,
+    pub new_content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewFileApplyResult {
+    pub file_path: String,
+    pub existed_before: bool,
+    pub added_lines: u32,
+    pub removed_lines: u32,
+    pub unified_diff: String,
+    pub base_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyFileContentInput {
+    pub thread_id: String,
+    pub file_path: String,
+    pub new_content: String,
+    #[serde(default)]
+    pub expected_base_sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyFileContentResult {
+    pub file_path: String,
+    pub added_lines: u32,
+    pub removed_lines: u32,
+    pub detail: String,
+    pub snapshot: ThreadSnapshot,
 }
 
 #[cfg(test)]
