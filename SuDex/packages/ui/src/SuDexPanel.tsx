@@ -7275,6 +7275,13 @@ export function SuDexPanel({
                       ) : null}
                     </div>
 
+                    {(displayContextUsage.cacheStatusNote || displayContextUsage.lastStepCacheHitPercent != null) && (
+                      <div className="sudex-usage-note" data-testid="sudex-step-cache">
+                        {['最近一步', displayContextUsage.cacheStatusNote,
+                          displayContextUsage.lastStepCacheHitPercent != null && `命中率 ${displayContextUsage.lastStepCacheHitPercent}%`,
+                        ].filter(Boolean).join(' · ')}
+                      </div>
+                    )}
                     <div
                       className="sudex-usage-grid"
                       data-testid="sudex-usage-telemetry-grid"

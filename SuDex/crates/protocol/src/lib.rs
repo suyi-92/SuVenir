@@ -1874,6 +1874,10 @@ impl StepUsageStats {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextUsage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_step_cache_hit_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_status_note: Option<String>,
     pub estimated_tokens: u32,
     pub context_window: u32,
     pub usage_percent: u8,

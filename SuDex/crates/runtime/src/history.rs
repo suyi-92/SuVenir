@@ -2220,6 +2220,14 @@ impl HistoryStore {
         Ok(())
     }
 
+    pub fn last_turn_context(&self, thread_id: &str) -> Result<Option<String>, String> {
+        self.conn.query_row(
+            "SELECT c.context_text FROM turns t LEFT JOIN turn_contexts c ON c.turn_id = t.id
+             WHERE t.thread_id = ?1 ORDER BY t.started_at DESC, t.rowid DESC LIMIT 1",
+            [thread_id], |row| row.get::<_, Option<String>>(0),
+        ).optional().map(Option::flatten).map_err(|e| e.to_string())
+    }
+
     pub fn list_turn_contexts(
         &self,
         thread_id: &str,

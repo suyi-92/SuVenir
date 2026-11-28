@@ -23,6 +23,9 @@ export default defineConfig({
             if (id.includes('lucide-react')) {
               return 'icons';
             }
+            if (/[/\\]node_modules[/\\](react|react-dom|scheduler)[/\\]/.test(id)) {
+              return 'react-runtime';
+            }
             return 'vendor';
           }
           if (id.includes('/SuKit/') || id.includes('\\SuKit\\')) {

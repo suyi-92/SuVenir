@@ -976,6 +976,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       anchoredToProviderUsage = true;
     }
 
+    let lastStepCacheHitPercent: number | undefined;
     let sessionInputTokens = 0;
     let sessionCacheReadTokens = 0;
     let sessionOutputTokens = 0;
@@ -983,10 +984,13 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
     let lastDurationMs: number | null = null;
     let lastOutputTokens: number | null = null;
     for (const it of t.items) {
+      if (it.kind === 'assistantMessage' && !it.streaming) lastStepCacheHitPercent = undefined;
       if (it.kind === 'assistantMessage' && it.usage) {
         const cacheRead = it.usage.cacheReadTokens ?? 0;
         const pTotal =
           it.usage.inputTokens + cacheRead + (it.usage.cacheWriteTokens ?? 0);
+        lastStepCacheHitPercent = it.usage.cacheReadTokens != null && pTotal > 0
+          ? Math.round((cacheRead / pTotal) * 100) : undefined;
         sessionInputTokens += pTotal;
         sessionCacheReadTokens += cacheRead;
         sessionOutputTokens += it.usage.outputTokens;
@@ -1009,6 +1013,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       activeMessageCount,
       hasCompactionSummary: Boolean(t.compactionSummary),
       anchoredToProviderUsage,
+      lastStepCacheHitPercent,
+      cacheStatusNote: lastStepCacheHitPercent ? '命中前缀缓存' : undefined,
       sessionInputTokens,
       sessionCacheReadTokens,
       sessionOutputTokens,

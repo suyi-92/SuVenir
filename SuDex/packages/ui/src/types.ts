@@ -306,6 +306,8 @@ export interface StepUsageStats {
 }
 
 export interface ContextUsage {
+  lastStepCacheHitPercent?: number | null;
+  cacheStatusNote?: string | null;
   estimatedTokens: number;
   contextWindow: number;
   usagePercent: number;

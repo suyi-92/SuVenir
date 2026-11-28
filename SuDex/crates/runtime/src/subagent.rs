@@ -599,15 +599,16 @@ impl SuDexRuntime {
 
             steps_used += 1;
             if let Some(ref u) = stream_res.usage {
-                total_input_tokens += u64::from(u.total_prompt_tokens());
-                total_cache_tokens += u64::from(u.cache_read_tokens);
-                total_output_tokens += u64::from(u.output_tokens);
+                total_input_tokens += u64::from(u.stats.total_prompt_tokens());
+                total_cache_tokens += u64::from(u.stats.cache_read_tokens);
+                total_output_tokens += u64::from(u.stats.output_tokens);
             }
 
             match stream_res.termination {
                 StreamTermination::Cancelled => {
                     return Err("用户已停止，子智能体已中断".into());
                 }
+                StreamTermination::OutputLimit => return Err("子任务输出达到长度上限".into()),
                 StreamTermination::Interrupted(reason) => {
                     return Err(format!("子智能体流式请求中断：{reason}"));
                 }
@@ -625,7 +626,7 @@ impl SuDexRuntime {
                 model_id: model_id.to_string(),
                 streaming: false,
                 interrupted: false,
-                usage: stream_res.usage,
+                usage: stream_res.usage.map(|u| u.stats),
                 created_at: now_millis(),
             });
 

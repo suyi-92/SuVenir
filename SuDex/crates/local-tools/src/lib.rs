@@ -1486,11 +1486,7 @@ impl ToolProvider for LocalCodingToolProvider {
         match info.root_path.as_deref() {
             Some(root) => {
                 let name = info.display_name.as_deref().unwrap_or(root);
-                let git_note = match (info.is_git_repo, info.git_branch.as_deref()) {
-                    (true, Some(b)) => format!("Git 仓库 · 分支 {b}"),
-                    (true, None) => "Git 仓库".to_string(),
-                    (false, _) => "普通目录".to_string(),
-                };
+                let git_note = if info.is_git_repo { "Git 仓库" } else { "普通目录" };
                 let sukit_note = if info.has_sukit_skill || info.has_sukit_checker {
                     "\n- 当前工程接入了 SuKit UI 体系：改动前端界面前请先调用 `sukit_context` 核对组件契约，完工后调用 `sukit_check` 确保 0 违例。"
                 } else {
@@ -1706,6 +1702,10 @@ impl ToolProvider for LocalCodingToolProvider {
                 }),
             },
         ]
+    }
+
+    fn workspace_git_branch(&self, root: &str) -> Option<String> {
+        detect_git_repo_and_branch(Path::new(root)).1
     }
 
     fn workspace_info(&self) -> WorkspaceInfo {

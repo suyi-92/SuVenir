@@ -501,6 +501,7 @@ test('P0 gateway compat presets, per-model capability overrides, pure-delta rAF 
   await expect(usagePopover).toBeVisible();
   await expect(usagePopover).toContainText('API 真值锚定');
   await expect(usagePopover).toContainText('KV 缓存命中');
+  await expect(usagePopover.getByTestId('sudex-step-cache')).toContainText('命中前缀缓存 · 命中率 80%');
   await expect(usagePopover).toContainText('80%');
   await page.keyboard.press('Escape');
   await expect(usagePopover).toHaveCount(0);

@@ -46,7 +46,22 @@ pub struct CompletedToolCall {
 pub enum StreamTermination {
     Completed,
     Cancelled,
+    OutputLimit,
     Interrupted(String),
+}
+
+#[derive(Debug, Default)]
+pub struct ProviderUsage {
+    pub stats: StepUsageStats,
+    cache_read_reported: bool,
+}
+
+impl ProviderUsage {
+    pub(crate) fn cache_hit_percent(&self) -> Option<u8> {
+        let total = u64::from(self.stats.total_prompt_tokens());
+        (self.cache_read_reported && total != 0)
+            .then(|| ((100 * u64::from(self.stats.cache_read_tokens) + total / 2) / total) as u8)
+    }
 }
 
 #[derive(Debug)]
@@ -56,10 +71,10 @@ pub struct ProviderStreamResult {
     pub tool_calls: Vec<CompletedToolCall>,
     pub continuation: ContinuationData,
     pub termination: StreamTermination,
-    pub usage: Option<StepUsageStats>,
+    pub usage: Option<ProviderUsage>,
 }
 
-pub(crate) fn parse_usage_json(protocol: WireProtocol, usage_val: &Value) -> Option<StepUsageStats> {
+pub(crate) fn parse_usage_json(protocol: WireProtocol, usage_val: &Value) -> Option<ProviderUsage> {
     let obj = usage_val.as_object()?;
     if obj.is_empty() {
         return None;
@@ -71,15 +86,16 @@ pub(crate) fn parse_usage_json(protocol: WireProtocol, usage_val: &Value) -> Opt
 
     match protocol {
         WireProtocol::OpenAiResponses => {
-            let total_in = u32_at(obj.get("input_tokens").or_else(|| obj.get("prompt_tokens")))
-                .unwrap_or(0);
+            let total_in =
+                u32_at(obj.get("input_tokens").or_else(|| obj.get("prompt_tokens"))).unwrap_or(0);
             let cache_read = u32_at(
                 usage_val
                     .pointer("/input_tokens_details/cached_tokens")
                     .or_else(|| usage_val.pointer("/prompt_tokens_details/cached_tokens"))
                     .or_else(|| obj.get("cache_read_input_tokens")),
-            )
-            .unwrap_or(0);
+            );
+            let cache_read_reported = cache_read.is_some();
+            let cache_read = cache_read.unwrap_or(0);
             let cache_write = u32_at(
                 usage_val
                     .pointer("/input_tokens_details/cache_write_tokens")
@@ -105,27 +121,31 @@ pub(crate) fn parse_usage_json(protocol: WireProtocol, usage_val: &Value) -> Opt
             if total_in == 0 && cache_read == 0 && cache_write == 0 && out == 0 && reasoning == 0 {
                 return None;
             }
-            Some(StepUsageStats {
-                input_tokens: uncached_in,
-                cache_read_tokens: cache_read,
-                cache_write_tokens: cache_write,
-                output_tokens: out,
-                reasoning_tokens: reasoning,
-                ttft_ms: None,
-                duration_ms: None,
+            Some(ProviderUsage {
+                cache_read_reported,
+                stats: StepUsageStats {
+                    input_tokens: uncached_in,
+                    cache_read_tokens: cache_read,
+                    cache_write_tokens: cache_write,
+                    output_tokens: out,
+                    reasoning_tokens: reasoning,
+                    ttft_ms: None,
+                    duration_ms: None,
+                },
             })
         }
         WireProtocol::OpenAiChatCompletions => {
-            let total_prompt = u32_at(obj.get("prompt_tokens").or_else(|| obj.get("input_tokens")))
-                .unwrap_or(0);
+            let total_prompt =
+                u32_at(obj.get("prompt_tokens").or_else(|| obj.get("input_tokens"))).unwrap_or(0);
             let cache_read = u32_at(
                 obj.get("prompt_cache_hit_tokens")
                     .or_else(|| usage_val.pointer("/prompt_tokens_details/cached_tokens"))
                     .or_else(|| usage_val.pointer("/input_tokens_details/cached_tokens"))
                     .or_else(|| obj.get("cached_tokens"))
                     .or_else(|| obj.get("cache_read_input_tokens")),
-            )
-            .unwrap_or(0);
+            );
+            let cache_read_reported = cache_read.is_some();
+            let cache_read = cache_read.unwrap_or(0);
             let cache_write = u32_at(
                 usage_val
                     .pointer("/prompt_tokens_details/cache_write_tokens")
@@ -153,82 +173,83 @@ pub(crate) fn parse_usage_json(protocol: WireProtocol, usage_val: &Value) -> Opt
             )
             .unwrap_or(0);
 
-            if uncached_in == 0
-                && cache_read == 0
-                && cache_write == 0
-                && out == 0
-                && reasoning == 0
+            if uncached_in == 0 && cache_read == 0 && cache_write == 0 && out == 0 && reasoning == 0
             {
                 return None;
             }
-            Some(StepUsageStats {
-                input_tokens: uncached_in,
-                cache_read_tokens: cache_read,
-                cache_write_tokens: cache_write,
-                output_tokens: out,
-                reasoning_tokens: reasoning,
-                ttft_ms: None,
-                duration_ms: None,
+            Some(ProviderUsage {
+                cache_read_reported,
+                stats: StepUsageStats {
+                    input_tokens: uncached_in,
+                    cache_read_tokens: cache_read,
+                    cache_write_tokens: cache_write,
+                    output_tokens: out,
+                    reasoning_tokens: reasoning,
+                    ttft_ms: None,
+                    duration_ms: None,
+                },
             })
         }
         WireProtocol::AnthropicMessages => {
             // Anthropic reports `input_tokens` already excluding `cache_read_input_tokens` and `cache_creation_input_tokens`.
             let uncached_in = u32_at(obj.get("input_tokens")).unwrap_or(0);
-            let cache_read = u32_at(obj.get("cache_read_input_tokens")).unwrap_or(0);
+            let cache_read = u32_at(obj.get("cache_read_input_tokens"));
+            let cache_read_reported = cache_read.is_some();
+            let cache_read = cache_read.unwrap_or(0);
             let cache_write = u32_at(obj.get("cache_creation_input_tokens")).unwrap_or(0);
             let out = u32_at(obj.get("output_tokens")).unwrap_or(0);
             let reasoning = u32_at(obj.get("reasoning_tokens")).unwrap_or(0);
 
-            if uncached_in == 0
-                && cache_read == 0
-                && cache_write == 0
-                && out == 0
-                && reasoning == 0
+            if uncached_in == 0 && cache_read == 0 && cache_write == 0 && out == 0 && reasoning == 0
             {
                 return None;
             }
-            Some(StepUsageStats {
-                input_tokens: uncached_in,
-                cache_read_tokens: cache_read,
-                cache_write_tokens: cache_write,
-                output_tokens: out,
-                reasoning_tokens: reasoning,
-                ttft_ms: None,
-                duration_ms: None,
+            Some(ProviderUsage {
+                cache_read_reported,
+                stats: StepUsageStats {
+                    input_tokens: uncached_in,
+                    cache_read_tokens: cache_read,
+                    cache_write_tokens: cache_write,
+                    output_tokens: out,
+                    reasoning_tokens: reasoning,
+                    ttft_ms: None,
+                    duration_ms: None,
+                },
             })
         }
     }
 }
 
-fn merge_step_usage(dst: &mut Option<StepUsageStats>, next: StepUsageStats) {
+fn merge_step_usage(dst: &mut Option<ProviderUsage>, next: ProviderUsage) {
     match dst {
         None => *dst = Some(next),
         Some(cur) => {
-            if next.input_tokens > 0 {
-                cur.input_tokens = next.input_tokens;
+            if next.stats.input_tokens > 0 {
+                cur.stats.input_tokens = next.stats.input_tokens;
             }
-            if next.cache_read_tokens > 0 {
-                cur.cache_read_tokens = next.cache_read_tokens;
+            if next.cache_read_reported {
+                cur.cache_read_reported = true;
+                cur.stats.cache_read_tokens = next.stats.cache_read_tokens;
             }
-            if next.cache_write_tokens > 0 {
-                cur.cache_write_tokens = next.cache_write_tokens;
+            if next.stats.cache_write_tokens > 0 {
+                cur.stats.cache_write_tokens = next.stats.cache_write_tokens;
             }
-            if next.output_tokens > 0 {
-                cur.output_tokens = next.output_tokens;
+            if next.stats.output_tokens > 0 {
+                cur.stats.output_tokens = next.stats.output_tokens;
             }
-            if next.reasoning_tokens > 0 {
-                cur.reasoning_tokens = next.reasoning_tokens;
+            if next.stats.reasoning_tokens > 0 {
+                cur.stats.reasoning_tokens = next.stats.reasoning_tokens;
             }
         }
     }
 }
 
 fn attach_timing_to_usage(
-    usage: Option<StepUsageStats>,
+    usage: Option<ProviderUsage>,
     started_at: Instant,
     first_token_at: Option<Instant>,
     has_output: bool,
-) -> Option<StepUsageStats> {
+) -> Option<ProviderUsage> {
     let duration_ms = started_at.elapsed().as_millis() as u64;
     let ttft_ms = first_token_at
         .map(|t| t.saturating_duration_since(started_at).as_millis() as u64)
@@ -236,14 +257,17 @@ fn attach_timing_to_usage(
 
     match usage {
         Some(mut u) => {
-            u.ttft_ms = ttft_ms;
-            u.duration_ms = Some(duration_ms);
+            u.stats.ttft_ms = ttft_ms;
+            u.stats.duration_ms = Some(duration_ms);
             Some(u)
         }
-        None if has_output => Some(StepUsageStats {
-            ttft_ms,
-            duration_ms: Some(duration_ms),
-            ..StepUsageStats::default()
+        None if has_output => Some(ProviderUsage {
+            cache_read_reported: false,
+            stats: StepUsageStats {
+                ttft_ms,
+                duration_ms: Some(duration_ms),
+                ..StepUsageStats::default()
+            },
         }),
         None => None,
     }
@@ -1399,6 +1423,7 @@ where
             if let Some(id) = val.get("id").and_then(Value::as_str) {
                 continuation.response_id = Some(id.to_string());
             }
+            let output_limit = val.pointer("/incomplete_details/reason").and_then(Value::as_str) == Some("max_output_tokens");
             let output_arr = val.get("output").and_then(Value::as_array)?;
             for item in output_arr {
                 match item.get("type").and_then(Value::as_str) {
@@ -1425,7 +1450,7 @@ where
                             on_reasoning_delta(&summary);
                         }
                     }
-                    Some("function_call") => {
+                    Some("function_call") if !output_limit => {
                         let call_id = item
                             .get("call_id")
                             .or_else(|| item.get("id"))
@@ -1469,9 +1494,11 @@ where
                         reasoning_text,
                         tool_calls: Vec::new(),
                         continuation: ContinuationData::default(),
-                        termination: StreamTermination::Interrupted(format!(
-                            "OpenAI Responses 非流式响应状态为 {st}"
-                        )),
+                        termination: if output_limit {
+                            StreamTermination::OutputLimit
+                        } else {
+                            StreamTermination::Interrupted(format!("OpenAI Responses 非流式响应状态为 {st}"))
+                        },
                         usage: parsed_usage,
                     }));
                 }
@@ -1517,9 +1544,11 @@ where
                         reasoning_text,
                         tool_calls: Vec::new(),
                         continuation: ContinuationData::default(),
-                        termination: StreamTermination::Interrupted(format!(
-                            "模型输出因 {fr} 截断或拦截，未完整收口的工具调用已安全丢弃"
-                        )),
+                        termination: if fr == "length" {
+                            StreamTermination::OutputLimit
+                        } else {
+                            StreamTermination::Interrupted(format!("模型输出因 {fr} 截断或拦截，未完整收口的工具调用已安全丢弃"))
+                        },
                         usage: parsed_usage,
                     }));
                 }
@@ -1644,9 +1673,11 @@ where
                         reasoning_text,
                         tool_calls: Vec::new(),
                         continuation: ContinuationData::default(),
-                        termination: StreamTermination::Interrupted(format!(
-                            "Claude 响应因 {sr} 截断或中止，未授权的工具调用已安全丢弃"
-                        )),
+                        termination: if sr == "max_tokens" {
+                            StreamTermination::OutputLimit
+                        } else {
+                            StreamTermination::Interrupted(format!("Claude 响应因 {sr} 截断或中止，未授权的工具调用已安全丢弃"))
+                        },
                         usage: parsed_usage,
                     }));
                 }
@@ -2262,7 +2293,7 @@ struct ProtocolStreamState {
     protocol: WireProtocol,
     started_at: Instant,
     first_token_at: Option<Instant>,
-    usage: Option<StepUsageStats>,
+    usage: Option<ProviderUsage>,
     full_text: String,
     reasoning_display_buf: String,
     saw_clean_end: bool,
@@ -2879,6 +2910,19 @@ impl ProtocolStreamState {
             };
         }
 
+        if self.responses_incomplete_reason.as_deref() == Some("max_output_tokens")
+            || self.chat_finish_reason.as_deref() == Some("length")
+            || self.anthropic_stop_reason.as_deref() == Some("max_tokens")
+        {
+            return ProviderStreamResult {
+                full_text: self.full_text,
+                reasoning_text,
+                tool_calls: Vec::new(),
+                continuation: ContinuationData::default(),
+                termination: StreamTermination::OutputLimit,
+                usage: attach_timing_to_usage(raw_usage, started_at, first_token_at, false),
+            };
+        }
         let mut tool_calls = Vec::new();
         let mut continuation = ContinuationData {
             response_id: self.response_id,
@@ -3504,11 +3548,11 @@ mod tests {
             }),
         )
         .unwrap();
-        assert_eq!(oai_u.input_tokens, 300);
-        assert_eq!(oai_u.cache_read_tokens, 900);
-        assert_eq!(oai_u.total_prompt_tokens(), 1200);
-        assert_eq!(oai_u.output_tokens, 250);
-        assert_eq!(oai_u.reasoning_tokens, 180);
+        assert_eq!(oai_u.stats.input_tokens, 300);
+        assert_eq!(oai_u.stats.cache_read_tokens, 900);
+        assert_eq!(oai_u.stats.total_prompt_tokens(), 1200);
+        assert_eq!(oai_u.stats.output_tokens, 250);
+        assert_eq!(oai_u.stats.reasoning_tokens, 180);
 
         // 2) DeepSeek Chat Completions (`prompt_cache_hit_tokens` + `prompt_cache_miss_tokens`)
         let ds_u = parse_usage_json(
@@ -3522,11 +3566,11 @@ mod tests {
             }),
         )
         .unwrap();
-        assert_eq!(ds_u.input_tokens, 512);
-        assert_eq!(ds_u.cache_read_tokens, 1536);
-        assert_eq!(ds_u.total_prompt_tokens(), 2048);
-        assert_eq!(ds_u.output_tokens, 320);
-        assert_eq!(ds_u.reasoning_tokens, 200);
+        assert_eq!(ds_u.stats.input_tokens, 512);
+        assert_eq!(ds_u.stats.cache_read_tokens, 1536);
+        assert_eq!(ds_u.stats.total_prompt_tokens(), 2048);
+        assert_eq!(ds_u.stats.output_tokens, 320);
+        assert_eq!(ds_u.stats.reasoning_tokens, 200);
 
         // 3) Anthropic Messages (`message_start` + `message_delta` merge)
         let mut ant_merged = parse_usage_json(
@@ -3545,11 +3589,11 @@ mod tests {
         .unwrap();
         merge_step_usage(&mut ant_merged, ant_delta);
         let ant_u = ant_merged.unwrap();
-        assert_eq!(ant_u.input_tokens, 120);
-        assert_eq!(ant_u.cache_read_tokens, 1800);
-        assert_eq!(ant_u.cache_write_tokens, 80);
-        assert_eq!(ant_u.total_prompt_tokens(), 2000);
-        assert_eq!(ant_u.output_tokens, 410);
+        assert_eq!(ant_u.stats.input_tokens, 120);
+        assert_eq!(ant_u.stats.cache_read_tokens, 1800);
+        assert_eq!(ant_u.stats.cache_write_tokens, 80);
+        assert_eq!(ant_u.stats.total_prompt_tokens(), 2000);
+        assert_eq!(ant_u.stats.output_tokens, 410);
     }
 
     #[tokio::test]
@@ -3658,12 +3702,12 @@ mod tests {
         assert_eq!(res.reasoning_text, "思考中");
         assert_eq!(streamed_text, "最终回答");
         let u = res.usage.expect("final SSE usage chunk must be captured");
-        assert_eq!(u.input_tokens, 200);
-        assert_eq!(u.cache_read_tokens, 800);
-        assert_eq!(u.output_tokens, 55);
-        assert_eq!(u.reasoning_tokens, 20);
-        assert!(u.ttft_ms.is_some());
-        assert!(u.duration_ms.is_some());
+        assert_eq!(u.stats.input_tokens, 200);
+        assert_eq!(u.stats.cache_read_tokens, 800);
+        assert_eq!(u.stats.output_tokens, 55);
+        assert_eq!(u.stats.reasoning_tokens, 20);
+        assert!(u.stats.ttft_ms.is_some());
+        assert!(u.stats.duration_ms.is_some());
 
         // Second call: verify idle watchdog interrupts hung stream cleanly
         let hung = stream_provider_response_with_options(

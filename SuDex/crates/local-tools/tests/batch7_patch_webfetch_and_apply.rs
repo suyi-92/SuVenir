@@ -103,6 +103,93 @@ async fn write_sse_final_text(mut stream: TcpStream, text: &str) {
 }
 
 #[tokio::test]
+async fn file_read_and_branch_drift_are_reported_once_in_the_next_input() {
+    let ws = tempfile::tempdir().unwrap();
+    std::fs::create_dir(ws.path().join(".git")).unwrap();
+    let head = ws.path().join(".git/HEAD");
+    let file = ws.path().join("read.txt");
+    std::fs::write(&head, "ref: refs/heads/main").unwrap();
+    std::fs::write(&file, "first").unwrap();
+    let rt = SuDexRuntime::open_in_memory(
+        Arc::new(MemorySecretStore::new()),
+        Some(Arc::new(LocalCodingToolProvider::new(Some(
+            ws.path().to_owned(),
+        )))),
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider = rt
+        .save_provider(SaveProviderInput {
+            id: Some("drift".into()),
+            name: "Drift".into(),
+            protocol: WireProtocol::OpenAiResponses,
+            endpoint: format!("http://{}/v1", listener.local_addr().unwrap()),
+            api_key: None,
+            clear_api_key: false,
+            models: vec![ModelOption {
+                id: "gpt-5.4".into(),
+                label: "GPT".into(),
+            }],
+            default_model: "gpt-5.4".into(),
+            capabilities: None,
+        })
+        .unwrap();
+    let thread = rt
+        .create_thread(CreateThreadInput {
+            provider_id: Some(provider.id),
+            workspace_root: Some(ws.path().display().to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let (_, initial) = read_http_req(&mut sock).await;
+        write_sse_tool_call(sock, "read", "file_read", &json!({"path":"./read.txt"})).await;
+        for step in 1..=4 {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let (_, req) = read_http_req(&mut sock).await;
+            assert_eq!(initial["instructions"], req["instructions"]);
+            assert_eq!(initial["tools"], req["tools"]);
+            let tail = req["input"].as_array().unwrap().last().unwrap().to_string();
+            assert_eq!(
+                tail.contains("[工作区状态变更：当前 Git 分支已切换为 topic]"),
+                step == 2
+            );
+            assert_eq!(tail.contains("[外部文件变更提示"), matches!(step, 2 | 4));
+            if matches!(step, 2 | 4) {
+                assert!(tail.contains("read.txt]"));
+            }
+            write_sse_final_text(sock, "done").await;
+        }
+    });
+    for turn in 0..4 {
+        if turn == 1 {
+            std::fs::write(&file, "changed").unwrap();
+            std::fs::write(&head, "ref: refs/heads/topic").unwrap();
+        }
+        if turn == 3 {
+            std::fs::remove_file(&file).unwrap();
+        }
+        let StartTurnOutcome::Started { turn, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: thread.id.clone(),
+                client_command_id: format!("drift-{turn}"),
+                text: "继续".into(),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!("expected started turn")
+        };
+        assert_eq!(
+            rt.wait_for_turn(&turn.id).await.unwrap().status,
+            TurnStatus::Completed
+        );
+    }
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn batch7_apply_patch_atomic_multi_file_add_fuzzy_update_move_delete_and_full_undo() {
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("ws_patch");

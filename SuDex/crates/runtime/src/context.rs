@@ -239,6 +239,8 @@ pub fn estimate_context_usage_for_route(
         effective_context_tokens,
         session_input_tokens,
         session_cache_read_tokens,
+        last_step_cache_hit_percent: None,
+        cache_status_note: None,
         session_output_tokens,
         last_ttft_ms,
         last_duration_ms,
@@ -532,6 +534,7 @@ struct NativeToolAction<'a> {
 
 #[derive(Debug, Clone)]
 enum LogicalStep<'a> {
+    RuntimeReminder(&'a str),
     User {
         text: String,
         images: Vec<CompiledImage>,
@@ -685,8 +688,12 @@ fn try_extract_native_action<'a>(
     ))
 }
 
+pub(crate) const STOP_REMINDER: &str = "[收口自动复验] ";
+pub(crate) const LENGTH_REMINDER: &str = "[输出长度复验] ";
+
 fn build_logical_steps<'a>(
     items: &[&'a ConversationItem],
+    current_turn_id: Option<&str>,
     active_segment_turn_ids: Option<&HashSet<String>>,
     turn_contexts: Option<&HashMap<String, String>>,
     compaction_summary: Option<&str>,
@@ -694,6 +701,11 @@ fn build_logical_steps<'a>(
     has_tools_defined: bool,
     strip_leading_non_user: bool,
 ) -> Vec<LogicalStep<'a>> {
+    let reminder = |item: &'a ConversationItem| match item {
+        ConversationItem::SystemNotice { turn_id: Some(id), text, .. }
+            if Some(id.as_str()) == current_turn_id && (text.starts_with(STOP_REMINDER) || text.starts_with(LENGTH_REMINDER)) => Some(text.as_str()),
+        _ => None,
+    };
     let last_switch_idx = items
         .iter()
         .rposition(|it| matches!(it, ConversationItem::ModelSwitch { .. }));
@@ -803,6 +815,7 @@ fn build_logical_steps<'a>(
                 let fold_spill = ordered_turns.len() > STALE_SPILL_FOLD_TURN_AGE
                     && !recent_spill_turns.contains(turn_id.as_str());
                 while lookahead < items.len() {
+                    if reminder(items[lookahead]).is_some() { break; }
                     if matches!(
                         items[lookahead],
                         ConversationItem::Approval { .. }
@@ -866,6 +879,7 @@ fn build_logical_steps<'a>(
                     let mut calls = vec![first_act];
                     let mut lookahead = idx + 1;
                     while lookahead < items.len() {
+                        if reminder(items[lookahead]).is_some() { break; }
                         if matches!(
                             items[lookahead],
                             ConversationItem::Approval { .. }
@@ -916,10 +930,15 @@ fn build_logical_steps<'a>(
                     idx += 1;
                 }
             }
+            item @ ConversationItem::SystemNotice { .. } => {
+                if let Some(text) = reminder(item) {
+                    steps.push(LogicalStep::RuntimeReminder(text));
+                }
+                idx += 1;
+            }
             ConversationItem::Approval { .. }
             | ConversationItem::UserInputRequest { .. }
-            | ConversationItem::ModelSwitch { .. }
-            | ConversationItem::SystemNotice { .. } => {
+            | ConversationItem::ModelSwitch { .. } => {
                 idx += 1;
             }
         }
@@ -1492,6 +1511,7 @@ fn compile_openai_responses(
 
     let steps = build_logical_steps(
         &item_refs,
+        current_turn_items.iter().find_map(ConversationItem::turn_id),
         active_segment_turn_ids,
         turn_contexts,
         compaction_summary,
@@ -1504,6 +1524,9 @@ fn compile_openai_responses(
     let mut reused = false;
     for step in steps {
         match step {
+            LogicalStep::RuntimeReminder(text) => {
+                push_responses_user_step(&mut input, text, &[]);
+            }
             LogicalStep::User { text, images } => {
                 push_responses_user_step(&mut input, &text, &images);
             }
@@ -1681,6 +1704,7 @@ fn compile_anthropic_messages(
         prior_items.iter().chain(current_turn_items.iter()).collect();
     let steps = build_logical_steps(
         &item_refs,
+        current_turn_items.iter().find_map(ConversationItem::turn_id),
         active_segment_turn_ids,
         turn_contexts,
         compaction_summary,
@@ -1694,6 +1718,9 @@ fn compile_anthropic_messages(
 
     for step in steps {
         match step {
+            LogicalStep::RuntimeReminder(text) => {
+                push_anthropic_block(&mut merged_messages, "user", vec![json!({"type":"text","text":text})]);
+            }
             LogicalStep::User { text, images } => {
                 let mut blocks: Vec<Value> = Vec::with_capacity(images.len() + 1);
                 if !text.trim().is_empty() {
@@ -2061,6 +2088,7 @@ fn compile_chat_completions(
         prior_items.iter().chain(current_turn_items.iter()).collect();
     let steps = build_logical_steps(
         &item_refs,
+        current_turn_items.iter().find_map(ConversationItem::turn_id),
         active_segment_turn_ids,
         turn_contexts,
         compaction_summary,
@@ -2091,6 +2119,9 @@ fn compile_chat_completions(
 
     for step in steps {
         match step {
+            LogicalStep::RuntimeReminder(text) => {
+                messages.push(json!({"role":"system","content":text}));
+            }
             LogicalStep::User { text, images } => {
                 if images.is_empty() {
                     if let Some(last) = messages.last_mut() {

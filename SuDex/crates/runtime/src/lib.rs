@@ -12,6 +12,7 @@ pub mod skills;
 pub mod spill;
 pub mod sse;
 pub mod subagent;
+mod thread_memory;
 pub mod tools;
 pub mod web_fetch;
 
@@ -331,6 +332,7 @@ impl ActiveTurnState {
 /// switching, approval gates, and turn teardown transitions execute atomically
 /// with zero lock inversion or TOCTOU gaps.
 struct RuntimeCoordState {
+    memory: HashMap<String, thread_memory::ThreadMemory>,
     store: HistoryStore,
     shared_providers: Option<SharedProvidersTracker>,
     edit_blobs: Arc<EditBlobStore>,
@@ -614,6 +616,10 @@ impl RuntimeCoordState {
         ));
         usage.effective_context_tokens =
             Some(resolved_caps.usable_context_tokens(context_window, effective_override.is_some()));
+        if let Some(memory) = self.memory.get(&snapshot.id) {
+            usage.last_step_cache_hit_percent = memory.cache_percent;
+            usage.cache_status_note = memory.cache_note.map(str::to_owned);
+        }
         snapshot.context_usage = Some(usage);
     }
 }
@@ -806,6 +812,7 @@ impl SuDexRuntime {
             running_turns: HashMap::new(),
             busy_threads: HashSet::new(),
             thread_approvals: HashSet::new(),
+            memory: HashMap::new(),
         };
         coord.init_shared_providers(secrets.as_ref())?;
 
@@ -2459,6 +2466,7 @@ impl SuDexRuntime {
                 .thread_approvals
                 .retain(|(tid, _, _)| tid != thread_id);
             guard.store.delete_thread(thread_id)?;
+            guard.memory.remove(thread_id);
             row_opt.and_then(|row| {
                 let wt = row.workspace_root?;
                 let br = row.worktree_branch?;
@@ -2821,7 +2829,7 @@ impl SuDexRuntime {
 
         // Determine the target thread's immutable workspace binding BEFORE resolving `@referenced_files`
         // so browsing/sending in Project B while Project A is running NEVER leaks or touches Project A!
-        let (thread_explicit_ws, global_ws_at_turn_start, global_ws_locked_by_other) = {
+        let (thread_explicit_ws, global_ws_at_turn_start, global_ws_locked_by_other, mut observed) = {
             let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
             let row_ws = guard
                 .store
@@ -2834,14 +2842,21 @@ impl SuDexRuntime {
                 .running_turns
                 .iter()
                 .any(|(tid, _)| tid != &input.thread_id && global_ws.is_some());
-            (row_ws, global_ws, locked_by_other)
+            let observed = guard.memory.get(&input.thread_id)
+                .map(|m| m.workspace.clone())
+                .unwrap_or_default();
+            (row_ws, global_ws, locked_by_other, observed)
         };
-        let turn_workspace_root: Option<String> = match thread_explicit_ws {
+        let turn_workspace_root: Option<String> = match thread_explicit_ws.clone() {
             Some(ws) => Some(ws),
             None if !global_ws_locked_by_other => global_ws_at_turn_start.clone(),
             None => None,
         };
 
+        let mut drift_sections = Vec::new();
+        if let Some(root) = thread_explicit_ws.as_deref() {
+            observed.refresh(self.tools.as_ref(), root, &mut drift_sections);
+        }
         let mut resolved_ref_paths: Vec<String> = Vec::with_capacity(clean_refs.len());
         let mut ref_context_blocks: Vec<String> =
             Vec::with_capacity(clean_refs.len() + saved_text_attachments.len() + 2);
@@ -2969,6 +2984,7 @@ impl SuDexRuntime {
                 .store
                 .get_thread_row(&input.thread_id)?
                 .ok_or_else(|| format!("未找到会话：{}", input.thread_id))?;
+            let previous_mode = row.approval_mode;
             if input.reasoning_effort.is_some() || input.approval_mode.is_some() {
                 row.reasoning_effort = input.reasoning_effort.unwrap_or(row.reasoning_effort);
                 row.approval_mode = input.approval_mode.unwrap_or(row.approval_mode);
@@ -3124,7 +3140,12 @@ impl SuDexRuntime {
                  - 请先使用只读工具（如 `workspace_list`、`workspace_search`、`file_read`）或并行调用 `delegate_subagent`（`explore` / `review`）核对真实代码与行号。\n\
                  - 若需求边界或方案路线存在关键取舍，请调用 `ask_user` 弹出结构化选项卡片请用户确认，并调用 `todo_write` 更新实施步骤清单。\n\
                  - 请给出清晰的实施方案（涉及文件、关键改动点、风险与验证方式），供用户确认后一键切换至执行模式落地。".into());
+            } else if previous_mode == ApprovalMode::PlanOnly || guard.store.last_turn_context(&row.id)?
+                .is_some_and(|ctx| ctx.lines().any(|l| l == "[当前会话模式：规划只读模式 (Plan Mode)]"))
+            {
+                turn_context_sections.push("[当前会话模式：已切换为执行模式 — 规划只读限制已解除，可按需修改文件并运行验证命令]".into());
             }
+            turn_context_sections.extend(drift_sections);
             turn_context_sections.extend(ref_context_blocks);
             let merged_ctx_opt = (!turn_context_sections.is_empty())
                 .then(|| turn_context_sections.join("\n\n"));
@@ -3176,6 +3197,7 @@ impl SuDexRuntime {
                 now_ms,
             )?;
 
+            guard.memory.entry(row.id.clone()).or_default().workspace = observed;
             let user_item_for_emit = user_item_for_db;
 
             let summary = guard
@@ -4219,8 +4241,16 @@ impl SuDexRuntime {
             ),
         )
         .await
-        .ok()?
-        .ok()?;
+        .ok()
+        .and_then(Result::ok);
+        if let Ok(mut guard) = self.state.lock() {
+            guard.memory.entry(row.id.clone()).or_default().record_request(
+                &compiled.body,
+                &row.active_segment_id,
+                res.as_ref().and_then(|r| r.usage.as_ref()),
+            );
+        }
+        let res = res?;
         (res.termination == StreamTermination::Completed
             && res.tool_calls.is_empty()
             && !res.full_text.trim().is_empty())
@@ -4486,6 +4516,7 @@ impl SuDexRuntime {
                 now_ms,
             )?;
 
+            guard.memory.entry(input.thread_id.to_owned()).or_default().compacted_segment = Some(new_segment_id.clone());
             let mut preview_snap = guard
                 .store
                 .load_snapshot(&input.thread_id, self.current_seq())?
@@ -4696,6 +4727,7 @@ impl SuDexRuntime {
                 .store
                 .update_turn_segment(active_turn_id, &new_segment_id);
 
+            guard.memory.entry(thread_id.to_owned()).or_default().compacted_segment = Some(new_segment_id.clone());
             let mut preview_snap = guard
                 .store
                 .load_snapshot(thread_id, self.current_seq())
@@ -5467,6 +5499,8 @@ impl SuDexRuntime {
         let mut last_verify: Option<(u64, bool, String)> = None;
         let mut action_seq = 0;
         let mut stop_gate_reminded = false;
+        let mut retried_output_limit = false;
+        let mut budget_call_id: Option<String> = None;
         let resolved_model_caps = sudex_protocol::resolve_model_capabilities(
             provider.protocol,
             &model_id,
@@ -5669,12 +5703,16 @@ impl SuDexRuntime {
                     }
                 }
 
+                let mut wire_items = std::borrow::Cow::Borrowed(current_turn_items.as_slice());
+                if let Some(id) = &budget_call_id {
+                    append_budget_hint(wire_items.to_mut(), id);
+                }
                 let mut compiled = compile_provider_request_full(
                     &provider,
                     &model_id,
                     &segment_id,
                     &prior_items,
-                    &current_turn_items,
+                    &wire_items,
                     &continuations,
                     effective_tool_specs,
                     Some(&seg_turns),
@@ -5788,6 +5826,16 @@ impl SuDexRuntime {
                     }
                 }
 
+                if let Ok(mut guard) = self.state.lock() {
+                    if let Some(memory) = guard.memory.get_mut(&thread_id) {
+                        memory.record_request(
+                            &compiled.body,
+                            &segment_id,
+                            candidate_outcome.as_ref().ok().and_then(|r| r.usage.as_ref()),
+                        );
+                    }
+                }
+
                 // 2. Reactive overflow self-healing: if upstream rejected the request due to context length
                 //    before any delta was streamed, compact once and retry this step seamlessly.
                 let nothing_streamed = live_text.lock().map_or(true, |g| g.is_empty())
@@ -5847,7 +5895,7 @@ impl SuDexRuntime {
                             model_id: model_id.clone(),
                             streaming: false,
                             interrupted: false,
-                            usage: res.usage,
+                            usage: res.usage.map(|u| u.stats),
                             created_at: assistant_created_at,
                         };
                         if let Ok(mut guard) = self.state.lock() {
@@ -5913,8 +5961,13 @@ impl SuDexRuntime {
                                     self.tools
                                         .inspect_workspace_file_sha256(turn_workspace_root.as_deref(), path)
                                 }) {
-                                    let feedback =
-                                        self.prompt_item(&turn_id, format!("[本轮收口校验] {reason}。请核对后继续。"));
+                                    let feedback = ConversationItem::SystemNotice {
+                                        id: self.next_id("item"),
+                                        turn_id: Some(turn_id.clone()),
+                                        tone: NoticeTone::Info,
+                                        text: format!("{}{reason}。请核对后继续。", context::STOP_REMINDER),
+                                        created_at: now_millis(),
+                                    };
                                     if let Ok(mut guard) = self.state.lock() {
                                         let _ = guard.store.upsert_item(&thread_id, &feedback);
                                     }
@@ -5955,6 +6008,9 @@ impl SuDexRuntime {
                         // (capped at MAX_PARALLEL_READONLY_TOOLS = 4) while preserving deterministic SQLite row order;
                         // mutating or approval-gated calls act as strict sequential barriers.
                         let total_tool_calls = res.tool_calls;
+                        if round + 2 == max_tool_rounds {
+                            budget_call_id = total_tool_calls.last().map(|tc| tc.call_id.clone());
+                        }
                         let can_peek_parallel_name = |name: &str| -> bool {
                             if name == "skill_read"
                                 || name == "tool_output_read"
@@ -6661,6 +6717,9 @@ impl SuDexRuntime {
                                                     created_at: entry.created_at,
                                                 };
                                                 if let Ok(mut guard) = rt_task.state.lock() {
+                                                    if let Some(m) = guard.memory.get_mut(&th_task) {
+                                                        m.workspace.observe_read(&done_action);
+                                                    }
                                                     if effective_op_id != entry.op_id {
                                                         let _ = guard
                                                             .store
@@ -7849,8 +7908,9 @@ impl SuDexRuntime {
                                             .take_edit_ledger_entries(&turn_id, &tc.call_id);
                                         Vec::new()
                                     };
+                                    let is_file_write = matches!(tc.name.as_str(), "file_edit" | "apply_patch");
                                     for rec in &recorded_edits {
-                                        if matches!(tc.name.as_str(), "file_edit" | "apply_patch") {
+                                        if is_file_write {
                                             turn_dirty_files.insert(
                                                 rec.file_path.clone(),
                                                 (
@@ -7959,6 +8019,17 @@ impl SuDexRuntime {
                                             let _ = guard.store.delete_operation(&op_id);
                                         }
                                         let _ = guard.store.upsert_item(&thread_id, &done_action);
+                                        if let Some(m) = guard.memory.get_mut(&thread_id) {
+                                            m.workspace.observe_read(&done_action);
+                                            if is_file_write {
+                                                for rec in &recorded_edits {
+                                                    m.workspace.observe(
+                                                        &rec.file_path,
+                                                        rec.existed_after.then(|| rec.new_sha256.clone()),
+                                                    );
+                                                }
+                                            }
+                                        }
                                         for rec in recorded_edits {
                                             let _ = guard.store.insert_file_change(&FileChangeRow {
                                                 id: self.next_id("fchg"),
@@ -8134,7 +8205,7 @@ impl SuDexRuntime {
                             model_id,
                             streaming: false,
                             interrupted: true,
-                            usage: res.usage,
+                            usage: res.usage.map(|u| u.stats),
                             created_at: assistant_created_at,
                         };
                         let mut updated_turn_opt = None;
@@ -8164,7 +8235,14 @@ impl SuDexRuntime {
                         }
                         break 'turn_loop;
                     }
-                    StreamTermination::Interrupted(reason) => {
+                    termination @ (StreamTermination::OutputLimit | StreamTermination::Interrupted(_)) => {
+                        let retry = termination == StreamTermination::OutputLimit && !retried_output_limit
+                            && round + 1 < max_tool_rounds && !*cancel_rx.borrow();
+                        let reason = match termination {
+                            StreamTermination::Interrupted(reason) => reason,
+                            _ if retry => format!("{}上一步达到输出长度上限，请拆小补丁或分段输出后重试。", context::LENGTH_REMINDER),
+                            _ => "上一步达到输出长度上限".into(),
+                        };
                         let partial_reasoning =
                             (!res.reasoning_text.trim().is_empty()).then_some(res.reasoning_text);
                         let interrupted_assistant = ConversationItem::AssistantMessage {
@@ -8172,11 +8250,11 @@ impl SuDexRuntime {
                             turn_id: turn_id.clone(),
                             text: res.full_text,
                             reasoning_text: partial_reasoning,
-                            provider_id: provider.id,
-                            model_id,
+                            provider_id: provider.id.clone(),
+                            model_id: model_id.clone(),
                             streaming: false,
                             interrupted: true,
-                            usage: res.usage,
+                            usage: res.usage.map(|u| u.stats),
                             created_at: assistant_created_at,
                         };
                         let notice = ConversationItem::SystemNotice {
@@ -8190,15 +8268,17 @@ impl SuDexRuntime {
                         if let Ok(mut guard) = self.state.lock() {
                             let _ = guard.store.upsert_item(&thread_id, &interrupted_assistant);
                             let _ = guard.store.upsert_item(&thread_id, &notice);
-                            updated_turn_opt = guard
-                                .store
-                                .update_turn(
-                                    &turn_id,
-                                    TurnStatus::Interrupted,
-                                    Some(&reason),
-                                    Some(now_millis()),
-                                )
-                                .ok();
+                            if !retry {
+                                updated_turn_opt = guard
+                                    .store
+                                    .update_turn(
+                                        &turn_id,
+                                        TurnStatus::Interrupted,
+                                        Some(&reason),
+                                        Some(now_millis()),
+                                    )
+                                    .ok();
+                            }
                         }
                         self.emit_event(
                             &thread_id,
@@ -8212,6 +8292,10 @@ impl SuDexRuntime {
                                 &thread_id,
                                 RuntimeEventPayload::TurnUpdated { turn: updated_turn },
                             );
+                        }
+                        if retry {
+                            retried_output_limit = true;
+                            continue 'turn_loop;
                         }
                         break 'turn_loop;
                     }
@@ -9149,10 +9233,7 @@ impl SuDexRuntime {
         {
             tool_specs.push(tool_output_read_spec());
         }
-        if (!tool_specs.is_empty()
-            || !enabled_mcp_servers.is_empty())
-            && !tool_specs.iter().any(|t| t.name == "todo_write")
-        {
+        if !tool_specs.iter().any(|t| t.name == "todo_write") {
             tool_specs.push(todo_write_spec());
         }
         if tool_specs
@@ -9162,16 +9243,10 @@ impl SuDexRuntime {
         {
             tool_specs.push(delegate_subagent_spec());
         }
-        if (!tool_specs.is_empty()
-            || !enabled_mcp_servers.is_empty())
-            && !tool_specs.iter().any(|t| t.name == "ask_user")
-        {
+        if !tool_specs.iter().any(|t| t.name == "ask_user") {
             tool_specs.push(ask_user_spec());
         }
-        if (!tool_specs.is_empty()
-            || !enabled_mcp_servers.is_empty())
-            && !tool_specs.iter().any(|t| t.name == "web_fetch")
-        {
+        if !tool_specs.iter().any(|t| t.name == "web_fetch") {
             tool_specs.push(web_fetch_spec());
         }
         if !enabled_skills.is_empty() && !tool_specs.iter().any(|t| t.name == "skill_read") {
@@ -9948,6 +10023,17 @@ fn hydrate_item_attachments(item: &mut ConversationItem, store: &AttachmentStore
 fn hydrate_snapshot_attachments(snapshot: &mut ThreadSnapshot, store: &AttachmentStore) {
     for item in &mut snapshot.items {
         hydrate_item_attachments(item, store);
+    }
+}
+
+fn append_budget_hint(items: &mut [ConversationItem], id: &str) {
+    for item in items.iter_mut().rev() {
+        if let ConversationItem::Action { tool_call_id, output_text, .. } = item {
+            if tool_call_id == id {
+                output_text.get_or_insert_with(String::new).push_str("\n[步数预算提示：本轮仅剩最后 1 次工具调用机会，请优先完成必要验证并收束给出明确结论]");
+                break;
+            }
+        }
     }
 }
 
@@ -11673,8 +11759,15 @@ mod tests {
                 );
                 sock.write_all(sse.as_bytes()).await.unwrap();
             }
-            // 2. Anthropic Messages with stop_reason: "max_tokens" and tool_use block
             {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let req = read_http_request(&mut sock).await;
+                assert!(req.body["messages"].to_string().contains(context::LENGTH_REMINDER));
+                write_sse_headers(&mut sock).await;
+                sock.write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n").await.unwrap();
+            }
+            // A second length limit ends the turn.
+            for _ in 0..2 {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let _ = read_http_request(&mut sock).await;
                 write_sse_headers(&mut sock).await;
@@ -11757,7 +11850,7 @@ mod tests {
         };
         assert_eq!(
             rt.wait_for_turn(&t1.id).await.unwrap().status,
-            TurnStatus::Interrupted
+            TurnStatus::Completed
         );
         assert_eq!(tool_counter.prepare_calls.load(Ordering::SeqCst), 0);
         assert_eq!(tool_counter.execute_calls.load(Ordering::SeqCst), 0);
@@ -14845,7 +14938,7 @@ mod tests {
 
         let srv_p = tokio::spawn(async move {
             // (a) `supports_tools = false` -> request MUST NOT contain `"tools"`!
-            {
+            for _ in 0..2 {
                 let (mut sock, _) = listener_p.accept().await.unwrap();
                 let req = read_http_request(&mut sock).await;
                 assert!(
@@ -15613,6 +15706,203 @@ mod tests {
         }
     }
 
+    fn r2_thread(
+        rt: &SuDexRuntime,
+        endpoint: String,
+        protocol: WireProtocol,
+        model: &str,
+        root: Option<&Path>,
+    ) -> ThreadSnapshot {
+        let provider = rt
+            .save_provider(SaveProviderInput {
+                id: Some("r2-loopback".into()),
+                name: "R2".into(),
+                protocol,
+                endpoint,
+                api_key: None,
+                clear_api_key: false,
+                capabilities: None,
+                models: vec![ModelOption {
+                    id: model.into(),
+                    label: model.into(),
+                }],
+                default_model: model.into(),
+            })
+            .unwrap();
+        rt.create_thread(CreateThreadInput {
+            provider_id: Some(provider.id),
+            model_id: Some(model.into()),
+            workspace_root: root.map(|p| p.display().to_string()),
+            approval_mode: Some(ApprovalMode::WorkspaceAuto),
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    async fn run_r2_turn(rt: &Arc<SuDexRuntime>, thread: &str) -> TurnStatus {
+        let StartTurnOutcome::Started { turn, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: thread.into(),
+                text: "验证本轮行为".into(),
+                client_command_id: "r2".into(),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!("expected a new turn")
+        };
+        tokio::time::timeout(Duration::from_secs(15), rt.wait_for_turn(&turn.id))
+            .await
+            .unwrap()
+            .unwrap()
+            .status
+    }
+
+    #[tokio::test]
+    async fn deepseek_stop_gate_replays_thinking_without_a_new_human_turn() {
+        let ws = tempfile::tempdir().unwrap();
+        let rt = SuDexRuntime::open_in_memory(
+            Arc::new(MemorySecretStore::new()),
+            Some(Arc::new(Batch3FsToolProvider::new(ws.path().to_owned()))),
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let thread = r2_thread(
+            &rt,
+            format!("http://{}/v1", listener.local_addr().unwrap()),
+            WireProtocol::OpenAiChatCompletions,
+            "deepseek-reasoner",
+            Some(ws.path()),
+        );
+        let server = tokio::spawn(async move {
+            for round in 0..3 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let req = read_http_request(&mut sock).await.body;
+                let messages = req["messages"].as_array().unwrap();
+                if round == 2 {
+                    assert_eq!(messages.iter().filter(|m| m["role"] == "user").count(), 1);
+                    let reminder = messages.last().unwrap();
+                    assert_eq!(reminder["role"], "system");
+                    assert!(reminder["content"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with(context::STOP_REMINDER));
+                    assert!(messages
+                        .iter()
+                        .any(|m| m["reasoning_content"] == "tool-step-thinking"));
+                    assert!(messages
+                        .iter()
+                        .any(|m| m["reasoning_content"] == "finish-thinking"));
+                }
+                let message = if round == 0 {
+                    let call = |id, name, args: Value| {
+                        json!({"id":id,"type":"function",
+                        "function":{"name":name,"arguments":args.to_string()}})
+                    };
+                    json!({"role":"assistant","reasoning_content":"tool-step-thinking","tool_calls":[
+                        call("e","file_edit",json!({"path":"a.txt","content":"saved"})),
+                        call("v","sukit_check",json!({"count":1}))]})
+                } else {
+                    json!({"role":"assistant","content":"done","reasoning_content":"finish-thinking"})
+                };
+                let reply = json!({"choices":[{"message":message,"finish_reason":if round==0 {"tool_calls"}else{"stop"}}],
+                    "usage":{"prompt_cache_hit_tokens":75,"prompt_cache_miss_tokens":25}}).to_string();
+                sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).as_bytes()).await.unwrap();
+            }
+        });
+        assert_eq!(run_r2_turn(&rt, &thread.id).await, TurnStatus::Completed);
+        server.await.unwrap();
+        let snap = rt.open_thread(&thread.id).unwrap();
+        assert_eq!(
+            snap.items
+                .iter()
+                .filter(|i| matches!(i, ConversationItem::UserMessage { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(snap.items.iter().filter(|i| matches!(i, ConversationItem::SystemNotice { turn_id: Some(_), text,.. } if text.starts_with(context::STOP_REMINDER))).count(),1);
+        let usage = snap.context_usage.unwrap();
+        assert_eq!(usage.last_step_cache_hit_percent, Some(75));
+        assert_eq!(usage.cache_status_note.as_deref(), Some("命中前缀缓存"));
+    }
+
+    #[tokio::test]
+    async fn responses_length_recovery_and_final_tool_budget_use_real_rounds() {
+        let rt = SuDexRuntime::open_in_memory(Arc::new(MemorySecretStore::new()), None).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let thread = r2_thread(
+            &rt,
+            format!("http://{}/v1", listener.local_addr().unwrap()),
+            WireProtocol::OpenAiResponses,
+            "gpt-5.4",
+            None,
+        );
+        let server = tokio::spawn(async move {
+            for round in 0..MAX_TOOL_ROUNDS {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let body = read_http_request(&mut sock).await.body;
+                let input = body["input"].as_array().unwrap();
+                let names: Vec<_> = body["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| t["name"].as_str().unwrap())
+                    .collect();
+                assert_eq!(names, ["todo_write", "ask_user", "web_fetch"]);
+                if round == 1 {
+                    assert!(input
+                        .last()
+                        .unwrap()
+                        .to_string()
+                        .contains(context::LENGTH_REMINDER));
+                    assert!(!input.iter().any(|i| i["call_id"] == "partial"));
+                }
+                let hints: Vec<_> = input
+                    .iter()
+                    .filter(|i| i.to_string().contains("[步数预算提示"))
+                    .collect();
+                let last = round + 1 == MAX_TOOL_ROUNDS;
+                if last {
+                    assert_eq!(hints.len(), 1);
+                    assert_eq!(hints[0]["type"], "function_call_output");
+                    assert_eq!(hints[0]["call_id"], format!("last-{}", round - 1));
+                } else {
+                    assert!(hints.is_empty());
+                }
+                let mut events = Vec::new();
+                if round == 0 {
+                    events.push(json!({"type":"response.output_item.added","item":{"id":"partial","call_id":"partial","type":"function_call","name":"todo_write","arguments":"{"}}));
+                    events.push(json!({"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}));
+                } else {
+                    if last {
+                        events.push(json!({"type":"response.output_text.delta","delta":"done"}));
+                    } else {
+                        for name in ["first", "last"] {
+                            let id = format!("{name}-{round}");
+                            events.push(json!({"type":"response.output_item.done","item":{"id":id,"call_id":id,
+                                "type":"function_call","name":"todo_write","arguments":"{\"todos\":[]}"}}));
+                        }
+                    }
+                    events.push(
+                        json!({"type":"response.completed","response":{"id":format!("r{round}")}}),
+                    );
+                }
+                write_sse_headers(&mut sock).await;
+                for event in events {
+                    sock.write_all(format!("data: {event}\n\n").as_bytes())
+                        .await
+                        .unwrap();
+                }
+            }
+        });
+        assert_eq!(run_r2_turn(&rt, &thread.id).await, TurnStatus::Completed);
+        server.await.unwrap();
+        let snap = rt.open_thread(&thread.id).unwrap();
+        assert!(!snap.items.iter().any(
+            |i| matches!(i, ConversationItem::Action { tool_call_id, .. } if tool_call_id == "partial")
+        ));
+    }
+
     #[test]
     fn dirty_gate_compares_only_written_paths_and_the_latest_check() {
         let mut dirty = BTreeMap::new();
@@ -15739,8 +16029,8 @@ mod tests {
                 snap.items
                     .iter()
                     .filter(|it| matches!(it,
-                ConversationItem::UserMessage { turn_id, text, .. } if turn_id == &turn.id
-                    && text.contains("验证未通过：sukit_check")))
+                ConversationItem::SystemNotice { turn_id: Some(turn_id), text, .. } if turn_id == &turn.id
+                    && text.starts_with("[收口自动复验] 验证未通过：sukit_check")))
                     .count(),
                 reminders
             );
@@ -15863,6 +16153,7 @@ mod tests {
             {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let req = read_http_request(&mut sock).await;
+                assert!(req.body["input"].to_string().contains("规划只读限制已解除"));
                 assert_eq!(plan_prefix, (req.body["instructions"].clone(), req.body["tools"].clone()));
                 write_sse_headers(&mut sock).await;
                 let sse = concat!(
@@ -15972,7 +16263,7 @@ mod tests {
             assert_eq!(rt1.wait_for_turn(&t2.id).await.unwrap().status, TurnStatus::Completed);
             for item in rt1.open_thread(&th.id).unwrap().items {
                 if let ConversationItem::UserMessage { text, .. } = item {
-                    assert!(!text.starts_with("[本轮收口校验]"), "{text}");
+                    assert!(!text.starts_with(context::STOP_REMINDER), "{text}");
                 }
             }
 
