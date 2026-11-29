@@ -3475,6 +3475,13 @@ export function SuDexPanel({
     ) => Promise<void>
   >(async () => {});
 
+  const fillWorkspaceCommand = React.useCallback((command: string) => {
+    setView('chat');
+    setDraft(command + ' ');
+    setComposerCursor(command.length + 1);
+    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('[data-testid="sudex-composer-input"]')?.focus());
+  }, [setView]);
+
   const executeSlashCommand = React.useCallback(
     async (cmdOrDef: string | SlashCommandDef, argText?: string) => {
       const def: SlashCommandDef =
@@ -3486,9 +3493,7 @@ export function SuDexPanel({
           : cmdOrDef;
       setSlashDismissed(false);
       if (def.workspaceCommand) {
-        setDraft(def.command + ' ');
-        setComposerCursor(def.command.length + 1);
-        requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('[data-testid="sudex-composer-input"]')?.focus());
+        fillWorkspaceCommand(def.command);
         return;
       }
       if (def.presetId && client.setActivePromptPreset) {
@@ -3516,7 +3521,7 @@ export function SuDexPanel({
         await handleNewThread();
       }
     },
-    [client, handleCompactThread, handleNewThread, slashMatches, toast],
+    [client, fillWorkspaceCommand, handleCompactThread, handleNewThread, slashMatches, toast],
   );
 
   const submitPrompt = React.useCallback(
@@ -6224,6 +6229,17 @@ export function SuDexPanel({
         onSelect: () => handleNewThread(),
       },
     ];
+    for (const command of skillsOverview?.commands ?? []) {
+      list.push({
+        id: 'workflow-' + command.name,
+        group: '工作流与斜杠命令',
+        label: '/' + command.name,
+        hint: command.description,
+        keywords: command.sourceLabel,
+        icon: <Sparkles size={14} strokeWidth={1.8} />,
+        onSelect: () => fillWorkspaceCommand('/' + command.name),
+      });
+    }
     if (client.isolateThreadWorktree && threadProjectRoot) {
       list.push({
         id: 'new-worktree-thread',
@@ -6441,6 +6457,8 @@ export function SuDexPanel({
     client.isolateThreadWorktree,
     client.renameThread,
     commandPaletteOpen,
+    fillWorkspaceCommand,
+    skillsOverview?.commands,
     compacting,
     effectiveReasoningEffort,
     enterDraftSession,

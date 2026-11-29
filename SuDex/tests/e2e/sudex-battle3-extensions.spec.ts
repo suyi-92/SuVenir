@@ -80,6 +80,20 @@ test('Battle 3 wide mode: dedicated Settings rail vs standalone Customize (Plugi
   await expect(meshToggle).not.toBeChecked();
   await assertZeroOverflow(page);
 
+  const commands = page.getByTestId('sudex-workspace-commands');
+  for (const text of ['/Fix-Issue', '项目 (.claude/commands)', '修复指定问题']) {
+    await expect(commands).toContainText(text);
+  }
+  await page.keyboard.press('Control+k');
+  const paletteInput = page.getByTestId('sudex-command-palette-input');
+  await paletteInput.fill('fix-issue');
+  await expect(page.getByTestId('sudex-command-palette')).toContainText('工作流与斜杠命令');
+  await paletteInput.press('Enter');
+  const commandDraft = page.getByTestId('sudex-composer-input');
+  await expect(commandDraft).toHaveValue('/Fix-Issue ');
+  await expect(commandDraft).toBeFocused();
+  await page.getByTestId('sudex-activity-skills').click();
+
   // 3. Standalone Customize -> Plugins (MCP): shows ONLY Plugins! Import from Codex (defaults disabled), test Streamable HTTP server, disable individual tool
   await page.getByTestId('sudex-customize-tab-mcp').click();
   await expect(page.getByTestId('sudex-mcp-tab-panel')).toBeVisible();

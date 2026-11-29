@@ -18,7 +18,7 @@ pub mod web_fetch;
 
 use crate::attachments::{AttachmentStore, MAX_ATTACHMENTS_PER_TURN};
 use crate::codex_import::{
-    default_codex_dir, parse_codex_config_dir, parse_codex_mcp_servers_from_dir,
+    default_codex_dir, parse_codex_config_dir, parse_local_mcp_sources,
 };
 use crate::context::{
     compile_provider_request_full, compute_portable_history_hash,
@@ -5516,6 +5516,7 @@ impl SuDexRuntime {
         let mut turn_dirty_files: BTreeMap<String, (Option<String>, u64)> = BTreeMap::new();
         let mut last_verify: Option<(u64, bool, String)> = None;
         let mut action_seq = 0;
+        let mut turn_bg_handles = Vec::<String>::new();
         let mut stop_gate_reminded = false;
         let mut retried_output_limit = false;
         let mut budget_call_id: Option<String> = None;
@@ -5976,10 +5977,15 @@ impl SuDexRuntime {
                                 continue 'turn_loop;
                             }
                             if !stop_gate_reminded && round + 1 < max_tool_rounds && !*cancel_rx.borrow() {
-                                if let Some(reason) = stop_gate_feedback(&turn_dirty_files, last_verify.as_ref(), |path| {
-                                    self.tools
-                                        .inspect_workspace_file_sha256(turn_workspace_root.as_deref(), path)
-                                }) {
+                                let dirty = stop_gate_feedback(&turn_dirty_files, last_verify.as_ref(), |path| {
+                                    self.tools.inspect_workspace_file_sha256(turn_workspace_root.as_deref(), path)
+                                });
+                                let background = background_stop_feedback(&turn_bg_handles, || {
+                                    self.tools.list_background_processes(turn_workspace_root.as_deref())
+                                });
+                                let reasons: Vec<_> = dirty.into_iter().chain(background).collect();
+                                if !reasons.is_empty() {
+                                    let reason = reasons.join("。");
                                     let feedback = ConversationItem::SystemNotice {
                                         id: self.next_id("item"),
                                         turn_id: Some(turn_id.clone()),
@@ -7616,6 +7622,19 @@ impl SuDexRuntime {
                                         }
                                     };
 
+                                    if matches!(tc.name.as_str(), "command_bg_start" | "command_bg_stop") {
+                                        let handle = exec_res.as_ref().ok()
+                                            .filter(|out| out.state == OperationState::Succeeded)
+                                            .and_then(|out| serde_json::from_str::<serde_json::Value>(&out.output_text).ok())
+                                            .and_then(|payload| payload["handleId"].as_str().map(str::to_owned));
+                                        if let Some(handle) = handle {
+                                            if tc.name == "command_bg_start" {
+                                                turn_bg_handles.push(handle);
+                                            } else {
+                                                turn_bg_handles.retain(|id| id != &handle);
+                                            }
+                                        }
+                                    }
                                     action_seq += 1;
                                     if matches!(tc.name.as_str(), "command_run" | "sukit_check")
                                         && exec_res.as_ref().map_or(true, |out| {
@@ -8951,13 +8970,16 @@ impl SuDexRuntime {
     }
 
     pub fn import_codex_mcp(&self) -> Result<ImportCodexMcpResult, String> {
-        let dir = default_codex_dir()
-            .ok_or_else(|| "无法定位当前用户主目录以读取 ~/.codex/config.toml".to_string())?;
-        self.import_codex_mcp_from_dir(&dir)
+        let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+        self.import_local_mcp(self.current_workspace_path().as_deref(), default_codex_dir().as_deref(), home.as_deref())
     }
 
     pub fn import_codex_mcp_from_dir(&self, codex_dir: &Path) -> Result<ImportCodexMcpResult, String> {
-        let parsed = parse_codex_mcp_servers_from_dir(codex_dir)?;
+        self.import_local_mcp(None, Some(codex_dir), None)
+    }
+
+    fn import_local_mcp(&self, workspace: Option<&Path>, codex_dir: Option<&Path>, home: Option<&Path>) -> Result<ImportCodexMcpResult, String> {
+        let parsed = parse_local_mcp_sources(workspace, codex_dir, home)?;
 
         let (imported_ids, imported_names, secrets_to_clear) = {
             let mut ext = self
@@ -8970,8 +8992,7 @@ impl SuDexRuntime {
                 let mut clear_secrets = Vec::new();
 
                 for item in &parsed.servers {
-                    // SECURITY REDLINE: All MCP servers imported from `~/.codex/config.toml`
-                    // MUST default to `enabled: false` and `AlwaysAsk` so nothing runs before review.
+                    // Imported servers stay disabled until reviewed, regardless of their source.
                     let record = McpServerRecord {
                         id: item.sudex_id.clone(),
                         name: item.name.clone(),
@@ -9019,7 +9040,7 @@ impl SuDexRuntime {
             format!("；{}", parsed.skipped_notices.join("；"))
         };
         let message = format!(
-            "已只读导入 {count} 个 Codex MCP Server（全部默认禁用，请核对配置后手动开启）：{}{skip_note}",
+            "已只读导入 {count} 个本地 MCP Server（全部默认禁用，请核对配置后手动开启）：{}{skip_note}",
             imported_names.join("、")
         );
 
@@ -10050,6 +10071,24 @@ fn sukit_report_passed(output: &str) -> Option<bool> {
 
 fn verification_passed(tool: &str, code: Option<i32>, output: &str) -> bool {
     code == Some(0) && (tool != "sukit_check" || sukit_report_passed(output) == Some(true))
+}
+
+fn background_stop_feedback(
+    handles: &[String],
+    list: impl FnOnce() -> Result<Vec<BackgroundProcessInfo>, String>,
+) -> Option<String> {
+    if handles.is_empty() {
+        return None;
+    }
+    let running: Vec<_> = list()
+        .ok()?
+        .into_iter()
+        .filter(|p| p.status == "running" && handles.contains(&p.handle_id))
+        .map(|p| p.handle_id)
+        .collect();
+    (!running.is_empty()).then(|| format!(
+        "本轮启动的后台进程仍在运行：{}。临时验证请调用 command_bg_stop 释放端口与句柄；若用户明确要求保留，请向用户说明", running.join("、")
+    ))
 }
 
 fn stop_gate_feedback(
@@ -13343,6 +13382,78 @@ mod tests {
         }
     }
 
+    #[test]
+    fn local_mcp_import_merges_sources_in_order_without_copying_credentials() {
+        let temp = tempfile::tempdir().unwrap();
+        let ws = temp.path().join("ws");
+        let home = temp.path().join("home");
+        let codex = home.join(".codex");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&codex).unwrap();
+        let ext_path = temp.path().join("extensions.json");
+        let rt = SuDexRuntime::open_in_memory_with_config(
+            SuDexRuntimeConfig {
+                extensions_path: Some(ext_path.clone()),
+                ..Default::default()
+            },
+            Arc::new(MemorySecretStore::new()),
+            None,
+        )
+        .unwrap();
+        let import = || rt.import_local_mcp(Some(&ws), Some(&codex), Some(&home));
+        assert!(import().unwrap_err().contains("未找到本地 MCP 配置"));
+        let project = ws.join(".mcp.json");
+        let claude = home.join(".claude.json");
+        let ws_bytes = br#"{"mcpServers":{
+            "docs":{"command":"workspace-docs","args":["--local"],"env":{"TOKEN":"PRIVATE-ENV"}},
+            "bad":{"command":"test","args":["a\tb"]},
+            "bad-url":{"url":"http://public.example/mcp"},
+            "bad-args":{"command":"unsafe","args":["ok",false]}
+        }}"#;
+        let home_bytes = br#"{"projects":{"ignored":"PRIVATE-OTHER"},"mcpServers":{
+            "docs":{"command":"home-docs"},
+            "remote":{"type":"streamable-http","url":"https://docs.example/mcp","headers":{"Authorization":"PRIVATE-HEADER"}},
+            "shared":{"url":"https://home.example/mcp"}
+        }}"#;
+        std::fs::write(&project, ws_bytes).unwrap();
+        std::fs::write(&claude, home_bytes).unwrap();
+        let result = import().unwrap();
+        assert_eq!(result.imported_count, 3);
+        assert_eq!(result.skipped_notices.len(), 3);
+        assert_eq!(std::fs::read(&project).unwrap(), ws_bytes);
+        assert_eq!(std::fs::read(&claude).unwrap(), home_bytes);
+        let saved = std::fs::read_to_string(&ext_path).unwrap();
+        for sensitive in ["PRIVATE-ENV", "PRIVATE-HEADER", "PRIVATE-OTHER"] {
+            assert!(!saved.contains(sensitive) && !result.message.contains(sensitive));
+        }
+        let records = rt.list_mcp_servers().unwrap();
+        assert!(records.iter().all(|s| !s.enabled
+            && s.approval_policy == McpApprovalPolicy::AlwaysAsk
+            && s.env.is_empty()));
+        let docs = records.iter().find(|s| s.id == "codex-docs").unwrap();
+        assert_eq!(docs.command.as_deref(), Some("workspace-docs"));
+        assert_eq!(docs.args, ["--local"]);
+        let remote = records.iter().find(|s| s.id == "codex-remote").unwrap();
+        assert_eq!(remote.transport, McpTransportKind::StreamableHttp);
+        assert_eq!(remote.endpoint.as_deref(), Some("https://docs.example/mcp"));
+
+        let toml = "[mcp_servers.docs]\ncommand = \"codex-docs\"\n[mcp_servers.shared]\ncommand = \"codex-shared\"\n";
+        std::fs::write(codex.join("config.toml"), toml).unwrap();
+        assert_eq!(import().unwrap().imported_count, 3);
+        let records = rt.list_mcp_servers().unwrap();
+        assert_eq!(records.len(), 3);
+        assert!(records
+            .iter()
+            .any(|s| s.command.as_deref() == Some("workspace-docs")));
+        assert!(records
+            .iter()
+            .any(|s| s.command.as_deref() == Some("codex-shared")));
+        assert_eq!(
+            std::fs::read(codex.join("config.toml")).unwrap(),
+            toml.as_bytes()
+        );
+    }
+
     #[tokio::test]
     async fn battle3_mcp_enforces_approval_even_in_workspace_auto_filters_disabled_tools_and_codex_import_defaults_disabled() {
         let ext_dir = tempfile::TempDir::new().unwrap();
@@ -16468,6 +16579,37 @@ mod tests {
         assert!(!snap.items.iter().any(
             |i| matches!(i, ConversationItem::Action { tool_call_id, .. } if tool_call_id == "partial")
         ));
+    }
+
+    #[test]
+    fn background_gate_lists_only_for_turn_handles_and_reports_only_running_ones() {
+        assert_eq!(
+            background_stop_feedback(&[], || panic!("unexpected process list")),
+            None
+        );
+        let process = |id: &str, status: &str| BackgroundProcessInfo {
+            handle_id: id.into(),
+            status: status.into(),
+            pid: 1,
+            label: None,
+            exit_code: None,
+            command: String::new(),
+            cwd: String::new(),
+            elapsed_ms: 0,
+            recent_output: String::new(),
+        };
+        let list = || {
+            Ok(vec![
+                process("old", "running"),
+                process("done", "exited"),
+                process("live", "running"),
+            ])
+        };
+        assert_eq!(background_stop_feedback(&["done".into()], list), None);
+        let feedback = background_stop_feedback(&["done".into(), "live".into()], list).unwrap();
+        assert!(
+            feedback.contains("live") && !feedback.contains("old") && !feedback.contains("done")
+        );
     }
 
     #[test]

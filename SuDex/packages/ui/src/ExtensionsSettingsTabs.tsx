@@ -349,6 +349,25 @@ export function SkillsSettingsTab({
           ) : null}
         </div>
 
+        {Boolean(overview?.commands?.length) && (
+          <div className="sudex-codex-section-block" data-testid="sudex-workspace-commands">
+            <div className="sudex-codex-section-heading">自定义斜杠命令</div>
+            <div className="sudex-codex-flat-list">
+              {overview?.commands?.map((command) => (
+                <div key={command.name} className="sudex-codex-plugin-row">
+                  <div className="sudex-codex-plugin-copy">
+                    <Inline gap={2} wrap>
+                      <strong>/{command.name}</strong>
+                      <Badge tone="neutral">{command.sourceLabel}</Badge>
+                    </Inline>
+                    <div className="sudex-codex-plugin-desc">{command.description}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {filteredSkills.length > 0 ? (
           <div className="sudex-codex-section-block">
             <div className="sudex-codex-section-heading">已扫描技能</div>
@@ -1075,10 +1094,10 @@ export function McpSettingsTab({
                 />
               </Tooltip>
               {client.importCodexMcp ? (
-                <Tooltip content="从本机 Codex 导入 MCP（默认禁用）" side="bottom">
+                <Tooltip content="从工作区 .mcp.json、Codex 和 Claude 配置导入 MCP（默认禁用）" side="bottom">
                   <IconButton
                     icon={<Download size={15} strokeWidth={1.75} />}
-                    label="从本机 Codex 导入"
+                    label="导入本地 MCP 配置"
                     variant="ghost"
                     size="sm"
                     loading={importing}
@@ -1119,7 +1138,7 @@ export function McpSettingsTab({
                   onClick={() => void handleImportCodexMcp()}
                   data-testid="sudex-mcp-import-codex-btn"
                 >
-                  从本机 Codex 导入（默认禁用）
+                  导入本地 MCP 配置（.mcp.json / Codex / Claude）
                 </Button>
               ) : null}
             </Inline>

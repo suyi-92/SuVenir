@@ -160,9 +160,8 @@ fn command_roots(
         .into_iter()
         .flat_map(|ws| [ws.join(".agents"), ws.join(".claude")])
         .map(|dir| (dir, SkillScope::Project));
-    let user = global
-        .iter()
-        .filter(|(path, _)| path.ends_with(".agents/skills") || path.ends_with(".claude/skills"))
+    let user = [".agents/skills", ".claude/skills"].into_iter()
+        .flat_map(|suffix| global.iter().filter(move |(path, _)| path.ends_with(suffix)))
         .filter_map(|(path, _)| Some((path.parent()?.to_owned(), SkillScope::Global)));
     project
         .chain(user)
@@ -202,14 +201,10 @@ pub(crate) fn list_commands(
     for (root, scope) in command_roots(workspace, global) {
         for entry in one_level_entries(&root) {
             let file = entry.path();
-            let Some(name) = file
-                .file_name()
-                .and_then(|s| s.to_str())
-                .and_then(|s| s.strip_suffix(".md"))
-            else {
-                continue;
-            };
-            if !is_command_name(name) || commands.contains_key(name) {
+            if !file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md")) { continue; }
+            let Some(name) = file.file_stem().and_then(|s| s.to_str()) else { continue };
+            let key = name.to_ascii_lowercase();
+            if !is_command_name(name) || commands.contains_key(&key) {
                 continue;
             }
             let Some(text) = read_command(&root, &file) else {
@@ -227,7 +222,7 @@ pub(crate) fn list_commands(
                 "全局"
             };
             commands.insert(
-                name.to_owned(),
+                key,
                 WorkspaceCommandInfo {
                     name: name.into(),
                     description,
@@ -253,9 +248,12 @@ pub(crate) fn command_context(
     if !is_command_name(name) {
         return None;
     }
-    let text = command_roots(workspace, global)
-        .into_iter()
-        .find_map(|(root, _)| read_command(&root, &root.join(format!("{name}.md"))))?;
+    let filename = format!("{name}.md");
+    let text = command_roots(workspace, global).into_iter().find_map(|(root, _)| {
+        one_level_entries(&root).into_iter()
+            .filter(|entry| entry.file_name().to_str().is_some_and(|n| n.eq_ignore_ascii_case(&filename)))
+            .find_map(|entry| read_command(&root, &entry.path()))
+    })?;
     let (_, _, body) = parse_frontmatter(&text, name);
     let args = args.trim();
     let mut block = format!(
@@ -1048,8 +1046,8 @@ mod tests {
         std::fs::create_dir_all(project.join("nested")).unwrap();
         std::fs::create_dir_all(&user).unwrap();
         for (path, body) in [
-            (project.join("run.md"), "project $ARGUMENTS"),
-            (user.join("run.md"), "global"),
+            (project.join("Fix-Issue.md"), "project $ARGUMENTS"),
+            (user.join("fix-issue.md"), "global"),
             (
                 user.join("explain.md"),
                 "---\r\ndescription: Explain\r\n---\r\nExplain here",
@@ -1071,20 +1069,21 @@ mod tests {
         let catalog = list_commands(Some(&ws), &global);
         assert_eq!(
             catalog.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
-            ["explain", "run"]
+            ["explain", "Fix-Issue"]
         );
         assert_eq!(catalog[0].scope, SkillScope::Global);
         assert_eq!(catalog[0].description, "Explain");
         assert_eq!(catalog[1].scope, SkillScope::Project);
         let context = |text| command_context(text, Some(&ws), &global);
         assert_eq!(
-            context("/run\t#42").as_deref(),
-            Some("[自定义工作流指令: /run]\nproject #42")
+            context("/fix-issue\t#42").as_deref(),
+            Some("[自定义工作流指令: /fix-issue]\nproject #42")
         );
         assert_eq!(
             context("/explain x").as_deref(),
             Some("[自定义工作流指令: /explain]\nExplain here\n\n用户输入参数：x")
         );
+        assert!(context("/FIX-ISSUE #43").unwrap().ends_with("project #43"));
         assert!(context("/explain").unwrap().ends_with("Explain here"));
         for prompt in ["/run-extra", "/../run", "/new", "/large", "regular /run"] {
             assert!(context(prompt).is_none());

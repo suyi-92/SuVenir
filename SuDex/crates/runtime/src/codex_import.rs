@@ -709,33 +709,206 @@ fn unescape_basic_toml(inner: &str) -> String {
     out
 }
 
-/// Strictly read-only import of `[mcp_servers.<id>]` tables from `~/.codex/config.toml`.
-/// Never executes any command and never writes/modifies files in `codex_dir`.
-/// Imported servers must be persisted with `enabled: false` by callers for explicit user review.
-pub fn parse_codex_mcp_servers_from_dir(codex_dir: &Path) -> Result<ParsedCodexMcpImport, String> {
-    let config_path = codex_dir.join("config.toml");
-    if !config_path.exists() {
-        return Err(format!(
-            "未找到本机 Codex 配置文件（{}），请确认已安装或配置过 Codex CLI",
-            config_path.display()
-        ));
+#[derive(Default, serde::Deserialize)]
+struct RawMcpSection {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    command: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    url: Option<String>,
+}
+
+impl ParsedCodexMcpImport {
+    fn add_server(&mut self, id: String, source: &str, section: RawMcpSection) {
+        match section.into_server(&id, source) {
+            Ok(server) => self.servers.push(server),
+            Err(reason) => {
+                let label = if id.chars().any(char::is_control) {
+                    source
+                } else {
+                    &id
+                };
+                self.skipped_notices
+                    .push(format!("已跳过 MCP「{label}」：{reason}"));
+            }
+        }
     }
+}
 
-    let raw_toml_owned = std::fs::read_to_string(&config_path)
-        .map_err(|e| format!("读取 Codex 配置文件失败（只读）：{e}"))?;
-    let raw_toml = raw_toml_owned
-        .strip_prefix('\u{FEFF}')
-        .unwrap_or(&raw_toml_owned);
+impl RawMcpSection {
+    fn into_server(self, id: &str, source: &str) -> Result<ParsedCodexMcpServer, String> {
+        if id.trim().is_empty()
+            || std::iter::once(id)
+                .chain(self.command.as_deref())
+                .chain(self.url.as_deref())
+                .chain(self.args.iter().map(String::as_str))
+                .any(|s| s.chars().any(char::is_control))
+        {
+            return Err("标识为空或配置中含控制字符".into());
+        }
+        let kind =
+            self.kind
+                .as_deref()
+                .unwrap_or(if self.url.is_some() { "http" } else { "stdio" });
+        let (transport, command, args, endpoint) = match kind {
+            "http" | "streamable-http" => {
+                let endpoint = validate_endpoint(self.url.as_deref().unwrap_or_default())?;
+                (
+                    McpTransportKind::StreamableHttp,
+                    None,
+                    Vec::new(),
+                    Some(endpoint.normalized),
+                )
+            }
+            "stdio" => {
+                let cmd = self
+                    .command
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or("缺少 command")?;
+                (McpTransportKind::Stdio, Some(cmd.into()), self.args, None)
+            }
+            _ => return Err("不支持的传输类型".into()),
+        };
+        Ok(ParsedCodexMcpServer {
+            raw_id: id.into(),
+            // Keep the existing import ID when an equivalent server moves between sources.
+            sudex_id: sanitize_mcp_server_id(&format!("codex-{id}")),
+            name: format!("{id} ({source})"),
+            transport,
+            command,
+            args,
+            endpoint,
+        })
+    }
+}
 
+fn read_mcp_config(path: &Path) -> std::io::Result<String> {
+    use std::io::{Error, ErrorKind, Read};
+    let invalid = || Error::new(ErrorKind::InvalidData, "MCP 配置须为普通非重解析点文件");
+    let entry = std::fs::symlink_metadata(path)?;
+    if !entry.is_file() {
+        return Err(invalid());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let mut file = options.open(path)?;
+    let meta = file.metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err(invalid());
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (entry.dev(), entry.ino()) != (meta.dev(), meta.ino()) {
+            return Err(invalid());
+        }
+    }
+    if !meta.is_file() {
+        return Err(invalid());
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
+}
+
+fn parse_json_mcp_servers(raw: &str, source: &str) -> Result<ParsedCodexMcpImport, String> {
+    #[derive(serde::Deserialize)]
+    struct Config {
+        #[serde(default, rename = "mcpServers")]
+        servers: BTreeMap<String, serde_json::Value>,
+    }
+    let config: Config = serde_json::from_str(raw).map_err(|_| "JSON 或 mcpServers 格式无效")?;
+    let mut parsed = ParsedCodexMcpImport::default();
+    for (id, value) in config.servers {
+        match serde_json::from_value(value) {
+            Ok(section) => parsed.add_server(id, source, section),
+            Err(_) => parsed
+                .skipped_notices
+                .push(format!("{source} 中的 MCP 条目字段类型无效：{id:?}")),
+        }
+    }
+    Ok(parsed)
+}
+
+pub(crate) fn parse_local_mcp_sources(
+    workspace: Option<&Path>,
+    codex_dir: Option<&Path>,
+    home: Option<&Path>,
+) -> Result<ParsedCodexMcpImport, String> {
+    let mut merged = ParsedCodexMcpImport::default();
+    let mut seen = std::collections::HashSet::new();
+    let mut found = false;
+    for (path, source) in [
+        (workspace.map(|p| p.join(".mcp.json")), ".mcp.json"),
+        (codex_dir.map(|p| p.join("config.toml")), "Codex"),
+        (home.map(|p| p.join(".claude.json")), "Claude"),
+    ] {
+        let Some(path) = path else { continue };
+        let result = match read_mcp_config(&path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => Err(err.to_string()),
+            Ok(raw) => {
+                let text = raw.trim_start_matches('\u{FEFF}');
+                if source == "Codex" {
+                    Ok(parse_codex_mcp_toml(text))
+                } else {
+                    parse_json_mcp_servers(text, source)
+                }
+            }
+        };
+        found = true;
+        match result {
+            Ok(parsed) => {
+                merged.servers.extend(
+                    parsed
+                        .servers
+                        .into_iter()
+                        .filter(|s| seen.insert(s.sudex_id.clone())),
+                );
+                merged.skipped_notices.extend(parsed.skipped_notices);
+            }
+            Err(reason) => merged
+                .skipped_notices
+                .push(format!("已跳过 {source} 配置：{reason}")),
+        }
+    }
+    if !found {
+        return Err(
+            "未找到本地 MCP 配置文件（工作区 .mcp.json、Codex config.toml 或 ~/.claude.json）"
+                .into(),
+        );
+    }
+    Ok(merged)
+}
+
+/// Read only the specified Codex configuration directory.
+pub fn parse_codex_mcp_servers_from_dir(codex_dir: &Path) -> Result<ParsedCodexMcpImport, String> {
+    let raw = read_mcp_config(&codex_dir.join("config.toml")).map_err(|e| e.to_string())?;
+    let parsed = parse_codex_mcp_toml(raw.trim_start_matches('\u{FEFF}'));
+    if !parsed.servers.is_empty() {
+        Ok(parsed)
+    } else if parsed.skipped_notices.is_empty() {
+        Err("Codex 配置文件中未发现 [mcp_servers.*] 配置项".into())
+    } else {
+        Err(parsed.skipped_notices.join("；"))
+    }
+}
+
+fn parse_codex_mcp_toml(raw_toml: &str) -> ParsedCodexMcpImport {
     const MAX_TOML_ARGS_ARRAY_BYTES: usize = 16 * 1024;
     const MAX_TOML_ARGS_ARRAY_LINES: usize = 100;
-
-    #[derive(Default)]
-    struct RawMcpSection {
-        command: Option<String>,
-        args: Vec<String>,
-        url: Option<String>,
-    }
 
     struct PendingArgsArray {
         sec_id: String,
@@ -891,77 +1064,13 @@ pub fn parse_codex_mcp_servers_from_dir(codex_dir: &Path) -> Result<ParsedCodexM
         }
     }
 
-    let mut servers = Vec::new();
-
-    for (raw_id, sec) in sections {
-        if malformed_sections.contains(&raw_id) {
-            continue;
-        }
-        let sudex_id = sanitize_mcp_server_id(&format!("codex-{raw_id}"));
-        let display_name = format!("{raw_id} (Codex)");
-
-        if let Some(raw_url) = sec
-            .url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            match validate_endpoint(raw_url) {
-                Ok(validated) => {
-                    servers.push(ParsedCodexMcpServer {
-                        raw_id,
-                        sudex_id,
-                        name: display_name,
-                        transport: McpTransportKind::StreamableHttp,
-                        command: None,
-                        args: Vec::new(),
-                        endpoint: Some(validated.normalized),
-                    });
-                }
-                Err(err) => {
-                    skipped_notices.push(format!("已跳过 MCP「{raw_id}」：{err}"));
-                }
-            }
-        } else if let Some(cmd) = sec
-            .command
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if cmd.contains(['\0', '\r', '\n'])
-                || sec.args.iter().any(|a| a.contains(['\0', '\r', '\n']))
-            {
-                skipped_notices.push(format!("已跳过 MCP「{raw_id}」：命令或参数包含非法控制字符"));
-                continue;
-            }
-            servers.push(ParsedCodexMcpServer {
-                raw_id,
-                sudex_id,
-                name: display_name,
-                transport: McpTransportKind::Stdio,
-                command: Some(cmd.to_string()),
-                args: sec.args,
-                endpoint: None,
-            });
-        } else {
-            skipped_notices.push(format!("已跳过 MCP「{raw_id}」：缺少 command 或 url 配置"));
+    let mut parsed = ParsedCodexMcpImport { servers: Vec::new(), skipped_notices };
+    for (id, section) in sections {
+        if !malformed_sections.contains(&id) {
+            parsed.add_server(id, "Codex", section);
         }
     }
-
-    if servers.is_empty() {
-        if !skipped_notices.is_empty() {
-            return Err(format!(
-                "Codex 配置中没有通过安全校验的可导入 MCP Server：{}",
-                skipped_notices.join("；")
-            ));
-        }
-        return Err("Codex 配置文件中未发现 `[mcp_servers.*]` 配置项".into());
-    }
-
-    Ok(ParsedCodexMcpImport {
-        servers,
-        skipped_notices,
-    })
+    parsed
 }
 
 fn is_toml_array_closed(raw: &str) -> bool {

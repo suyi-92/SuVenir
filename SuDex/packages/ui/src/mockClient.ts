@@ -433,11 +433,11 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
     return {
       skills,
       commands: ws ? [{
-        name: 'fix-issue',
+        name: 'Fix-Issue',
         description: '修复指定问题',
         scope: 'project',
         sourceLabel: '项目 (.claude/commands)',
-        filePath: `${ws}\\.claude\\commands\\fix-issue.md`,
+        filePath: `${ws}\\.claude\\commands\\Fix-Issue.md`,
       }] : [],
       projectRules,
       workspaceRoot: ws,
@@ -5840,7 +5840,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         importedServerIds: [id],
         importedServerNames: [imported.name],
         skippedNotices: [],
-        message: '已只读导入 1 个 Codex MCP Server（全部默认禁用，请核对配置后手动开启）：github-docs (Codex)',
+        message: '已只读导入 1 个本地 MCP Server（全部默认禁用，请核对配置后手动开启）：github-docs (Codex)',
       };
     },
 

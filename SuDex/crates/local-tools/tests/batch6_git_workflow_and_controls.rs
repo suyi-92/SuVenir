@@ -383,6 +383,11 @@ async fn slash_review_dollar_skill_prefix_allowlist_and_bg_process_controls_work
             let _ = read_http_json_body(&mut s3).await;
             write_sse_text_reply(&mut s3, "后台预览服务已启动。").await;
         }
+        let (mut s4, _) = listener.accept().await.unwrap();
+        let body = read_http_json_body(&mut s4).await;
+        let reminder = body["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap();
+        assert!(reminder.contains("[收口自动复验]") && reminder.contains("bg-1") && reminder.contains("command_bg_stop"));
+        write_sse_text_reply(&mut s4, "按要求保留后台预览服务 bg-1。").await;
     });
 
     let tools = Arc::new(LocalCodingToolProvider::new(Some(repo_dir.clone())));
@@ -498,7 +503,7 @@ async fn slash_review_dollar_skill_prefix_allowlist_and_bg_process_controls_work
         .start_turn(StartTurnInput {
             thread_id: thread.id.clone(),
             client_command_id: "cmd-bg-ui-2".into(),
-            text: "启动预览进程".into(),
+            text: "启动并保留后台预览进程".into(),
             ..Default::default()
         })
         .unwrap()
@@ -525,6 +530,9 @@ async fn slash_review_dollar_skill_prefix_allowlist_and_bg_process_controls_work
         })
         .unwrap();
     assert_eq!(runtime.wait_for_turn(&t2.id).await.unwrap().status, TurnStatus::Completed);
+    let snapshot = runtime.open_thread(&thread.id).unwrap();
+    assert_eq!(snapshot.items.iter().filter(|item| matches!(item, ConversationItem::SystemNotice { text, .. }
+        if text.starts_with("[收口自动复验]"))).count(), 1);
 
     // Wait briefly for `BG_LIVE_SERVER_UP` output to reach ring buffer
     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
