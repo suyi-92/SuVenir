@@ -1635,12 +1635,17 @@ where
                         if !th.is_empty() {
                             reasoning_text.push_str(&th);
                             on_reasoning_delta(&th);
-                            continuation
-                                .anthropic_thinking
-                                .push(AnthropicThinkingBlock {
-                                    thinking: th,
-                                    signature: sig,
-                                });
+                        }
+                        continuation.anthropic_thinking.push(AnthropicThinkingBlock::Signed {
+                            thinking: th,
+                            signature: sig,
+                        });
+                    }
+                    Some("redacted_thinking") => {
+                        if let Some(data) = block.get("data").and_then(Value::as_str) {
+                            continuation.anthropic_thinking.push(AnthropicThinkingBlock::Redacted {
+                                data: data.to_owned(),
+                            });
                         }
                     }
                     Some("tool_use") => {
@@ -2276,10 +2281,7 @@ struct PendingFunctionCall {
 
 enum AnthropicBlock {
     Text,
-    Thinking {
-        thinking: String,
-        signature: String,
-    },
+    Thinking(AnthropicThinkingBlock),
     ToolUse {
         id: String,
         name: String,
@@ -2660,11 +2662,21 @@ impl ProtocolStreamState {
                             }
                             self.anthropic_blocks.insert(
                                 idx,
-                                AnthropicBlock::Thinking {
+                                AnthropicBlock::Thinking(AnthropicThinkingBlock::Signed {
                                     thinking,
                                     signature,
-                                },
+                                }),
                             );
+                        }
+                        Some("redacted_thinking") => {
+                            if let Some(data) = cb.get("data").and_then(Value::as_str) {
+                                self.anthropic_blocks.insert(
+                                    idx,
+                                    AnthropicBlock::Thinking(AnthropicThinkingBlock::Redacted {
+                                        data: data.to_owned(),
+                                    }),
+                                );
+                            }
                         }
                         Some("tool_use") => {
                             self.mark_first_token();
@@ -2712,22 +2724,22 @@ impl ProtocolStreamState {
                         }
                         Some("thinking_delta") => {
                             if let Some(part) = delta.get("thinking").and_then(Value::as_str) {
-                                if !part.is_empty() {
-                                    self.mark_first_token();
-                                    self.reasoning_display_buf.push_str(part);
-                                    on_reasoning_delta(part);
-                                }
-                                if let Some(AnthropicBlock::Thinking { thinking, .. }) =
-                                    self.anthropic_blocks.get_mut(&idx)
-                                {
+                                if let Some(AnthropicBlock::Thinking(AnthropicThinkingBlock::Signed {
+                                    thinking, ..
+                                })) = self.anthropic_blocks.get_mut(&idx) {
                                     thinking.push_str(part);
+                                    if !part.is_empty() {
+                                        self.mark_first_token();
+                                        self.reasoning_display_buf.push_str(part);
+                                        on_reasoning_delta(part);
+                                    }
                                 }
                             }
                         }
                         Some("signature_delta") => {
-                            if let Some(AnthropicBlock::Thinking { signature, .. }) =
-                                self.anthropic_blocks.get_mut(&idx)
-                            {
+                            if let Some(AnthropicBlock::Thinking(AnthropicThinkingBlock::Signed {
+                                signature, ..
+                            })) = self.anthropic_blocks.get_mut(&idx) {
                                 if let Some(sig) = delta.get("signature").and_then(Value::as_str) {
                                     signature.push_str(sig);
                                 }
@@ -3014,19 +3026,7 @@ impl ProtocolStreamState {
                 for (_, block) in self.anthropic_blocks {
                     match block {
                         AnthropicBlock::Text => {}
-                        AnthropicBlock::Thinking {
-                            thinking,
-                            signature,
-                        } => {
-                            if !thinking.is_empty() {
-                                continuation
-                                    .anthropic_thinking
-                                    .push(AnthropicThinkingBlock {
-                                        thinking,
-                                        signature,
-                                    });
-                            }
-                        }
+                        AnthropicBlock::Thinking(block) => continuation.anthropic_thinking.push(block),
                         AnthropicBlock::ToolUse {
                             id,
                             name,

@@ -284,11 +284,24 @@ pub fn estimate_context_usage_for_route(
     }
 }
 
+/// Untagged to preserve the original {thinking, signature} records in provider_continuations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AnthropicThinkingBlock {
-    pub thinking: String,
-    pub signature: String,
+#[serde(untagged)]
+pub enum AnthropicThinkingBlock {
+    Signed { thinking: String, signature: String },
+    Redacted { data: String },
+}
+
+impl AnthropicThinkingBlock {
+    fn message_block(&self) -> Option<Value> {
+        match self {
+            Self::Signed { thinking, signature } if !signature.is_empty() => {
+                Some(json!({ "type": "thinking", "thinking": thinking, "signature": signature }))
+            }
+            Self::Redacted { data } => Some(json!({ "type": "redacted_thinking", "data": data })),
+            Self::Signed { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1734,6 +1747,17 @@ fn compile_anthropic_messages(
     );
 
     let mut reused = false;
+    let mut private_blocks = |item_id: Option<&str>| {
+        let blocks: Vec<_> = item_id
+            .and_then(|id| thinking_by_item.get(id))
+            .copied()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(AnthropicThinkingBlock::message_block)
+            .collect();
+        reused |= !blocks.is_empty();
+        blocks
+    };
     let mut merged_messages: Vec<(String, Vec<Value>)> = Vec::new();
 
     for step in steps {
@@ -1761,21 +1785,7 @@ fn compile_anthropic_messages(
                 }
             }
             LogicalStep::AssistantPlain { item_id, text } => {
-                let mut blocks = Vec::new();
-                if let Some(id) = item_id {
-                    if let Some(thinking_list) = thinking_by_item.get(id) {
-                        for tb in *thinking_list {
-                            if !tb.thinking.is_empty() && !tb.signature.is_empty() {
-                                blocks.push(json!({
-                                    "type": "thinking",
-                                    "thinking": tb.thinking,
-                                    "signature": tb.signature,
-                                }));
-                                reused = true;
-                            }
-                        }
-                    }
-                }
+                let mut blocks = private_blocks(item_id);
                 if !text.trim().is_empty() {
                     blocks.push(json!({ "type": "text", "text": text }));
                 }
@@ -1788,21 +1798,7 @@ fn compile_anthropic_messages(
                 text,
                 calls,
             } => {
-                let mut assistant_blocks = Vec::new();
-                if let Some(id) = item_id {
-                    if let Some(thinking_list) = thinking_by_item.get(id) {
-                        for tb in *thinking_list {
-                            if !tb.thinking.is_empty() && !tb.signature.is_empty() {
-                                assistant_blocks.push(json!({
-                                    "type": "thinking",
-                                    "thinking": tb.thinking,
-                                    "signature": tb.signature,
-                                }));
-                                reused = true;
-                            }
-                        }
-                    }
-                }
+                let mut assistant_blocks = private_blocks(item_id);
                 if !text.trim().is_empty() {
                     assistant_blocks.push(json!({ "type": "text", "text": text }));
                 }
@@ -3130,7 +3126,7 @@ mod tests {
             adapter_version: ADAPTER_VERSION.into(),
             history_prefix_hash: compute_portable_history_hash(&[]),
             data: ContinuationData {
-                anthropic_thinking: vec![AnthropicThinkingBlock {
+                anthropic_thinking: vec![AnthropicThinkingBlock::Signed {
                     thinking: "并行编辑两文件".into(),
                     signature: "sig_parallel_1".into(),
                 }],
@@ -3340,7 +3336,7 @@ mod tests {
             adapter_version: ADAPTER_VERSION.into(),
             history_prefix_hash: compute_portable_history_hash(&[]),
             data: ContinuationData {
-                anthropic_thinking: vec![AnthropicThinkingBlock {
+                anthropic_thinking: vec![AnthropicThinkingBlock::Signed {
                     thinking: "规划三文件传输".into(),
                     signature: "sig_async_1".into(),
                 }],

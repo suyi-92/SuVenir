@@ -255,6 +255,168 @@ async fn test_1_split_tcp_chunks_chinese_utf8_streaming_zero_garbled_chars() {
     assert!(!assistant_texts[0].contains('\u{FFFD}'));
 }
 
+#[test]
+fn legacy_anthropic_continuation_keeps_its_signed_block_shape() {
+    let legacy = json!({"thinking": " preserved\n", "signature": "sig+/="});
+    let stored: ContinuationData = serde_json::from_value(json!({
+        "anthropicThinking": [legacy]
+    }))
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(stored).unwrap()["anthropicThinking"],
+        json!([legacy])
+    );
+}
+
+#[tokio::test]
+async fn anthropic_replays_private_blocks_in_order_only_in_the_originating_segment() {
+    let rt = SuDexRuntime::open_in_memory(Arc::new(MemorySecretStore::new()), None).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let models = ["claude-sonnet-4-5", "claude-opus-4-5"];
+    let provider = rt
+        .save_provider(SaveProviderInput {
+            id: Some("private-blocks".into()),
+            name: "Claude mock".into(),
+            protocol: WireProtocol::AnthropicMessages,
+            endpoint: format!("http://{}/v1/messages", listener.local_addr().unwrap()),
+            api_key: None,
+            clear_api_key: false,
+            capabilities: None,
+            models: models
+                .iter()
+                .map(|m| ModelOption {
+                    id: (*m).into(),
+                    label: (*m).into(),
+                })
+                .collect(),
+            default_model: models[0].into(),
+        })
+        .unwrap();
+    let thread = rt
+        .create_thread(CreateThreadInput {
+            provider_id: Some(provider.id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let server = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for step in 0..4 {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            requests.push(read_http_request(&mut sock).await.body);
+            if step == 0 {
+                write_sse_headers(&mut sock).await;
+                for event in [
+                    json!({"type":"message_start","message":{"id":"msg1"}}),
+                    json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"先核对计划"}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig+/"}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"="}}),
+                    json!({"type":"content_block_stop","index":0}),
+                    json!({"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"streamCipher+/="}}),
+                    json!({"type":"content_block_stop","index":1}),
+                    json!({"type":"content_block_start","index":2,"content_block":{"type":"thinking","thinking":"","signature":"sigOnly"}}),
+                    json!({"type":"content_block_stop","index":2}),
+                    json!({"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"plan","name":"todo_write","input":{}}}),
+                    json!({"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"todos\":[]}"}}),
+                    json!({"type":"content_block_stop","index":3}),
+                    json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
+                    json!({"type":"message_stop"}),
+                ] {
+                    sock.write_all(format!("data: {event}\n\n").as_bytes())
+                        .await
+                        .unwrap();
+                }
+            } else {
+                let mut blocks = Vec::new();
+                if step == 1 {
+                    blocks.push(json!({"type":"redacted_thinking","data":"jsonCipher+/="}));
+                    blocks.push(
+                        json!({"type":"thinking","thinking":"计划已核对","signature":"sigJSON"}),
+                    );
+                }
+                blocks.push(json!({"type":"text","text":"已完成核对"}));
+                let body = json!({"type":"message","id":format!("msg{step}-end"),
+                    "role":"assistant","content":blocks,"stop_reason":"end_turn"})
+                .to_string();
+                sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            }
+        }
+        requests
+    });
+
+    assert_eq!(
+        run_mock_turn(&rt, &thread.id, "核对计划").await,
+        TurnStatus::Completed
+    );
+    let snapshot = rt.open_thread(&thread.id).unwrap();
+    let reasoning: Vec<_> = snapshot
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            ConversationItem::AssistantMessage { reasoning_text, .. } => reasoning_text.as_deref(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasoning, ["先核对计划", "计划已核对"]);
+    for cipher in ["streamCipher", "jsonCipher"] {
+        assert!(!serde_json::to_string(&snapshot.items)
+            .unwrap()
+            .contains(cipher));
+        assert!(rt.search_history(cipher).unwrap().hits.is_empty());
+    }
+    assert_eq!(
+        run_mock_turn(&rt, &thread.id, "在同一段继续").await,
+        TurnStatus::Completed
+    );
+    rt.select_model(SelectModelInput {
+        thread_id: thread.id.clone(),
+        provider_id: provider.id,
+        model_id: models[1].into(),
+        reasoning_effort: None,
+        approval_mode: None,
+    })
+    .unwrap();
+    assert_eq!(
+        run_mock_turn(&rt, &thread.id, "切换模型继续").await,
+        TurnStatus::Completed
+    );
+    let requests = server.await.unwrap();
+    let tool_step = &requests[1]["messages"][1]["content"];
+    assert_eq!(
+        tool_step,
+        &json!([
+            {"type":"thinking","thinking":"先核对计划","signature":"sig+/="},
+            {"type":"redacted_thinking","data":"streamCipher+/="},
+            {"type":"thinking","thinking":"","signature":"sigOnly"},
+            {"type":"tool_use","id":"plan","name":"todo_write","input":{"todos":[]}}
+        ])
+    );
+    assert_eq!(
+        requests[1]["messages"][2]["content"][0]["tool_use_id"],
+        "plan"
+    );
+    assert_eq!(
+        requests[2]["messages"][3]["content"],
+        json!([
+            {"type":"redacted_thinking","data":"jsonCipher+/="},
+            {"type":"thinking","thinking":"计划已核对","signature":"sigJSON"},
+            {"type":"text","text":"已完成核对"}
+        ])
+    );
+    let switched = requests[3].to_string();
+    assert!(switched.contains("已完成核对"));
+    for private in [
+        "streamCipher",
+        "jsonCipher",
+        "sig+/=",
+        "sigOnly",
+        "sigJSON",
+        "redacted_thinking",
+    ] {
+        assert!(!switched.contains(private));
+    }
+}
+
 #[tokio::test]
 async fn test_2_claude_gpt_deepseek_claude_cross_protocol_multi_turn_switching() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -952,7 +1114,7 @@ fn test_5_sqlite_chinese_short_and_long_queries_and_private_continuation_isolati
             data: ContinuationData {
                 response_id: Some("resp_secret_id".into()),
                 reasoning_items: Vec::new(),
-                anthropic_thinking: vec![crate::context::AnthropicThinkingBlock {
+                anthropic_thinking: vec![crate::context::AnthropicThinkingBlock::Signed {
                     thinking: "绝密内部签名推理琥珀词".into(),
                     signature: "sig_secret".into(),
                 }],
