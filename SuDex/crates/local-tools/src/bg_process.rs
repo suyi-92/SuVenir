@@ -310,11 +310,13 @@ impl BackgroundProcessRegistry {
                 {
                     g.job_guard = None;
                 }
-                g.status = match reason {
-                    EndReason::Normal(code) => BgProcessStatus::Exited(code.unwrap_or(-1)),
-                    EndReason::Stopped => BgProcessStatus::Stopped,
-                    EndReason::TimedOut => BgProcessStatus::TimedOut,
-                };
+                if g.status.is_running() {
+                    g.status = match reason {
+                        EndReason::Normal(code) => BgProcessStatus::Exited(code.unwrap_or(-1)),
+                        EndReason::Stopped => BgProcessStatus::Stopped,
+                        EndReason::TimedOut => BgProcessStatus::TimedOut,
+                    };
+                }
             }
             nt_sup.notify_waiters();
         });
@@ -574,35 +576,51 @@ impl BackgroundProcessRegistry {
         Ok(Self::snapshot_entry(&entry))
     }
 
-    pub fn shutdown_all(&self) {
-        let entries: Vec<Arc<BgHandleEntry>> = match self.handles.lock() {
-            Ok(mut guard) => {
-                let list = guard.values().cloned().collect();
-                guard.clear();
-                list
-            }
-            Err(_) => return,
+    pub fn shutdown_workspace(&self, workspace_root: &Path) -> usize {
+        let Ok(root) = workspace_root.canonicalize() else {
+            return 0;
         };
+        self.shutdown_matching(Some(&root))
+    }
+
+    pub fn shutdown_all(&self) {
+        self.shutdown_matching(None);
+    }
+
+    fn shutdown_matching(&self, workspace: Option<&Path>) -> usize {
+        let entries: Vec<_> = match self.handles.lock() {
+            Ok(mut handles) => handles
+                .extract_if(|_, entry| workspace.is_none_or(|root| entry.workspace_root == root))
+                .map(|(_, entry)| entry)
+                .collect(),
+            Err(_) => return 0,
+        };
+        let mut stopped = 0;
         for entry in entries {
             if let Ok(mut g) = entry.state.lock() {
-                if let Some(tx) = g.kill_tx.take() {
-                    let _ = tx.send(());
-                }
-                #[cfg(windows)]
-                if let Some(ref mut jg) = g.job_guard {
-                    let _ = jg.terminate_job_nonblocking();
-                    jg.close_handle();
-                }
-                #[cfg(windows)]
-                {
-                    g.job_guard = None;
-                }
                 if g.status.is_running() {
+                    stopped += 1;
+                    if let Some(tx) = g.kill_tx.take() {
+                        let _ = tx.send(());
+                    }
+                    #[cfg(windows)]
+                    if let Some(mut job) = g.job_guard.take() {
+                        let (_, fallback_pid) = job.terminate_job_nonblocking();
+                        job.close_handle();
+                        if let Some(pid) = fallback_pid {
+                            use std::os::windows::process::CommandExt;
+                            let _ = std::process::Command::new("taskkill.exe")
+                                .args(["/T", "/F", "/PID", &pid.to_string()])
+                                .creation_flags(CREATE_NO_WINDOW_FLAG)
+                                .output();
+                        }
+                    }
                     g.status = BgProcessStatus::Stopped;
                 }
             }
             entry.notify.notify_waiters();
         }
+        stopped
     }
 }
 

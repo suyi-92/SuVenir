@@ -2009,6 +2009,13 @@ impl ToolProvider for LocalCodingToolProvider {
         worktree_path: &str,
         branch_name: &str,
     ) -> Result<bool, String> {
+        if self
+            .bg_processes
+            .shutdown_workspace(Path::new(worktree_path.trim()))
+            > 0
+        {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
         cleanup_managed_worktree_impl(base_root, worktree_path, branch_name)
     }
 

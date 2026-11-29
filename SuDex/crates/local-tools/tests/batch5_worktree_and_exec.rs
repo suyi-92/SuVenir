@@ -212,7 +212,14 @@ async fn worktree_isolation_keeps_parent_repo_clean_and_cleans_up_unmodified_wor
                 }),
             )
         }
-        _ => sse_text_done("resp_wt_2", "已在独立 Worktree 内完成修改"),
+        2 => sse_text_done("resp_wt_2", "已在独立 Worktree 内完成修改"),
+        3 | 6 => sse_tool_call(
+            "resp_bg",
+            "call_bg",
+            "command_bg_start",
+            json!({"command": "Get-Location; Start-Sleep -Seconds 60"}),
+        ),
+        _ => sse_text_done("resp_keep_bg", "按要求保留后台进程"),
     })
     .await;
 
@@ -321,7 +328,82 @@ async fn worktree_isolation_keeps_parent_repo_clean_and_cleans_up_unmodified_wor
         .unwrap();
     let wt_b_path = th_b.workspace_root.clone().unwrap();
     assert!(Path::new(&wt_b_path).is_dir());
+    let base = rt
+        .create_thread(CreateThreadInput {
+            provider_id: Some(th_b.active_provider_id.clone()),
+            model_id: Some("gpt-5.2".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let start_bg = |id: String| {
+        let rt = Arc::clone(&rt);
+        async move {
+            let StartTurnOutcome::Started { turn, .. } = rt
+                .start_turn(StartTurnInput {
+                    thread_id: id.clone(),
+                    client_command_id: format!("start-{id}"),
+                    text: "启动并保留后台进程".into(),
+                    approval_mode: Some(ApprovalMode::FullAccess),
+                    ..Default::default()
+                })
+                .unwrap()
+            else {
+                panic!("expected started turn")
+            };
+            let done = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                rt.wait_for_turn(&turn.id),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(done.status, TurnStatus::Completed, "{:?}", done.error);
+            let mut processes = rt
+                .list_background_processes(sudex_protocol::WorkspaceScopeInput {
+                    thread_id: Some(id),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(processes.len(), 1);
+            let info = processes.pop().unwrap();
+            assert_eq!(info.status, "running");
+            info
+        }
+    };
+    let base_process = start_bg(base.id.clone()).await;
+    let wt_process = start_bg(th_b.id.clone()).await;
+    #[cfg(windows)]
+    let child_handle = unsafe {
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+        OpenProcess(PROCESS_SYNCHRONIZE, false, wt_process.pid).unwrap()
+    };
     rt.delete_thread(&th_b.id).unwrap();
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        let wait = WaitForSingleObject(child_handle, 2000);
+        CloseHandle(child_handle).unwrap();
+        assert_eq!(wait, WAIT_OBJECT_0, "Worktree process is still alive");
+    }
+    let remaining = rt
+        .list_background_processes(sudex_protocol::WorkspaceScopeInput {
+            thread_id: Some(base.id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(
+        (remaining[0].pid, remaining[0].status.as_str()),
+        (base_process.pid, "running")
+    );
+    rt.stop_background_process(sudex_protocol::StopBackgroundProcessInput {
+        thread_id: Some(base.id),
+        handle_id: base_process.handle_id,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
     assert!(
         !Path::new(&wt_b_path).exists(),
         "clean unmodified managed worktree should be removed automatically when its thread is deleted"

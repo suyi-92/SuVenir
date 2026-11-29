@@ -10,7 +10,7 @@ network-extras = ["reqwest/system-proxy", "reqwest/gzip", "reqwest/deflate"]
 [dependencies]
 sudex-protocol = { path = "../protocol" }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 tokio.workspace = true
 rusqlite.workspace = true
 reqwest.workspace = true

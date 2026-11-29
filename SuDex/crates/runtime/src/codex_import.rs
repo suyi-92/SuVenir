@@ -785,6 +785,8 @@ impl RawMcpSection {
     }
 }
 
+const MAX_MCP_CONFIG_FILE_BYTES: usize = 8 * 1024 * 1024;
+
 fn read_mcp_config(path: &Path) -> std::io::Result<String> {
     use std::io::{Error, ErrorKind, Read};
     let invalid = || Error::new(ErrorKind::InvalidData, "MCP 配置须为普通非重解析点文件");
@@ -799,7 +801,7 @@ fn read_mcp_config(path: &Path) -> std::io::Result<String> {
         use std::os::windows::fs::OpenOptionsExt;
         options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
     }
-    let mut file = options.open(path)?;
+    let file = options.open(path)?;
     let meta = file.metadata()?;
     #[cfg(windows)]
     {
@@ -818,25 +820,87 @@ fn read_mcp_config(path: &Path) -> std::io::Result<String> {
     if !meta.is_file() {
         return Err(invalid());
     }
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
-    Ok(text)
+    let mut bytes = Vec::new();
+    file.take(MAX_MCP_CONFIG_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_MCP_CONFIG_FILE_BYTES {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "MCP 配置文件超过 8 MiB 上限",
+        ));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| Error::new(ErrorKind::InvalidData, "MCP 配置文件不是 UTF-8"))
 }
 
-fn parse_json_mcp_servers(raw: &str, source: &str) -> Result<ParsedCodexMcpImport, String> {
+fn parse_json_mcp_servers(
+    raw: &str,
+    source: &str,
+    workspace: Option<&Path>,
+) -> Result<ParsedCodexMcpImport, String> {
+    use serde_json::value::RawValue;
+
     #[derive(serde::Deserialize)]
-    struct Config {
-        #[serde(default, rename = "mcpServers")]
-        servers: BTreeMap<String, serde_json::Value>,
+    struct Config<'a> {
+        #[serde(default, rename = "mcpServers", borrow)]
+        servers: Option<&'a RawValue>,
+        #[serde(default, borrow)]
+        projects: Option<&'a RawValue>,
     }
-    let config: Config = serde_json::from_str(raw).map_err(|_| "JSON 或 mcpServers 格式无效")?;
+
+    fn path_key(path: &Path) -> PathBuf {
+        #[cfg(windows)]
+        {
+            let path = path.to_string_lossy().replace('/', "\\");
+            crate::skills::strip_verbatim_prefix(Path::new(&path))
+                .to_lowercase()
+                .into()
+        }
+        #[cfg(not(windows))]
+        {
+            path.to_owned()
+        }
+    }
+
+    let config: Config = serde_json::from_str(raw).map_err(|_| "JSON 配置格式无效")?;
     let mut parsed = ParsedCodexMcpImport::default();
-    for (id, value) in config.servers {
-        match serde_json::from_value(value) {
-            Ok(section) => parsed.add_server(id, source, section),
+    let mut project_servers = None;
+    if let (Some(root), Some(projects)) =
+        (workspace.filter(|_| source == "Claude"), config.projects)
+    {
+        let key = path_key(root);
+        let selected = serde_json::from_str::<BTreeMap<String, &RawValue>>(projects.get())
+            .and_then(|projects| {
+                for (path, raw) in projects {
+                    if path_key(Path::new(&path)) == key {
+                        return serde_json::from_str::<Config>(raw.get()).map(Some);
+                    }
+                }
+                Ok(None)
+            });
+        match selected {
+            Ok(Some(project)) => project_servers = project.servers,
+            Ok(None) => {}
             Err(_) => parsed
                 .skipped_notices
-                .push(format!("{source} 中的 MCP 条目字段类型无效：{id:?}")),
+                .push("Claude 项目配置格式无效".into()),
+        }
+    }
+    for (label, servers) in [("Claude 项目", project_servers), (source, config.servers)] {
+        let Some(raw) = servers else { continue };
+        let Ok(entries) = serde_json::from_str::<BTreeMap<String, &RawValue>>(raw.get()) else {
+            parsed
+                .skipped_notices
+                .push(format!("{label} 的 mcpServers 格式无效"));
+            continue;
+        };
+        for (id, value) in entries {
+            match serde_json::from_str(value.get()) {
+                Ok(section) => parsed.add_server(id, label, section),
+                Err(_) => parsed
+                    .skipped_notices
+                    .push(format!("{label} 中的 MCP 条目字段类型无效：{id:?}")),
+            }
         }
     }
     Ok(parsed)
@@ -864,7 +928,7 @@ pub(crate) fn parse_local_mcp_sources(
                 if source == "Codex" {
                     Ok(parse_codex_mcp_toml(text))
                 } else {
-                    parse_json_mcp_servers(text, source)
+                    parse_json_mcp_servers(text, source, workspace)
                 }
             }
         };
@@ -889,6 +953,13 @@ pub(crate) fn parse_local_mcp_sources(
             "未找到本地 MCP 配置文件（工作区 .mcp.json、Codex config.toml 或 ~/.claude.json）"
                 .into(),
         );
+    }
+    if merged.servers.is_empty() {
+        return Err(if merged.skipped_notices.is_empty() {
+            "本地配置文件中未发现可导入的 MCP Server".into()
+        } else {
+            merged.skipped_notices.join("；")
+        });
     }
     Ok(merged)
 }
@@ -1168,6 +1239,71 @@ fn parse_toml_string_array(raw: &str) -> Option<Vec<String>> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn claude_project_servers_precede_global_and_exclude_unrelated_state() {
+        let home = TempDir::new().unwrap();
+        let ws = home.path().join("当前项目");
+        let key = ws.to_string_lossy();
+        #[cfg(windows)]
+        let key = key.replace('\\', "/").to_uppercase();
+        let config = serde_json::json!({
+            "projects": {
+                (format!("{key}/")): {
+                    "history": ["PRIVATE-HISTORY"],
+                    "mcpServers": {"shared": {"command":"project-tool","env":{"TOKEN":"PRIVATE-ENV"},
+                              "headers":{"Authorization":"PRIVATE-HEADER"}}}
+                },
+                "other": {"mcpServers":{"other":{"command":"unrelated"}}}
+            },
+            "mcpServers": {"shared":{"command":"global-tool"},"global":{"command":"keep"}}
+        });
+        let path = home.path().join(".claude.json");
+        let bytes = serde_json::to_vec(&config).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let parsed = parse_local_mcp_sources(Some(&ws), None, Some(home.path())).unwrap();
+        assert_eq!(parsed.servers.len(), 2);
+        let first = &parsed.servers[0];
+        assert_eq!(first.name, "shared (Claude 项目)");
+        assert_eq!(first.command.as_deref(), Some("project-tool"));
+        assert_eq!(parsed.servers[1].name, "global (Claude)");
+        assert!(!format!("{parsed:?}").contains("PRIVATE-"));
+        let unbound = parse_local_mcp_sources(None, None, Some(home.path())).unwrap();
+        assert!(unbound
+            .servers
+            .iter()
+            .any(|s| s.command.as_deref() == Some("global-tool")));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn empty_and_oversize_mcp_sources_report_why_or_keep_other_valid_sources() {
+        let home = TempDir::new().unwrap();
+        let path = home.path().join(".claude.json");
+        let parse = || parse_local_mcp_sources(None, None, Some(home.path()));
+        std::fs::write(&path, r#"{"projects":{}}"#).unwrap();
+        assert_eq!(
+            parse().unwrap_err(),
+            "本地配置文件中未发现可导入的 MCP Server"
+        );
+        let mut bytes = br#"{"mcpServers":{"valid":{"command":"valid"}}}"#.to_vec();
+        bytes.resize(MAX_MCP_CONFIG_FILE_BYTES, b' ');
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(parse().unwrap().servers.len(), 1);
+        bytes.push(0xff);
+        std::fs::write(&path, bytes).unwrap();
+        assert!(parse().unwrap_err().contains("8 MiB"));
+        std::fs::write(
+            home.path().join(".mcp.json"),
+            r#"{"mcpServers":{"only":{"command":"only"}}}"#,
+        )
+        .unwrap();
+        let merged = parse_local_mcp_sources(Some(home.path()), None, Some(home.path())).unwrap();
+        assert_eq!(merged.servers.len(), 1);
+        assert_eq!(merged.servers[0].raw_id, "only");
+        assert_eq!(merged.skipped_notices.len(), 1);
+        assert!(merged.skipped_notices[0].contains("8 MiB"));
+    }
 
     #[test]
     fn parses_codex_toml_and_auth_json_without_leaking_openai_key_across_providers() {
