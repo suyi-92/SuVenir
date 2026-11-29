@@ -384,10 +384,18 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
     },
   ];
 
-  function buildMockSkillsOverview(): SkillsOverview {
-    const ws = workspaceInfo.rootPath;
+  function mockProjectCatalog(ws: string) {
+    const project = formatWorkspaceShortLabel(ws).toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+    return project === 'sudex'
+      ? { command: 'Fix-Issue', skill: 'mesh-check', server: 'github-docs' }
+      : { command: `check-${project}`, skill: `${project}-check`, server: `${project}-docs` };
+  }
+
+  function buildMockSkillsOverview(scope?: WorkspaceScopeInput): SkillsOverview {
+    const { effectiveWs: ws } = resolveMockWorkspaceScope(scope?.threadId, scope?.workspaceRoot);
+    const project = ws ? mockProjectCatalog(ws) : null;
     const skills: SkillEntry[] = [];
-    if (ws) {
+    if (ws && project) {
       skills.push(
         {
           id: 'project:sukit-ui',
@@ -400,14 +408,14 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           enabled: !disabledSkillIds.has('project:sukit-ui'),
         },
         {
-          id: 'project:mesh-check',
-          name: 'mesh-check',
+          id: `project:${project.skill}`,
+          name: project.skill,
           description: '检查工作区网格算法与拓扑边界条件的项目级 Skill。',
           scope: 'project',
           sourceLabel: '项目 (.agents/skills)',
-          rootDir: `${ws}\\.agents\\skills\\mesh-check`,
-          skillFilePath: `${ws}\\.agents\\skills\\mesh-check\\SKILL.md`,
-          enabled: !disabledSkillIds.has('project:mesh-check'),
+          rootDir: `${ws}\\.agents\\skills\\${project.skill}`,
+          skillFilePath: `${ws}\\.agents\\skills\\${project.skill}\\SKILL.md`,
+          enabled: !disabledSkillIds.has(`project:${project.skill}`),
         },
       );
     }
@@ -432,26 +440,26 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       : [];
     return {
       skills,
-      commands: ws ? [{
-        name: 'Fix-Issue',
+      commands: project ? [{
+        name: project.command,
         description: '修复指定问题',
         scope: 'project',
         sourceLabel: '项目 (.claude/commands)',
-        filePath: `${ws}\\.claude\\commands\\Fix-Issue.md`,
+        filePath: `${ws}\\.claude\\commands\\${project.command}.md`,
       }] : [],
       projectRules,
       workspaceRoot: ws,
     };
   }
 
-  function buildMockPromptsOverview(): PromptsOverview {
+  function buildMockPromptsOverview(scope?: WorkspaceScopeInput): PromptsOverview {
     return {
       presets: [
         ...builtinPromptPresets.map((p) => ({ ...p })),
         ...customPromptPresets.map((p) => ({ ...p })),
       ],
       activePresetId: activePromptPresetId,
-      projectRules: buildMockSkillsOverview().projectRules,
+      projectRules: buildMockSkillsOverview(scope).projectRules,
     };
   }
 
@@ -1233,7 +1241,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       queuedPrompts: structuredClone(t.queuedPrompts),
     });
     for (const s of steers) {
-      const matchedSteerSkills = resolveMockSkillLabels(s.pinnedSkills, s.text);
+      const matchedSteerSkills = resolveMockSkillLabels(s.pinnedSkills, s.text, t.id);
       const steerCtxParts: string[] = [];
       if (s.contextLabel?.trim()) steerCtxParts.push(s.contextLabel.trim());
       if (matchedSteerSkills.length > 0) {
@@ -1480,6 +1488,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
   function resolveMockSkillLabels(
     pinnedSkills: string[] | undefined,
     promptText: string,
+    threadId: string,
   ): string[] {
     const inlineMatches = Array.from(promptText.matchAll(/(?:^|\s)\$([A-Za-z0-9_-]+)/g)).map(
       (m) => m[1]!,
@@ -1488,7 +1497,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       .map((s) => s.trim().replace(/^\$/, ''))
       .filter(Boolean);
     if (requested.length === 0) return [];
-    const enabled = buildMockSkillsOverview().skills.filter((s) => s.enabled);
+    const enabled = buildMockSkillsOverview({ threadId }).skills.filter((s) => s.enabled);
     const matched: string[] = [];
     for (const tok of requested) {
       const lower = tok.toLowerCase();
@@ -1916,7 +1925,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         t.hasLocalHistory = true;
       }
 
-      const matchedSkills = resolveMockSkillLabels(input.pinnedSkills, text);
+      const matchedSkills = resolveMockSkillLabels(input.pinnedSkills, text, t.id);
       const ctxParts: string[] = [];
       if (input.contextLabel?.trim()) {
         ctxParts.push(input.contextLabel.trim());
@@ -4864,10 +4873,14 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       return 'D:\\SuMeshing\\SuVenir\\SuTerm';
     },
 
-    async listWorkspaceFiles(query: string, limit = 20): Promise<string[]> {
+    async listWorkspaceFiles(query: string, limit = 20, scope?: WorkspaceScopeInput): Promise<string[]> {
       const needle = query.trim().replace(/\\/g, '/').toLowerCase();
       const maxOut = Math.min(30, Math.max(1, limit));
-      const matched = MOCK_WORKSPACE_FILES.filter((p) =>
+      const { effectiveWs } = resolveMockWorkspaceScope(scope?.threadId, scope?.workspaceRoot);
+      const files = effectiveWs
+        ? [...MOCK_WORKSPACE_FILES, `.claude/commands/${mockProjectCatalog(effectiveWs).command}.md`]
+        : MOCK_WORKSPACE_FILES;
+      const matched = files.filter((p) =>
         needle ? p.toLowerCase().includes(needle) : true,
       );
       matched.sort((a, b) => {
@@ -5600,21 +5613,21 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       };
     },
 
-    async listSkills(): Promise<SkillsOverview> {
-      return structuredClone(buildMockSkillsOverview());
+    async listSkills(scope?: WorkspaceScopeInput): Promise<SkillsOverview> {
+      return structuredClone(buildMockSkillsOverview(scope));
     },
 
-    async setSkillEnabled(skillId: string, enabled: boolean): Promise<SkillsOverview> {
+    async setSkillEnabled(skillId: string, enabled: boolean, scope?: WorkspaceScopeInput): Promise<SkillsOverview> {
       if (enabled) {
         disabledSkillIds.delete(skillId);
       } else {
         disabledSkillIds.add(skillId);
       }
-      return structuredClone(buildMockSkillsOverview());
+      return structuredClone(buildMockSkillsOverview(scope));
     },
 
-    async listPrompts(): Promise<PromptsOverview> {
-      return structuredClone(buildMockPromptsOverview());
+    async listPrompts(scope?: WorkspaceScopeInput): Promise<PromptsOverview> {
+      return structuredClone(buildMockPromptsOverview(scope));
     },
 
     async savePromptPreset(input: SavePromptPresetInput): Promise<PromptsOverview> {
@@ -5809,15 +5822,17 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       };
     },
 
-    async importCodexMcp(): Promise<ImportCodexMcpResult> {
-      const id = 'codex-github-docs';
+    async importCodexMcp(scope?: WorkspaceScopeInput): Promise<ImportCodexMcpResult> {
+      const { effectiveWs } = resolveMockWorkspaceScope(scope?.threadId, scope?.workspaceRoot);
+      const server = effectiveWs ? mockProjectCatalog(effectiveWs).server : 'github-docs';
+      const id = `codex-${server}`;
       const imported: McpServerProfile = {
         id,
-        name: 'github-docs (Codex)',
+        name: `${server} (${effectiveWs ? '.mcp.json' : 'Codex'})`,
         transport: 'stdio',
         enabled: false,
         command: 'npx',
-        args: ['-y', '@example/mcp-github-docs'],
+        args: ['-y', `@example/mcp-${server}`],
         envKeys: [],
         env: {},
         endpoint: null,
@@ -5840,7 +5855,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         importedServerIds: [id],
         importedServerNames: [imported.name],
         skippedNotices: [],
-        message: '已只读导入 1 个本地 MCP Server（全部默认禁用，请核对配置后手动开启）：github-docs (Codex)',
+        message: `已只读导入 1 个本地 MCP Server（全部默认禁用，请核对配置后手动开启）：${imported.name}`,
       };
     },
 

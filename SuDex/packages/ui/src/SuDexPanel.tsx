@@ -1811,33 +1811,46 @@ export function SuDexPanel({
     client.listSkills || client.listPrompts || client.listMcpServers,
   );
 
+  const threadWorkspaceRoot = snapshot?.workspaceRoot?.trim() || defaultWorkspaceRoot?.trim() || '';
+  const scope = React.useMemo(() => ({
+    threadId: snapshot?.id,
+    workspaceRoot: threadWorkspaceRoot || undefined,
+  }), [snapshot?.id, threadWorkspaceRoot]);
+  const currentScope = React.useRef(scope);
+  currentScope.current = scope;
+  const applySkillsOverview = React.useCallback((overview: SkillsOverview) => {
+    if (currentScope.current === scope) setSkillsOverview(overview);
+  }, [scope]);
+  const applyPromptPresets = React.useCallback((next: PromptsOverview) => {
+    setPromptsOverview((prev) => ({ ...next, projectRules: prev?.projectRules ?? [] }));
+  }, []);
+
   const refreshSkills = React.useCallback(
     async (options?: { throwOnError?: boolean }) => {
       if (!client.listSkills) return;
       setLoadingSkills(true);
       try {
-        const ov = await client.listSkills();
-        setSkillsOverview(ov);
+        applySkillsOverview(await client.listSkills(scope));
       } catch (err) {
         if (options?.throwOnError) {
           throw err;
         }
       } finally {
-        setLoadingSkills(false);
+        if (currentScope.current === scope) setLoadingSkills(false);
       }
     },
-    [client],
+    [client, scope, applySkillsOverview],
   );
 
   const refreshPrompts = React.useCallback(async () => {
     if (!client.listPrompts) return;
     try {
-      const ov = await client.listPrompts();
-      setPromptsOverview(ov);
+      const ov = await client.listPrompts(scope);
+      if (currentScope.current === scope) setPromptsOverview(ov);
     } catch {
       // Non-fatal
     }
-  }, [client]);
+  }, [client, scope]);
 
   const refreshMcpServers = React.useCallback(async (): Promise<McpServerProfile[]> => {
     if (!client.listMcpServers) return [];
@@ -1866,8 +1879,13 @@ export function SuDexPanel({
 
   React.useEffect(() => {
     if (!hasExtensionsTabs) return;
-    void refreshAllExtensions();
-  }, [defaultWorkspaceRoot, hasExtensionsTabs, refreshAllExtensions]);
+    setSkillsOverview(null);
+    setPromptsOverview(null);
+    void refreshSkills();
+    void refreshPrompts();
+  }, [hasExtensionsTabs, refreshSkills, refreshPrompts]);
+
+  React.useEffect(() => { void refreshMcpServers(); }, [refreshMcpServers]);
 
   React.useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -3393,14 +3411,12 @@ export function SuDexPanel({
   ]);
 
   React.useEffect(() => {
-    if (!mentionMatch || !client.listWorkspaceFiles) {
-      setMentionItems([]);
-      return;
-    }
+    setMentionItems([]);
+    if (!mentionMatch || !client.listWorkspaceFiles) return;
     let cancelled = false;
     const timer = setTimeout(() => {
       void client
-        .listWorkspaceFiles!(mentionMatch.query, 12)
+        .listWorkspaceFiles!(mentionMatch.query, 12, scope)
         .then((files) => {
           if (!cancelled) {
             setMentionItems(files);
@@ -3417,7 +3433,7 @@ export function SuDexPanel({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [client, mentionMatch?.query, Boolean(mentionMatch)]);
+  }, [client, scope, mentionMatch?.query, Boolean(mentionMatch)]);
 
   const mentionPopupOpen = Boolean(mentionMatch && mentionItems.length > 0);
 
@@ -3500,7 +3516,7 @@ export function SuDexPanel({
         setDraft('');
         try {
           const ov = await client.setActivePromptPreset(def.presetId);
-          setPromptsOverview(ov);
+          applyPromptPresets(ov);
           toast(`已启用系统提示词预设「${def.presetName ?? def.presetId}」`, {
             tone: 'positive',
           });
@@ -3521,7 +3537,7 @@ export function SuDexPanel({
         await handleNewThread();
       }
     },
-    [client, fillWorkspaceCommand, handleCompactThread, handleNewThread, slashMatches, toast],
+    [client, applyPromptPresets, fillWorkspaceCommand, handleCompactThread, handleNewThread, slashMatches, toast],
   );
 
   const submitPrompt = React.useCallback(
@@ -5803,7 +5819,6 @@ export function SuDexPanel({
 
   const isEmptyThread = !snapshot || snapshot.items.length === 0;
   const isEmptyHero = presentation === 'workspace' && isEmptyThread && !pendingConsent;
-  const threadWorkspaceRoot = snapshot?.workspaceRoot?.trim() || defaultWorkspaceRoot?.trim() || '';
   const threadProjectRoot =
     snapshot?.worktreeBaseRoot?.trim() || threadWorkspaceRoot;
   const threadWorkspaceTag = React.useMemo(() => {
@@ -9031,6 +9046,7 @@ export function SuDexPanel({
                 >
                   {customizeTab === 'mcp' && client.listMcpServers ? (
                     <LazyMcpSettingsTab
+                      scope={scope}
                       client={client}
                       servers={mcpServers}
                       onReload={refreshMcpServers}
@@ -9042,11 +9058,12 @@ export function SuDexPanel({
 
                   {customizeTab === 'skills' && client.listSkills ? (
                     <LazySkillsSettingsTab
+                      scope={scope}
                       client={client}
                       overview={skillsOverview}
                       loading={loadingSkills}
                       onReload={() => refreshSkills({ throwOnError: true })}
-                      onOverviewChange={setSkillsOverview}
+                      onOverviewChange={applySkillsOverview}
                       flatStage
                     />
                   ) : null}
@@ -9083,8 +9100,7 @@ export function SuDexPanel({
             effectiveReasoningEffort={effectiveReasoningEffort}
             allowedReasoningOptions={allowedReasoningOptions}
             onSelectReasoningEffort={handleSelectReasoningEffort}
-            threadWorkspaceRoot={threadWorkspaceRoot}
-            activeThreadId={snapshot?.id ?? null}
+            scope={scope}
             onRequestWorkspacePicker={onRequestWorkspacePicker}
             activeProvider={activeProvider}
             currentModelDisplay={currentModelDisplay}
@@ -9093,10 +9109,10 @@ export function SuDexPanel({
             skillsOverview={skillsOverview}
             loadingSkills={loadingSkills}
             onReloadSkills={refreshSkills}
-            onSkillsOverviewChange={setSkillsOverview}
+            onSkillsOverviewChange={applySkillsOverview}
             promptsOverview={promptsOverview}
             onReloadPrompts={refreshPrompts}
-            onPromptsOverviewChange={setPromptsOverview}
+            onPromptsOverviewChange={applyPromptPresets}
             mcpServers={mcpServers}
             onReloadMcpServers={refreshMcpServers}
             providers={providers}

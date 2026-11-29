@@ -253,3 +253,38 @@ test('Battle 2 failed turn retry preserves original @file & image without mixing
   await expect(page.getByTestId('sudex-ref-file-chip').first()).toContainText('context.rs');
   await assertZeroOverflow(page);
 });
+
+test('切换项目会话时，文件与斜杠补全跟随会话，即使另一项目仍在等待审批', async ({ page }) => {
+  await page.setViewportSize({ width: 1320, height: 840 });
+  await page.goto('/?mock=1&streamDelay=10&workspace=D%3A%5Cfixtures%5CProjectA');
+  await page.getByTestId('sudex-new-thread-btn').click();
+  const input = page.getByTestId('sudex-composer-input');
+  async function checkCatalog(command: string, other: string) {
+    await input.fill('@.claude/commands/');
+    const mentions = page.getByTestId('sudex-mention-popup');
+    await expect(mentions).toContainText(`${command}.md`);
+    await expect(mentions).not.toContainText(`${other}.md`);
+    await input.fill('/');
+    await expect(page.getByTestId(`sudex-slash-item-${command}`)).toBeVisible();
+    await expect(page.getByTestId(`sudex-slash-item-${other}`)).toHaveCount(0);
+  }
+
+  await checkCatalog('check-projecta', 'Fix-Issue');
+  await input.fill('[coding] 保持项目 A 的审批等待');
+  await page.getByTestId('sudex-send-btn').click();
+  await expect(page.getByTestId('sudex-approval-card')).toBeVisible();
+  await page.getByTestId('sudex-rail-thread-thread-seed-lock').click();
+  await expect(page.locator('.sudex-header-breadcrumb-ws')).toHaveText('SuDex');
+  await checkCatalog('Fix-Issue', 'check-projecta');
+  await expect(page.locator('section.sudex-rail-group[data-active-workspace="true"]'))
+    .toHaveAttribute('data-workspace-label', 'ProjectA');
+
+  await page.getByTestId('sudex-activity-skills').click();
+  const toggle = page.getByTestId('sudex-skill-row-project:mesh-check').getByRole('switch');
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await expect(page.getByTestId('sudex-workspace-commands')).toContainText('/Fix-Issue');
+  await page.getByTestId('sudex-customize-tab-mcp').click();
+  await page.getByTestId('sudex-mcp-import-codex-btn').click();
+  await expect(page.getByTestId('sudex-mcp-server-row-codex-github-docs')).toContainText('已禁用');
+});

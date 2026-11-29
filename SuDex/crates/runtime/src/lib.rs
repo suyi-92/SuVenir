@@ -1014,7 +1014,17 @@ impl SuDexRuntime {
     }
 
     pub fn list_workspace_files(&self, query: &str, limit: usize) -> Result<Vec<String>, String> {
-        self.tools.list_workspace_files(query, limit)
+        self.list_workspace_files_in_scope(query, limit, None)
+    }
+
+    pub fn list_workspace_files_in_scope(
+        &self,
+        query: &str,
+        limit: usize,
+        scope: Option<WorkspaceScopeInput>,
+    ) -> Result<Vec<String>, String> {
+        let root = self.workspace_root_for_scope(scope)?;
+        self.tools.list_workspace_files_in(root.as_deref(), query, limit)
     }
 
     pub fn set_workspace(&self, input: SetWorkspaceInput) -> Result<WorkspaceInfo, String> {
@@ -1975,6 +1985,15 @@ impl SuDexRuntime {
         );
         snapshot.latest_seq = ev.seq;
         Ok(snapshot)
+    }
+
+    fn workspace_root_for_scope(&self, scope: Option<WorkspaceScopeInput>) -> Result<Option<String>, String> {
+        let scope = scope.unwrap_or_default();
+        if let Some(root) = scope.workspace_root.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return Ok(Some(root.to_owned()));
+        }
+        self.resolve_scope_workspace_and_worktree(scope.thread_id.as_deref(), None)
+            .map(|(root, _, _)| root)
     }
 
     fn resolve_scope_workspace_and_worktree(
@@ -8495,14 +8514,21 @@ impl SuDexRuntime {
         )
     }
 
-    fn skills_overview(&self, disabled_ids: &[String]) -> SkillsOverview {
-        let ws = self.current_workspace_path();
-        let mut overview = scan_skills_and_rules(ws.as_deref(), &self.global_skill_roots, disabled_ids).overview;
-        overview.commands = skills::list_commands(ws.as_deref(), &self.global_skill_roots);
+    fn skills_overview(&self, ws: Option<&Path>, disabled_ids: &[String]) -> SkillsOverview {
+        let mut overview = scan_skills_and_rules(ws, &self.global_skill_roots, disabled_ids).overview;
+        overview.commands = skills::list_commands(ws, &self.global_skill_roots);
         overview
     }
 
     pub fn list_skills(&self) -> Result<SkillsOverview, String> {
+        self.list_skills_in_scope(None)
+    }
+
+    pub fn list_skills_in_scope(
+        &self,
+        scope: Option<WorkspaceScopeInput>,
+    ) -> Result<SkillsOverview, String> {
+        let root = self.workspace_root_for_scope(scope)?;
         let disabled_ids = {
             let mut ext = self
                 .extensions
@@ -8511,7 +8537,7 @@ impl SuDexRuntime {
             ext.sync_from_disk_graceful();
             ext.data.disabled_skill_ids.clone()
         };
-        Ok(self.skills_overview(&disabled_ids))
+        Ok(self.skills_overview(root.as_deref().map(Path::new), &disabled_ids))
     }
 
     /// Clears all session-scoped MCP approvals (`mcp:<server_id>:*`) across active threads.
@@ -8526,6 +8552,16 @@ impl SuDexRuntime {
     }
 
     pub fn set_skill_enabled(&self, skill_id: &str, enabled: bool) -> Result<SkillsOverview, String> {
+        self.set_skill_enabled_in_scope(skill_id, enabled, None)
+    }
+
+    pub fn set_skill_enabled_in_scope(
+        &self,
+        skill_id: &str,
+        enabled: bool,
+        scope: Option<WorkspaceScopeInput>,
+    ) -> Result<SkillsOverview, String> {
+        let root = self.workspace_root_for_scope(scope)?;
         let clean_id = skill_id.trim();
         if clean_id.is_empty() {
             return Err("Skill 标识不能为空".into());
@@ -8544,10 +8580,18 @@ impl SuDexRuntime {
                 Ok(data.disabled_skill_ids.clone())
             })?
         };
-        Ok(self.skills_overview(&disabled_ids))
+        Ok(self.skills_overview(root.as_deref().map(Path::new), &disabled_ids))
     }
 
     pub fn list_prompts(&self) -> Result<PromptsOverview, String> {
+        self.list_prompts_in_scope(None)
+    }
+
+    pub fn list_prompts_in_scope(
+        &self,
+        scope: Option<WorkspaceScopeInput>,
+    ) -> Result<PromptsOverview, String> {
+        let root = self.workspace_root_for_scope(scope)?;
         let (presets, active_preset_id, disabled_ids) = {
             let mut ext = self
                 .extensions
@@ -8558,7 +8602,7 @@ impl SuDexRuntime {
             let active = resolve_active_prompt_preset(&ext.data).map(|p| p.id);
             (presets, active, ext.data.disabled_skill_ids.clone())
         };
-        let bundle = self.scan_skills_bundle(&disabled_ids);
+        let bundle = scan_skills_and_rules(root.as_deref().map(Path::new), &self.global_skill_roots, &disabled_ids);
         Ok(PromptsOverview {
             presets,
             active_preset_id,
@@ -8970,8 +9014,16 @@ impl SuDexRuntime {
     }
 
     pub fn import_codex_mcp(&self) -> Result<ImportCodexMcpResult, String> {
+        self.import_codex_mcp_in_scope(None)
+    }
+
+    pub fn import_codex_mcp_in_scope(
+        &self,
+        scope: Option<WorkspaceScopeInput>,
+    ) -> Result<ImportCodexMcpResult, String> {
+        let root = self.workspace_root_for_scope(scope)?;
         let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
-        self.import_local_mcp(self.current_workspace_path().as_deref(), default_codex_dir().as_deref(), home.as_deref())
+        self.import_local_mcp(root.as_deref().map(Path::new), default_codex_dir().as_deref(), home.as_deref())
     }
 
     pub fn import_codex_mcp_from_dir(&self, codex_dir: &Path) -> Result<ImportCodexMcpResult, String> {

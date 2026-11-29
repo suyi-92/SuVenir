@@ -56,6 +56,7 @@ import type {
   ReasoningEffort,
   SkillsOverview,
   SuDexClient,
+  WorkspaceScopeInput,
   ThinkingWireFormat,
   WireProtocol,
 } from '../types.ts';
@@ -195,8 +196,7 @@ export interface SettingsSubViewProps {
   effectiveReasoningEffort: ReasoningEffort;
   allowedReasoningOptions: ReasoningMenuOptionMeta[];
   onSelectReasoningEffort: (val: ReasoningEffort) => Promise<void>;
-  threadWorkspaceRoot: string;
-  activeThreadId: string | null;
+  scope: WorkspaceScopeInput;
   onRequestWorkspacePicker?: () => void;
   activeProvider: ProviderProfile | null;
   currentModelDisplay: string;
@@ -288,8 +288,7 @@ export function SettingsSubView({
   effectiveReasoningEffort,
   allowedReasoningOptions,
   onSelectReasoningEffort,
-  threadWorkspaceRoot,
-  activeThreadId,
+  scope,
   onRequestWorkspacePicker,
   activeProvider,
   currentModelDisplay,
@@ -361,6 +360,7 @@ export function SettingsSubView({
   onTestProvider,
   onDeleteCurrentProvider,
 }: SettingsSubViewProps) {
+  const { workspaceRoot: threadWorkspaceRoot, threadId: activeThreadId } = scope;
   const [allowedPrefixes, setAllowedPrefixes] = React.useState<string[]>([]);
   const [newPrefixInput, setNewPrefixInput] = React.useState('');
   const [prefixError, setPrefixError] = React.useState<string | null>(null);
@@ -883,6 +883,7 @@ export function SettingsSubView({
                 }
               >
                 <LazySkillsSettingsTab
+                  scope={scope}
                   client={client}
                   overview={skillsOverview}
                   loading={loadingSkills}
@@ -930,6 +931,7 @@ export function SettingsSubView({
                 }
               >
                 <LazyMcpSettingsTab
+                  scope={scope}
                   client={client}
                   servers={mcpServers}
                   onReload={onReloadMcpServers}

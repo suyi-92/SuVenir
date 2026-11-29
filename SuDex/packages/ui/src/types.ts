@@ -1048,7 +1048,7 @@ export interface SuDexClient {
   getWorkspace?(): Promise<WorkspaceInfo>;
   setWorkspace?(input: SetWorkspaceInput): Promise<WorkspaceInfo>;
   pickWorkspaceFolder?(): Promise<string | null>;
-  listWorkspaceFiles?(query: string, limit?: number): Promise<string[]>;
+  listWorkspaceFiles?(query: string, limit?: number, scope?: WorkspaceScopeInput): Promise<string[]>;
   pickImageFiles?(): Promise<ImageAttachmentInput[]>;
   pickTextFiles?(): Promise<TextAttachmentInput[]>;
   exportMarkdownFile?(input: ExportMarkdownInput): Promise<ExportMarkdownResult>;
@@ -1069,9 +1069,9 @@ export interface SuDexClient {
   testProviderDraft?(input: TestProviderDraftInput): Promise<ProviderTestResult>;
   fetchProviderModels?(input: FetchProviderModelsInput): Promise<FetchModelsResult>;
   importCodexConfig?(): Promise<ImportCodexConfigResult>;
-  listSkills?(): Promise<SkillsOverview>;
-  setSkillEnabled?(skillId: string, enabled: boolean): Promise<SkillsOverview>;
-  listPrompts?(): Promise<PromptsOverview>;
+  listSkills?(scope?: WorkspaceScopeInput): Promise<SkillsOverview>;
+  setSkillEnabled?(skillId: string, enabled: boolean, scope?: WorkspaceScopeInput): Promise<SkillsOverview>;
+  listPrompts?(scope?: WorkspaceScopeInput): Promise<PromptsOverview>;
   savePromptPreset?(input: SavePromptPresetInput): Promise<PromptsOverview>;
   deletePromptPreset?(presetId: string): Promise<PromptsOverview>;
   setActivePromptPreset?(presetId: string | null): Promise<PromptsOverview>;
@@ -1079,6 +1079,6 @@ export interface SuDexClient {
   saveMcpServer?(input: SaveMcpServerInput): Promise<McpServerProfile>;
   deleteMcpServer?(serverId: string): Promise<void>;
   testMcpServer?(serverId: string): Promise<McpServerTestResult>;
-  importCodexMcp?(): Promise<ImportCodexMcpResult>;
+  importCodexMcp?(scope?: WorkspaceScopeInput): Promise<ImportCodexMcpResult>;
   subscribe(options: SubscribeOptions): () => void;
 }

@@ -45,6 +45,7 @@ import type {
   PromptsOverview,
   SkillsOverview,
   SuDexClient,
+  WorkspaceScopeInput,
 } from './types.ts';
 
 function SectionCard({
@@ -187,6 +188,7 @@ function parseArgsLines(raw: string): string[] {
 
 export function SkillsSettingsTab({
   client,
+  scope,
   overview,
   loading,
   onReload,
@@ -194,6 +196,7 @@ export function SkillsSettingsTab({
   flatStage = false,
 }: {
   client: SuDexClient;
+  scope?: WorkspaceScopeInput;
   overview: SkillsOverview | null;
   loading: boolean;
   onReload: () => Promise<void>;
@@ -210,7 +213,7 @@ export function SkillsSettingsTab({
       setTogglingId(skillId);
       setFeedback(null);
       try {
-        const next = await client.setSkillEnabled(skillId, enabled);
+        const next = await client.setSkillEnabled(skillId, enabled, scope);
         onOverviewChange(next);
       } catch (err) {
         setFeedback({
@@ -221,7 +224,7 @@ export function SkillsSettingsTab({
         setTogglingId(null);
       }
     },
-    [client, onOverviewChange],
+    [client, scope, onOverviewChange],
   );
 
   const handleRefresh = React.useCallback(async () => {
@@ -708,6 +711,7 @@ export function PromptsSettingsTab({
 
 export function McpSettingsTab({
   client,
+  scope,
   servers,
   onReload,
   flatStage = false,
@@ -715,6 +719,7 @@ export function McpSettingsTab({
   onExternalSelectHandled,
 }: {
   client: SuDexClient;
+  scope?: WorkspaceScopeInput;
   servers: McpServerProfile[];
   onReload: () => Promise<McpServerProfile[]>;
   flatStage?: boolean;
@@ -962,7 +967,7 @@ export function McpSettingsTab({
     setImporting(true);
     setFeedback(null);
     try {
-      const res = await client.importCodexMcp();
+      const res = await client.importCodexMcp(scope);
       const fresh = await onReload();
       const firstImported = res.importedServerIds[0]
         ? fresh.find((s) => s.id === res.importedServerIds[0])
@@ -979,7 +984,7 @@ export function McpSettingsTab({
     } finally {
       setImporting(false);
     }
-  }, [client, onReload, populateDraftFromServer]);
+  }, [client, scope, onReload, populateDraftFromServer]);
 
   const handleToggleToolDisabled = React.useCallback(
     async (toolName: string, enableTool: boolean) => {

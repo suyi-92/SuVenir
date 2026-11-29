@@ -284,8 +284,9 @@ fn sudex_list_workspace_files(
     runtime: State<'_, Arc<SuDexRuntime>>,
     query: String,
     limit: Option<usize>,
+    scope: Option<WorkspaceScopeInput>,
 ) -> Result<Vec<String>, String> {
-    runtime.list_workspace_files(&query, limit.unwrap_or(20))
+    runtime.list_workspace_files_in_scope(&query, limit.unwrap_or(20), scope)
 }
 
 #[tauri::command]
@@ -480,8 +481,11 @@ fn sudex_events_after(
 }
 
 #[tauri::command]
-fn sudex_list_skills(runtime: State<'_, Arc<SuDexRuntime>>) -> Result<SkillsOverview, String> {
-    runtime.list_skills()
+fn sudex_list_skills(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    scope: Option<WorkspaceScopeInput>,
+) -> Result<SkillsOverview, String> {
+    runtime.list_skills_in_scope(scope)
 }
 
 #[tauri::command]
@@ -489,13 +493,17 @@ fn sudex_set_skill_enabled(
     runtime: State<'_, Arc<SuDexRuntime>>,
     skill_id: String,
     enabled: bool,
+    scope: Option<WorkspaceScopeInput>,
 ) -> Result<SkillsOverview, String> {
-    runtime.set_skill_enabled(&skill_id, enabled)
+    runtime.set_skill_enabled_in_scope(&skill_id, enabled, scope)
 }
 
 #[tauri::command]
-fn sudex_list_prompts(runtime: State<'_, Arc<SuDexRuntime>>) -> Result<PromptsOverview, String> {
-    runtime.list_prompts()
+fn sudex_list_prompts(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    scope: Option<WorkspaceScopeInput>,
+) -> Result<PromptsOverview, String> {
+    runtime.list_prompts_in_scope(scope)
 }
 
 #[tauri::command]
@@ -585,8 +593,9 @@ fn sudex_window_ready(window: tauri::WebviewWindow) {
 #[tauri::command]
 fn sudex_import_codex_mcp(
     runtime: State<'_, Arc<SuDexRuntime>>,
+    scope: Option<WorkspaceScopeInput>,
 ) -> Result<ImportCodexMcpResult, String> {
-    runtime.import_codex_mcp()
+    runtime.import_codex_mcp_in_scope(scope)
 }
 
 #[tauri::command]

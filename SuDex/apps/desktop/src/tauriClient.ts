@@ -166,8 +166,8 @@ export function createTauriSuDexClient(): SuDexClient {
     pickWorkspaceFolder() {
       return invoke<string | null>('sudex_pick_workspace_folder');
     },
-    listWorkspaceFiles(query: string, limit = 20) {
-      return invoke<string[]>('sudex_list_workspace_files', { query, limit });
+    listWorkspaceFiles(query: string, limit = 20, scope?: WorkspaceScopeInput) {
+      return invoke<string[]>('sudex_list_workspace_files', { query, limit, scope });
     },
     pickImageFiles() {
       return invoke<ImageAttachmentInput[]>('sudex_pick_image_files');
@@ -231,14 +231,14 @@ export function createTauriSuDexClient(): SuDexClient {
     importCodexConfig() {
       return invoke<ImportCodexConfigResult>('sudex_import_codex_config');
     },
-    listSkills() {
-      return invoke<SkillsOverview>('sudex_list_skills');
+    listSkills(scope?: WorkspaceScopeInput) {
+      return invoke<SkillsOverview>('sudex_list_skills', { scope });
     },
-    setSkillEnabled(skillId: string, enabled: boolean) {
-      return invoke<SkillsOverview>('sudex_set_skill_enabled', { skillId, enabled });
+    setSkillEnabled(skillId: string, enabled: boolean, scope?: WorkspaceScopeInput) {
+      return invoke<SkillsOverview>('sudex_set_skill_enabled', { skillId, enabled, scope });
     },
-    listPrompts() {
-      return invoke<PromptsOverview>('sudex_list_prompts');
+    listPrompts(scope?: WorkspaceScopeInput) {
+      return invoke<PromptsOverview>('sudex_list_prompts', { scope });
     },
     savePromptPreset(input: SavePromptPresetInput) {
       return invoke<PromptsOverview>('sudex_save_prompt_preset', { input });
@@ -261,8 +261,8 @@ export function createTauriSuDexClient(): SuDexClient {
     testMcpServer(serverId: string) {
       return invoke<McpServerTestResult>('sudex_test_mcp_server', { serverId });
     },
-    importCodexMcp() {
-      return invoke<ImportCodexMcpResult>('sudex_import_codex_mcp');
+    importCodexMcp(scope?: WorkspaceScopeInput) {
+      return invoke<ImportCodexMcpResult>('sudex_import_codex_mcp', { scope });
     },
     subscribe(options: SubscribeOptions) {
       let disposed = false;
