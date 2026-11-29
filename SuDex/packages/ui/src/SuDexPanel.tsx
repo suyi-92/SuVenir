@@ -1,77 +1,36 @@
 import React from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
-  Check,
   ChevronDown,
-  ChevronRight,
   ChevronUp,
   Clock,
   Code2,
-  Command,
-  CornerDownRight,
   Download,
-  FileCode2,
   FileDiff,
-  FileText,
-  Folder,
-  FolderOpen,
   GitBranch,
   Hand,
   Layers,
   ListTodo,
-  Lock,
   Moon,
-  MoreHorizontal,
-  PanelRight,
   Plus,
   Search,
   Settings,
   Share,
   ShieldAlert,
   Sparkles,
-  Square,
   SquarePen,
   Sun,
   Terminal,
   X,
 } from 'lucide-react';
-import {
-  Badge,
-  Button,
-  DropdownMenu,
-  IconButton,
-  Inline,
-  Kbd,
-  NavItem,
-  Notice,
-  Popover,
-  Spinner,
-  Stack,
-  Text,
-  TextArea,
-  Tooltip,
-  useTheme,
-  useToast,
-  type ThemeMode,
-} from '@sukit/primitives';
-import { ComposerCard } from '@sukit/workbench';
+import { Badge, Button, IconButton, Inline, Notice, Spinner, Stack, Text, useTheme, useToast } from '@sukit/primitives';
 import { resolveEndpointPreview, sanitizeUrlForDisplay } from './endpointPreview.ts';
 import { detectCodeArtifactKind, type ThreadArtifactItem } from './panel/ArtifactPreviewPane.tsx';
 import { type DiffRenderMode } from './panel/DiffSplitView.tsx';
-import {
-  ConversationItemRow,
-  formatByteSizeShort,
-  formatCompactTokenCount,
-  TurnProcessGroup,
-  type FailedTurnRetryInfo,
-} from './panel/TranscriptRows.tsx';
+import { ConversationItemRow, TurnProcessGroup, type FailedTurnRetryInfo } from './panel/TranscriptRows.tsx';
 import {
   REASONING_EFFORT_OPTIONS,
   type ProviderPreset,
   PROVIDER_PRESETS,
-  CONTEXT_WINDOW_QUICK_PRESETS,
-  parseCustomContextWindowInput,
   formatEffortWireMapInput,
   hasNonDefaultCompat,
   isForbiddenTextAttachmentName,
@@ -82,11 +41,9 @@ import {
   formatProjectBadge,
   readBlobAsDataUrl,
   formatTurnTimestamp,
-  ContextRingIcon,
   getModelCapabilityTags,
   isProviderConfiguredForSelector,
   CodexBoltIcon,
-  CodexReasoningSlider,
 } from './panel/ModelReasoningControls.tsx';
 import {
   ChangesDrawer,
@@ -117,11 +74,9 @@ import {
   serializeMarkdownTable,
 } from './markdown.tsx';
 import {
-  estimateUsageCostBreakdown,
   formatContextWindowShort,
   formatModelDisplayLabel,
   formatProviderGroupHeader,
-  formatUsdCost,
   getModelReasoningMenuMeta,
   resolveCompatibleReasoningEffort,
   resolveModelCapabilities,
@@ -153,14 +108,20 @@ import type {
   RuntimeEvent,
   SkillEntry,
   TextAttachmentInput,
-  TextAttachmentMeta,
   UserQuestionAnswer,
   SkillsOverview,
   SuDexClient,
   ThreadSnapshot,
-  TodoStatus,
   WireProtocol,
 } from './types.ts';
+import {
+  ComposerFrame,
+  APPROVAL_MODE_OPTIONS,
+  type SlashCommandDef,
+  type PendingImageAttachment,
+  type PendingTextAttachment,
+} from './panel/ComposerFrame.tsx';
+import { PanelHeader } from './panel/PanelHeader.tsx';
 
 export type SuDexView = 'chat' | 'history' | 'settings' | 'customize';
 export type SettingsTabKey =
@@ -238,48 +199,6 @@ const STARTER_PROMPTS = [
   '对比两种技术方案的取舍',
 ] as const;
 
-const APPROVAL_MODE_OPTIONS: ReadonlyArray<{
-  value: ApprovalMode;
-  label: string;
-  description: string;
-  buttonLabel: string;
-  shortLabel: string;
-  isPrimary?: boolean;
-}> = [
-  {
-    value: 'confirmWrites',
-    label: '请求批准',
-    description: '改码、命令与外部调用前始终询问',
-    buttonLabel: '请求批准',
-    shortLabel: '请求批准',
-    isPrimary: true,
-  },
-  {
-    value: 'workspaceAuto',
-    label: '自动批准改码',
-    description: '仅对终端命令与风险操作请求批准',
-    buttonLabel: '自动改码',
-    shortLabel: '自动改码',
-    isPrimary: true,
-  },
-  {
-    value: 'fullAccess',
-    label: '完全访问权限',
-    description: '工作区内改码与常规命令免确认执行',
-    buttonLabel: '完全访问',
-    shortLabel: '完全访问',
-    isPrimary: true,
-  },
-  {
-    value: 'planOnly',
-    label: '规划只读模式',
-    description: '仅只读检索与制定计划，禁写与命令',
-    buttonLabel: '规划模式',
-    shortLabel: '规划',
-    isPrimary: false,
-  },
-];
-
 const ALLOWED_IMAGE_MIMES = new Set([
   'image/png',
   'image/jpeg',
@@ -293,14 +212,6 @@ const MAX_TEXT_ATTACHMENT_BYTES = 512 * 1024;
 const MAX_REFERENCED_FILES = 6;
 const TRANSCRIPT_WINDOW_SIZE = 60;
 
-interface SlashCommandDef {
-  workspaceCommand?: boolean;
-  command: string;
-  description: string;
-  presetId?: string;
-  presetName?: string;
-}
-
 const SLASH_COMMANDS: ReadonlyArray<SlashCommandDef> = [
   { command: '/review', description: '结构化审查当前 Git 工作树变更（自动注入 Diff 快照）' },
   { command: '/init', description: '梳理工程结构并生成或更新根目录 AGENTS.md' },
@@ -308,17 +219,6 @@ const SLASH_COMMANDS: ReadonlyArray<SlashCommandDef> = [
   { command: '/new', description: '在当前工作区新建对话' },
   { command: '/clear', description: '开始一段全新对话' },
 ];
-
-interface PendingImageAttachment extends ImageAttachmentInput {
-  id: string;
-  previewDataUrl: string;
-}
-
-interface PendingTextAttachment extends TextAttachmentInput {
-  id: string;
-  byteLen: number;
-  lineCount: number;
-}
 
 interface SessionDraftEntry {
   text: string;
@@ -4987,75 +4887,6 @@ export function SuDexPanel({
     return map;
   }, [providers]);
 
-  const sessionCostSummary = React.useMemo(() => {
-    const usageItems = (snapshot?.items ?? []).filter(
-      (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
-        it.kind === 'assistantMessage' && Boolean(it.usage),
-    );
-    if (usageItems.length > 0) {
-      let estimatedCostUsd = 0;
-      let uncachedEquivalentUsd = 0;
-      let cacheSavedUsd = 0;
-      let totalInputTokens = 0;
-      let cacheReadTokens = 0;
-      let outputTokens = 0;
-      let allLocalFree = true;
-      for (const it of usageItems) {
-        const u = it.usage!;
-        const prov = providerById.get(it.providerId) ?? activeProvider;
-        const step = estimateUsageCostBreakdown({
-          protocol: prov?.protocol ?? 'openAiResponses',
-          modelId: it.modelId || activeModelId,
-          isLocalLoopback: prov?.isLocalLoopback,
-          costMultiplier: prov?.capabilities?.compat?.costMultiplier,
-          uncachedInputTokens: u.inputTokens,
-          cacheReadTokens: u.cacheReadTokens ?? 0,
-          cacheWriteTokens: u.cacheWriteTokens ?? 0,
-          outputTokens: u.outputTokens,
-        });
-        if (!step.isLocalFree) {
-          allLocalFree = false;
-        }
-        estimatedCostUsd += step.estimatedCostUsd;
-        uncachedEquivalentUsd += step.uncachedEquivalentUsd;
-        cacheSavedUsd += step.cacheSavedUsd;
-        totalInputTokens += step.totalInputTokens;
-        cacheReadTokens += step.cacheReadTokens;
-        outputTokens += step.outputTokens;
-      }
-      const cacheHitPercent =
-        totalInputTokens > 0 ? Math.min(100, Math.round((cacheReadTokens / totalInputTokens) * 100)) : 0;
-      const activeMult = activeProvider?.capabilities?.compat?.costMultiplier;
-      return {
-        isLocalFree: allLocalFree,
-        hasUsage: totalInputTokens > 0 || outputTokens > 0,
-        multiplier:
-          typeof activeMult === 'number' && Number.isFinite(activeMult) && activeMult >= 0
-            ? activeMult
-            : 1,
-        estimatedCostUsd,
-        uncachedEquivalentUsd,
-        cacheSavedUsd,
-        cacheHitPercent,
-      };
-    }
-
-    const totalIn = displayContextUsage?.sessionInputTokens ?? 0;
-    const cacheRead = displayContextUsage?.sessionCacheReadTokens ?? 0;
-    const uncached = Math.max(0, totalIn - cacheRead);
-    const outTok = displayContextUsage?.sessionOutputTokens ?? 0;
-    return estimateUsageCostBreakdown({
-      protocol: activeProvider?.protocol ?? 'openAiResponses',
-      modelId: activeModelId,
-      isLocalLoopback: activeProvider?.isLocalLoopback,
-      costMultiplier: activeProvider?.capabilities?.compat?.costMultiplier,
-      uncachedInputTokens: uncached,
-      cacheReadTokens: cacheRead,
-      cacheWriteTokens: 0,
-      outputTokens: outTok,
-    });
-  }, [activeModelId, activeProvider, displayContextUsage, providerById, snapshot?.items]);
-
   const threadFindMatches = React.useMemo(() => {
     const needle = threadFindQuery.trim().toLowerCase();
     if (!threadFindOpen || !needle || !snapshot) {
@@ -5403,1220 +5234,6 @@ export function SuDexPanel({
     threadProjectRoot,
   ]);
 
-  const composerPopupPlacement = isEmptyHero ? 'bottom' : 'top';
-
-  const renderComposerFrame = () => (
-    <div className="sudex-composer-frame">
-      <input
-        ref={hiddenTextInputRef}
-        type="file"
-        multiple
-        hidden
-        accept=".log,.txt,.md,.json,.jsonl,.diff,.patch,.csv,.toml,.yaml,.yml,.xml,.ini,.conf,.rs,.ts,.tsx,.js,.py,.ps1,.sh,.sql,.html,.css"
-        onChange={(e) => {
-          const files = e.target.files ? Array.from(e.target.files) : [];
-          e.target.value = '';
-          if (files.length > 0) {
-            void ingestTextFiles(files, '选择文本文件');
-          }
-        }}
-        data-testid="sudex-hidden-text-file-input"
-      />
-      {userPausedFollow && !isEmptyHero ? (
-        <div className="sudex-follow-pill" data-testid="sudex-JumpToLatest">
-          <Tooltip content="回到最新" side="top">
-            <IconButton
-              icon={<ArrowDown size={15} strokeWidth={1.9} />}
-              label="回到最新"
-              variant="secondary"
-              size="sm"
-              onClick={handleResumeFollow}
-            />
-          </Tooltip>
-        </div>
-      ) : null}
-
-      {slashPopupOpen ? (
-        <div
-          className="sudex-composer-popup sk-scroll"
-          data-placement={composerPopupPlacement}
-          role="listbox"
-          aria-label="快捷斜杠命令"
-          data-testid="sudex-slash-popup"
-        >
-          {slashMatches.map((cmd, idx) => {
-            const isActive = idx === Math.min(slashActiveIdx, slashMatches.length - 1);
-            const testSlug = cmd.command.slice(1).replace(/[^a-zA-Z0-9_-]/g, '-');
-            return (
-              <div
-                key={cmd.command}
-                className="sudex-composer-popup-row"
-                data-active={isActive ? 'true' : undefined}
-                role="option"
-                aria-selected={isActive}
-              >
-                <NavItem
-                  compact
-                  active={isActive}
-                  label={`${cmd.command} · ${cmd.description}`}
-                  onClick={() => void executeSlashCommand(cmd)}
-                  data-testid={`sudex-slash-item-${testSlug}`}
-                />
-              </div>
-            );
-          })}
-        </div>
-      ) : skillPopupOpen ? (
-        <div
-          className="sudex-composer-popup sk-scroll"
-          data-placement={composerPopupPlacement}
-          role="listbox"
-          aria-label="显式直注技能规范"
-          data-testid="sudex-skill-popup"
-        >
-          {skillMatches.map((sk, idx) => {
-            const isActive = idx === Math.min(skillActiveIdx, skillMatches.length - 1);
-            return (
-              <div
-                key={sk.id}
-                className="sudex-composer-popup-row"
-                data-active={isActive ? 'true' : undefined}
-                role="option"
-                aria-selected={isActive}
-              >
-                <NavItem
-                  compact
-                  active={isActive}
-                  leading={<Sparkles size={13} strokeWidth={1.75} />}
-                  label={`$${sk.name}${sk.description ? ` · ${sk.description}` : ''}`}
-                  onClick={() => selectSkillItem(sk)}
-                  data-testid={`sudex-skill-item-${sk.name}`}
-                />
-              </div>
-            );
-          })}
-        </div>
-      ) : mentionPopupOpen ? (
-        <div
-          className="sudex-composer-popup sk-scroll"
-          data-placement={composerPopupPlacement}
-          role="listbox"
-          aria-label="引用工作区文件"
-          data-testid="sudex-mention-popup"
-        >
-          {mentionItems.map((relPath, idx) => {
-            const isActive = idx === Math.min(mentionActiveIdx, mentionItems.length - 1);
-            const isDirEntry = relPath.endsWith('/');
-            return (
-              <div
-                key={relPath}
-                className="sudex-composer-popup-row"
-                data-active={isActive ? 'true' : undefined}
-                role="option"
-                aria-selected={isActive}
-              >
-                <NavItem
-                  compact
-                  active={isActive}
-                  leading={
-                    isDirEntry ? (
-                      <Folder size={13} strokeWidth={1.75} />
-                    ) : (
-                      <FileCode2 size={13} strokeWidth={1.7} />
-                    )
-                  }
-                  label={relPath}
-                  onClick={() => selectMentionFile(relPath)}
-                  data-testid={`sudex-mention-item-${idx}`}
-                />
-              </div>
-            );
-          })}
-        </div>
-      ) : null}
-
-      {(snapshot?.todos?.length ?? 0) > 0 ? (() => {
-        const todos = snapshot?.todos ?? [];
-        const completedCount = todos.filter((t) => t.status === 'completed').length;
-        const activeStep =
-          todos.find((t) => t.status === 'inProgress') ??
-          todos.find((t) => t.status === 'pending') ??
-          null;
-        const formatTodoBadge = (status: TodoStatus): string => {
-          switch (status) {
-            case 'completed':
-              return '已完成';
-            case 'inProgress':
-              return '进行中';
-            case 'blocked':
-              return '受阻';
-            default:
-              return '待办';
-          }
-        };
-        return (
-          <div className="sudex-plan-card" data-testid="sudex-plan-card">
-            <button
-              type="button"
-              className="sudex-plan-card-head"
-              aria-expanded={planCardOpen}
-              onClick={() => setPlanCardOpen((v) => !v)}
-              data-testid="sudex-plan-card-toggle"
-            >
-              <span className="sudex-plan-card-title-group">
-                <ListTodo size={13.5} strokeWidth={1.85} />
-                <span className="sudex-plan-card-title">
-                  {`任务计划 · ${completedCount}/${todos.length}`}
-                </span>
-                {!planCardOpen && activeStep ? (
-                  <span className="sudex-plan-card-current">{activeStep.content}</span>
-                ) : null}
-              </span>
-              <ChevronRight
-                size={13}
-                strokeWidth={1.85}
-                className="sudex-plan-card-chevron"
-                data-open={planCardOpen ? 'true' : undefined}
-                aria-hidden="true"
-              />
-            </button>
-            {planCardOpen ? (
-              <div className="sudex-plan-card-list" data-testid="sudex-plan-card-list">
-                {todos.map((td) => (
-                  <div
-                    key={td.id}
-                    className="sudex-plan-todo-row"
-                    data-status={td.status}
-                    data-testid="sudex-plan-todo-item"
-                  >
-                    <span className="sudex-plan-todo-status" data-status={td.status}>
-                      {td.status === 'completed' ? (
-                        <Check size={11} strokeWidth={2.3} />
-                      ) : (
-                        formatTodoBadge(td.status)
-                      )}
-                    </span>
-                    <span className="sudex-plan-todo-text">{td.content}</span>
-                  </div>
-                ))}
-              </div>
-            ) : null}
-          </div>
-        );
-      })() : null}
-
-      {showPlanExecuteBanner ? (
-        <div
-          className="sudex-plan-execute-banner"
-          data-testid="sudex-plan-execute-banner"
-        >
-          <div className="sudex-plan-execute-copy">
-            <span className="sudex-plan-execute-title">规划方案已就绪（当前为只读模式）</span>
-            <span className="sudex-plan-execute-sub">
-              可在输入框补充调整意见后一键切换至写确认模式并开始执行
-            </span>
-          </div>
-          <div className="sudex-plan-execute-actions">
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => void handleSelectApprovalMode('confirmWrites')}
-              data-testid="sudex-plan-switch-only-btn"
-            >
-              仅切回写确认
-            </Button>
-            <Button
-              variant="primary"
-              size="xs"
-              icon={<CornerDownRight size={12} strokeWidth={2} />}
-              onClick={() => void handleConfirmPlanAndExecute()}
-              data-testid="sudex-plan-execute-btn"
-            >
-              确认方案并切换执行
-            </Button>
-          </div>
-        </div>
-      ) : null}
-
-      {(snapshot?.queuedPrompts?.length ?? 0) > 0 ? (
-        <div className="sudex-queue-bar" data-testid="sudex-queue-bar">
-          {(snapshot?.queuedPrompts ?? []).map((qItem) => {
-            const extraMeta = [
-              (qItem.pinnedSkills?.length ?? 0) > 0
-                ? `$${qItem.pinnedSkills!.length}`
-                : '',
-              (qItem.referencedFiles?.length ?? 0) > 0
-                ? `@${qItem.referencedFiles!.length}`
-                : '',
-              (qItem.attachments?.length ?? 0) > 0
-                ? `${qItem.attachments!.length} 图`
-                : '',
-              (qItem.textAttachments?.length ?? 0) > 0
-                ? `${qItem.textAttachments!.length} 文`
-                : '',
-            ]
-              .filter(Boolean)
-              .join(' · ');
-            return (
-              <div
-                key={qItem.id}
-                className="sudex-queue-row"
-                data-mode={qItem.mode}
-                data-testid="sudex-queue-item"
-              >
-                <span className="sudex-queue-badge" data-mode={qItem.mode}>
-                  {qItem.mode === 'steer' ? '下一步纠偏' : '排队下一轮'}
-                </span>
-                <span className="sudex-queue-text">
-                  {qItem.text ||
-                    ((qItem.attachments?.length ?? 0) > 0 ? '（图片附件）' : '（文本附件）')}
-                </span>
-                {extraMeta ? <span className="sudex-queue-meta">{extraMeta}</span> : null}
-                <div className="sudex-queue-actions">
-                  {client.cancelQueuedPrompt ? (
-                    <>
-                      <button
-                        type="button"
-                        className="sudex-queue-action-btn"
-                        onClick={() => void handleCancelQueuedItem(qItem, true)}
-                        data-testid="sudex-queue-recall-btn"
-                      >
-                        编辑
-                      </button>
-                      <Tooltip content="撤回该条排队消息">
-                        <button
-                          type="button"
-                          className="sudex-queue-action-btn"
-                          aria-label="撤回排队消息"
-                          onClick={() => void handleCancelQueuedItem(qItem, false)}
-                          data-testid="sudex-queue-cancel-btn"
-                        >
-                          <X size={12} strokeWidth={1.9} />
-                        </button>
-                      </Tooltip>
-                    </>
-                  ) : null}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      ) : null}
-
-      <div
-        className="sudex-composer-card-wrap"
-        data-drop-active={isDraggingImages ? 'true' : undefined}
-        onDragOver={handleComposerDragOver}
-        onDragLeave={handleComposerDragLeave}
-        onDrop={handleComposerDrop}
-        data-testid="sudex-composer-dropzone"
-      >
-        <ComposerCard
-          className="sudex-composer-card"
-          header={
-            referencedFiles.length > 0 ||
-            pinnedSkills.length > 0 ||
-            pendingImages.length > 0 ||
-            pendingTextFiles.length > 0 ? (
-              <Stack gap={2} style={{ width: '100%' }}>
-                {pendingImages.length > 0 &&
-                activeModelCaps &&
-                activeModelCaps.supportsVision === false ? (
-                  <div data-testid="sudex-vision-hint">
-                    <Notice tone="info">
-                      当前模型标注不支持识图，可切换支持视觉的模型，或继续尝试发送给兼容中转。
-                    </Notice>
-                  </div>
-                ) : null}
-
-                {referencedFiles.length > 0 || pinnedSkills.length > 0 ? (
-                  <div className="sudex-composer-context">
-                    <Inline gap={1} wrap>
-                      {pinnedSkills.map((skName) => (
-                        <span
-                          key={`sk:${skName}`}
-                          className="sudex-ref-chip sudex-skill-chip"
-                          data-testid="sudex-pinned-skill-chip"
-                        >
-                          <Sparkles size={11.5} strokeWidth={1.85} aria-hidden="true" />
-                          <span className="sudex-ref-chip-label">{`$${skName}`}</span>
-                          <Tooltip content={`移除技能 $${skName}`}>
-                            <IconButton
-                              icon={<X size={12} strokeWidth={1.8} />}
-                              label={`移除技能 $${skName}`}
-                              variant="ghost"
-                              size="xs"
-                              onClick={() =>
-                                setPinnedSkills((prev) => prev.filter((s) => s !== skName))
-                              }
-                            />
-                          </Tooltip>
-                        </span>
-                      ))}
-                      {referencedFiles.map((relPath) => (
-                        <span
-                          key={relPath}
-                          className="sudex-ref-chip"
-                          data-dir={relPath.endsWith('/') ? 'true' : undefined}
-                          data-testid="sudex-ref-file-chip"
-                        >
-                          {relPath.endsWith('/') ? (
-                            <Folder size={11.5} strokeWidth={1.8} aria-hidden="true" />
-                          ) : null}
-                          <span className="sudex-ref-chip-label">{`@${relPath}`}</span>
-                          <Tooltip content={`移除引用 ${relPath}`}>
-                            <IconButton
-                              icon={<X size={12} strokeWidth={1.8} />}
-                              label={`移除引用 ${relPath}`}
-                              variant="ghost"
-                              size="xs"
-                              onClick={() =>
-                                setReferencedFiles((prev) => prev.filter((f) => f !== relPath))
-                              }
-                            />
-                          </Tooltip>
-                        </span>
-                      ))}
-                    </Inline>
-                  </div>
-                ) : null}
-
-                {pendingTextFiles.length > 0 ? (
-                  <div
-                    className="sudex-pending-text-files"
-                    data-testid="sudex-pending-text-files"
-                  >
-                    {pendingTextFiles.map((tf) => (
-                      <div
-                        key={tf.id}
-                        className="sudex-text-file-chip"
-                        data-testid="sudex-text-file-chip"
-                      >
-                        <FileText size={13} strokeWidth={1.75} aria-hidden="true" />
-                        <span className="sudex-text-file-chip-name">{tf.name}</span>
-                        <span className="sudex-text-file-chip-meta">
-                          {`${tf.lineCount} 行 · ${formatByteSizeShort(tf.byteLen)}`}
-                        </span>
-                        <Tooltip content={`移除文件 ${tf.name}`}>
-                          <IconButton
-                            icon={<X size={12} strokeWidth={1.8} />}
-                            label={`移除文件 ${tf.name}`}
-                            variant="ghost"
-                            size="xs"
-                            onClick={() =>
-                              setPendingTextFiles((prev) => prev.filter((item) => item.id !== tf.id))
-                            }
-                          />
-                        </Tooltip>
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-
-                {pendingImages.length > 0 ? (
-                  <div
-                    className="sudex-pending-images"
-                    data-testid="sudex-pending-images"
-                  >
-                    {pendingImages.map((img) => (
-                      <div key={img.id} className="sudex-image-chip">
-                        <img
-                          src={img.previewDataUrl}
-                          alt={img.name}
-                          className="sudex-image-thumb"
-                        />
-                        <span className="sudex-image-chip-name">
-                          {img.name}
-                        </span>
-                        <Tooltip content={`移除图片 ${img.name}`}>
-                          <IconButton
-                            icon={<X size={12} strokeWidth={1.8} />}
-                            label={`移除图片 ${img.name}`}
-                            variant="ghost"
-                            size="xs"
-                            onClick={() =>
-                              setPendingImages((prev) => prev.filter((item) => item.id !== img.id))
-                            }
-                          />
-                        </Tooltip>
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-              </Stack>
-            ) : undefined
-          }
-          footerLeft={
-            <div className="sudex-composer-left-bar">
-              <DropdownMenu
-                side="top"
-                align="start"
-                tooltip="附加图片/日志、引用文件目录或直注技能"
-                trigger={
-                  <IconButton
-                    icon={<Plus size={15} strokeWidth={1.85} />}
-                    label="附加图片/日志、引用文件目录或直注技能"
-                    variant="ghost"
-                    size="xs"
-                    className="sudex-composer-attach-btn"
-                    disabled={
-                      compacting ||
-                      ((isStreaming || isAwaitingApproval) && !client.enqueuePrompt)
-                    }
-                    data-testid="sudex-attach-menu"
-                  />
-                }
-                items={[
-                  ...(client.pickImageFiles
-                    ? [
-                        {
-                          id: 'attach-pick-image',
-                          label: '附加图片…（PNG / JPEG / WebP / GIF）',
-                          icon: <FileCode2 size={14} strokeWidth={1.7} />,
-                          onSelect: () => {
-                            void handlePickImages();
-                          },
-                        },
-                      ]
-                    : []),
-                  {
-                    id: 'attach-pick-text',
-                    label: '附加文本或日志文件…（.log / .txt / 源码）',
-                    icon: <FileText size={14} strokeWidth={1.7} />,
-                    onSelect: () => {
-                      void handlePickTextFiles();
-                    },
-                  },
-                  ...(client.listWorkspaceFiles
-                    ? [
-                        {
-                          id: 'attach-mention-file',
-                          label: '引用工作区文件或目录 (@)',
-                          icon: <Code2 size={14} strokeWidth={1.7} />,
-                          onSelect: () => {
-                            setMentionDismissed(false);
-                            setDraft((prev) => {
-                              const next =
-                                !prev || prev.endsWith(' ') || prev.endsWith('\n')
-                                  ? `${prev}@`
-                                  : `${prev} @`;
-                              setComposerCursor(next.length);
-                              return next;
-                            });
-                          },
-                        },
-                      ]
-                    : []),
-                  ...(enabledSkillEntries.length > 0
-                    ? [
-                        {
-                          id: 'attach-pin-skill',
-                          label: '直注技能规范 ($)',
-                          icon: <Sparkles size={14} strokeWidth={1.75} />,
-                          onSelect: () => {
-                            setSkillDismissed(false);
-                            setDraft((prev) => {
-                              const next =
-                                !prev || prev.endsWith(' ') || prev.endsWith('\n')
-                                  ? `${prev}$`
-                                  : `${prev} $`;
-                              setComposerCursor(next.length);
-                              return next;
-                            });
-                          },
-                        },
-                      ]
-                    : []),
-                ]}
-              />
-              {supportsApprovalModeToggle ? (
-                <Popover
-                  open={approvalPopoverOpen}
-                  onOpenChange={setApprovalPopoverOpen}
-                  side="top"
-                  align="start"
-                  className="sudex-picker-popover sudex-approval-popover"
-                  trigger={
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      className="sudex-composer-approval-btn"
-                      data-mode={approvalMode}
-                      icon={
-                        approvalMode === 'planOnly' ? (
-                          <ListTodo size={13.5} strokeWidth={1.85} />
-                        ) : approvalMode === 'fullAccess' ? (
-                          <ShieldAlert size={13.5} strokeWidth={1.85} />
-                        ) : approvalMode === 'workspaceAuto' ? (
-                          <Terminal size={13.5} strokeWidth={1.8} />
-                        ) : (
-                          <Hand size={13.5} strokeWidth={1.75} />
-                        )
-                      }
-                      data-testid="sudex-approval-mode-selector"
-                    >
-                      <span className="sudex-footer-btn-text">{approvalButtonLabel}</span>
-                    </Button>
-                  }
-                >
-                  <div
-                    className="sudex-approval-popover-body"
-                    role="menu"
-                    aria-label="审批策略切换"
-                    data-testid="sudex-approval-popover"
-                  >
-                    <div className="sudex-approval-popover-head">
-                      <span>应如何批准 SuDex 操作？</span>
-                      <span className="sudex-approval-popover-kbd">Shift+Tab</span>
-                    </div>
-                    <div className="sudex-approval-options-list">
-                      {APPROVAL_MODE_OPTIONS.filter((o) => o.isPrimary).map((opt) => {
-                        const isSelected = approvalMode === opt.value;
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            role="menuitem"
-                            className="sudex-approval-option-card"
-                            data-mode={opt.value}
-                            data-active={isSelected ? 'true' : undefined}
-                            onClick={() => void handleSelectApprovalMode(opt.value)}
-                            data-testid={`sudex-approval-opt-${opt.value}`}
-                          >
-                            <span className="sudex-approval-option-icon" aria-hidden="true">
-                              {opt.value === 'confirmWrites' ? (
-                                <Hand size={14} strokeWidth={1.75} />
-                              ) : opt.value === 'workspaceAuto' ? (
-                                <Terminal size={14} strokeWidth={1.75} />
-                              ) : (
-                                <ShieldAlert size={14} strokeWidth={1.8} />
-                              )}
-                            </span>
-                            <span className="sudex-approval-option-copy">
-                              <span className="sudex-approval-option-title">{opt.label}</span>
-                              <span className="sudex-approval-option-desc">{opt.description}</span>
-                            </span>
-                            <span className="sudex-approval-option-check" aria-hidden="true">
-                              {isSelected ? <Check size={13.5} strokeWidth={2} /> : null}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <div className="sudex-picker-divider" role="separator" />
-                    {APPROVAL_MODE_OPTIONS.filter((o) => !o.isPrimary).map((opt) => {
-                      const isSelected = approvalMode === opt.value;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          role="menuitem"
-                          className="sudex-approval-option-card sudex-approval-option-secondary"
-                          data-mode={opt.value}
-                          data-active={isSelected ? 'true' : undefined}
-                          onClick={() => void handleSelectApprovalMode(opt.value)}
-                          data-testid={`sudex-approval-opt-${opt.value}`}
-                        >
-                          <span className="sudex-approval-option-icon" aria-hidden="true">
-                            <ListTodo size={13.5} strokeWidth={1.8} />
-                          </span>
-                          <span className="sudex-approval-option-copy">
-                            <span className="sudex-approval-option-title">{opt.label}</span>
-                            <span className="sudex-approval-option-desc">{opt.description}</span>
-                          </span>
-                          <span className="sudex-approval-option-check" aria-hidden="true">
-                            {isSelected ? <Check size={13.5} strokeWidth={2} /> : null}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </Popover>
-              ) : null}
-              {canToggleWorktreeIsolation ? (
-                <Tooltip
-                  content={
-                    draftIsolateWorktree
-                      ? '已开启独立 Git Worktree 隔离（首轮自动新建分支与工作树，点击关闭）'
-                      : '为本会话创建独立 Git Worktree 分支，与主目录互不干扰并行改码'
-                  }
-                >
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    className="sudex-composer-worktree-btn"
-                    data-active={draftIsolateWorktree ? 'true' : undefined}
-                    loading={isolatingWorktree}
-                    icon={<GitBranch size={13} strokeWidth={1.85} />}
-                    onClick={() => void handleToggleOrIsolateWorktree()}
-                    data-testid="sudex-isolate-worktree-btn"
-                  >
-                    <span className="sudex-footer-btn-text">
-                      {draftIsolateWorktree ? 'Worktree 隔离' : '独立分支'}
-                    </span>
-                  </Button>
-                </Tooltip>
-              ) : null}
-              {isAwaitingApproval ? (
-                <Badge tone="accent">等待审批确认</Badge>
-              ) : snapshot?.pendingModelSwitch ? (
-                <Badge tone="accent">下轮生效</Badge>
-              ) : null}
-            </div>
-          }
-          footerRight={
-            <div className="sudex-composer-right-bar">
-              {displayContextUsage ? (
-                <Popover
-                  open={contextPopoverOpen}
-                  onOpenChange={setContextPopoverOpen}
-                  side="top"
-                  align="end"
-                  className="sudex-usage-popover"
-                  trigger={
-                    <Button
-                      variant={displayContextUsage.usagePercent >= 75 ? 'secondary' : 'ghost'}
-                      size="xs"
-                      className="sudex-composer-context-btn"
-                      loading={compacting}
-                      aria-label={`上下文 ${displayContextUsage.usagePercent}%（上限 ${formatContextWindowShort(displayContextUsage.contextWindow)}）`}
-                      data-testid="sudex-context-usage"
-                    >
-                      <span className="sudex-context-ring-inner">
-                        <ContextRingIcon percent={displayContextUsage.usagePercent} />
-                        {displayContextUsage.usagePercent > 0 ? (
-                          <span className="sudex-footer-btn-text sudex-context-pct-text">
-                            {`${displayContextUsage.usagePercent}%`}
-                          </span>
-                        ) : presentation === 'workspace' ? (
-                          <span className="sudex-footer-btn-text sudex-context-pct-text sudex-context-cap-text">
-                            {formatContextWindowShort(displayContextUsage.contextWindow)}
-                          </span>
-                        ) : null}
-                        <span className="sudex-sr-only">
-                          {`上下文 ${displayContextUsage.usagePercent}%`}
-                        </span>
-                      </span>
-                    </Button>
-                  }
-                >
-                  <div
-                    className="sudex-usage-popover-body"
-                    data-testid="sudex-usage-popover"
-                  >
-                    <div className="sudex-usage-head">
-                      <span className="sudex-usage-title">上下文与 Token 计量</span>
-                      {displayContextUsage.anchoredToProviderUsage ? (
-                        <Badge tone="positive">API 真值锚定</Badge>
-                      ) : (
-                        <Badge tone="neutral">本地估算</Badge>
-                      )}
-                    </div>
-
-                    <div className="sudex-usage-window-block">
-                      <div className="sudex-usage-window-numbers">
-                        <span>
-                          {`${displayContextUsage.estimatedTokens.toLocaleString()} / ${displayContextUsage.contextWindow.toLocaleString()} tok`}
-                        </span>
-                        <span>{`${displayContextUsage.usagePercent}%`}</span>
-                      </div>
-                      <div className="sudex-usage-meter" aria-hidden="true">
-                        <div
-                          className="sudex-usage-meter-fill"
-                          data-warn={displayContextUsage.usagePercent >= 80 ? 'true' : undefined}
-                          style={{
-                            width: `${Math.min(100, Math.max(0, displayContextUsage.usagePercent))}%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    <div
-                      className="sudex-usage-window-setting"
-                      data-locked={!canConfigureThreadContextWindow ? 'true' : undefined}
-                      data-testid="sudex-usage-window-setting"
-                    >
-                      <div className="sudex-usage-setting-head">
-                        <span className="sudex-usage-setting-label">上下文上限</span>
-                        <span className="sudex-usage-setting-status">
-                          {!canConfigureThreadContextWindow ? (
-                            <>
-                              <Lock size={10} strokeWidth={2} aria-hidden="true" />
-                              <span>
-                                {effectiveContextWindowOverride
-                                  ? `${formatContextWindowShort(effectiveContextWindowOverride)} · 对话开启后已锁定`
-                                  : `默认 ${formatContextWindowShort(displayContextUsage.contextWindow)} · 对话开启后已锁定`}
-                              </span>
-                            </>
-                          ) : (
-                            <span>
-                              {`默认 ${formatContextWindowShort(
-                                activeModelCaps?.contextWindow ?? 128_000,
-                              )} · 未开聊可设`}
-                            </span>
-                          )}
-                        </span>
-                      </div>
-                      {canConfigureThreadContextWindow ? (
-                        <>
-                          <div className="sudex-usage-preset-pills">
-                            {CONTEXT_WINDOW_QUICK_PRESETS.map((preset) => {
-                              const isActive =
-                                preset.value === null
-                                  ? effectiveContextWindowOverride === null
-                                  : effectiveContextWindowOverride === preset.value;
-                              return (
-                                <button
-                                  key={preset.label}
-                                  type="button"
-                                  className="sudex-usage-preset-pill"
-                                  data-active={isActive ? 'true' : undefined}
-                                  disabled={isStreaming}
-                                  onClick={() =>
-                                    void handleChangeThreadContextWindow(preset.value)
-                                  }
-                                  data-testid={`sudex-context-preset-${preset.label}`}
-                                >
-                                  {preset.label}
-                                </button>
-                              );
-                            })}
-                          </div>
-                          <div className="sudex-usage-custom-row">
-                            <input
-                              type="text"
-                              className="sudex-usage-custom-input"
-                              aria-label="自定义上下文窗口长度"
-                              placeholder="自定义，如 272K 或 160000"
-                              disabled={isStreaming}
-                              value={customContextInput}
-                              onChange={(e) => setCustomContextInput(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  const parsed = parseCustomContextWindowInput(customContextInput);
-                                  if (parsed !== null || !customContextInput.trim()) {
-                                    void handleChangeThreadContextWindow(parsed);
-                                  }
-                                }
-                              }}
-                              data-testid="sudex-thread-context-window-input"
-                            />
-                            <button
-                              type="button"
-                              className="sudex-usage-custom-apply"
-                              disabled={isStreaming}
-                              onClick={() => {
-                                const parsed = parseCustomContextWindowInput(customContextInput);
-                                if (parsed !== null || !customContextInput.trim()) {
-                                  void handleChangeThreadContextWindow(parsed);
-                                }
-                              }}
-                              data-testid="sudex-thread-context-window-apply"
-                            >
-                              应用
-                            </button>
-                          </div>
-                        </>
-                      ) : null}
-                    </div>
-
-                    {(displayContextUsage.cacheStatusNote || displayContextUsage.lastStepCacheHitPercent != null) && (
-                      <div className="sudex-usage-note" data-testid="sudex-step-cache">
-                        {['最近一步', displayContextUsage.cacheStatusNote,
-                          displayContextUsage.lastStepCacheHitPercent != null && `命中率 ${displayContextUsage.lastStepCacheHitPercent}%`,
-                        ].filter(Boolean).join(' · ')}
-                      </div>
-                    )}
-                    <div
-                      className="sudex-usage-grid"
-                      data-testid="sudex-usage-telemetry-grid"
-                    >
-                      <div className="sudex-usage-stat">
-                        <span className="sudex-usage-stat-label">累计输入</span>
-                        <span className="sudex-usage-stat-value">
-                          {`${formatCompactTokenCount(displayContextUsage.sessionInputTokens ?? 0)} tok`}
-                        </span>
-                      </div>
-                      <div className="sudex-usage-stat">
-                        <span className="sudex-usage-stat-label">KV 缓存命中</span>
-                        <span className="sudex-usage-stat-value">
-                          {(displayContextUsage.sessionInputTokens ?? 0) > 0
-                            ? `${Math.round(((displayContextUsage.sessionCacheReadTokens ?? 0) / (displayContextUsage.sessionInputTokens ?? 1)) * 100)}% (${formatCompactTokenCount(displayContextUsage.sessionCacheReadTokens ?? 0)})`
-                            : '—'}
-                        </span>
-                      </div>
-                      <div className="sudex-usage-stat">
-                        <span className="sudex-usage-stat-label">累计输出</span>
-                        <span className="sudex-usage-stat-value">
-                          {`${formatCompactTokenCount(displayContextUsage.sessionOutputTokens ?? 0)} tok`}
-                        </span>
-                      </div>
-                      <div className="sudex-usage-stat">
-                        <span className="sudex-usage-stat-label">最近响应性能</span>
-                        <span className="sudex-usage-stat-value">
-                          {displayContextUsage.lastOutputTokens &&
-                          displayContextUsage.lastDurationMs &&
-                          displayContextUsage.lastDurationMs > 0
-                            ? `${((displayContextUsage.lastOutputTokens * 1000) / displayContextUsage.lastDurationMs).toFixed(1)} tok/s${displayContextUsage.lastTtftMs != null ? ` · ${displayContextUsage.lastTtftMs}ms` : ''}`
-                            : displayContextUsage.lastTtftMs != null
-                              ? `TTFT ${displayContextUsage.lastTtftMs}ms`
-                              : '—'}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div
-                      className="sudex-usage-cost-card"
-                      data-testid="sudex-usage-cost-card"
-                    >
-                      <div className="sudex-usage-cost-head">
-                        <span className="sudex-usage-setting-label">预估费用与缓存节省</span>
-                        <Badge tone={sessionCostSummary.isLocalFree ? 'positive' : 'neutral'}>
-                          {sessionCostSummary.isLocalFree
-                            ? '本地免计费'
-                            : sessionCostSummary.multiplier !== 1
-                              ? `倍率 ${sessionCostSummary.multiplier}x`
-                              : '参考单价'}
-                        </Badge>
-                      </div>
-                      <div className="sudex-usage-cost-grid">
-                        <div className="sudex-usage-stat">
-                          <span className="sudex-usage-stat-label">本会话预估开销</span>
-                          <span
-                            className="sudex-usage-stat-value"
-                            data-testid="sudex-usage-estimated-cost"
-                          >
-                            {sessionCostSummary.isLocalFree
-                              ? '本地免计费 ($0.00)'
-                              : formatUsdCost(sessionCostSummary.estimatedCostUsd)}
-                          </span>
-                        </div>
-                        <div className="sudex-usage-stat">
-                          <span className="sudex-usage-stat-label">KV 缓存已省</span>
-                          <span
-                            className="sudex-usage-stat-value sudex-usage-cache-saved"
-                            data-positive={
-                              !sessionCostSummary.isLocalFree && sessionCostSummary.cacheSavedUsd > 0
-                                ? 'true'
-                                : undefined
-                            }
-                            data-testid="sudex-usage-cache-saved"
-                          >
-                            {sessionCostSummary.isLocalFree
-                              ? '—'
-                              : sessionCostSummary.cacheSavedUsd > 0
-                                ? `省 ${formatUsdCost(sessionCostSummary.cacheSavedUsd)} (${sessionCostSummary.cacheHitPercent}%)`
-                                : '$0.0000'}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div
-                      className="sudex-usage-autocompact-row"
-                      data-testid="sudex-usage-autocompact-note"
-                    >
-                      {`自动阈值压缩 · 达 ${activeModelCaps?.autoCompactPercent ?? 90}% 水位线或窗口超限时自动无损收敛`}
-                    </div>
-
-                    {displayContextUsage.hasCompactionSummary ? (
-                      <div className="sudex-usage-note">
-                        已启用历史摘要压缩（原对话记录在本地无损保留）
-                      </div>
-                    ) : null}
-
-                    {client.compactThread && snapshot ? (
-                      <div className="sudex-usage-actions">
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          icon={<Layers size={13.5} strokeWidth={1.7} />}
-                          disabled={isStreaming || isAwaitingApproval || compacting}
-                          loading={compacting}
-                          onClick={() => {
-                            setContextPopoverOpen(false);
-                            void handleCompactThread();
-                          }}
-                          data-testid="sudex-compact-now-btn"
-                        >
-                          压缩历史上下文 (/compact)
-                        </Button>
-                      </div>
-                    ) : null}
-                  </div>
-                </Popover>
-              ) : null}
-              <div className="sudex-model-selector-wrap">
-                <Popover
-                  open={modelPopoverOpen}
-                  onOpenChange={(open) => {
-                    setModelPopoverOpen(open);
-                    if (open) {
-                      void refreshProvidersFromHost();
-                    }
-                  }}
-                  side="top"
-                  align="end"
-                  className="sudex-picker-popover sudex-model-popover"
-                  trigger={
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      className="sudex-composer-model-btn"
-                      data-testid="sudex-model-selector"
-                    >
-                      <span className="sudex-footer-btn-text">{currentModelDisplay}</span>
-                    </Button>
-                  }
-                >
-                  <div
-                    className="sudex-model-popover-body"
-                    role="menu"
-                    aria-label="选择模型"
-                    data-testid="sudex-model-popover"
-                  >
-                    <div className="sudex-picker-popover-head">选择模型</div>
-                    {groupedModelSections.length > 0 ? (
-                      <div className="sudex-model-popover-scroll sk-scroll">
-                        {groupedModelSections.map((sec) => (
-                          <div key={sec.providerId} className="sudex-picker-group">
-                            <div className="sudex-picker-group-label">{sec.groupTitle}</div>
-                            <div className="sudex-picker-group-items">
-                              {sec.models.map((m) => (
-                                <button
-                                  key={`${sec.providerId}:${m.id}`}
-                                  type="button"
-                                  role="menuitem"
-                                  className="sudex-picker-option-row"
-                                  data-active={m.isCurrent ? 'true' : undefined}
-                                  onClick={() => void handleSelectModel(sec.providerId, m.id)}
-                                  data-testid={`sudex-model-opt-${sec.providerId}-${m.id}`}
-                                >
-                                  <span className="sudex-picker-option-label">
-                                    {m.displayLabel}
-                                  </span>
-                                  <span className="sudex-picker-option-check" aria-hidden="true">
-                                    {m.isCurrent ? <Check size={13.5} strokeWidth={2} /> : null}
-                                  </span>
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <div
-                        className="sudex-model-popover-empty"
-                        data-testid="sudex-model-popover-empty"
-                      >
-                        尚未配置可用模型
-                      </div>
-                    )}
-                    <div className="sudex-picker-divider" role="separator" />
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="sudex-picker-footer-btn"
-                      onClick={() => {
-                        setModelPopoverOpen(false);
-                        void handleOpenSettingsForProvider(activeProvider?.id);
-                      }}
-                      data-testid="sudex-model-open-settings"
-                    >
-                      <Settings size={13} strokeWidth={1.75} aria-hidden="true" />
-                      <span>API 与模型设置…</span>
-                    </button>
-                  </div>
-                </Popover>
-              </div>
-              {activeModelCaps?.supportsReasoning ? (
-                allowedReasoningOptions.length > 1 ? (
-                  <Popover
-                    open={reasoningPopoverOpen}
-                    onOpenChange={setReasoningPopoverOpen}
-                    side="top"
-                    align="end"
-                    className="sudex-picker-popover sudex-reasoning-popover"
-                    trigger={
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        className="sudex-composer-effort-btn"
-                        data-elevated={
-                          effectiveReasoningEffort !== 'auto' || fastMode ? 'true' : 'false'
-                        }
-                        data-tier={effectiveSliderTier}
-                        data-fast={fastMode ? 'true' : undefined}
-                        data-testid="sudex-reasoning-selector"
-                      >
-                        <span className="sudex-composer-effort-inner">
-                          {fastMode ? (
-                            <CodexBoltIcon
-                              active
-                              size={11.5}
-                              className="sudex-composer-effort-fast-icon"
-                            />
-                          ) : null}
-                          <span className="sudex-composer-effort-label">
-                            {reasoningButtonLabel}
-                          </span>
-                        </span>
-                      </Button>
-                    }
-                  >
-                    <CodexReasoningSlider
-                      options={allowedReasoningOptions}
-                      defaultSliderValue={reasoningMenuMeta?.defaultSliderValue ?? 'medium'}
-                      effectiveValue={effectiveReasoningEffort}
-                      fastMode={fastMode}
-                      modelDisplayLabel={currentModelDisplay}
-                      onSelectEffort={(next, opts) => void handleSelectReasoningEffort(next, opts)}
-                      onToggleFastMode={() => void handleToggleFastMode()}
-                      onSwitchToModelPicker={() => {
-                        setReasoningPopoverOpen(false);
-                        void refreshProvidersFromHost();
-                        setModelPopoverOpen(true);
-                      }}
-                    />
-                  </Popover>
-                ) : (
-                  <Tooltip content="当前模型固定启用深度思考推理">
-                    <span
-                      className="sudex-composer-reasoning-tag"
-                      data-testid="sudex-reasoning-fixed"
-                    >
-                      思考
-                    </span>
-                  </Tooltip>
-                )
-              ) : null}
-              {isStreaming || isAwaitingApproval ? (
-                <>
-                  {canInFlightEnqueue && canSendDraft ? (
-                    <>
-                      <Tooltip content="加入下一轮排队，当前轮次完成后自动发送 (Alt+Enter)">
-                        <Button
-                          variant="secondary"
-                          size="xs"
-                          className="sudex-composer-queue-btn"
-                          disabled={compacting}
-                          onClick={() => void handleEnqueueInFlightPrompt('followUp')}
-                          data-testid="sudex-followup-btn"
-                        >
-                          排队
-                        </Button>
-                      </Tooltip>
-                      <Tooltip content="在当前步骤结束后立即注入本轮纠偏 (Enter)">
-                        <Button
-                          variant="primary"
-                          size="xs"
-                          icon={<CornerDownRight size={12} strokeWidth={2} />}
-                          className="sudex-composer-steer-btn"
-                          disabled={compacting}
-                          onClick={() => void handleEnqueueInFlightPrompt('steer')}
-                          data-testid="sudex-steer-btn"
-                        >
-                          插话
-                        </Button>
-                      </Tooltip>
-                    </>
-                  ) : null}
-                  <Tooltip content="停止生成">
-                    <IconButton
-                      icon={<Square size={10} fill="currentColor" strokeWidth={2} />}
-                      label="停止生成"
-                      variant="primary"
-                      size="sm"
-                      className="sudex-composer-submit-btn sudex-composer-stop-btn"
-                      onClick={() => void handleInterrupt()}
-                      data-testid="sudex-stop-btn"
-                    />
-                  </Tooltip>
-                </>
-              ) : (
-                <Tooltip content={canSendDraft ? '发送消息 (Enter)' : '输入内容后发送'}>
-                  <IconButton
-                    icon={<ArrowUp size={15} strokeWidth={2.25} />}
-                    label="发送消息"
-                    variant="primary"
-                    size="sm"
-                    className="sudex-composer-submit-btn"
-                    disabled={!canSendDraft || isAwaitingApproval || compacting}
-                    onClick={() => void submitPrompt(draft)}
-                    data-testid="sudex-send-btn"
-                  />
-                </Tooltip>
-              )}
-            </div>
-          }
-        >
-          <TextArea
-            variant="bare"
-            autoResize
-            maxAutoHeight={200}
-            aria-label="输入对话消息"
-            placeholder={
-              canInFlightEnqueue
-                ? isAwaitingApproval
-                  ? '可先输入插话纠偏或按 Alt+Enter 排队下一轮…'
-                  : '补充插话纠偏 (Enter)，或按 Alt+Enter 排队下一轮…'
-                : approvalMode === 'planOnly'
-                  ? '先只读分析代码并制定计划（禁写与运行命令，Shift+Tab 切换模式）…'
-                  : '和 SuDex 一起工作…'
-            }
-            rows={1}
-            value={draft}
-            onBeforeInput={(e) => {
-              const inputType = (e.nativeEvent as InputEvent).inputType;
-              if (
-                suppressNextNewlineRef.current &&
-                (inputType === 'insertLineBreak' || (e.nativeEvent as InputEvent).data === '\n')
-              ) {
-                e.preventDefault();
-                suppressNextNewlineRef.current = false;
-              }
-            }}
-            onChange={(e) => {
-              let nextValue = e.target.value;
-              let nextCursor = e.target.selectionStart ?? nextValue.length;
-              if (suppressNextNewlineRef.current && nextValue.endsWith('\n')) {
-                nextValue = nextValue.slice(0, -1);
-                nextCursor = Math.min(nextCursor, nextValue.length);
-                suppressNextNewlineRef.current = false;
-              }
-              setDraft(nextValue);
-              setComposerCursor(nextCursor);
-              setMentionDismissed(false);
-              setSkillDismissed(false);
-              setSlashDismissed(false);
-            }}
-            onSelect={(e) => {
-              const target = e.currentTarget;
-              setComposerCursor(target.selectionStart ?? target.value.length);
-            }}
-            onClick={(e) => {
-              const target = e.currentTarget;
-              setComposerCursor(target.selectionStart ?? target.value.length);
-            }}
-            onPaste={handleComposerPaste}
-            onCompositionStart={() => {
-              composingRef.current = true;
-            }}
-            onCompositionEnd={() => {
-              composingRef.current = false;
-            }}
-            onBlur={() => {
-              composingRef.current = false;
-            }}
-            onKeyDown={handleComposerKeyDown}
-            data-testid="sudex-composer-input"
-          />
-        </ComposerCard>
-      </div>
-    </div>
-  );
-
   return (
     <section
       className="sudex-panel"
@@ -6625,395 +5242,60 @@ export function SuDexPanel({
       onKeyDown={handlePanelKeyDown}
     >
       {!isSubViewChromeless || headerLeading || headerExtra || windowControls ? (
-        <header
-          className="sudex-panel-header"
-          data-view={view}
-          data-chromeless={isSubViewChromeless ? 'true' : undefined}
-          data-empty-hero={view === 'chat' && isEmptyHero ? 'true' : undefined}
-          data-has-window-controls={windowControls ? 'true' : undefined}
-          onMouseDown={onHeaderMouseDown}
-          onDoubleClick={onHeaderDoubleClick}
-        >
-          <div className="sudex-panel-header-main">
-            {headerLeading ? (
-              <div className="sudex-panel-header-leading">{headerLeading}</div>
-            ) : null}
-            {isSubViewChromeless ? null : view !== 'chat' ? (
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => setView('chat')}
-                data-testid="sudex-back-to-chat"
-              >
-                返回对话
-              </Button>
-            ) : onRequestWorkspacePicker ? (
-              <Tooltip
-                content={
-                  threadWorkspaceRoot
-                    ? `工作区：${threadWorkspaceRoot}（点击切换）`
-                    : '关联本地项目文件夹'
-                }
-                side="bottom"
-              >
-                <button
-                  type="button"
-                  className="sudex-header-folder-btn"
-                  aria-label={
-                    threadWorkspaceRoot
-                      ? `当前项目 ${threadWorkspaceTag ?? ''}，点击切换`
-                      : '关联本地项目文件夹'
-                  }
-                  onClick={onRequestWorkspacePicker}
-                  data-testid="sudex-header-folder-btn"
-                >
-                  {threadWorkspaceTag ? (
-                    <FolderOpen size={16} strokeWidth={1.75} />
-                  ) : (
-                    <Folder size={16} strokeWidth={1.75} />
-                  )}
-                </button>
-              </Tooltip>
-            ) : (
-              <span
-                className="sudex-header-folder-icon"
-                aria-hidden="true"
-              >
-                {threadWorkspaceTag ? (
-                  <FolderOpen size={16} strokeWidth={1.75} />
-                ) : (
-                  <Folder size={16} strokeWidth={1.75} />
-                )}
-              </span>
-            )}
-            {isSubViewChromeless ? null : (
-              <>
-                {view === 'chat' && presentation === 'workspace' && threadWorkspaceTag ? (
-                  <>
-                    <span className="sudex-header-breadcrumb-ws">{threadWorkspaceTag}</span>
-                    <span className="sudex-header-breadcrumb-sep" aria-hidden="true">
-                      /
-                    </span>
-                  </>
-                ) : null}
-                {view === 'chat' && snapshot && editingHeaderTitle ? (
-                  <input
-                    ref={headerTitleInputRef}
-                    type="text"
-                    className="sudex-header-title-input"
-                    aria-label="编辑当前会话标题"
-                    value={headerTitleDraft}
-                    autoFocus
-                    maxLength={80}
-                    onMouseDown={(e) => e.stopPropagation()}
-                    onDoubleClick={(e) => e.stopPropagation()}
-                    onChange={(e) => setHeaderTitleDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        void commitHeaderTitleRename(headerTitleDraft);
-                      } else if (e.key === 'Escape') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setEditingHeaderTitle(false);
-                      }
-                    }}
-                    onBlur={() => {
-                      if (performance.now() - headerRenameOpenedAtRef.current < 220) {
-                        requestAnimationFrame(() => {
-                          headerTitleInputRef.current?.focus();
-                        });
-                        return;
-                      }
-                      void commitHeaderTitleRename(headerTitleDraft);
-                    }}
-                    data-testid="sudex-header-title-input"
-                  />
-                ) : (
-                  <div
-                    className="sudex-header-title"
-                    data-muted={view === 'chat' && isEmptyHero ? 'true' : undefined}
-                    data-editable={
-                      view === 'chat' && snapshot && client.renameThread ? 'true' : undefined
-                    }
-                    title={
-                      view === 'chat' && snapshot && client.renameThread
-                        ? '双击重命名当前会话'
-                        : undefined
-                    }
-                    onDoubleClick={
-                      view === 'chat' && snapshot && client.renameThread
-                        ? (e) => {
-                            e.stopPropagation();
-                            startEditingHeaderTitle();
-                          }
-                        : undefined
-                    }
-                    data-testid="sudex-header-title"
-                  >
-                    {headerTitle}
-                  </div>
-                )}
-                {view === 'chat' && snapshot?.worktreeBranch ? (
-                  <Tooltip
-                    content={`独立 Git Worktree 分支：${snapshot.worktreeBranch}（点击审阅与合入主分支）`}
-                    side="bottom"
-                  >
-                    <button
-                      type="button"
-                      className="sudex-header-wt-badge sudex-header-wt-btn"
-                      onClick={() => {
-                        setChangesDrawerOpen(true);
-                        setChangesDrawerTab('git');
-                      }}
-                      data-testid="sudex-worktree-badge"
-                    >
-                      <GitBranch size={11.5} strokeWidth={1.85} aria-hidden="true" />
-                      <span>{snapshot.worktreeBranch}</span>
-                    </button>
-                  </Tooltip>
-                ) : null}
-              </>
-            )}
-            {view === 'chat' && isAwaitingApproval ? (
-              <Badge tone="accent">等待审批确认</Badge>
-            ) : view === 'chat' && isStreaming ? (
-              <Spinner size={14} />
-            ) : null}
-          </div>
-          <div className="sudex-panel-header-actions">
-            {view === 'chat' &&
-            presentation === 'workspace' &&
-            (!isEmptyThread || gitFileCount > 0 || Boolean(snapshot?.worktreeBranch)) ? (
-              <div className="sudex-header-tool-strip">
-                <DropdownMenu
-                  side="bottom"
-                  align="end"
-                  tooltip="更多会话操作"
-                  trigger={
-                    <IconButton
-                      icon={<MoreHorizontal size={16} strokeWidth={1.75} />}
-                      label="更多会话操作"
-                      variant="ghost"
-                      size="sm"
-                      data-testid="sudex-header-more-btn"
-                    />
-                  }
-                  items={[
-                    {
-                      id: 'header-cmd-palette',
-                      label: '全局命令面板 (Ctrl+K)',
-                      icon: <Command size={14} strokeWidth={1.7} />,
-                      onSelect: () => {
-                        setCommandPaletteOpen(true);
-                      },
-                    },
-                    {
-                      id: 'header-find-in-thread',
-                      label: '在当前会话中查找 (Ctrl+F)',
-                      icon: <Search size={14} strokeWidth={1.7} />,
-                      onSelect: openThreadFindBar,
-                    },
-                    ...(snapshot && client.renameThread
-                      ? [
-                          {
-                            id: 'header-rename-thread',
-                            label: '重命名当前会话…',
-                            icon: <SquarePen size={14} strokeWidth={1.7} />,
-                            onSelect: startEditingHeaderTitle,
-                          },
-                        ]
-                      : []),
-                    ...(client.compactThread
-                      ? [
-                          {
-                            id: 'header-compact',
-                            label: '压缩历史上下文 (/compact)',
-                            icon: <Layers size={14} strokeWidth={1.7} />,
-                            disabled: isStreaming || isAwaitingApproval || compacting,
-                            onSelect: () => {
-                              void handleCompactThread();
-                            },
-                          },
-                        ]
-                      : []),
-                    {
-                      id: 'header-export-md-file',
-                      label: '导出会话为 Markdown 文件…',
-                      icon: <Download size={14} strokeWidth={1.7} />,
-                      onSelect: () => {
-                        void handleExportMarkdownFile();
-                      },
-                    },
-                    {
-                      id: 'header-export-md',
-                      label: '复制会话 Markdown',
-                      icon: <Share size={14} strokeWidth={1.7} />,
-                      onSelect: handleExportThreadMarkdown,
-                    },
-                    {
-                      id: 'header-api-settings',
-                      label: '模型与 API 设置…',
-                      icon: <Settings size={14} strokeWidth={1.7} />,
-                      onSelect: () => {
-                        void handleOpenSettingsForProvider(activeProvider?.id, 'models');
-                      },
-                    },
-                  ]}
-                />
-                <Tooltip content="导出会话 Markdown" side="bottom">
-                  <IconButton
-                    icon={<Share size={15} strokeWidth={1.75} />}
-                    label="导出会话 Markdown"
-                    variant="ghost"
-                    size="sm"
-                    onClick={handleExportThreadMarkdown}
-                    data-testid="sudex-header-export-btn"
-                  />
-                </Tooltip>
-                <Tooltip content="切换输出内容、后台进程与子智能体概览" side="bottom">
-                  <IconButton
-                    icon={<ListTodo size={16} strokeWidth={1.75} />}
-                    label="输出内容与后台进程概览"
-                    variant="ghost"
-                    size="sm"
-                    active={inspectorCardOpen && !changesDrawerOpen}
-                    className="sudex-header-pill-toggle"
-                    onClick={() => {
-                      if (changesDrawerOpen) {
-                        setChangesDrawerOpen(false);
-                        userToggledInspectorRef.current = true;
-                        setInspectorCardOpen(true);
-                      } else {
-                        setInspectorCardOpen((v) => {
-                          const next = !v;
-                          userToggledInspectorRef.current = next;
-                          return next;
-                        });
-                      }
-                    }}
-                    data-testid="sudex-inspector-card-toggle"
-                  />
-                </Tooltip>
-                <Tooltip
-                  content={
-                    totalChangesBadgeCount > 0
-                      ? `变更与 Git 工作树 (${totalChangesBadgeCount})`
-                      : '展开/收起变更与 Git 侧栏'
-                  }
-                  side="bottom"
-                >
-                  <IconButton
-                    icon={<PanelRight size={16} strokeWidth={1.75} />}
-                    label={
-                      totalChangesBadgeCount > 0
-                        ? `本会话变更与工作树 (${totalChangesBadgeCount})`
-                        : '展开变更与 Git 侧栏'
-                    }
-                    variant="ghost"
-                    size="sm"
-                    active={changesDrawerOpen}
-                    className="sudex-header-pill-toggle"
-                    onClick={() => {
-                      setChangesDrawerOpen((v) => {
-                        const next = !v;
-                        if (next) {
-                          if (
-                            changesCount === 0 &&
-                            (gitFileCount > 0 || Boolean(snapshot?.worktreeBranch)) &&
-                            client.inspectGitWorkingTree
-                          ) {
-                            setChangesDrawerTab('git');
-                          } else if (changesCount > 0 && changesDrawerTab === 'preview') {
-                            setChangesDrawerTab('net');
-                          }
-                        }
-                        return next;
-                      });
-                    }}
-                    data-testid="sudex-changes-drawer-toggle"
-                  />
-                </Tooltip>
-              </div>
-            ) : view === 'chat' && presentation === 'sidebar' && totalChangesBadgeCount > 0 ? (
-              <Button
-                variant={changesDrawerOpen ? 'secondary' : 'ghost'}
-                size="xs"
-                icon={<FileDiff size={13} strokeWidth={1.7} />}
-                aria-label={`本会话变更 (${totalChangesBadgeCount})`}
-                onClick={() => setChangesDrawerOpen((v) => !v)}
-                data-testid="sudex-changes-drawer-toggle"
-              >
-                {`${totalChangesBadgeCount}`}
-              </Button>
-            ) : null}
-            {headerExtra ? (
-              <div className="sudex-panel-header-extra">{headerExtra}</div>
-            ) : null}
-            {!isSubViewChromeless ? (
-              <Tooltip content="全局命令面板 (Ctrl+K)" side="bottom">
-                <IconButton
-                  icon={<Command size={14.5} strokeWidth={1.8} />}
-                  label="全局命令面板 (Ctrl+K)"
-                  variant={commandPaletteOpen ? 'secondary' : 'ghost'}
-                  size="sm"
-                  onClick={() => setCommandPaletteOpen((v) => !v)}
-                  data-testid="sudex-command-palette-trigger"
-                />
-              </Tooltip>
-            ) : null}
-            {hideHeaderNavigation ? null : (
-              <>
-                <Tooltip content="新建对话">
-                  <IconButton
-                    icon={<Plus size={15} strokeWidth={1.8} />}
-                    label="新建对话"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => void handleNewThread()}
-                    data-testid="sudex-new-thread-btn"
-                  />
-                </Tooltip>
-                <Tooltip content="历史对话与搜索 (Ctrl+H)">
-                  <IconButton
-                    icon={<Clock size={15} strokeWidth={1.7} />}
-                    label="历史对话与搜索"
-                    variant={view === 'history' ? 'secondary' : 'ghost'}
-                    size="sm"
-                    onClick={openHistoryView}
-                    data-testid="sudex-history-btn"
-                  />
-                </Tooltip>
-                <Tooltip content={settingsTooltip}>
-                  <IconButton
-                    icon={<Settings size={15} strokeWidth={1.7} />}
-                    label={hasExtensionsTabs ? '设置' : '模型与 API 设置'}
-                    variant={view === 'settings' ? 'secondary' : 'ghost'}
-                    size="sm"
-                    onClick={() =>
-                      setView((cur) => (cur === 'settings' ? 'chat' : 'settings'))
-                    }
-                    data-testid="sudex-settings-btn"
-                  />
-                </Tooltip>
-              </>
-            )}
-            {onClose ? (
-              <Tooltip content="收起 SuDex 助手 (Ctrl+Shift+I)">
-                <IconButton
-                  icon={<X size={15} strokeWidth={1.8} />}
-                  label="收起 SuDex 助手"
-                  variant="ghost"
-                  size="sm"
-                  onClick={onClose}
-                  data-testid="sudex-close-btn"
-                />
-              </Tooltip>
-            ) : null}
-            {windowControls}
-          </div>
-        </header>
+        <PanelHeader
+          view={view}
+          isSubViewChromeless={isSubViewChromeless}
+          isEmptyHero={isEmptyHero}
+          windowControls={windowControls}
+          onHeaderMouseDown={onHeaderMouseDown}
+          onHeaderDoubleClick={onHeaderDoubleClick}
+          headerLeading={headerLeading}
+          setView={setView}
+          onRequestWorkspacePicker={onRequestWorkspacePicker}
+          threadWorkspaceRoot={threadWorkspaceRoot}
+          threadWorkspaceTag={threadWorkspaceTag}
+          presentation={presentation}
+          snapshot={snapshot}
+          editingHeaderTitle={editingHeaderTitle}
+          headerTitleInputRef={headerTitleInputRef}
+          headerTitleDraft={headerTitleDraft}
+          setHeaderTitleDraft={setHeaderTitleDraft}
+          commitHeaderTitleRename={commitHeaderTitleRename}
+          setEditingHeaderTitle={setEditingHeaderTitle}
+          headerRenameOpenedAtRef={headerRenameOpenedAtRef}
+          client={client}
+          startEditingHeaderTitle={startEditingHeaderTitle}
+          headerTitle={headerTitle}
+          setChangesDrawerOpen={setChangesDrawerOpen}
+          setChangesDrawerTab={setChangesDrawerTab}
+          isAwaitingApproval={isAwaitingApproval}
+          isStreaming={isStreaming}
+          isEmptyThread={isEmptyThread}
+          gitFileCount={gitFileCount}
+          setCommandPaletteOpen={setCommandPaletteOpen}
+          openThreadFindBar={openThreadFindBar}
+          compacting={compacting}
+          handleCompactThread={handleCompactThread}
+          handleExportMarkdownFile={handleExportMarkdownFile}
+          handleExportThreadMarkdown={handleExportThreadMarkdown}
+          handleOpenSettingsForProvider={handleOpenSettingsForProvider}
+          activeProvider={activeProvider}
+          inspectorCardOpen={inspectorCardOpen}
+          changesDrawerOpen={changesDrawerOpen}
+          userToggledInspectorRef={userToggledInspectorRef}
+          setInspectorCardOpen={setInspectorCardOpen}
+          totalChangesBadgeCount={totalChangesBadgeCount}
+          changesCount={changesCount}
+          changesDrawerTab={changesDrawerTab}
+          headerExtra={headerExtra}
+          commandPaletteOpen={commandPaletteOpen}
+          hideHeaderNavigation={hideHeaderNavigation}
+          handleNewThread={handleNewThread}
+          openHistoryView={openHistoryView}
+          settingsTooltip={settingsTooltip}
+          hasExtensionsTabs={hasExtensionsTabs}
+          onClose={onClose}
+        />
       ) : null}
 
       {view === 'chat' ? (
@@ -7422,7 +5704,106 @@ export function SuDexPanel({
             </div>
 
             <footer className="sudex-composer-dock">
-              {renderComposerFrame()}
+              <ComposerFrame
+                hiddenTextInputRef={hiddenTextInputRef}
+                ingestTextFiles={ingestTextFiles}
+                userPausedFollow={userPausedFollow}
+                isEmptyHero={isEmptyHero}
+                handleResumeFollow={handleResumeFollow}
+                slashPopupOpen={slashPopupOpen}
+                slashMatches={slashMatches}
+                slashActiveIdx={slashActiveIdx}
+                executeSlashCommand={executeSlashCommand}
+                skillPopupOpen={skillPopupOpen}
+                skillMatches={skillMatches}
+                skillActiveIdx={skillActiveIdx}
+                selectSkillItem={selectSkillItem}
+                mentionPopupOpen={mentionPopupOpen}
+                mentionItems={mentionItems}
+                mentionActiveIdx={mentionActiveIdx}
+                selectMentionFile={selectMentionFile}
+                snapshot={snapshot}
+                planCardOpen={planCardOpen}
+                setPlanCardOpen={setPlanCardOpen}
+                showPlanExecuteBanner={showPlanExecuteBanner}
+                handleSelectApprovalMode={handleSelectApprovalMode}
+                handleConfirmPlanAndExecute={handleConfirmPlanAndExecute}
+                client={client}
+                handleCancelQueuedItem={handleCancelQueuedItem}
+                isDraggingImages={isDraggingImages}
+                handleComposerDragOver={handleComposerDragOver}
+                handleComposerDragLeave={handleComposerDragLeave}
+                handleComposerDrop={handleComposerDrop}
+                referencedFiles={referencedFiles}
+                pinnedSkills={pinnedSkills}
+                pendingImages={pendingImages}
+                pendingTextFiles={pendingTextFiles}
+                activeModelCaps={activeModelCaps}
+                setPinnedSkills={setPinnedSkills}
+                setReferencedFiles={setReferencedFiles}
+                setPendingTextFiles={setPendingTextFiles}
+                setPendingImages={setPendingImages}
+                compacting={compacting}
+                isStreaming={isStreaming}
+                isAwaitingApproval={isAwaitingApproval}
+                handlePickImages={handlePickImages}
+                handlePickTextFiles={handlePickTextFiles}
+                setMentionDismissed={setMentionDismissed}
+                setDraft={setDraft}
+                setComposerCursor={setComposerCursor}
+                enabledSkillEntries={enabledSkillEntries}
+                setSkillDismissed={setSkillDismissed}
+                supportsApprovalModeToggle={supportsApprovalModeToggle}
+                approvalPopoverOpen={approvalPopoverOpen}
+                setApprovalPopoverOpen={setApprovalPopoverOpen}
+                approvalMode={approvalMode}
+                approvalButtonLabel={approvalButtonLabel}
+                canToggleWorktreeIsolation={canToggleWorktreeIsolation}
+                draftIsolateWorktree={draftIsolateWorktree}
+                isolatingWorktree={isolatingWorktree}
+                handleToggleOrIsolateWorktree={handleToggleOrIsolateWorktree}
+                displayContextUsage={displayContextUsage}
+                contextPopoverOpen={contextPopoverOpen}
+                setContextPopoverOpen={setContextPopoverOpen}
+                presentation={presentation}
+                canConfigureThreadContextWindow={canConfigureThreadContextWindow}
+                effectiveContextWindowOverride={effectiveContextWindowOverride}
+                handleChangeThreadContextWindow={handleChangeThreadContextWindow}
+                customContextInput={customContextInput}
+                setCustomContextInput={setCustomContextInput}
+                activeModelId={activeModelId}
+                providerById={providerById}
+                handleCompactThread={handleCompactThread}
+                modelPopoverOpen={modelPopoverOpen}
+                setModelPopoverOpen={setModelPopoverOpen}
+                refreshProvidersFromHost={refreshProvidersFromHost}
+                currentModelDisplay={currentModelDisplay}
+                groupedModelSections={groupedModelSections}
+                handleSelectModel={handleSelectModel}
+                handleOpenSettingsForProvider={handleOpenSettingsForProvider}
+                activeProvider={activeProvider}
+                allowedReasoningOptions={allowedReasoningOptions}
+                reasoningPopoverOpen={reasoningPopoverOpen}
+                setReasoningPopoverOpen={setReasoningPopoverOpen}
+                effectiveReasoningEffort={effectiveReasoningEffort}
+                fastMode={fastMode}
+                effectiveSliderTier={effectiveSliderTier}
+                reasoningButtonLabel={reasoningButtonLabel}
+                reasoningMenuMeta={reasoningMenuMeta}
+                handleSelectReasoningEffort={handleSelectReasoningEffort}
+                handleToggleFastMode={handleToggleFastMode}
+                canInFlightEnqueue={canInFlightEnqueue}
+                canSendDraft={canSendDraft}
+                handleEnqueueInFlightPrompt={handleEnqueueInFlightPrompt}
+                handleInterrupt={handleInterrupt}
+                submitPrompt={submitPrompt}
+                draft={draft}
+                suppressNextNewlineRef={suppressNextNewlineRef}
+                setSlashDismissed={setSlashDismissed}
+                handleComposerPaste={handleComposerPaste}
+                composingRef={composingRef}
+                handleComposerKeyDown={handleComposerKeyDown}
+              />
               {isEmptyHero ? (
                 <div
                   className="sudex-hero-starters"

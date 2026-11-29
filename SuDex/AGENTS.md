@@ -13,7 +13,7 @@
 | 运行时观测与委派 | `thread_memory.rs` 观测已接触文件与 Git 分支的变化，比较请求前缀并记录缓存诊断。`subagent.rs` 执行只读探索与审阅。`history.rs` 管理 SQLite 历史和 FTS5 检索。 |
 | `crates/local-tools/src/` (`sudex-local-tools`) | `LocalCodingToolProvider` 提供 `file_edit`、`apply_patch`、`sukit_context` 与 `sukit_check` 等工具。`path_guard.rs` 的 `PinnedWriteTarget` 在 Windows 固定非重解析点父目录句柄直至原子写入完成。`file_edit` 与 `apply_patch` 提交前复核目标哈希。`patch.rs` 依次按原文、去行尾空白、去首尾空白、归一化 Unicode 标点与空格四级定位。`worktree.rs` 在删除或成功合入后的回收阶段配合后台进程管理释放目录锁。 |
 | `packages/ui/src/` (`@sudex/ui`) | `SuDexPanel.tsx` 持有会话状态与回调，通过 `SuDexClient` 调用宿主。文件补全、技能查询与启停、提示词和 MCP 导入均传当前 `WorkspaceScopeInput`。解析顺序为显式 `workspaceRoot` → `threadId` 绑定目录（含 Worktree）→ 全局工作区。组件包不得直接导入 `@tauri-apps/api`。 |
-| `packages/ui/src/panel/` | `TranscriptRows.tsx` 渲染消息、工具动作与审批行，`ModelReasoningControls.tsx` 提供模型与推理控件。`ChangesDrawer.tsx` 组装变更与源码预览抽屉，`GitWorkingTreePane.tsx` 展示 Git 工作树，`ArtifactPreviewPane.tsx` 预览产物。`SettingsSubView.tsx` 组装设置页，`CommandPalette.tsx` 渲染命令面板。 |
+| `packages/ui/src/panel/` | `ComposerFrame.tsx` 渲染输入区、补全菜单及底部浮层，`PanelHeader.tsx` 渲染工作区与会话顶栏。`TranscriptRows.tsx` 渲染消息、工具动作与审批行，`ModelReasoningControls.tsx` 提供模型与推理控件。`ChangesDrawer.tsx` 组装变更与源码预览抽屉，`GitWorkingTreePane.tsx` 展示 Git 工作树，`ArtifactPreviewPane.tsx` 预览产物。`SettingsSubView.tsx` 组装设置页，`CommandPalette.tsx` 渲染命令面板。 |
 | `apps/desktop/` (`sudex-desktop`) | Vite + React 前端壳与 `src-tauri` 独立桌面应用（`sudex.exe`），提供本地工作区目录绑定、工作区宽屏与 `360px` 窄侧栏同源预览。 |
 | `tests/` | 前端单元检查与 Playwright 无头隔离浏览器回归测试。 |
 
