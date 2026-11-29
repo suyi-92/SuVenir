@@ -20,7 +20,8 @@ async function waitForTurnCompletion(
 }
 
 test('Batch 8: @directory/ completion entries & file ranking in listWorkspaceFiles', async () => {
-  const client = createInMemorySuDexClient({ chunkDelayMs: 5 });
+  const client = createInMemorySuDexClient({ initialWorkspacePath: 'D:/fixtures/ProjectA' });
+  assert.deepEqual(await client.listWorkspaceFiles!('src/', 10, { workspaceRoot: '' }), []);
   const dirMatches = await client.listWorkspaceFiles!('src/', 10);
   assert.ok(dirMatches.includes('src/'));
   assert.equal(dirMatches[0], 'src/');

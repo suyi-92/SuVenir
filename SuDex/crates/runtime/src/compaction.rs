@@ -313,8 +313,7 @@ impl SuDexRuntime {
             "当前对话正在运行或等待审批，请先等待完成或点击停止后再压缩上下文",
         )?;
         let workspace = self.state.lock().map_err(|_| "运行态存储锁异常")?
-            .store.get_thread_row(&input.thread_id)?.and_then(|r| r.workspace_root)
-            .or_else(|| self.tools.workspace_info().root_path);
+            .store.get_thread_row(&input.thread_id)?.and_then(|r| r.workspace_root);
         let (sys_instructions, tool_specs, ..) =
             self.compose_system_instructions_and_tools_for(workspace.as_deref());
 

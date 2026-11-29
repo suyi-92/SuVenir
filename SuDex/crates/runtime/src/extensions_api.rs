@@ -34,12 +34,8 @@ impl SuDexRuntime {
         workspace_root_override: Option<&str>,
         disabled_skill_ids: &[String],
     ) -> ScannedSkillsBundle {
-        let ws_path = match workspace_root_override.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(explicit) => Some(PathBuf::from(explicit)),
-            None => self.current_workspace_path(),
-        };
         scan_skills_and_rules(
-            ws_path.as_deref(),
+            workspace_root_override.map(Path::new),
             &self.global_skill_roots,
             disabled_skill_ids,
         )

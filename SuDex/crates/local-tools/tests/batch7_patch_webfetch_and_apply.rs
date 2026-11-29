@@ -305,14 +305,14 @@ async fn first_turn_inherits_workspace_and_next_input_reports_file_and_branch_dr
             capabilities: None,
         })
         .unwrap();
+    tools.set_workspace_path(Some(ws.path().to_owned())).unwrap();
     let thread = rt
         .create_thread(CreateThreadInput {
             provider_id: Some(provider.id),
             ..Default::default()
         })
         .unwrap();
-    assert!(thread.workspace_root.is_none());
-    tools.set_workspace_path(Some(ws.path().to_owned())).unwrap();
+    assert_eq!(std::path::Path::new(thread.workspace_root.as_deref().unwrap()).canonicalize().unwrap(), ws.path().canonicalize().unwrap());
     let server = tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await.unwrap();
         let (_, initial) = read_http_req(&mut sock).await;

@@ -837,7 +837,23 @@ impl SuDexRuntime {
     }
 
     pub fn create_thread(&self, input: CreateThreadInput) -> Result<ThreadSnapshot, String> {
-        let sys_instructions = self.compose_system_instructions();
+        let workspace_root = match input.workspace_root.as_deref() {
+            Some(raw) => {
+                let norm = history::normalize_workspace_path_display(raw);
+                if norm.is_empty() {
+                    None
+                } else {
+                    Some(norm)
+                }
+            }
+            None => self
+                .tools
+                .workspace_info()
+                .root_path
+                .map(|p| history::normalize_workspace_path_display(&p))
+                .filter(|p| !p.is_empty()),
+        };
+        let sys_instructions = self.compose_system_instructions_for(workspace_root.as_deref());
         let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
         guard.sync_providers_from_shared(self.secrets.as_ref())?;
         let providers = guard.store.list_providers(self.secrets.as_ref())?;
@@ -868,22 +884,6 @@ impl SuDexRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("新对话");
-        let workspace_root = match input.workspace_root.as_deref() {
-            Some(raw) => {
-                let norm = history::normalize_workspace_path_display(raw);
-                if norm.is_empty() {
-                    None
-                } else {
-                    Some(norm)
-                }
-            }
-            None => self
-                .tools
-                .workspace_info()
-                .root_path
-                .map(|p| history::normalize_workspace_path_display(&p))
-                .filter(|p| !p.is_empty()),
-        };
         let reasoning_effort = input.reasoning_effort.unwrap_or_default();
         let approval_mode = input.approval_mode.unwrap_or_default();
         let now_ms = now_millis();
@@ -901,6 +901,11 @@ impl SuDexRuntime {
             input.context_window_override,
             now_ms,
         )?;
+        if let Some(root) = workspace_root.as_deref().filter(|_| input.workspace_root.is_some()) {
+            if Path::new(root).is_dir() {
+                guard.store.record_recent_workspace(root, now_ms)?;
+            }
+        }
         let summary = guard
             .store
             .get_thread_summary(&thread_id, None)?
@@ -945,7 +950,7 @@ impl SuDexRuntime {
         &self,
         input: UpdateThreadSettingsInput,
     ) -> Result<ThreadSnapshot, String> {
-        let sys_instructions = self.compose_system_instructions();
+        let sys_instructions = self.thread_system_instructions(&input.thread_id)?;
         let (summary, mut snapshot) = {
             let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
             let row = guard
@@ -1075,7 +1080,7 @@ impl SuDexRuntime {
     }
 
     pub fn open_thread(&self, thread_id: &str) -> Result<ThreadSnapshot, String> {
-        let sys_instructions = self.compose_system_instructions();
+        let sys_instructions = self.thread_system_instructions(thread_id)?;
         let mut snapshot = {
             let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
             guard
@@ -1127,7 +1132,7 @@ impl SuDexRuntime {
     }
 
     pub fn select_model(&self, input: SelectModelInput) -> Result<SelectModelResult, String> {
-        let sys_instructions = self.compose_system_instructions();
+        let sys_instructions = self.thread_system_instructions(&input.thread_id)?;
         let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
         guard.sync_providers_from_shared(self.secrets.as_ref())?;
         if guard.busy_threads.contains(&input.thread_id) {
@@ -1469,7 +1474,7 @@ impl SuDexRuntime {
 
         // Determine the target thread's immutable workspace binding BEFORE resolving `@referenced_files`
         // so browsing/sending in Project B while Project A is running NEVER leaks or touches Project A!
-        let (thread_explicit_ws, global_ws_at_turn_start, global_ws_locked_by_other, mut observed) = {
+        let (turn_workspace_root, global_ws_at_turn_start, mut observed) = {
             let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
             let row_ws = guard
                 .store
@@ -1478,19 +1483,10 @@ impl SuDexRuntime {
                 .workspace_root
                 .filter(|s| !s.trim().is_empty());
             let global_ws = self.tools.workspace_info().root_path;
-            let locked_by_other = guard
-                .running_turns
-                .iter()
-                .any(|(tid, _)| tid != &input.thread_id && global_ws.is_some());
             let observed = guard.memory.get(&input.thread_id)
                 .map(|m| m.workspace.clone())
                 .unwrap_or_default();
-            (row_ws, global_ws, locked_by_other, observed)
-        };
-        let turn_workspace_root: Option<String> = match thread_explicit_ws {
-            Some(ws) => Some(ws),
-            None if !global_ws_locked_by_other => global_ws_at_turn_start.clone(),
-            None => None,
+            (row_ws, global_ws, observed)
         };
 
         let mut drift_sections = Vec::new();
@@ -2067,15 +2063,11 @@ impl SuDexRuntime {
         }
 
         // Validate `@referenced_files` early against the thread's workspace so typos surface immediately
-        let validate_ws = thread_ws
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| self.tools.workspace_info().root_path);
         let mut normalized_refs = Vec::with_capacity(clean_refs.len());
         for rel in &clean_refs {
             let (norm_rel, _) = self
                 .tools
-                .resolve_referenced_file_in(validate_ws.as_deref(), rel)?;
+                .resolve_referenced_file_in(thread_ws.as_deref(), rel)?;
             if !normalized_refs.contains(&norm_rel) {
                 normalized_refs.push(norm_rel);
             }
@@ -2149,7 +2141,7 @@ impl SuDexRuntime {
         &self,
         input: CancelQueuedPromptInput,
     ) -> Result<ThreadSnapshot, String> {
-        let sys_instructions = self.compose_system_instructions();
+        let sys_instructions = self.thread_system_instructions(&input.thread_id)?;
         let (queued_list, summary_opt, mut snapshot) = {
             let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
             let (_removed, queued_list) = guard
@@ -2400,7 +2392,7 @@ impl SuDexRuntime {
     }
 
     pub fn interrupt_turn(&self, thread_id: &str) -> Result<ThreadSnapshot, String> {
-        let sys_instructions = self.compose_system_instructions();
+        let sys_instructions = self.thread_system_instructions(thread_id)?;
         let mut snapshot = {
             let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
             if let Some(active) = guard.running_turns.get(thread_id) {
@@ -2562,7 +2554,7 @@ impl SuDexRuntime {
     }
 
     pub fn respond_approval(&self, input: RespondApprovalInput) -> Result<ThreadSnapshot, String> {
-        let sys_instructions = self.compose_system_instructions();
+        let sys_instructions = self.thread_system_instructions(&input.thread_id)?;
         let (gate, prefix_to_persist, updated_approval_opt, cleared_summary_opt, mut snapshot) = {
             let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
             let Some(active) = guard.running_turns.get_mut(&input.thread_id) else {
@@ -2698,7 +2690,7 @@ impl SuDexRuntime {
     }
 
     pub fn respond_user_input(&self, input: RespondUserInput) -> Result<ThreadSnapshot, String> {
-        let sys_instructions = self.compose_system_instructions();
+        let sys_instructions = self.thread_system_instructions(&input.thread_id)?;
         let (gate, updated_item_opt, cleared_summary_opt, mut snapshot) = {
             let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
             let Some(active) = guard.running_turns.get_mut(&input.thread_id) else {
@@ -3380,6 +3372,8 @@ impl SuDexRuntime {
                         let readonly_mcp = |name: &str| round_mcp_map.get(name).is_some_and(|(srv, tl)| {
                             mcp::is_approval_free_readonly(srv, tl)
                         });
+                        let available_in_scope = |name: &str| turn_workspace_root.is_some()
+                            || tool_specs.iter().any(|spec| spec.name == name);
                         let can_peek_parallel_name = |name: &str| -> bool {
                             if (use_mcp_router && name == "mcp_tool_search")
                                 || name == "skill_read"
@@ -3479,6 +3473,7 @@ impl SuDexRuntime {
                             };
 
                             let admission = match tc.name.as_str() {
+                                name if !available_in_scope(name) => Err(format!("当前会话未绑定工作区，未挂载工具 {name}")),
                                 "mcp_tool_call" if use_mcp_router => resolve_wrapped_mcp(&round_mcp_map, &mut req),
                                 "mcp_tool_call" | "mcp_tool_search" if !use_mcp_router => Err("当前目录使用直接 MCP 工具名".into()),
                                 name if use_mcp_router && name.starts_with("mcp__") => Err("请通过 mcp_tool_call 调用已检索的工具".into()),
@@ -3564,7 +3559,7 @@ impl SuDexRuntime {
                                     let mut look_idx = tc_idx + 1;
                                     while look_idx < total_tool_calls.len() {
                                         let next_tc = &total_tool_calls[look_idx];
-                                        if !can_peek_parallel_name(&next_tc.name) {
+                                        if !available_in_scope(&next_tc.name) || !can_peek_parallel_name(&next_tc.name) {
                                             break;
                                         }
                                         let next_args_str =
@@ -5869,8 +5864,14 @@ impl SuDexRuntime {
         })
     }
 
+    fn thread_system_instructions(&self, thread_id: &str) -> Result<Option<String>, String> {
+        let root = self.state.lock().map_err(|_| "运行态存储锁异常")?
+            .store.get_thread_row(thread_id)?.and_then(|row| row.workspace_root);
+        Ok(self.compose_system_instructions_for(root.as_deref()))
+    }
+
     pub fn compose_system_instructions(&self) -> Option<String> {
-        self.compose_system_instructions_and_tools_for(None).0
+        self.compose_system_instructions_and_tools_for(self.tools.workspace_info().root_path.as_deref()).0
     }
 
     pub fn compose_system_instructions_for(&self, workspace_root: Option<&str>) -> Option<String> {
@@ -5887,7 +5888,7 @@ impl SuDexRuntime {
         Arc<McpCatalog>,
         Vec<McpServerRecord>,
     ) {
-        self.compose_system_instructions_and_tools_for(None)
+        self.compose_system_instructions_and_tools_for(self.tools.workspace_info().root_path.as_deref())
     }
 
     fn compose_system_instructions_and_tools_for(
@@ -5972,9 +5973,8 @@ impl SuDexRuntime {
         }
 
         // Assemble tool specs: host tools + built-in `tool_output_read` + `todo_write` + `skill_read` + enabled MCP tools
-        let mut tool_specs = self.tools.tools();
-        if (!tool_specs.is_empty() || !enabled_mcp_servers.is_empty())
-            && !tool_specs.iter().any(|t| t.name == "tool_output_read")
+        let mut tool_specs = self.tools.tools_for(workspace_root_override);
+        if !tool_specs.iter().any(|t| t.name == "tool_output_read")
         {
             tool_specs.push(tool_output_read_spec());
         }

@@ -797,7 +797,7 @@ async fn test_security_boundaries_toctou_rejection_and_process_tree_interrupt() 
         tool_call_id: "call-sec".into(),
         name: name.into(),
         arguments: args,
-        workspace_root: None,
+        workspace_root: Some(ws_path.to_string_lossy().into_owned()),
     };
 
     // 1a) `..` path traversal escape
@@ -1252,7 +1252,7 @@ async fn test_round1_review_regressions_bom_unc_cwd_and_workspace_toctou() {
             tool_call_id: format!("call-{name}-{n}"),
             name: name.to_string(),
             arguments: args,
-            workspace_root: None,
+            workspace_root: Some(ws_a.path().to_string_lossy().into_owned()),
         }
     };
 

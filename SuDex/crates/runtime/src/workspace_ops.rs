@@ -56,6 +56,11 @@ impl SuDexRuntime {
                 .state
                 .lock()
                 .map_err(|_| "运行态存储锁异常".to_string())?;
+            if !guard.running_turns.is_empty() || !guard.busy_threads.is_empty() {
+                if let Some(root) = cleaned.as_deref().filter(|root| !std::path::Path::new(root).is_dir()) {
+                    return Err(format!("工作区目录不存在或不是文件夹：{root}"));
+                }
+            }
             if !guard.running_turns.is_empty() {
                 return Err(
                     "当前有正在运行或等待审批的对话轮次，请先等待完成或点击停止后再切换工作区"
@@ -99,8 +104,12 @@ impl SuDexRuntime {
 
     pub fn read_file_preview(&self, input: ReadFilePreviewInput) -> Result<FilePreviewResult, String> {
         let ctx = input.context_lines.unwrap_or(28).clamp(5, 80);
+        let root = self.workspace_root_for_scope(Some(WorkspaceScopeInput {
+            workspace_root: input.workspace_root,
+            thread_id: None,
+        }))?;
         self.tools.read_file_preview_in(
-            input.workspace_root.as_deref(),
+            root.as_deref(),
             &input.path,
             input.line,
             ctx,
@@ -138,7 +147,6 @@ impl SuDexRuntime {
                 .workspace_root
                 .clone()
                 .filter(|s| !s.trim().is_empty())
-                .or_else(|| self.get_workspace().root_path)
                 .ok_or_else(|| {
                     "当前会话尚未绑定本地 Git 项目目录，请先在左侧选择项目后再开启独立 Worktree"
                         .to_string()
@@ -216,6 +224,9 @@ impl SuDexRuntime {
 
     pub(crate) fn workspace_root_for_scope(&self, scope: Option<WorkspaceScopeInput>) -> Result<Option<String>, String> {
         let scope = scope.unwrap_or_default();
+        if scope.workspace_root.as_deref() == Some("") {
+            return Ok(None);
+        }
         if let Some(root) = scope.workspace_root.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             return Ok(Some(root.to_owned()));
         }
@@ -228,23 +239,16 @@ impl SuDexRuntime {
         thread_id: Option<&str>,
         explicit_workspace_root: Option<&str>,
     ) -> Result<(Option<String>, Option<String>, Option<String>), String> {
+        if explicit_workspace_root == Some("") {
+            return Ok((None, None, None));
+        }
         if let Some(tid) = thread_id.map(str::trim).filter(|s| !s.is_empty()) {
             let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
             let row = guard
                 .store
                 .get_thread_row(tid)?
                 .ok_or_else(|| format!("未找到会话：{tid}"))?;
-            let ws = row
-                .workspace_root
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| {
-                    explicit_workspace_root
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                })
-                .or_else(|| self.tools.workspace_info().root_path);
-            return Ok((ws, row.worktree_branch, row.worktree_base_root));
+            return Ok((row.workspace_root, row.worktree_branch, row.worktree_base_root));
         }
         let ws = explicit_workspace_root
             .map(str::trim)
@@ -1059,30 +1063,10 @@ impl SuDexRuntime {
         &self,
         input: PreviewFileApplyInput,
     ) -> Result<PreviewFileApplyResult, String> {
-        let ws_override = match input
-            .workspace_root
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(explicit) => Some(explicit.to_string()),
-            None => match input
-                .thread_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(tid) => {
-                    let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
-                    guard
-                        .store
-                        .get_thread_row(tid)?
-                        .and_then(|r| r.workspace_root)
-                        .filter(|s| !s.trim().is_empty())
-                }
-                None => None,
-            },
-        };
+        let ws_override = self.workspace_root_for_scope(Some(WorkspaceScopeInput {
+            thread_id: input.thread_id,
+            workspace_root: input.workspace_root,
+        }))?;
         self.tools.preview_file_apply_in(
             ws_override.as_deref(),
             &input.file_path,

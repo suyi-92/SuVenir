@@ -29,6 +29,9 @@ test('Battle 3 wide mode: dedicated Settings rail vs standalone Customize (Plugi
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/?streamDelay=15&workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuDex');
 
+  await page.getByTestId('sudex-rail-thread-thread-seed-lock').click();
+  await expect(page.locator('.sudex-header-breadcrumb-ws')).toHaveText('SuDex');
+
   // Open Settings and verify dedicated Settings sidebar (without mixing Plugins/Skills into Settings)
   await page.getByTestId('sudex-settings-btn').click();
   const settingsTabs = page.getByTestId('sudex-settings-tabs');

@@ -201,16 +201,6 @@ impl LocalCodingToolProvider {
         }
     }
 
-    fn require_workspace_root(&self) -> Result<PathBuf, String> {
-        let guard = self
-            .workspace_root
-            .read()
-            .map_err(|_| "工作区配置读取锁异常".to_string())?;
-        guard
-            .clone()
-            .ok_or_else(|| "尚未绑定本地工作区目录，请先在顶部工作区栏选择或输入本地工程目录".into())
-    }
-
     fn resolve_call_workspace_root(&self, override_root: Option<&str>) -> Result<PathBuf, String> {
         match override_root.map(str::trim).filter(|s| !s.is_empty()) {
             Some(raw_str) => {
@@ -224,7 +214,7 @@ impl LocalCodingToolProvider {
                 std::fs::canonicalize(&raw)
                     .map_err(|e| format!("无法解析会话工作区真实目录 {}：{e}", raw.display()))
             }
-            None => self.require_workspace_root(),
+            None => Err("尚未绑定本地工作区目录".into()),
         }
     }
 
@@ -1470,7 +1460,7 @@ fn build_referenced_directory_summary(
 
 impl ToolProvider for LocalCodingToolProvider {
     fn system_instructions(&self) -> Option<String> {
-        self.system_instructions_for(None)
+        self.system_instructions_for(self.workspace_info().root_path.as_deref())
     }
 
     fn system_instructions_for(&self, workspace_root: Option<&str>) -> Option<String> {
@@ -1480,7 +1470,7 @@ impl ToolProvider for LocalCodingToolProvider {
                 let canon = std::fs::canonicalize(&p).unwrap_or(p);
                 build_workspace_info(Some(&canon))
             }
-            None => self.workspace_info(),
+            None => WorkspaceInfo::default(),
         };
         match info.root_path.as_deref() {
             Some(root) => {
@@ -1513,7 +1503,11 @@ impl ToolProvider for LocalCodingToolProvider {
     }
 
     fn tools(&self) -> Vec<ToolSpec> {
-        if self.workspace_info().root_path.is_none() {
+        self.tools_for(self.workspace_info().root_path.as_deref())
+    }
+
+    fn tools_for(&self, workspace_root: Option<&str>) -> Vec<ToolSpec> {
+        if workspace_root.map(str::trim).filter(|s| !s.is_empty()).is_none() {
             return Vec::new();
         }
         vec![
@@ -1724,7 +1718,7 @@ impl ToolProvider for LocalCodingToolProvider {
     }
 
     fn list_workspace_files(&self, query: &str, limit: usize) -> Result<Vec<String>, String> {
-        self.list_workspace_files_in(None, query, limit)
+        self.list_workspace_files_in(self.workspace_info().root_path.as_deref(), query, limit)
     }
 
     fn list_workspace_files_in(
@@ -1851,7 +1845,7 @@ impl ToolProvider for LocalCodingToolProvider {
     }
 
     fn resolve_referenced_file(&self, rel_path: &str) -> Result<(String, String), String> {
-        self.resolve_referenced_file_in(None, rel_path)
+        self.resolve_referenced_file_in(self.workspace_info().root_path.as_deref(), rel_path)
     }
 
     fn resolve_referenced_file_in(
@@ -2461,7 +2455,7 @@ impl ToolProvider for LocalCodingToolProvider {
     }
 
     fn undo_file_edit(&self, undo_token: &str) -> Result<UndoEditResult, String> {
-        self.undo_file_edit_in(None, undo_token)
+        self.undo_file_edit_in(self.workspace_info().root_path.as_deref(), undo_token)
     }
 
     fn undo_file_edit_in(

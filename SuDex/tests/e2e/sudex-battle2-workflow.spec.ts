@@ -179,6 +179,7 @@ test('Battle 2 360x760 narrow sidebar mode: @file popup, /compact popup, image c
   await expect(page.getByTestId('sudex-context-usage')).toBeVisible();
   await assertZeroOverflow(page);
 
+  await page.getByTestId('sudex-new-thread-btn').click();
   const composer = page.getByTestId('sudex-composer-input');
   await composer.fill('/');
   await expect(page.getByTestId('sudex-slash-popup')).toBeVisible();
@@ -287,4 +288,41 @@ test('切换项目会话时，文件与斜杠补全跟随会话，即使另一�
   await page.getByTestId('sudex-customize-tab-mcp').click();
   await page.getByTestId('sudex-mcp-import-codex-btn').click();
   await expect(page.getByTestId('sudex-mcp-server-row-codex-github-docs')).toContainText('已禁用');
+});
+
+test('待审批期间可从侧栏并发发送项目草稿与通用草稿', async ({ page }) => {
+  await page.setViewportSize({ width: 1320, height: 840 });
+  await page.goto('/?mock=1&streamDelay=10&workspace=D%3A%5Cfixtures%5CProjectA');
+  await page.getByTestId('sudex-rail-group-new-ProjectA').click();
+  const input = page.getByTestId('sudex-composer-input');
+  const send = page.getByTestId('sudex-send-btn');
+  const hero = page.getByTestId('sudex-hero-project-selector');
+  await input.fill('[coding] 保持 A 待审批');
+  await send.click();
+  await expect(page.getByTestId('sudex-approval-card')).toBeVisible();
+
+  await page.getByTestId('sudex-rail-group-new-SuDex').click();
+  await expect(hero).toHaveText('SuDex');
+  await input.fill('/');
+  await expect(page.getByTestId('sudex-slash-item-Fix-Issue')).toBeVisible();
+  await input.fill('项目 B 并发提问');
+  await send.click();
+  await expect(page.locator('.sudex-item-user').last()).toContainText('项目 B 并发提问');
+  await expect(page.locator('.sudex-header-breadcrumb-ws')).toHaveText('SuDex');
+  await page.getByTestId('sudex-new-thread-btn').click();
+  await expect(hero).toHaveText('SuDex');
+  await hero.click();
+  await page.getByText('不关联项目（通用对话）', { exact: true }).click();
+  await expect(hero).toHaveText('选择项目目录');
+  await page.getByTestId('sudex-rail-group-new-general').click();
+  await input.fill('/');
+  await expect(page.getByTestId('sudex-slash-item-commit')).toBeVisible();
+  await expect(page.getByTestId('sudex-slash-item-check-projecta')).toHaveCount(0);
+  await expect(page.getByTestId('sudex-slash-item-Fix-Issue')).toHaveCount(0);
+  await input.fill('通用会话并发提问');
+  await send.click();
+  await expect(page.getByTestId('sudex-rail-group-general')).toContainText('通用会话并发提问');
+  await expect(page.getByTestId('sudex-cross-thread-approval-banner')).toBeVisible();
+  await page.getByTestId('sudex-cross-thread-approval-jump').click();
+  await expect(page.getByTestId('sudex-approval-card')).toBeVisible();
 });

@@ -1383,10 +1383,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
   } {
     const t = threadId ? (threads.get(threadId) ?? null) : null;
     const effectiveWs =
-      normalizeWorkspaceDisplayPath(workspaceRoot) ||
-      t?.workspaceRoot ||
-      workspaceInfo.rootPath ||
-      null;
+      workspaceRoot != null ? normalizeWorkspaceDisplayPath(workspaceRoot) || null
+        : t ? t.workspaceRoot : workspaceInfo.rootPath;
     const baseWs = t?.worktreeBaseRoot || effectiveWs;
     const wsKey = normalizeWorkspaceKey(baseWs) ?? '__global__';
     return { thread: t, effectiveWs, baseWs, wsKey };
@@ -2149,7 +2147,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
               pid: 28410 + mockBgProcesses.size,
               command: 'npm run dev -- --port 5190',
               label: 'dev-preview',
-              cwd: t.workspaceRoot ?? workspaceInfo.rootPath ?? '.',
+              cwd: t.workspaceRoot ?? '.',
               status: 'running',
               exitCode: null,
               elapsedMs: 1240,
@@ -2322,7 +2320,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           const suggestedPrefix = isChained ? null : 'cargo test';
           const wsKey =
             normalizeWorkspaceKey(
-              t.worktreeBaseRoot ?? t.workspaceRoot ?? workspaceInfo.rootPath,
+              t.worktreeBaseRoot ?? t.workspaceRoot,
             ) ?? '__global__';
           const prefixSet = allowedCommandPrefixes.get(wsKey);
           const autoByPrefix = Boolean(!isChained && prefixSet?.has('cargo test'));
@@ -2362,7 +2360,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           if (!autoByPrefix) {
             const approvalId = nextId('approval');
             const planDigest = `cmd-digest-${Date.now()}`;
-            const lockedWs = workspaceInfo.rootPath ?? null;
+            const lockedWs = t.workspaceRoot;
             const approvalItem: ConversationItem = {
               kind: 'approval',
               id: nextId('item'),
@@ -2371,7 +2369,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
               title: `确认运行命令 ${commandStr}`,
               scopeLabel: commandStr,
               steps: [
-                `工作目录：\`${t.workspaceRoot ?? workspaceInfo.rootPath ?? '.'}\``,
+                `工作目录：\`${t.workspaceRoot ?? '.'}\``,
                 `待执行命令：\`${commandStr}\``,
               ],
               planDigest,
@@ -3629,11 +3627,11 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           emit(t.id, { type: 'itemUpserted', item: structuredClone(readAct) });
 
           const editActionId = nextId('item');
-          const sessionGrantKey = `${t.id}::${workspaceInfo.rootPath ?? ''}::file_edit`;
+          const sessionGrantKey = `${t.id}::${t.workspaceRoot ?? ''}::file_edit`;
           const autoApproved =
             threadApprovals.has(sessionGrantKey) ||
             ((t.approvalMode === 'workspaceAuto' || t.approvalMode === 'fullAccess') &&
-              Boolean(workspaceInfo.rootPath));
+              Boolean(t.workspaceRoot));
 
           const editAct: ConversationItem = {
             kind: 'action',
@@ -3663,7 +3661,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
 
           const approvalId = nextId('approval');
           const planDigest = `digest-${Date.now()}`;
-          const lockedWorkspaceRoot = workspaceInfo.rootPath ?? null;
+          const lockedWorkspaceRoot = t.workspaceRoot;
           const stepTargetPath = lockedWorkspaceRoot
             ? `${lockedWorkspaceRoot}\\src\\SessionLatencyHint.tsx`
             : 'src/SessionLatencyHint.tsx';
@@ -3718,7 +3716,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         const mcpActionId = nextId('item');
         const approvalId = nextId('approval');
         const planDigest = `mcp-digest-${Date.now()}`;
-        const lockedWorkspaceRoot = workspaceInfo.rootPath ?? null;
+        const lockedWorkspaceRoot = t.workspaceRoot;
         let mcpTimer: ReturnType<typeof setTimeout> | null = null;
 
         const finishMcp = (choice: ApprovalChoice) => {
@@ -4510,7 +4508,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       if (t.turns.length > 0) {
         throw new Error('已有执行记录的会话不支持中途切换 Worktree，请新建独立 Worktree 会话');
       }
-      const baseRoot = t.worktreeBaseRoot ?? t.workspaceRoot ?? workspaceInfo.rootPath;
+      const baseRoot = t.worktreeBaseRoot ?? t.workspaceRoot;
       if (!baseRoot) {
         throw new Error('请先绑定本地 Git 项目目录后再启用 Worktree 隔离');
       }
@@ -4795,18 +4793,18 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       ) {
         throw new Error('审批计划摘要不匹配，目标状态已变化');
       }
-      if ((workspaceInfo.rootPath ?? null) !== pending.workspaceRoot) {
+      if (t.workspaceRoot !== pending.workspaceRoot) {
         throw new Error('工作区目录已变更，原审批计划已失效，请停止后重试');
       }
       pendingApprovals.delete(input.threadId);
       if (input.decision === 'approveForThread') {
         threadApprovals.add(
-          `${input.threadId}::${workspaceInfo.rootPath ?? ''}::${pending.category}`,
+          `${input.threadId}::${t.workspaceRoot ?? ''}::${pending.category}`,
         );
       } else if (input.decision === 'approvePrefix' && pending.suggestedPrefix) {
         const wsKey =
           normalizeWorkspaceKey(
-            t.worktreeBaseRoot ?? t.workspaceRoot ?? workspaceInfo.rootPath,
+            t.worktreeBaseRoot ?? t.workspaceRoot,
           ) ?? '__global__';
         let set = allowedCommandPrefixes.get(wsKey);
         if (!set) {
@@ -4855,14 +4853,14 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
     },
 
     async setWorkspace(input: SetWorkspaceInput): Promise<WorkspaceInfo> {
+      const raw = input.rootPath?.trim() ?? '';
+      if (raw && raw.includes('__nonexistent__')) {
+        throw new Error(`指定的工作区目录不存在：${raw}`);
+      }
       if (runningTimers.size > 0) {
         throw new Error(
           '当前有正在运行或等待审批的对话轮次，请先等待完成或点击停止后再切换工作区',
         );
-      }
-      const raw = input.rootPath?.trim() ?? '';
-      if (raw && raw.includes('__nonexistent__')) {
-        throw new Error(`指定的工作区目录不存在：${raw}`);
       }
       workspaceInfo = buildMockWorkspaceInfo(raw || null);
       emit('', { type: 'workspaceUpdated', workspace: structuredClone(workspaceInfo) });
@@ -4879,7 +4877,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       const { effectiveWs } = resolveMockWorkspaceScope(scope?.threadId, scope?.workspaceRoot);
       const files = effectiveWs
         ? [...MOCK_WORKSPACE_FILES, `.claude/commands/${mockProjectCatalog(effectiveWs).command}.md`]
-        : MOCK_WORKSPACE_FILES;
+        : [];
       const matched = files.filter((p) =>
         needle ? p.toLowerCase().includes(needle) : true,
       );

@@ -739,3 +739,111 @@ async fn execpolicy_prefix_allowlist_persists_and_blocks_chained_commands_while_
     );
     rt.shutdown_background_processes();
 }
+
+#[tokio::test]
+async fn thread_tools_follow_the_bound_project_while_global_workspace_is_empty_or_locked() {
+    let data = TempDir::new().unwrap();
+    let a = TempDir::new().unwrap();
+    let b = TempDir::new().unwrap();
+    std::fs::write(a.path().join("AGENTS.md"), "A_PRIVATE_RULE").unwrap();
+    std::fs::write(a.path().join("private.txt"), "A_PRIVATE_FILE").unwrap();
+    std::fs::write(b.path().join("AGENTS.md"), "B_ONLY_RULE").unwrap();
+    std::fs::write(b.path().join("marker.txt"), "B_ONLY_FILE").unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&requests);
+    let endpoint = spawn_scripted_responses_server(move |step, body| {
+        captured.lock().unwrap().push(body.clone());
+        match step {
+            0 => sse_tool_call("b1", "read_b", "file_read", json!({"path":"marker.txt"})),
+            2 | 4 => sse_tool_call("edit", "write", "file_edit", json!({
+                "path":"new.txt", "create_if_missing":true, "edits":[{"old_text":"","new_text":"written"}]
+            })),
+            3 => sse_tool_call("generic", "read_a", "file_read", json!({"path":"private.txt"})),
+            _ => sse_text_done("done", "完成"),
+        }
+    }).await;
+    let rt = SuDexRuntime::open_with_config(
+        &data.path().join("history.sqlite3"),
+        SuDexRuntimeConfig {
+            shared_providers_path: None,
+            extensions_path: Some(data.path().join("extensions.json")),
+            global_skill_roots: Some(Vec::new()),
+            worktrees_dir: None,
+        },
+        Arc::new(MemorySecretStore::new()),
+        Arc::new(LocalCodingToolProvider::new(None)),
+    ).unwrap();
+    let provider = rt.save_provider(SaveProviderInput {
+        id: Some("local".into()), name: "Mock".into(), protocol: WireProtocol::OpenAiResponses,
+        endpoint, models: vec![ModelOption { id: "gpt-5.2".into(), label: "Mock".into() }],
+        default_model: "gpt-5.2".into(), api_key: None, clear_api_key: false,
+        capabilities: Some(ModelCapabilities::default()),
+    }).unwrap();
+    let create = |root: &str, mode| rt.create_thread(CreateThreadInput {
+        provider_id: Some(provider.id.clone()), workspace_root: Some(root.into()),
+        approval_mode: Some(mode), ..Default::default()
+    }).unwrap();
+    let start = |id: &str| match rt.start_turn(StartTurnInput {
+        thread_id: id.into(), client_command_id: format!("send-{id}"), text: "执行".into(),
+        ..Default::default()
+    }).unwrap() {
+        StartTurnOutcome::Started { turn, .. } => turn.id,
+        other => panic!("unexpected outcome: {other:?}"),
+    };
+    let project_b = create(b.path().to_str().unwrap(), ApprovalMode::WorkspaceAuto);
+    assert!(rt.get_workspace().root_path.is_none());
+    assert!(rt.get_workspace().recent_workspaces.contains(project_b.workspace_root.as_ref().unwrap()));
+    assert_eq!(rt.wait_for_turn(&start(&project_b.id)).await.unwrap().status, TurnStatus::Completed);
+    let root_a = a.path().to_str().unwrap().to_owned();
+    rt.set_workspace(sudex_protocol::SetWorkspaceInput {root_path: Some(root_a.clone())}).unwrap();
+    let mut events = rt.subscribe();
+    let project_a = create(&root_a, ApprovalMode::ConfirmWrites);
+    let pending = start(&project_a.id);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let ev = events.recv().await.unwrap();
+            if matches!(ev.payload, RuntimeEventPayload::ItemUpserted {
+                item: ConversationItem::Approval { decision: None, .. }
+            }) { break; }
+        }
+    }).await.unwrap();
+    assert!(rt.set_workspace(sudex_protocol::SetWorkspaceInput {root_path: None}).is_err());
+    let general = create("", ApprovalMode::WorkspaceAuto);
+    assert!(general.workspace_root.is_none());
+    for scope in [
+        sudex_protocol::WorkspaceScopeInput {thread_id: None, workspace_root: Some(String::new())},
+        sudex_protocol::WorkspaceScopeInput {thread_id: Some(general.id.clone()), workspace_root: None},
+    ] {
+        assert!(rt.list_workspace_files_in_scope("private", 5, Some(scope.clone())).unwrap().is_empty());
+        assert!(rt.list_skills_in_scope(Some(scope)).unwrap().project_rules.is_empty());
+    }
+    assert_eq!(rt.wait_for_turn(&start(&general.id)).await.unwrap().status, TurnStatus::Completed);
+    rt.interrupt_turn(&project_a.id).unwrap();
+    assert_eq!(rt.wait_for_turn(&pending).await.unwrap().status, TurnStatus::Cancelled);
+    let StartTurnOutcome::Started { turn, .. } = rt.start_turn(StartTurnInput {
+        thread_id: general.id.clone(), client_command_id: "after-unlock".into(),
+        text: "继续".into(), ..Default::default()
+    }).unwrap() else { panic!("expected started turn") };
+    assert_eq!(rt.wait_for_turn(&turn.id).await.unwrap().status, TurnStatus::Completed);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 7);
+    let has_tool = |req: &Value, name: &str| req["tools"].as_array().unwrap().iter().any(|t| t["name"] == name);
+    for name in ["workspace_list", "file_read", "file_edit", "apply_patch", "command_run"] {
+        assert!(has_tool(&requests[0], name));
+        assert!(!has_tool(&requests[3], name));
+    }
+    for name in ["ask_user", "todo_write", "tool_output_read"] {
+        assert!(has_tool(&requests[3], name));
+    }
+    assert!(requests[0]["instructions"].as_str().unwrap().contains("B_ONLY_RULE"));
+    assert!(requests[1]["input"].to_string().contains("B_ONLY_FILE"));
+    assert!(requests[2]["instructions"].as_str().unwrap().contains("A_PRIVATE_RULE"));
+    for req in &requests[3..] {
+        assert!(!has_tool(req, "file_read"));
+        assert!(!req.to_string().contains("A_PRIVATE_RULE"));
+        assert!(!req.to_string().contains("A_PRIVATE_FILE"));
+    }
+    assert!(requests[4]["input"].to_string().contains("未挂载工具 file_read"));
+    assert!(requests[5]["input"].to_string().contains("未挂载工具 file_edit"));
+    assert!(!a.path().join("new.txt").exists());
+}

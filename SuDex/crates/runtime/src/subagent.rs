@@ -493,7 +493,7 @@ impl SuDexRuntime {
         // Strictly read-only tool specs (no file_edit, no command_run, no recursive subagent, no ask_user/todo_write)
         let mut sub_tools: Vec<ToolSpec> = self
             .tools
-            .tools()
+            .tools_for(turn_workspace_root)
             .into_iter()
             .filter(|t| self.tools.is_read_only_tool_name(&t.name))
             .collect();

@@ -1909,9 +1909,10 @@ async fn test_11_interrupt_during_approval_cancels_approval_and_sibling_tools_an
     }
 
     // Switching workspace while turn is awaiting approval MUST be blocked (P1-2)!
+    let other_workspace = tempfile::tempdir().unwrap();
     let ws_switch_err = rt
         .set_workspace(SetWorkspaceInput {
-            root_path: Some("D:\\OtherWorkspace".into()),
+            root_path: Some(other_workspace.path().to_string_lossy().into_owned()),
         })
         .unwrap_err();
     assert!(ws_switch_err.contains("等待审批") || ws_switch_err.contains("正在运行"));
@@ -6492,7 +6493,7 @@ async fn responses_length_recovery_and_final_tool_budget_use_real_rounds() {
                 .iter()
                 .map(|t| t["name"].as_str().unwrap())
                 .collect();
-            assert_eq!(names, ["todo_write", "ask_user", "web_fetch"]);
+            assert_eq!(names, ["tool_output_read", "todo_write", "ask_user", "web_fetch"]);
             if round == 1 {
                 assert!(input
                     .last()

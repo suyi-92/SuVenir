@@ -71,6 +71,10 @@ import { createDefaultDesktopClient } from './tauriClient.ts';
 
 type LayoutPreviewMode = 'workspace' | 'sidebar';
 
+function isWorkspaceBusy(message: string) {
+  return message.includes('正在运行或等待审批') || message.includes('正在执行上下文压缩或撤销修改');
+}
+
 const NO_DRAG_SELECTOR =
   'button, input, select, textarea, a, [role="button"], [data-no-drag="true"]';
 
@@ -174,6 +178,10 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   const [renamingRailDraft, setRenamingRailDraft] = React.useState('');
   const [extensionsCount, setExtensionsCount] = React.useState<number>(0);
   const [workspace, setWorkspace] = React.useState<WorkspaceInfo>(EMPTY_WORKSPACE);
+  const [draftWorkspaceOverride, setDraftWorkspaceOverride] = React.useState<string | null>();
+  const draftRoot = draftWorkspaceOverride === undefined ? workspace.rootPath : draftWorkspaceOverride;
+  const pickerRoot = activeThreadId ? workspace.rootPath : draftRoot;
+  const pickerLabel = pickerRoot ? formatWorkspaceShortLabel(pickerRoot) : null;
   const [wsPopoverOpen, setWsPopoverOpen] = React.useState(false);
   const [wsDraftPath, setWsDraftPath] = React.useState('');
   const [wsError, setWsError] = React.useState<string | null>(null);
@@ -400,26 +408,41 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     return unsub;
   }, [client, refreshThreads]);
 
+  const selectWorkspace = React.useCallback(async (root: string | null, forDraft: boolean) => {
+    if (!client.setWorkspace) return;
+    try {
+      const next = await client.setWorkspace({ rootPath: root });
+      setWorkspace(next);
+      setDraftWorkspaceOverride(undefined);
+      setWsDraftPath(next.rootPath ?? '');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!forDraft || !isWorkspaceBusy(msg)) throw err;
+      setDraftWorkspaceOverride(root);
+      setWsDraftPath(root ?? '');
+      toast(root ? `草稿已关联 ${formatWorkspaceShortLabel(root)}，可并发发送` : '已切换为通用草稿，可并发发送', { tone: 'neutral' });
+    }
+  }, [client, toast]);
+
   const bindWorkspacePath = React.useCallback(
-    async (targetPath: string) => {
-      if (!client.setWorkspace) return;
-      const trimmed = targetPath.trim();
-      if (!trimmed) return;
+    async (targetPath: string | null) => {
+      const root = targetPath?.trim() ?? null;
+      if (root === '') return;
       setSavingWs(true);
       setWsError(null);
       try {
-        const next = await client.setWorkspace({ rootPath: trimmed });
-        setWorkspace(next);
-        setWsDraftPath(next.rootPath ?? '');
+        await selectWorkspace(root, !activeThreadIdRef.current);
         setWsPopoverOpen(false);
         releaseWorkspacePopoverFocus();
       } catch (err) {
+        setWsDraftPath(root ?? '');
+        setWsPopoverOpen(true);
         setWsError(err instanceof Error ? err.message : String(err));
       } finally {
         setSavingWs(false);
       }
     },
-    [client, releaseWorkspacePopoverFocus],
+    [selectWorkspace, releaseWorkspacePopoverFocus],
   );
 
   const handleSaveWorkspace = React.useCallback(async () => {
@@ -443,22 +466,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     }
   }, [bindWorkspacePath, client]);
 
-  const handleClearWorkspace = React.useCallback(async () => {
-    if (!client.setWorkspace) return;
-    setSavingWs(true);
-    setWsError(null);
-    try {
-      const next = await client.setWorkspace({ rootPath: null });
-      setWorkspace(next);
-      setWsDraftPath('');
-      setWsPopoverOpen(false);
-      releaseWorkspacePopoverFocus();
-    } catch (err) {
-      setWsError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSavingWs(false);
-    }
-  }, [client, releaseWorkspacePopoverFocus]);
+  const handleClearWorkspace = React.useCallback(() => bindWorkspacePath(null), [bindWorkspacePath]);
 
   const recentWorkspaces = workspace.recentWorkspaces ?? [];
   const activeWorkspaceKey = React.useMemo(
@@ -669,33 +677,20 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   }, []);
 
   const handleRailNewThread = React.useCallback(() => {
+    const current = threads.find((thread) => thread.id === activeThreadId);
+    if (current?.workspaceRoot) setDraftWorkspaceOverride(current.worktreeBaseRoot ?? current.workspaceRoot);
     setActiveThreadId(null);
     setDraftSessionSeq((s) => s + 1);
     navigateView('chat');
     focusComposerInput();
-  }, [focusComposerInput, navigateView]);
+  }, [activeThreadId, threads, focusComposerInput, navigateView]);
 
   const handleGroupNewThread = React.useCallback(
     async (groupRootPath: string | null) => {
       try {
-        let effectiveRoot = groupRootPath ? normalizeWorkspaceDisplayPath(groupRootPath) : null;
+        const effectiveRoot = normalizeWorkspaceDisplayPath(groupRootPath) || null;
         const targetKey = normalizeWorkspaceKey(effectiveRoot);
-        if (targetKey !== activeWorkspaceKey && client.setWorkspace) {
-          try {
-            const next = await client.setWorkspace({ rootPath: effectiveRoot });
-            setWorkspace(next);
-            setWsDraftPath(next.rootPath ?? '');
-            effectiveRoot = next.rootPath
-              ? normalizeWorkspaceDisplayPath(next.rootPath)
-              : null;
-          } catch (err) {
-            toast(
-              `无法切换至项目目录：${err instanceof Error ? err.message : String(err)}`,
-              { tone: 'neutral' },
-            );
-            return;
-          }
-        }
+        await selectWorkspace(effectiveRoot, true);
         if (effectiveRoot && targetKey) {
           setCollapsedGroups((prev) => ({ ...prev, [targetKey]: false }));
         }
@@ -710,7 +705,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         );
       }
     },
-    [activeWorkspaceKey, client, focusComposerInput, navigateView, toast],
+    [selectWorkspace, focusComposerInput, navigateView, toast],
   );
 
   const handleDeleteRailThread = React.useCallback(
@@ -764,7 +759,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
       const hasRunning = threads.some((item) => Boolean(item.runningTurnId));
       if (hasRunning) {
         if (targetRoot) {
-          toast('当前有运行中对话，已保持原项目并以只读方式浏览该会话', {
+          toast('已按会话工作区打开，可与后台对话并发操作', {
             tone: 'neutral',
           });
         }
@@ -778,14 +773,9 @@ function DesktopShell({ client }: { client: SuDexClient }) {
       } catch (err) {
         if (selectSeqRef.current !== reqSeq) return;
         const msg = err instanceof Error ? err.message : String(err);
-        const isBusyErr =
-          msg.includes('运行') ||
-          msg.includes('审批') ||
-          msg.includes('压缩') ||
-          msg.includes('撤销');
         toast(
-          isBusyErr
-            ? `${msg}，已保持原项目并以只读方式打开该会话`
+          isWorkspaceBusy(msg)
+            ? '已按会话工作区打开，可与后台对话并发操作'
             : `目录不可用，已以只读方式打开历史会话（${msg}）`,
           { tone: 'neutral' },
         );
@@ -911,8 +901,8 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   const renderWorkspacePopover = (placement: 'rail' | 'topbar') => {
     if (!client.setWorkspace) return null;
     const isRail = placement === 'rail';
-    const topbarLabel = workspace.displayName
-      ? `项目 · ${workspace.displayName}`
+    const topbarLabel = pickerLabel
+      ? `项目 · ${pickerLabel}`
       : '选择项目';
 
     const handleTriggerFocus = (e: React.FocusEvent<HTMLButtonElement>) => {
@@ -933,13 +923,13 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         size="xs"
         variant="ghost"
         label={
-          workspace.displayName
-            ? `添加或切换项目（当前：${workspace.displayName}）`
+          pickerLabel
+            ? `添加或切换项目（当前：${pickerLabel}）`
             : '添加项目文件夹'
         }
         title={
-          workspace.rootPath
-            ? `当前项目：${workspace.rootPath}（点击添加或切换项目）`
+          pickerRoot
+            ? `当前项目：${pickerRoot}（点击添加或切换项目）`
             : '添加本地项目文件夹'
         }
         onFocus={handleTriggerFocus}
@@ -947,7 +937,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
       />
     ) : (
       <Button
-        variant={workspace.rootPath ? 'secondary' : 'ghost'}
+        variant={pickerRoot ? 'secondary' : 'ghost'}
         size="sm"
         icon={<Folder size={14} strokeWidth={1.7} />}
         data-testid="sudex-workspace-trigger"
@@ -964,7 +954,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
           setWsPopoverOpen(nextOpen);
           if (nextOpen) {
             setWsError(null);
-            setWsDraftPath(workspace.rootPath ?? '');
+            setWsDraftPath(pickerRoot ?? '');
           }
         }}
         title="添加或切换项目"
@@ -978,10 +968,10 @@ function DesktopShell({ client }: { client: SuDexClient }) {
           data-testid="sudex-workspace-popover"
         >
           <Stack gap={3}>
-            {workspace.rootPath ? (
+            {pickerRoot ? (
               <Inline gap={1} wrap>
-                <Badge tone="positive">{`当前：${workspace.displayName ?? '已关联'}`}</Badge>
-                {workspace.isGitRepo ? (
+                <Badge tone="positive">{`当前：${pickerLabel ?? '已关联'}`}</Badge>
+                {pickerRoot === workspace.rootPath && workspace.isGitRepo ? (
                   <Badge tone="neutral">
                     <span className="sudex-rail-git-chip">
                       <GitBranch size={11} strokeWidth={1.7} aria-hidden="true" />
@@ -989,7 +979,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                     </span>
                   </Badge>
                 ) : null}
-                {workspace.hasSukitSkill ? <Badge tone="accent">SuKit</Badge> : null}
+                {pickerRoot === workspace.rootPath && workspace.hasSukitSkill ? <Badge tone="accent">SuKit</Badge> : null}
               </Inline>
             ) : null}
 
@@ -1039,7 +1029,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
               >
                 打开项目
               </Button>
-              {workspace.rootPath ? (
+              {pickerRoot ? (
                 <Button
                   variant="ghost"
                   size="sm"
@@ -1065,8 +1055,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                   >
                     {recentWorkspaces.map((recentPath, idx) => {
                       const isCurrent =
-                        activeWorkspaceKey !== null &&
-                        activeWorkspaceKey === normalizeWorkspaceKey(recentPath);
+                        normalizeWorkspaceKey(pickerRoot) === normalizeWorkspaceKey(recentPath);
                       return (
                         <NavItem
                           key={recentPath}
@@ -1096,7 +1085,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
       items.push({
         id: `proj:${grp.key}`,
         label: grp.label,
-        icon: grp.isActiveWorkspace ? (
+        icon: grp.key === normalizeWorkspaceKey(pickerRoot) ? (
           <Check size={14} strokeWidth={2} />
         ) : (
           <Folder size={14} strokeWidth={1.7} />
@@ -1131,7 +1120,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         }
       },
     });
-    if (workspace.rootPath) {
+    if (pickerRoot) {
       items.push(
         { id: 'proj-sep-2', type: 'separator' },
         {
@@ -1152,7 +1141,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     handlePickWorkspaceFolder,
     projectGroups,
     railCollapsed,
-    workspace.rootPath,
+    pickerRoot,
   ]);
 
   const heroProjectSelectorNode = client.setWorkspace ? (
@@ -1166,17 +1155,17 @@ function DesktopShell({ client }: { client: SuDexClient }) {
           size="sm"
           className="sudex-hero-project-pill"
           icon={
-            workspace.rootPath ? (
+            pickerRoot ? (
               <FolderOpen size={14} strokeWidth={1.7} />
             ) : (
               <Folder size={14} strokeWidth={1.7} />
             )
           }
           trailingIcon={<ChevronDown size={13} strokeWidth={1.75} />}
-          data-active={workspace.rootPath ? 'true' : undefined}
+          data-active={pickerRoot ? 'true' : undefined}
           data-testid="sudex-hero-project-selector"
         >
-          {workspace.displayName ?? '选择项目目录'}
+          {pickerLabel ?? '选择项目目录'}
         </Button>
       }
     />
@@ -1409,8 +1398,8 @@ function DesktopShell({ client }: { client: SuDexClient }) {
               onActiveThreadChange={setActiveThreadId}
               onSelectThreadWorkspace={handleSelectThreadWorkspaceFromPanel}
               onThreadsChanged={handleThreadsChanged}
-              defaultScopeLabel={workspace.displayName ? `@${workspace.displayName}` : '@SuTerm'}
-              defaultWorkspaceRoot={workspace.rootPath}
+              defaultScopeLabel={pickerLabel ? `@${pickerLabel}` : ''}
+              defaultWorkspaceRoot={draftRoot}
             />
           </div>
         </main>
@@ -2339,31 +2328,29 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                   )}
                 </div>
 
-                {recentGeneralThreads.length > 0 ? (
-                  <section
-                    className="sudex-rail-section"
-                    data-testid="sudex-rail-group-general"
-                  >
-                    <div className="sudex-rail-section-row">
-                      <span className="sudex-rail-section-label">最近</span>
-                      <span className="sudex-rail-group-add">
-                        <Tooltip content="新建通用对话" side="right">
-                          <IconButton
-                            icon={<Plus size={13} strokeWidth={1.8} />}
-                            size="xs"
-                            variant="ghost"
-                            label="新建通用对话"
-                            onClick={() => void handleGroupNewThread(null)}
-                            data-testid="sudex-rail-group-new-general"
-                          />
-                        </Tooltip>
-                      </span>
-                    </div>
-                    <div className="sudex-rail-recent-items">
-                      {recentGeneralThreads.map((th) => renderRailThreadItem(th))}
-                    </div>
-                  </section>
-                ) : null}
+                <section
+                  className="sudex-rail-section"
+                  data-testid="sudex-rail-group-general"
+                >
+                  <div className="sudex-rail-section-row">
+                    <span className="sudex-rail-section-label">最近</span>
+                    <span className="sudex-rail-group-add">
+                      <Tooltip content="新建通用对话" side="right">
+                        <IconButton
+                          icon={<Plus size={13} strokeWidth={1.8} />}
+                          size="xs"
+                          variant="ghost"
+                          label="新建通用对话"
+                          onClick={() => void handleGroupNewThread(null)}
+                          data-testid="sudex-rail-group-new-general"
+                        />
+                      </Tooltip>
+                    </span>
+                  </div>
+                  <div className="sudex-rail-recent-items">
+                    {recentGeneralThreads.map((th) => renderRailThreadItem(th))}
+                  </div>
+                </section>
               </div>
               </aside>
             )}
@@ -2457,7 +2444,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
             onThreadsChanged={handleThreadsChanged}
             onExtensionsSummaryChange={handleExtensionsSummaryChange}
             defaultScopeLabel=""
-            defaultWorkspaceRoot={workspace.rootPath}
+            defaultWorkspaceRoot={draftRoot}
           />
         </div>
       </main>

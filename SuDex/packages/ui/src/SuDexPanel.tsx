@@ -257,7 +257,7 @@ export function SuDexPanel({
   onSelectThreadWorkspace,
   onThreadsChanged,
   defaultScopeLabel = '',
-  defaultWorkspaceRoot = null,
+  defaultWorkspaceRoot,
   onContextChipChange,
   onClose,
 }: SuDexPanelProps) {
@@ -611,11 +611,11 @@ export function SuDexPanel({
     client.listSkills || client.listPrompts || client.listMcpServers,
   );
 
-  const threadWorkspaceRoot = snapshot?.workspaceRoot?.trim() || defaultWorkspaceRoot?.trim() || '';
+  const threadWorkspaceRoot = (snapshot ? snapshot.workspaceRoot : defaultWorkspaceRoot)?.trim() || '';
   const scope = React.useMemo(() => ({
     threadId: snapshot?.id,
-    workspaceRoot: threadWorkspaceRoot || undefined,
-  }), [snapshot?.id, threadWorkspaceRoot]);
+    workspaceRoot: snapshot || defaultWorkspaceRoot !== undefined ? threadWorkspaceRoot : undefined,
+  }), [snapshot?.id, defaultWorkspaceRoot, threadWorkspaceRoot]);
   const currentScope = React.useRef(scope);
   currentScope.current = scope;
   const applySkillsOverview = React.useCallback((overview: SkillsOverview) => {
@@ -816,7 +816,7 @@ export function SuDexPanel({
           activeThreadIdRef.current = snap.id;
           activeDraftKeyRef.current = buildSessionDraftKey(
             snap.id,
-            snap.workspaceRoot ?? defaultWorkspaceRoot,
+            snap.workspaceRoot,
           );
           latestSeqRef.current = snap.latestSeq;
           setSnapshot(snap);
@@ -874,7 +874,7 @@ export function SuDexPanel({
         activeThreadIdRef.current = snap.id;
         latestSeqRef.current = Math.max(latestSeqRef.current, snap.latestSeq);
         switchSessionDraftKey(
-          buildSessionDraftKey(snap.id, snap.workspaceRoot ?? defaultWorkspaceRoot),
+          buildSessionDraftKey(snap.id, snap.workspaceRoot),
         );
         setSnapshot(snap);
         setDraftProviderId(snap.activeProviderId);
@@ -1233,14 +1233,11 @@ export function SuDexPanel({
   const activeWorkspaceFilter = React.useMemo(() => {
     const root =
       snapshot?.worktreeBaseRoot?.trim() ||
-      snapshot?.workspaceRoot?.trim() ||
-      defaultWorkspaceRoot?.trim() ||
-      '';
+      threadWorkspaceRoot;
     return historyCurrentProjectOnly && root ? root : null;
   }, [
-    defaultWorkspaceRoot,
+    threadWorkspaceRoot,
     historyCurrentProjectOnly,
-    snapshot?.workspaceRoot,
     snapshot?.worktreeBaseRoot,
   ]);
 
@@ -1637,7 +1634,6 @@ export function SuDexPanel({
   const handleOpenFileRef = React.useCallback(
     async (relPath: string, line: number | null) => {
       if (!client.readFilePreview) return;
-      const wsRoot = snapshot?.workspaceRoot?.trim() || defaultWorkspaceRoot?.trim() || null;
       setCodeApplyDraft(null);
       setChangesDrawerOpen(true);
       setChangesDrawerTab('preview');
@@ -1645,7 +1641,7 @@ export function SuDexPanel({
       setFilePreviewError(null);
       try {
         const res = await client.readFilePreview({
-          workspaceRoot: wsRoot,
+          workspaceRoot: threadWorkspaceRoot,
           path: relPath,
           line,
           contextLines: 22,
@@ -1658,13 +1654,12 @@ export function SuDexPanel({
         setFilePreviewLoading(false);
       }
     },
-    [client, defaultWorkspaceRoot, snapshot?.workspaceRoot],
+    [client, threadWorkspaceRoot],
   );
 
   const handleRequestApplyCodeBlock = React.useCallback(
     async (filePath: string, code: string) => {
       if (!client.previewFileApply) return;
-      const wsRoot = snapshot?.workspaceRoot?.trim() || defaultWorkspaceRoot?.trim() || null;
       setChangesDrawerOpen(true);
       setChangesDrawerTab('preview');
       setCodeApplyDraft({
@@ -1678,7 +1673,7 @@ export function SuDexPanel({
       try {
         const preview = await client.previewFileApply({
           threadId: snapshot?.id ?? null,
-          workspaceRoot: wsRoot,
+          workspaceRoot: threadWorkspaceRoot,
           path: filePath,
           content: code,
         });
@@ -1694,7 +1689,7 @@ export function SuDexPanel({
         );
       }
     },
-    [client, defaultWorkspaceRoot, snapshot?.id, snapshot?.workspaceRoot],
+    [client, snapshot?.id, threadWorkspaceRoot],
   );
 
   const handleConfirmApplyCodeBlock = React.useCallback(async () => {
@@ -2429,7 +2424,7 @@ export function SuDexPanel({
           const prevDraftKey = activeDraftKeyRef.current;
           let created = await client.createThread({
             scopeLabel: defaultScopeLabel || null,
-            workspaceRoot: defaultWorkspaceRoot ?? undefined,
+            workspaceRoot: defaultWorkspaceRoot === null ? '' : defaultWorkspaceRoot,
             providerId: activeProvider?.id ?? null,
             modelId: activeModelId || null,
             reasoningEffort: effectiveReasoningEffort,
@@ -2451,7 +2446,7 @@ export function SuDexPanel({
           activeThreadIdRef.current = created.id;
           activeDraftKeyRef.current = buildSessionDraftKey(
             created.id,
-            created.workspaceRoot ?? defaultWorkspaceRoot,
+            created.workspaceRoot,
           );
           latestSeqRef.current = Math.max(latestSeqRef.current, created.latestSeq);
           setSnapshot(created);
@@ -2766,7 +2761,7 @@ export function SuDexPanel({
         switchSessionDraftKey(
           buildSessionDraftKey(
             forkedSnap.id,
-            forkedSnap.workspaceRoot ?? defaultWorkspaceRoot,
+            forkedSnap.workspaceRoot,
           ),
           seedEntry ? { seed: seedEntry } : undefined,
         );
@@ -3579,7 +3574,7 @@ export function SuDexPanel({
         activeThreadIdRef.current = opened.id;
         latestSeqRef.current = Math.max(latestSeqRef.current, opened.latestSeq);
         switchSessionDraftKey(
-          buildSessionDraftKey(opened.id, opened.workspaceRoot ?? defaultWorkspaceRoot),
+          buildSessionDraftKey(opened.id, opened.workspaceRoot),
         );
         setSnapshot(opened);
         setPendingConsent(null);

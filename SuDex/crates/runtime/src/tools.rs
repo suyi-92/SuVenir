@@ -120,6 +120,10 @@ pub type BoxToolFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> +
 pub trait ToolProvider: Send + Sync {
     fn tools(&self) -> Vec<ToolSpec>;
 
+    fn tools_for(&self, _workspace_root: Option<&str>) -> Vec<ToolSpec> {
+        self.tools()
+    }
+
     fn workspace_git_branch(&self, _root: &str) -> Option<String> {
         None
     }
