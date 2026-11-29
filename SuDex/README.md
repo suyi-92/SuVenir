@@ -1,40 +1,31 @@
 # SuDex
 
-SuDex 是基于 Rust + Tauri v2 + SuKit v2 构建的 Windows 原生多协议智能编程与运维工作台，同时产出独立桌面应用 `sudex.exe` 与可嵌入 `SuTerm` `360px` 右侧栏的宿主无关组件包 `@sudex/ui`。
+SuDex 是基于 Rust、Tauri v2 与 SuKit 的 Windows 编程工作台。独立端提供 `sudex.exe`，宿主无关的 React 组件包 `@sudex/ui` 支持宽屏与 360px 窄栏布局。
 
 ## 核心能力概览
 
-- **多步 Coding Agent 循环与分级安全审批**：
-  - 内置「检索观察 → 计划制定 → 受控改码 → 编译验证 → Git 交付」多步工具循环（上限 16 拍防死循环，支持中途 `Steer` 插话纠偏、`Alt+Enter` 下一轮排队与一键中断）。
-  - 支持 `请求批准`、`自动批准改码 (WorkspaceAuto)`、`完全访问权限` 与 `规划只读模式 (PlanOnly)` 四档策略（`Shift+Tab` 快捷切换），以及工作区级只读/构建命令前缀白名单（拦截管道、重定向、命令拼接与高危解释器）。
-- **原子文件修改与全量可回退账本**：
-  - 提供单文件乐观锁编辑 `file_edit`、跨文件原子补丁 `apply_patch`（支持 V4A Patch 与结构化 JSON，含增/改/移/删、四级渐进模糊上下文匹配与 TOCTOU 二次 SHA-256 校验，中途失败全量回滚）及回复代码块一键「预览并应用」。
-  - SQLite `thread_file_changes` 持久账本支持按单步撤销、按文件净变更聚合（Unified / Split 并排对比）回退及整轮多文件原子回退。
-- **Git 工作树隔离与结构化审阅交付**：
-  - 支持一键创建独立 Git Worktree 分支并行改码、右侧抽屉实时查看工作树增删改状态与差异、勾选文件填写中文信息本地提交（硬拦截 `.env` / 私钥提交）及一键合入主分支回收临时工作树。
-  - 内置 `/review`（自动采集真实 Git Diff 结构化审阅）、`/init`（生成或更新 `AGENTS.md`）、`/compact`（上下文无损摘要压缩）与 `$skill-name` 技能规范显式直注。
-- **子智能体委派、后台进程管控与受控网页提取**：
-  - 内置只读上下文隔离的 `delegate_subagent`（`explore` / `review`）、结构化澄清卡片 `ask_user_question`、大于 `16 KiB` 工具输出自动落盘按行翻阅 `SpillStore` / `tool_output_read`。
-  - `command_run` 支持 Windows Job Object + `CREATE_NO_WINDOW` 受管子进程树、流式终端输出、后台常驻服务脱离运行与右侧栏实时日志查看及一键终止。
-  - 内置只读 `web_fetch` 网页文档提取，强制 `https://`、DNS 解析结果全量公网 IP 校验与固定（拦截环回、私网、云元数据 `169.254.169.254` 及 IPv4-mapped IPv6 重绑定）并按域名粒度发起内联授权。
-- **三协议原生续接、长程韧性自愈与高频键盘工作流**：
-  - 原生适配 OpenAI Responses（`/v1/responses`）、Anthropic Messages（`/v1/messages`）与 OpenAI Chat Completions 兼容接口；`items` 与 `provider_continuations` 物理分表，同会话跨模型切换自动轮换 `segment_id` 安全降级。
-  - 长程运行韧性：达到有效窗口 `90%` 水位线自动触发无损摘要压缩（`Auto-Compact`），上游返回 `context_length_exceeded` 时同轮自动压缩并无感重发；瞬态 `429` / `502` / `503` / `504` 与网关连接抖动支持解析 `Retry-After` 指数退避自动重连（上限 3 次，等待期间点击停止毫秒级立即中断）；同拍只读工具批次最高 `6` 路并发执行并按确定性顺序入库。
-  - 多源输入与日常会话管理：支持纯文本/报错日志拖拽与选择附加（硬拦截 `.env`/私钥，`> 12 KiB` 大日志自动落盘 `SpillStore` 折叠首尾并支持 `tool_output_read` 按行检索）、`@目录/` 两层受界目录树摘要引用、会话内联重命名（同步更新 FTS5 全文检索索引）及会话导出为本地 `.md` 文件。
-  - 支持 API 真实 Token 锚定、KV 缓存命中率、预估费用与缓存节省金额核算（支持网关自定义计费倍率及本地回环免计费识别）。
-  - 内置 `Ctrl+K` 全局命令面板、`Ctrl+F` 会话内全文查找（自动展开折叠执行组定位匹配项）、`Ctrl+H` SQLite FTS5 `trigram` + 中文 1～2 字短词毫秒级历史秒搜，以及沙箱化 HTML / SVG / GFM 表格产物预览。
-- **双宿主严格隔离与 SuKit v2 零债务边界**：
-  - 独立端挂载 `sudex-local-tools`（内置物理路径边界与 `target/stable`、`.git`、`.ssh`、`.env` 写保护）；`SuTerm` 宿主挂载专属 `SuTermToolProvider`（仅开放只读终端观察与受权 SFTP 传输，零任意本机命令注入），共享 Windows 凭据管理器 `SuDex/provider-key/v1/*` 密钥箱。
-  - 统一通过根 npm workspace 消费 `@sukit/tokens`、`@sukit/primitives`、`@sukit/workbench` 与 `lucide-react`，零 `.sk-*` 私有类覆盖、零 `!important`、零 `dangerouslySetInnerHTML`。
+- **会话与审批**　常规工具循环上限为 16 拍，Ultra 为 32 拍，同拍只读工具最多 6 路并发。`Shift+Tab` 切换审批模式，支持规划只读、写入确认、工作区自动和完全访问。工作区可配置命令前缀白名单。`Steer` 可中途插话，`Alt+Enter` 将消息排到下一轮。插话的引用与规则按消息 ID 分段保存在既有轮次上下文中，无需迁表，也不会改写首条消息的上下文。
+- **轮末复验与截断重试**　Stop Gate 在自然结束前核对本轮写过的文件和启动的后台进程。遇到文件外改、验证失败、验证后再次写入或进程仍在运行，有剩余步数时只提醒一次，可停止临时进程或说明保留原因。遇到输出上限（`OutputLimit`）时丢弃半截工具调用，有余量则提示拆小输出并在同轮自动重试一次。
+- **协议、压缩与缓存**　支持 OpenAI Responses、Anthropic Messages 和 OpenAI Chat Completions，产品历史与协议私有续接块分开存储。手动 `/compact` 与自动压缩复用原 `system`、有序 `tools` 和工具调用已闭合的历史前段，仅在末尾追加摘要请求。达到有效上下文窗口的 90% 或收到上下文超限错误时可触发自动压缩。瞬态网络错误支持限次退避重试。旧 Spill 工具输出自第 5 轮起折叠，旧图自第 7 轮起卸载，两个切点均每 4 轮推进一次。
+- **用量诊断**　Usage 浮层在上游提供缓存计数时显示最近一步命中率，并指出请求前缀首先变化的层级，同时展示预估费用与缓存节省金额。
+- **规则、技能与命令**　成功访问工作区路径或引用 `@文件`、`@目录/` 时，按祖先目录从浅到深加载 `AGENTS.md` / `CLAUDE.md`，每份规则在同一工作区、同一会话段只注入一次。项目与用户目录均支持 `.agents/skills`、`.codex/skills`、`.claude/skills`。在 `.agents/commands/*.md` 或 `.claude/commands/*.md` 定义的命令可从 `/` 或 `Ctrl+K` 选择，调用时才展开正文并替换 `$ARGUMENTS`。内置 `/review` 采集 Git 差异，`/init` 生成或更新项目规则，`$skill-name` 可显式引用技能。
+- **MCP 扩展**　按工作区 `.mcp.json`、Codex 的 `~/.codex/config.toml`、`~/.claude.json` 的顺序只读导入。Claude 配置内当前项目条目优先于全局同名条目。每个配置文件限 8 MiB，导入项默认禁用并逐次审批（`AlwaysAsk`），忽略环境变量和请求头中的密钥。工具目录在每轮开始时固定。可用外部工具不超过 16 个时直调，超过 16 个时先用 `mcp_tool_search` 查定义，再用 `mcp_tool_call` 调用，沿用原审批策略。
+- **文件修改与撤销**　`file_edit` 按 SHA-256 校验单文件修改，`apply_patch` 支持 V4A 和结构化 JSON 补丁，以四级上下文匹配定位跨文件增、改、移、删。Windows 的 `PinnedWriteTarget` 固定非重解析点父目录句柄直至原子写入结束。回复中的代码块可预览后应用。修改账本支持按动作、文件净变更或整轮回退，支持 Unified 和 Split 差异视图。
+- **多项目与 Git Worktree**　可创建隔离工作树并行开发，在变更抽屉查看差异、选择文件提交、合入主分支。从 UI 经宿主到运行时，文件补全、技能、自定义命令、提示词及 MCP 导入共享当前会话的工作区作用域。切换会话后，这些入口随之切换目录。删除工作树或成功合入后回收目录前，先终止所属后台进程并释放句柄。合入冲突时保留工作树和进程。
+- **工具与会话操作**　`delegate_subagent` 支持只读探索与审阅，`ask_user` 显示结构化提问，`web_fetch` 按域名授权读取公网 HTTPS 文档。验证命令用 `command_run`，驻留服务用 `command_bg_start` 启动、`command_bg_stop` 停止。超过 24 KiB 的普通工具输出转存后可用 `tool_output_read` 按行读取。支持文本与日志附件（超过 12 KiB 时保留首尾预览）、HTML / SVG / Markdown 产物预览、会话重命名和 Markdown 导出。`Ctrl+F` 查找当前会话，`Ctrl+H` 搜索历史。
 
 ## 目录结构
 
-- `crates/protocol/`：纯传输 DTO 与事件载荷协议层（`sudex-protocol`）
-- `crates/runtime/`：多协议 Agent 运行时、子智能体、受控 `web_fetch`、SQLite 历史/编辑账本与 Windows 凭据箱（`sudex-runtime`）
-- `crates/local-tools/`：工作区边界守卫、`file_edit` / `apply_patch`、Git Worktree 协作、SuKit 门禁与受管子进程工具集（`sudex-local-tools`）
-- `packages/ui/`：宿主无关的 React 工作台对话、命令面板、并排 Diff、产物预览、Git 面板与设置组件库（`@sudex/ui`）
-- `apps/desktop/`：独立桌面应用前端壳与 Tauri v2 原生宿主（`sudex-desktop` → `sudex.exe`）
-- `tests/`：前端单元测试与 Playwright 无头隔离浏览器 E2E 回归测试
+| 位置 | 主要职责 |
+| --- | --- |
+| `crates/protocol/` | 共享 DTO、工作区作用域与事件载荷。 |
+| `crates/runtime/` | 会话与主工具循环、三协议请求编译与压缩、供应商与扩展管理、持久历史与工作区接口。 |
+| `crates/local-tools/` | 路径保护、文件修改、Git Worktree、SuKit 门禁及后台进程管理。 |
+| `packages/ui/src/` | `SuDexPanel.tsx` 持有面板状态，`panel/` 分工渲染消息行、模型控件、变更抽屉、设置与命令面板。 |
+| `apps/desktop/` | Vite 前端入口与 Tauri 原生宿主。 |
+| `tests/` | 前端单测与 Playwright 无头 E2E。 |
+
+模块级职责和协议、安全约束见[工程开发约定](AGENTS.md)。
 
 ## 常用验证与构建命令
 
