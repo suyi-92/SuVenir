@@ -7,10 +7,11 @@ use serde_json::{json, Value};
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 use sudex_protocol::{
-    CompactThreadInput, McpApprovalPolicy, McpTransportKind, SaveMcpServerInput,
-    SavePromptPresetInput,
+    CompactThreadInput, FetchProviderModelsInput, FilePreviewResult, McpApprovalPolicy,
+    McpTransportKind, ModelOption, ReadFilePreviewInput, RevertFileInput, SaveMcpServerInput,
+    SavePromptPresetInput, SaveProviderInput, SearchStrategy, SetWorkspaceInput,
+    TestProviderDraftInput, UndoTurnInput, WireProtocol, WorkspaceInfo,
 };
-use sudex_protocol::{ModelOption, SearchStrategy, WireProtocol};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
