@@ -95,6 +95,33 @@ async fn write_sse_text_reply(stream: &mut TcpStream, reply: &str) {
     stream.flush().await.unwrap();
 }
 
+async fn reply_start_background(socket: &mut TcpStream) {
+    let tc_chunk = json!({
+        "choices": [{
+            "delta": {
+                "tool_calls": [{
+                    "index": 0,
+                    "id": "call_bg_ui_1",
+                    "type": "function",
+                    "function": {
+                        "name": "command_bg_start",
+                        "arguments": "{\"command\":\"Write-Output 'BG_LIVE_SERVER_UP'; Start-Sleep -Seconds 30\",\"label\":\"dev-preview\"}"
+                    }
+                }]
+            },
+            "finish_reason": "tool_calls"
+        }]
+    });
+    let sse2 = format!("data: {tc_chunk}\n\ndata: [DONE]\n\n");
+    let resp2 = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        sse2.len(),
+        sse2
+    );
+    socket.write_all(resp2.as_bytes()).await.unwrap();
+    socket.flush().await.unwrap();
+}
+
 #[test]
 fn git_working_tree_inspect_scoped_commit_and_worktree_merge_lifecycle() {
     let tmp = tempfile::tempdir().unwrap();
@@ -228,8 +255,8 @@ fn git_working_tree_inspect_scoped_commit_and_worktree_merge_lifecycle() {
     assert!(repo_dir.join("notes.txt").is_file());
 }
 
-#[test]
-fn worktree_merge_conflict_aborts_cleanly_and_preserves_both_trees() {
+#[tokio::test]
+async fn worktree_merge_conflict_preserves_process_until_successful_retry() {
     let tmp = tempfile::tempdir().unwrap();
     let repo_dir = tmp.path().join("conflict-main");
     let wt_parent = tmp.path().join("conflict-worktrees");
@@ -250,11 +277,44 @@ fn worktree_merge_conflict_aborts_cleanly_and_preserves_both_trees() {
     )
     .unwrap();
 
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!(
+        "http://{}/v1/chat/completions",
+        listener.local_addr().unwrap()
+    );
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        read_http_json_body(&mut socket).await;
+        reply_start_background(&mut socket).await;
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_http_json_body(&mut socket).await;
+            write_sse_text_reply(&mut socket, "保留后台服务").await;
+        }
+    });
+    let provider = runtime
+        .save_provider(SaveProviderInput {
+            id: Some("merge-test".into()),
+            name: "Merge fixture".into(),
+            endpoint,
+            protocol: WireProtocol::OpenAiChatCompletions,
+            api_key: None,
+            clear_api_key: false,
+            models: vec![ModelOption {
+                id: "test".into(),
+                label: "Test".into(),
+            }],
+            default_model: "test".into(),
+            capabilities: None,
+        })
+        .unwrap();
     let wt_thread = runtime
         .create_thread(CreateThreadInput {
             title: Some("冲突测试".into()),
             workspace_root: Some(repo_dir.to_string_lossy().to_string()),
             isolate_worktree: true,
+            provider_id: Some(provider.id),
+            approval_mode: Some(ApprovalMode::FullAccess),
             ..Default::default()
         })
         .unwrap();
@@ -284,6 +344,35 @@ fn worktree_merge_conflict_aborts_cleanly_and_preserves_both_trees() {
         })
         .unwrap();
 
+    let StartTurnOutcome::Started { turn, .. } = runtime
+        .start_turn(StartTurnInput {
+            thread_id: wt_thread.id.clone(),
+            client_command_id: "keep-background".into(),
+            text: "在隔离目录保留后台服务".into(),
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!("expected started turn")
+    };
+    assert_eq!(
+        runtime.wait_for_turn(&turn.id).await.unwrap().status,
+        TurnStatus::Completed
+    );
+    server.await.unwrap();
+    let scope = WorkspaceScopeInput {
+        thread_id: Some(wt_thread.id.clone()),
+        workspace_root: None,
+    };
+    let processes = runtime.list_background_processes(scope.clone()).unwrap();
+    assert_eq!(processes.len(), 1);
+    assert_eq!(processes[0].status, "running");
+    #[cfg(windows)]
+    let handle = unsafe {
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+        OpenProcess(PROCESS_SYNCHRONIZE, false, processes[0].pid).unwrap()
+    };
+
     let conflict_err = runtime
         .merge_thread_worktree(MergeThreadWorktreeInput {
             thread_id: wt_thread.id.clone(),
@@ -304,6 +393,41 @@ fn worktree_merge_conflict_aborts_cleanly_and_preserves_both_trees() {
         main_overview.files.is_empty(),
         "main repo must remain completely clean after conflict abort"
     );
+    assert_eq!(
+        runtime.list_background_processes(scope).unwrap()[0].pid,
+        processes[0].pid
+    );
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::{Foundation::WAIT_TIMEOUT, System::Threading::WaitForSingleObject};
+        assert_eq!(WaitForSingleObject(handle, 0), WAIT_TIMEOUT);
+    }
+    run_git(&repo_dir, &["revert", "--no-edit", "HEAD"]);
+    let merged = runtime
+        .merge_thread_worktree(MergeThreadWorktreeInput {
+            thread_id: wt_thread.id,
+            commit_message: None,
+        })
+        .unwrap();
+    assert!(merged.removed_worktree);
+    assert!(!wt_root.exists());
+    let branches = Command::new("git")
+        .arg("-C")
+        .arg(&repo_dir)
+        .args(["branch", "--list", "sudex/*"])
+        .output()
+        .unwrap();
+    assert!(branches.status.success() && branches.stdout.is_empty());
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::{
+            Foundation::{CloseHandle, WAIT_OBJECT_0},
+            System::Threading::WaitForSingleObject,
+        };
+        let result = WaitForSingleObject(handle, 2000);
+        CloseHandle(handle).unwrap();
+        assert_eq!(result, WAIT_OBJECT_0);
+    }
 }
 
 #[tokio::test]
@@ -351,30 +475,7 @@ async fn slash_review_dollar_skill_prefix_allowlist_and_bg_process_controls_work
         {
             let (mut s2, _) = listener.accept().await.unwrap();
             let _ = read_http_json_body(&mut s2).await;
-            let tc_chunk = json!({
-                "choices": [{
-                    "delta": {
-                        "tool_calls": [{
-                            "index": 0,
-                            "id": "call_bg_ui_1",
-                            "type": "function",
-                            "function": {
-                                "name": "command_bg_start",
-                                "arguments": "{\"command\":\"Write-Output 'BG_LIVE_SERVER_UP'; Start-Sleep -Seconds 30\",\"label\":\"dev-preview\"}"
-                            }
-                        }]
-                    },
-                    "finish_reason": "tool_calls"
-                }]
-            });
-            let sse2 = format!("data: {tc_chunk}\n\ndata: [DONE]\n\n");
-            let resp2 = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                sse2.len(),
-                sse2
-            );
-            s2.write_all(resp2.as_bytes()).await.unwrap();
-            s2.flush().await.unwrap();
+            reply_start_background(&mut s2).await;
         }
 
         // Request 3: reply after bg start approval

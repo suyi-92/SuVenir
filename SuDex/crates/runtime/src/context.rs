@@ -46,13 +46,48 @@ pub fn estimate_text_tokens(text: &str) -> u32 {
     est.ceil().max(1.0) as u32
 }
 
+pub(crate) const ITEM_CONTEXT_MARKER: &str = "\n\0sudex-item:";
+
+pub(crate) fn split_turn_context(text: &str) -> (&str, impl Iterator<Item = (&str, &str)>) {
+    let mut parts = text.split(ITEM_CONTEXT_MARKER);
+    let leading = parts.next().unwrap_or_default();
+    (leading, parts.filter_map(|part| part.split_once('\n')))
+}
+
+struct MessageContexts<'a> {
+    leading: HashMap<&'a str, &'a str>,
+    by_item: HashMap<&'a str, &'a str>,
+}
+
+impl<'a> MessageContexts<'a> {
+    fn new(contexts: Option<&'a HashMap<String, String>>) -> Self {
+        let mut leading = HashMap::new();
+        let mut by_item = HashMap::new();
+        for (turn, text) in contexts.into_iter().flatten() {
+            let (first, steers) = split_turn_context(text);
+            leading.insert(turn.as_str(), first);
+            by_item.extend(steers);
+        }
+        Self { leading, by_item }
+    }
+
+    fn for_message(&self, turn: &str, id: &str, first: bool) -> Option<&str> {
+        match self.by_item.get(id) {
+            Some(body) => Some(*body),
+            None if first => self.leading.get(turn).copied(),
+            None => None,
+        }
+    }
+}
+
 fn estimate_single_item_tokens(
     item: &ConversationItem,
     counted_turn_ctx: &mut HashSet<String>,
-    turn_contexts: Option<&HashMap<String, String>>,
+    contexts: &MessageContexts,
 ) -> (u64, u32) {
     match item {
         ConversationItem::UserMessage {
+            id,
             turn_id,
             text,
             context_label,
@@ -68,10 +103,9 @@ fn estimate_single_item_tokens(
             for rf in referenced_files {
                 t += u64::from(estimate_text_tokens(rf)) + 2;
             }
-            if counted_turn_ctx.insert(turn_id.clone()) {
-                if let Some(ctx_body) = turn_contexts.and_then(|m| m.get(turn_id.as_str())) {
-                    t += u64::from(estimate_text_tokens(ctx_body));
-                }
+            let first = counted_turn_ctx.insert(turn_id.clone());
+            if let Some(body) = contexts.for_message(turn_id, id, first) {
+                t += u64::from(estimate_text_tokens(body.trim()));
             }
             for att in attachments {
                 t += u64::from(ESTIMATED_TOKENS_PER_IMAGE);
@@ -157,13 +191,14 @@ pub fn estimate_context_usage_for_route(
     }
 
     let mut active_message_count: u32 = 0;
+    let contexts = MessageContexts::new(turn_contexts);
     let mut counted_turn_ctx: HashSet<String> = HashSet::new();
     let mut per_item_tokens: Vec<u64> = Vec::with_capacity(active_items.len());
     let mut latest_route_anchor: Option<(usize, u32)> = None;
 
     for (idx, item) in active_items.iter().enumerate() {
         let (tok, msg_inc) =
-            estimate_single_item_tokens(item, &mut counted_turn_ctx, turn_contexts);
+            estimate_single_item_tokens(item, &mut counted_turn_ctx, &contexts);
         per_item_tokens.push(tok);
         heuristic_total = heuristic_total.saturating_add(tok);
         active_message_count = active_message_count.saturating_add(msg_inc);
@@ -538,6 +573,7 @@ struct NativeToolAction<'a> {
 enum LogicalStep<'a> {
     RuntimeReminder(&'a str),
     User {
+        steer: bool,
         text: String,
         images: Vec<CompiledImage>,
     },
@@ -745,6 +781,7 @@ fn build_logical_steps<'a>(
     let mut steps = Vec::new();
     if let Some(summary) = compaction_summary.map(str::trim).filter(|s| !s.is_empty()) {
         steps.push(LogicalStep::User {
+            steer: false,
             text: format!(
                 "[此前对话摘要（已压缩历史事实）]\n{summary}\n\n[以下是未压缩的近期对话]"
             ),
@@ -752,6 +789,8 @@ fn build_logical_steps<'a>(
         });
     }
 
+    let mut seen_turn_ctx = HashSet::new();
+    let contexts = MessageContexts::new(turn_contexts);
     let mut idx = 0;
 
     while idx < items.len() {
@@ -763,7 +802,8 @@ fn build_logical_steps<'a>(
                 attachments,
                 ..
             } => {
-                let attachment = turn_contexts.and_then(|m| m.get(turn_id.as_str()).map(String::as_str));
+                let first = seen_turn_ctx.insert(turn_id.as_str());
+                let attachment = contexts.for_message(turn_id, items[idx].id(), first);
                 let mut formatted = format_user_text(text, context_label.as_deref(), attachment);
                 let mut images = Vec::new();
                 let mut placeholders = Vec::new();
@@ -800,6 +840,7 @@ fn build_logical_steps<'a>(
                 }
                 if !formatted.trim().is_empty() || !images.is_empty() {
                     steps.push(LogicalStep::User {
+                        steer: !first,
                         text: formatted,
                         images,
                     });
@@ -1407,8 +1448,13 @@ fn push_responses_typed_message(
     }));
 }
 
-fn push_responses_user_step(input: &mut Vec<Value>, text: &str, images: &[CompiledImage]) {
-    if images.is_empty() {
+fn push_responses_user_step(
+    input: &mut Vec<Value>,
+    text: &str,
+    images: &[CompiledImage],
+    steer: bool,
+) {
+    if images.is_empty() && !steer {
         if !text.trim().is_empty() {
             push_responses_typed_message(input, "user", "input_text", text);
         }
@@ -1429,7 +1475,7 @@ fn push_responses_user_step(input: &mut Vec<Value>, text: &str, images: &[Compil
         }));
     }
 
-    if let Some(last) = input.last_mut() {
+    if let Some(last) = input.last_mut().filter(|_| !steer) {
         if last.get("type").and_then(Value::as_str) == Some("message")
             && last.get("role").and_then(Value::as_str) == Some("user")
         {
@@ -1516,10 +1562,10 @@ fn compile_openai_responses(
     for step in steps {
         match step {
             LogicalStep::RuntimeReminder(text) => {
-                push_responses_user_step(&mut input, text, &[]);
+                push_responses_user_step(&mut input, text, &[], false);
             }
-            LogicalStep::User { text, images } => {
-                push_responses_user_step(&mut input, &text, &images);
+            LogicalStep::User { text, images, steer } => {
+                push_responses_user_step(&mut input, &text, &images, steer);
             }
             LogicalStep::AssistantPlain { item_id, text } => {
                 if let Some(id) = item_id {
@@ -1712,7 +1758,7 @@ fn compile_anthropic_messages(
             LogicalStep::RuntimeReminder(text) => {
                 push_anthropic_block(&mut merged_messages, "user", vec![json!({"type":"text","text":text})]);
             }
-            LogicalStep::User { text, images } => {
+            LogicalStep::User { text, images, steer } => {
                 let mut blocks: Vec<Value> = Vec::with_capacity(images.len() + 1);
                 if !text.trim().is_empty() {
                     blocks.push(json!({ "type": "text", "text": text }));
@@ -1727,7 +1773,9 @@ fn compile_anthropic_messages(
                         }
                     }));
                 }
-                if !blocks.is_empty() {
+                if steer {
+                    merged_messages.push(("user".into(), blocks));
+                } else if !blocks.is_empty() {
                     push_anthropic_block(&mut merged_messages, "user", blocks);
                 }
             }
@@ -2107,10 +2155,12 @@ fn compile_chat_completions(
         }));
     }
     let mut reused_tool_extra = false;
+    let mut reasoning_boundary = 0;
 
     for step in steps {
         let step = match step {
             LogicalStep::RuntimeReminder(text) if !use_developer_role => LogicalStep::User {
+                steer: false,
                 text: text.to_owned(),
                 images: Vec::new(),
             },
@@ -2120,9 +2170,12 @@ fn compile_chat_completions(
             LogicalStep::RuntimeReminder(text) => {
                 messages.push(json!({"role": "developer", "content": text}));
             }
-            LogicalStep::User { text, images } => {
+            LogicalStep::User { text, images, steer } => {
+                if !steer {
+                    reasoning_boundary = messages.len();
+                }
                 if images.is_empty() {
-                    if let Some(last) = messages.last_mut() {
+                    if let Some(last) = messages.last_mut().filter(|_| !steer) {
                         if last.get("role").and_then(Value::as_str) == Some("user") {
                             if let Some(prev_txt) = last.get("content").and_then(Value::as_str) {
                                 last["content"] = json!(format!("{prev_txt}\n\n{text}"));
@@ -2154,7 +2207,7 @@ fn compile_chat_completions(
                             }
                         }));
                     }
-                    if let Some(last) = messages.last_mut() {
+                    if let Some(last) = messages.last_mut().filter(|_| !steer) {
                         if last.get("role").and_then(Value::as_str) == Some("user") {
                             if let Some(prev_txt) = last.get("content").and_then(Value::as_str) {
                                 let mut combined = Vec::with_capacity(parts.len() + 1);
@@ -2299,13 +2352,11 @@ fn compile_chat_completions(
         }
     }
 
-    if let Some(last_user_idx) = messages.iter().rposition(|m| m["role"] == "user") {
-        for message in &mut messages[..last_user_idx] {
-            if message["role"] == "assistant" {
-                if let Some(fields) = message.as_object_mut() {
-                    fields.remove("reasoning_content");
-                    fields.remove("reasoning_details");
-                }
+    for message in &mut messages[..reasoning_boundary] {
+        if message["role"] == "assistant" {
+            if let Some(fields) = message.as_object_mut() {
+                fields.remove("reasoning_content");
+                fields.remove("reasoning_details");
             }
         }
     }
@@ -2461,6 +2512,55 @@ mod tests {
             description: "Read file".into(),
             input_schema: json!({"type": "object"}),
         }]
+    }
+
+    #[test]
+    fn user_context_tokens_match_visible_sections_with_or_without_leading_text() {
+        let users: Vec<_> = ["start", "plain", "extra"]
+            .into_iter()
+            .map(|id| ConversationItem::UserMessage {
+                id: id.into(),
+                turn_id: "turn".into(),
+                text: "message".into(),
+                context_label: None,
+                referenced_files: vec![],
+                attachments: vec![],
+                text_attachments: vec![],
+                created_at: 0,
+            })
+            .collect();
+        let refs: Vec<_> = users.iter().collect();
+        for first in ["", "FIRST context"] {
+            let contexts = HashMap::from([(
+                "turn".into(),
+                format!("{first}{ITEM_CONTEXT_MARKER}extra\nEXTRA context"),
+            )]);
+            let parsed = MessageContexts::new(Some(&contexts));
+            let mut seen = HashSet::new();
+            let steps = build_logical_steps(
+                &refs,
+                Some("turn"),
+                None,
+                Some(&contexts),
+                None,
+                None,
+                false,
+                false,
+            );
+            for ((user, step), expected) in
+                users.iter().zip(steps).zip([first, "", "EXTRA context"])
+            {
+                let LogicalStep::User { text, .. } = step else {
+                    panic!("expected user step")
+                };
+                assert_eq!(text, format_user_text("message", None, Some(expected)));
+                let tokens = estimate_single_item_tokens(user, &mut seen, &parsed).0;
+                assert_eq!(
+                    tokens,
+                    u64::from(estimate_text_tokens("message") + 6 + estimate_text_tokens(expected))
+                );
+            }
+        }
     }
 
     #[test]

@@ -1910,7 +1910,7 @@ impl HistoryStore {
                 "INSERT INTO turn_contexts (turn_id, thread_id, context_text)
                  VALUES (?1, ?2, ?3)
                  ON CONFLICT(turn_id) DO UPDATE SET context_text = excluded.context_text",
-                params![turn.id, thread_id, ctx_text],
+                params![turn.id, thread_id, ctx_text.replace('\0', "")],
             )
             .map_err(|e| format!("原子写入轮次上下文失败：{e}"))?;
         }
@@ -2022,6 +2022,51 @@ impl HistoryStore {
             .conn
             .transaction()
             .map_err(|e| format!("开启消息写入事务失败：{e}"))?;
+        Self::write_item(&tx, thread_id, item)?;
+        tx.commit()
+            .map_err(|e| format!("提交消息写入事务失败：{e}"))
+    }
+
+    pub(crate) fn consume_steer(
+        &mut self,
+        thread_id: &str,
+        queue_id: &str,
+        item: &ConversationItem,
+        context: &str,
+    ) -> Result<bool, String> {
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        let claimed = tx
+            .execute(
+                "DELETE FROM thread_inbox WHERE thread_id = ?1 AND id = ?2 AND mode = 'steer'",
+                params![thread_id, queue_id],
+            )
+            .map_err(|e| e.to_string())?;
+        if claimed == 0 {
+            return Ok(false);
+        }
+        Self::write_item(&tx, thread_id, item)?;
+        let body = context.replace('\0', "");
+        if !body.trim().is_empty() {
+            let segment = format!(
+                "{}{}\n{body}",
+                crate::context::ITEM_CONTEXT_MARKER,
+                item.id()
+            );
+            tx.execute(
+                "INSERT INTO turn_contexts (turn_id, thread_id, context_text) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(turn_id) DO UPDATE SET context_text = turn_contexts.context_text || excluded.context_text",
+                params![item.turn_id(), thread_id, segment],
+            ).map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
+    fn write_item(
+        tx: &rusqlite::Transaction<'_>,
+        thread_id: &str,
+        item: &ConversationItem,
+    ) -> Result<(), String> {
         let payload_json =
             serde_json::to_string(item).map_err(|e| format!("序列化消息失败：{e}"))?;
         let search_body = item.search_body();
@@ -2084,10 +2129,7 @@ impl HistoryStore {
         )
         .map_err(|e| format!("更新会话活跃时间失败：{e}"))?;
 
-        sync_fts_item_in_tx(&tx, thread_id, item.id(), &search_body)?;
-
-        tx.commit()
-            .map_err(|e| format!("提交消息写入事务失败：{e}"))
+        sync_fts_item_in_tx(tx, thread_id, item.id(), &search_body)
     }
 
     pub fn upsert_operation(
@@ -2213,7 +2255,7 @@ impl HistoryStore {
                 "INSERT INTO turn_contexts (turn_id, thread_id, context_text)
                  VALUES (?1, ?2, ?3)
                  ON CONFLICT(turn_id) DO UPDATE SET context_text = excluded.context_text",
-                params![turn_id, thread_id, context_text],
+                params![turn_id, thread_id, context_text.replace('\0', "")],
             )
             .map_err(|e| format!("保存轮次上下文摘录失败：{e}"))?;
         Ok(())
@@ -2433,14 +2475,22 @@ impl HistoryStore {
     }
 
     pub fn list_queued_prompts(&self, thread_id: &str) -> Result<Vec<QueuedPromptItem>, String> {
+        self.queued_prompts_in_mode(thread_id, None)
+    }
+
+    pub(crate) fn queued_prompts_in_mode(
+        &self,
+        thread_id: &str,
+        mode: Option<&str>,
+    ) -> Result<Vec<QueuedPromptItem>, String> {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT payload_json FROM thread_inbox WHERE thread_id = ?1 ORDER BY rowid ASC",
+                "SELECT payload_json FROM thread_inbox WHERE thread_id = ?1 AND (?2 IS NULL OR mode = ?2) ORDER BY rowid ASC",
             )
             .map_err(|e| format!("查询会话排队消息失败：{e}"))?;
         let raw_list = stmt
-            .query_map(params![thread_id], |r| r.get::<_, String>(0))
+            .query_map(params![thread_id, mode], |r| r.get::<_, String>(0))
             .map_err(|e| format!("遍历会话排队消息失败：{e}"))?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("读取会话排队消息失败：{e}"))?;
@@ -2888,9 +2938,16 @@ impl HistoryStore {
             .map_err(|e| format!("克隆分叉会话轮次失败：{e}"))?;
 
             if let Some(ctx_text) = turn_contexts.get(&tr.id) {
+                let (first, steers) = crate::context::split_turn_context(ctx_text);
+                let mut cloned = first.to_owned();
+                for (old_id, body) in steers {
+                    if let Some(new_id) = item_id_map.get(old_id) {
+                        cloned.push_str(&format!("{}{new_id}\n{body}", crate::context::ITEM_CONTEXT_MARKER));
+                    }
+                }
                 tx.execute(
                     "INSERT INTO turn_contexts (turn_id, thread_id, context_text) VALUES (?1, ?2, ?3)",
-                    params![new_tid, new_thread_id, ctx_text],
+                    params![new_tid, new_thread_id, cloned],
                 )
                 .map_err(|e| format!("克隆分叉轮次上下文失败：{e}"))?;
             }

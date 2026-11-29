@@ -26,7 +26,6 @@ use crate::worktree::{
     commit_git_changes as commit_git_changes_impl,
     create_managed_worktree as create_managed_worktree_impl, detect_git_repo_and_branch,
     inspect_git_working_tree as inspect_git_working_tree_impl,
-    merge_managed_worktree as merge_managed_worktree_impl,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -2057,7 +2056,9 @@ impl ToolProvider for LocalCodingToolProvider {
         branch_name: &str,
         commit_message: Option<&str>,
     ) -> Result<WorktreeMergeOutcome, String> {
-        merge_managed_worktree_impl(base_root, worktree_path, branch_name, commit_message)
+        worktree::merge_with_cleanup(base_root, worktree_path, branch_name, commit_message, || {
+            self.cleanup_managed_worktree(base_root, worktree_path, branch_name.trim())
+        })
     }
 
     fn normalize_command_prefix_rule(&self, raw: &str) -> Result<String, String> {

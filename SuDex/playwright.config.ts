@@ -2,6 +2,7 @@ import { defineConfig } from '@playwright/test';
 
 export default defineConfig({
   testDir: './tests/e2e',
+  globalSetup: './tests/e2e/prepare-workbench.ts',
   fullyParallel: true,
   workers: 2,
   timeout: 30_000,

@@ -3160,6 +3160,7 @@ impl SuDexRuntime {
                 }
             }
             let previous_context = guard.store.last_turn_context(&row.id)?.unwrap_or_default();
+            let (previous_context, _) = context::split_turn_context(&previous_context);
             if row.reasoning_effort == ReasoningEffort::Ultra {
                 turn_context_sections.push(context::ULTRA_ORCHESTRATION_INSTRUCTIONS.into());
             } else if previous_effort == ReasoningEffort::Ultra
@@ -3636,26 +3637,34 @@ impl SuDexRuntime {
         thread_id: &str,
         turn_id: &str,
         turn_workspace_root: Option<&str>,
+        segment_id: &str,
     ) -> usize {
-        let popped = {
+        let (pending, rules) = {
             let Ok(mut guard) = self.state.lock() else {
                 return 0;
             };
-            match guard.store.pop_steer_prompts(thread_id) {
-                Ok(list) if !list.is_empty() => list,
-                _ => return 0,
+            let Ok(steers) = guard.store.queued_prompts_in_mode(thread_id, Some("steer")) else {
+                return 0;
+            };
+            if steers.is_empty() {
+                return 0;
             }
+            let rules = guard
+                .memory
+                .entry(thread_id.to_owned())
+                .or_default()
+                .scoped_rules(turn_workspace_root, segment_id);
+            (steers, rules)
         };
 
-        let count = popped.len();
-        let mut emitted_items = Vec::with_capacity(count);
-        let mut extra_ref_blocks = Vec::new();
-
-        for q in popped {
+        let mut emitted_items = Vec::with_capacity(pending.len());
+        for q in pending {
+            let mut extra_ref_blocks = Vec::new();
             let mut valid_refs = Vec::new();
             for rel in &q.referenced_files {
-                if let Ok((norm_rel, excerpt)) =
-                    self.tools.resolve_referenced_file_in(turn_workspace_root, rel)
+                if let Ok((norm_rel, excerpt)) = self
+                    .tools
+                    .resolve_referenced_file_in(turn_workspace_root, rel)
                 {
                     let kind_label = if norm_rel.ends_with('/') {
                         "引用目录"
@@ -3666,19 +3675,22 @@ impl SuDexRuntime {
                     extra_ref_blocks.push(format!("[{kind_label}: {norm_rel}]\n{excerpt}"));
                 }
             }
+            let added_rules = rules.append_references(&valid_refs, &mut extra_ref_blocks);
+            if let Some(command) = skills::command_context(
+                &q.text,
+                turn_workspace_root.map(Path::new),
+                &self.global_skill_roots,
+            ) {
+                extra_ref_blocks.push(command);
+            }
             for tatt in &q.text_attachments {
                 extra_ref_blocks.push(self.build_text_attachment_context_block(tatt));
             }
-            let (steer_skill_names, steer_skill_blocks) = self.resolve_direct_skills_for_turn(
-                turn_workspace_root,
-                &q.pinned_skills,
-                &q.text,
-            );
+            let (steer_skill_names, steer_skill_blocks) =
+                self.resolve_direct_skills_for_turn(turn_workspace_root, &q.pinned_skills, &q.text);
             extra_ref_blocks.extend(steer_skill_blocks);
-            let steer_ctx_label = merge_context_label_with_skills(
-                Some("中途纠偏".into()),
-                &steer_skill_names,
-            );
+            let steer_ctx_label =
+                merge_context_label_with_skills(Some("中途纠偏".into()), &steer_skill_names);
             let mut user_item = ConversationItem::UserMessage {
                 id: self.next_id("item"),
                 turn_id: turn_id.to_string(),
@@ -3689,30 +3701,30 @@ impl SuDexRuntime {
                 text_attachments: q.text_attachments,
                 created_at: now_millis(),
             };
-            if let Ok(mut guard) = self.state.lock() {
-                let _ = guard.store.upsert_item(thread_id, &user_item);
+            let Ok(mut guard) = self.state.lock() else {
+                break;
+            };
+            match guard.store.consume_steer(
+                thread_id,
+                &q.id,
+                &user_item,
+                &extra_ref_blocks.join("\n\n"),
+            ) {
+                Ok(true) => rules.remember(added_rules),
+                Ok(false) => continue,
+                Err(_) => break,
             }
+            drop(guard);
             hydrate_item_attachments(&mut user_item, self.attachments.as_ref());
             emitted_items.push(user_item);
         }
 
         let (remaining_queue, summary_opt) = {
             if let Ok(guard) = self.state.lock() {
-                if !extra_ref_blocks.is_empty() {
-                    let existing = guard
-                        .store
-                        .list_turn_contexts(thread_id)
-                        .ok()
-                        .and_then(|mut m| m.remove(turn_id))
-                        .unwrap_or_default();
-                    let merged = if existing.trim().is_empty() {
-                        extra_ref_blocks.join("\n\n")
-                    } else {
-                        format!("{existing}\n\n{}", extra_ref_blocks.join("\n\n"))
-                    };
-                    let _ = guard.store.upsert_turn_context(thread_id, turn_id, &merged);
-                }
-                let q_rem = guard.store.list_queued_prompts(thread_id).unwrap_or_default();
+                let q_rem = guard
+                    .store
+                    .list_queued_prompts(thread_id)
+                    .unwrap_or_default();
                 let active_st = guard.running_turns.get(thread_id);
                 let r_tid = active_st.map(|s| s.turn_id.clone());
                 let has_app = active_st.is_some_and(|s| s.has_pending_interaction());
@@ -3736,6 +3748,7 @@ impl SuDexRuntime {
             }
         }
 
+        let count = emitted_items.len();
         for item in emitted_items {
             self.emit_event(thread_id, RuntimeEventPayload::ItemUpserted { item });
         }
@@ -5991,6 +6004,7 @@ impl SuDexRuntime {
                                     &thread_id,
                                     &turn_id,
                                     turn_workspace_root.as_deref(),
+                                    &segment_id,
                                 ) > 0
                             {
                                 continue 'turn_loop;
@@ -8078,6 +8092,7 @@ impl SuDexRuntime {
                                 &thread_id,
                                 &turn_id,
                                 turn_workspace_root.as_deref(),
+                                &segment_id,
                             );
                         }
 
@@ -15766,6 +15781,16 @@ mod tests {
     }
 
     impl ToolProvider for Batch3FsToolProvider {
+        fn resolve_referenced_file_in(
+            &self,
+            root: Option<&str>,
+            rel: &str,
+        ) -> Result<(String, String), String> {
+            let root = root.map(Path::new).unwrap_or(&self.root);
+            let text = std::fs::read_to_string(root.join(rel)).map_err(|e| e.to_string())?;
+            Ok((rel.to_owned(), text))
+        }
+
         fn tools(&self) -> Vec<ToolSpec> {
             vec![
                 ToolSpec {
@@ -16213,6 +16238,214 @@ mod tests {
             );
         }
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn steer_context_preserves_tool_prefix_and_forks_by_message() {
+        let ws = tempfile::tempdir().unwrap();
+        let root = ws.path();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::create_dir_all(root.join(".claude/commands")).unwrap();
+        std::fs::write(root.join(".claude/commands/check.md"), "COMMAND $ARGUMENTS").unwrap();
+        std::fs::write(root.join("first.txt"), "FIRST\0-BLOCK").unwrap();
+        std::fs::write(root.join("sub/new.txt"), "STEER\0-BLOCK").unwrap();
+        std::fs::write(root.join("sub/AGENTS.md"), "SCOPED-RULE").unwrap();
+        let rt = SuDexRuntime::open_in_memory(
+            Arc::new(MemorySecretStore::new()),
+            Some(Arc::new(Batch3FsToolProvider::new(root.to_owned()))),
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let th = r2_thread(
+            &rt,
+            format!("http://{}/v1", listener.local_addr().unwrap()),
+            WireProtocol::OpenAiChatCompletions,
+            "deepseek-reasoner",
+            Some(root),
+        );
+        let StartTurnOutcome::Started { turn, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: th.id.clone(),
+                client_command_id: "start".into(),
+                text: "主任务".into(),
+                referenced_files: vec!["first.txt".into()],
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!("expected started turn")
+        };
+
+        let mut previous = Vec::new();
+        let mut diagnostic = thread_memory::ThreadMemory::default();
+        let mut user_messages = Vec::new();
+        for round in 0..3 {
+            let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let req = read_http_request(&mut sock).await.body;
+            let messages = req["messages"].as_array().unwrap();
+            assert_eq!(
+                serde_json::to_vec(&messages[..previous.len()]).unwrap(),
+                serde_json::to_vec(&previous).unwrap(),
+                "request prefix changed on round {round}"
+            );
+            diagnostic.record_request(&req, "segment", None);
+            assert_ne!(diagnostic.cache_note, Some("历史消息前缀已重整"));
+            previous = messages.clone();
+            if round == 1 {
+                assert!(messages
+                    .iter()
+                    .any(|m| m["reasoning_content"] == "TOOL-THINKING"));
+                assert!(messages.iter().any(|m| m["role"] == "tool"));
+                for (text, refs) in [
+                    ("普通插话", vec![]),
+                    ("/check one", vec!["sub/new.txt".into()]),
+                    ("/check two", vec!["sub/new.txt".into()]),
+                ] {
+                    rt.enqueue_prompt(EnqueuePromptInput {
+                        thread_id: th.id.clone(),
+                        client_command_id: text.into(),
+                        mode: InboxDeliveryMode::Steer,
+                        text: text.into(),
+                        referenced_files: refs,
+                        ..Default::default()
+                    })
+                    .unwrap();
+                }
+            }
+            if round == 2 {
+                user_messages = messages
+                    .iter()
+                    .filter(|m| m["role"] == "user")
+                    .map(|m| m["content"].as_str().unwrap().to_owned())
+                    .collect();
+                assert_eq!(user_messages.len(), 4);
+                assert!(user_messages[0].contains("FIRST-BLOCK"));
+                assert!(user_messages[1].contains("普通插话"));
+                assert!(user_messages[1..]
+                    .iter()
+                    .all(|m| !m.contains("FIRST-BLOCK")));
+                assert!(user_messages[..2]
+                    .iter()
+                    .all(|m| !m.contains("STEER-BLOCK")));
+                assert!(
+                    user_messages[2].contains("COMMAND one")
+                        && user_messages[2].contains("SCOPED-RULE")
+                );
+                assert!(
+                    user_messages[3].contains("COMMAND two")
+                        && !user_messages[3].contains("SCOPED-RULE")
+                );
+                assert!(user_messages[2..]
+                    .iter()
+                    .all(|m| m.contains("STEER-BLOCK") && m.contains("sub/new.txt")));
+                assert!(user_messages.iter().all(|m| !m.contains('\0')));
+            }
+            let response = if round == 0 {
+                json!({"message":{"role":"assistant","reasoning_content":"TOOL-THINKING",
+                    "tool_calls":[{"id":"c1","type":"function","function":{"name":"workspace_search",
+                    "arguments":"{}"}}]},"finish_reason":"tool_calls"})
+            } else {
+                json!({"message":{"role":"assistant","content":"done"},"finish_reason":"stop"})
+            };
+            let body = json!({"choices":[response]}).to_string();
+            sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        }
+        assert_eq!(
+            rt.wait_for_turn(&turn.id).await.unwrap().status,
+            TurnStatus::Completed
+        );
+        let fork = rt
+            .fork_thread(ForkThreadInput {
+                source_thread_id: th.id,
+                up_to_turn_id: Some(turn.id),
+                before_turn: false,
+                mode: Some(sudex_protocol::ForkMode::Inclusive),
+                title: None,
+            })
+            .unwrap();
+        let contexts = rt
+            .state
+            .lock()
+            .unwrap()
+            .store
+            .list_turn_contexts(&fork.id)
+            .unwrap();
+        let provider = rt
+            .list_providers()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == fork.active_provider_id)
+            .unwrap();
+        let request = context::compile_provider_request_with_options(
+            &provider,
+            &fork.active_model_id,
+            "fork",
+            &[],
+            &fork.items,
+            &[],
+            &[],
+            None,
+            None,
+            Some(&contexts),
+            ReasoningEffort::Auto,
+        );
+        let cloned: Vec<_> = request.body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .map(|m| m["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(cloned, user_messages);
+
+        let steer_index = fork
+            .items
+            .iter()
+            .position(|item| {
+                matches!(
+                    item, ConversationItem::UserMessage { text, .. } if text == "普通插话"
+                )
+            })
+            .unwrap();
+        for protocol in [
+            WireProtocol::OpenAiResponses,
+            WireProtocol::AnthropicMessages,
+        ] {
+            let mut wire = provider.clone();
+            wire.protocol = protocol;
+            let messages = |items: &[ConversationItem]| {
+                let req = context::compile_provider_request_with_options(
+                    &wire,
+                    &fork.active_model_id,
+                    "fork",
+                    &[],
+                    items,
+                    &[],
+                    &[],
+                    None,
+                    None,
+                    Some(&contexts),
+                    ReasoningEffort::Auto,
+                );
+                req.body
+                    .get("input")
+                    .or_else(|| req.body.get("messages"))
+                    .unwrap()
+                    .as_array()
+                    .unwrap()
+                    .clone()
+            };
+            let prefix = messages(&fork.items[..steer_index]);
+            let with_steers = messages(&fork.items[..steer_index + 3]);
+            assert_eq!(with_steers.len(), prefix.len() + 3);
+            assert_eq!(
+                serde_json::to_vec(&with_steers[..prefix.len()]).unwrap(),
+                serde_json::to_vec(&prefix).unwrap()
+            );
+        }
     }
 
     #[tokio::test]

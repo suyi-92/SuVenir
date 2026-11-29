@@ -909,6 +909,18 @@ pub fn merge_managed_worktree(
     branch_name: &str,
     commit_message: Option<&str>,
 ) -> Result<WorktreeMergeOutcome, String> {
+    merge_with_cleanup(base_root_raw, worktree_path_raw, branch_name, commit_message, || {
+        cleanup_managed_worktree(base_root_raw, worktree_path_raw, branch_name.trim())
+    })
+}
+
+pub(super) fn merge_with_cleanup(
+    base_root_raw: &str,
+    worktree_path_raw: &str,
+    branch_name: &str,
+    commit_message: Option<&str>,
+    cleanup: impl FnOnce() -> Result<bool, String>,
+) -> Result<WorktreeMergeOutcome, String> {
     let clean_branch = branch_name.trim();
     if !clean_branch.starts_with("sudex/") {
         return Err(format!(
@@ -1008,14 +1020,14 @@ pub fn merge_managed_worktree(
         }
     }
 
-    let ahead_commits: u32 = run_git_sync(
+    let (code, count, err) = run_git_sync(
         &base_toplevel,
         &["rev-list", "--count", &format!("HEAD..{clean_branch}")],
-    )
-    .ok()
-    .filter(|(c, _, _)| *c == 0)
-    .and_then(|(_, out, _)| out.trim().parse::<u32>().ok())
-    .unwrap_or(0);
+    )?;
+    if code != 0 {
+        return Err(format!("读取隔离分支提交数失败：{err}"));
+    }
+    let ahead_commits: u32 = count.trim().parse().map_err(|e| format!("无效的提交数：{e}"))?;
 
     if ahead_commits > 0 {
         let (base_st_code, base_st_out, _) = run_git_sync(
@@ -1048,8 +1060,7 @@ pub fn merge_managed_worktree(
         }
     }
 
-    let removed_worktree =
-        cleanup_managed_worktree(base_root_raw, worktree_path_raw, clean_branch)?;
+    let removed_worktree = cleanup()?;
     if removed_worktree {
         let _ = run_git_sync(&base_toplevel, &["branch", "-d", clean_branch]);
     }
