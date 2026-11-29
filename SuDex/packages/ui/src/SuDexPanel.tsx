@@ -633,6 +633,7 @@ function buildThreadMarkdownDocument(snap: ThreadSnapshot): string {
 }
 
 interface SlashCommandDef {
+  workspaceCommand?: boolean;
   command: string;
   description: string;
   presetId?: string;
@@ -3220,7 +3221,12 @@ export function SuDexPanel({
         presetName: p.name,
       };
     });
-    return [...SLASH_COMMANDS, ...presetCommands].filter((c) => {
+    const workspaceCommands: SlashCommandDef[] = (skillsOverview?.commands ?? []).map(({ name, description }) => ({
+      command: '/' + name,
+      description,
+      workspaceCommand: true,
+    }));
+    return [...SLASH_COMMANDS, ...presetCommands, ...workspaceCommands].filter((c) => {
       if (c.command === '/compact' && !client.compactThread) {
         return false;
       }
@@ -3238,6 +3244,7 @@ export function SuDexPanel({
     pendingImages.length,
     pendingTextFiles.length,
     promptsOverview?.presets,
+    skillsOverview?.commands,
     slashDismissed,
     view,
   ]);
@@ -3478,6 +3485,12 @@ export function SuDexPanel({
             })
           : cmdOrDef;
       setSlashDismissed(false);
+      if (def.workspaceCommand) {
+        setDraft(def.command + ' ');
+        setComposerCursor(def.command.length + 1);
+        requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('[data-testid="sudex-composer-input"]')?.focus());
+        return;
+      }
       if (def.presetId && client.setActivePromptPreset) {
         setDraft('');
         try {

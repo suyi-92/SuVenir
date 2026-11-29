@@ -777,7 +777,16 @@ export interface ProjectRuleInfo {
   charCount: number;
 }
 
+export interface WorkspaceCommandInfo {
+  name: string;
+  description: string;
+  scope: SkillScope;
+  sourceLabel: string;
+  filePath: string;
+}
+
 export interface SkillsOverview {
+  commands?: WorkspaceCommandInfo[];
   skills: SkillEntry[];
   projectRules: ProjectRuleInfo[];
   workspaceRoot: string | null;

@@ -80,6 +80,7 @@ struct RequestPrefix {
     instructions: u64,
     tools: u64,
     segment: String,
+    message_hashes: Vec<u64>,
 }
 
 #[derive(Default)]
@@ -197,6 +198,8 @@ impl ThreadMemory {
             instructions: hash(instructions),
             tools: hash(body.get("tools")),
             segment: segment.into(),
+            message_hashes: body.get("input").or_else(|| body.get("messages"))
+                .and_then(Value::as_array).into_iter().flatten().map(|message| hash(Some(message))).collect(),
         };
         self.cache_percent = usage.and_then(ProviderUsage::cache_hit_percent);
         self.cache_note = match self.prefix.as_ref() {
@@ -207,6 +210,8 @@ impl ThreadMemory {
             Some(old) if old.segment != segment => Some("模型或会话段已切换"),
             Some(old) if old.tools != next.tools => Some("工具或扩展列表已变更"),
             Some(old) if old.instructions != next.instructions => Some("系统规则或工作区已变更"),
+            Some(old) if next.message_hashes.len() >= old.message_hashes.len()
+                && !next.message_hashes.starts_with(&old.message_hashes) => Some("历史消息前缀已重整"),
             _ if usage.is_some_and(|u| u.stats.cache_read_tokens > 0) => Some("命中前缀缓存"),
             _ => None,
         };
@@ -282,6 +287,14 @@ mod tests {
             (m.cache_percent, m.cache_note),
             (Some(60), Some("命中前缀缓存"))
         );
+        body["messages"] = json!([{"role":"user","content":"start"}]);
+        m.record_request(&body, "s", None);
+        body["messages"][0]["content"] = json!("changed");
+        m.record_request(&body, "s", Some(&hit));
+        assert_eq!(m.cache_note, Some("历史消息前缀已重整"));
+        body["messages"] = json!([]);
+        m.record_request(&body, "s", None);
+        assert_eq!(m.cache_note, None);
         body["instructions"] = json!("B");
         m.record_request(&body, "s", None);
         assert_eq!(m.cache_note, Some("系统规则或工作区已变更"));

@@ -432,6 +432,13 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       : [];
     return {
       skills,
+      commands: ws ? [{
+        name: 'fix-issue',
+        description: '修复指定问题',
+        scope: 'project',
+        sourceLabel: '项目 (.claude/commands)',
+        filePath: `${ws}\\.claude\\commands\\fix-issue.md`,
+      }] : [],
       projectRules,
       workspaceRoot: ws,
     };

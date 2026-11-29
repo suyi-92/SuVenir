@@ -2,7 +2,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use sudex_protocol::{ProjectRuleInfo, SkillEntry, SkillScope, SkillsOverview};
+use sudex_protocol::{ProjectRuleInfo, SkillEntry, SkillScope, SkillsOverview, WorkspaceCommandInfo};
 
 pub const MAX_SKILL_SCAN_FILE_BYTES: u64 = 128 * 1024;
 pub const MAX_SKILL_READ_BYTES: usize = 32 * 1024;
@@ -29,10 +29,9 @@ pub fn default_global_skill_roots() -> Vec<(PathBuf, String)> {
             home_path.join(".agents").join("skills"),
             "全局 (.agents/skills)".into(),
         ));
-        roots.push((
-            home_path.join(".codex").join("skills"),
-            "全局 (.codex/skills)".into(),
-        ));
+        for source in [".codex", ".claude"] {
+            roots.push((home_path.join(source).join("skills"), format!("全局 ({source}/skills)")));
+        }
     }
     if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
         roots.push((
@@ -66,11 +65,13 @@ pub fn scan_skills_and_rules(
             Some(ws_buf.clone()),
             "项目 (.agents/skills)".into(),
         ));
-        project_roots.push((
-            ws.join(".codex").join("skills"),
-            Some(ws_buf.clone()),
-            "项目 (.codex/skills)".into(),
-        ));
+        for source in [".codex", ".claude"] {
+            project_roots.push((
+                ws.join(source).join("skills"),
+                Some(ws_buf.clone()),
+                format!("项目 ({source}/skills)"),
+            ));
+        }
         project_roots.push((
             ws.join("skills"),
             Some(ws_buf.clone()),
@@ -128,12 +129,143 @@ pub fn scan_skills_and_rules(
 
     ScannedSkillsBundle {
         overview: SkillsOverview {
+            commands: Vec::new(),
             skills,
             project_rules,
             workspace_root: workspace_root.map(strip_verbatim_prefix),
         },
         rules,
     }
+}
+
+fn one_level_entries(dir: &Path) -> Vec<std::fs::DirEntry> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
+    entries.sort_by_cached_key(|e| {
+        (
+            e.file_name().to_string_lossy().to_ascii_lowercase(),
+            e.file_name(),
+        )
+    });
+    entries
+}
+
+fn command_roots(
+    workspace: Option<&Path>,
+    global: &[(PathBuf, String)],
+) -> Vec<(PathBuf, SkillScope)> {
+    let project = workspace
+        .into_iter()
+        .flat_map(|ws| [ws.join(".agents"), ws.join(".claude")])
+        .map(|dir| (dir, SkillScope::Project));
+    let user = global
+        .iter()
+        .filter(|(path, _)| path.ends_with(".agents/skills") || path.ends_with(".claude/skills"))
+        .filter_map(|(path, _)| Some((path.parent()?.to_owned(), SkillScope::Global)));
+    project
+        .chain(user)
+        .filter_map(|(dir, scope)| {
+            let dir = dir.parent()?.canonicalize().ok()?.join(dir.file_name()?);
+            let root = dir.join("commands");
+            if ordinary_metadata(&dir)?.is_dir() && ordinary_metadata(&root)?.is_dir() {
+                Some((root, scope))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn is_command_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        && !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "compact" | "new" | "review" | "init" | "clear"
+        )
+}
+
+fn read_command(root: &Path, file: &Path) -> Option<String> {
+    let (_, text, truncated) = read_rule(file, root, MAX_SKILL_READ_BYTES)?;
+    (!truncated).then_some(text)
+}
+
+pub(crate) fn list_commands(
+    workspace: Option<&Path>,
+    global: &[(PathBuf, String)],
+) -> Vec<WorkspaceCommandInfo> {
+    let mut commands = std::collections::BTreeMap::new();
+    for (root, scope) in command_roots(workspace, global) {
+        for entry in one_level_entries(&root) {
+            let file = entry.path();
+            let Some(name) = file
+                .file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_suffix(".md"))
+            else {
+                continue;
+            };
+            if !is_command_name(name) || commands.contains_key(name) {
+                continue;
+            }
+            let Some(text) = read_command(&root, &file) else {
+                continue;
+            };
+            let (_, description, _) = parse_frontmatter(&text, name);
+            let source = root
+                .parent()
+                .and_then(Path::file_name)
+                .unwrap_or_default()
+                .to_string_lossy();
+            let label = if scope == SkillScope::Project {
+                "项目"
+            } else {
+                "全局"
+            };
+            commands.insert(
+                name.to_owned(),
+                WorkspaceCommandInfo {
+                    name: name.into(),
+                    description,
+                    scope,
+                    source_label: format!("{label} ({source}/commands)"),
+                    file_path: strip_verbatim_prefix(&file),
+                },
+            );
+        }
+    }
+    commands.into_values().collect()
+}
+
+pub(crate) fn command_context(
+    prompt: &str,
+    workspace: Option<&Path>,
+    global: &[(PathBuf, String)],
+) -> Option<String> {
+    let command = prompt.trim().strip_prefix('/')?;
+    let (name, args) = command
+        .split_once(char::is_whitespace)
+        .unwrap_or((command, ""));
+    if !is_command_name(name) {
+        return None;
+    }
+    let text = command_roots(workspace, global)
+        .into_iter()
+        .find_map(|(root, _)| read_command(&root, &root.join(format!("{name}.md"))))?;
+    let (_, _, body) = parse_frontmatter(&text, name);
+    let args = args.trim();
+    let mut block = format!(
+        "[自定义工作流指令: /{name}]\n{}",
+        body.trim().replace("$ARGUMENTS", args)
+    );
+    if !body.contains("$ARGUMENTS") && !args.is_empty() {
+        block.push_str(&format!("\n\n用户输入参数：{args}"));
+    }
+    Some(block)
 }
 
 fn has_symlink_between(base: &Path, target: &Path) -> bool {
@@ -212,13 +344,7 @@ fn scan_one_level_root(
             return;
         }
     }
-    let Ok(rd) = std::fs::read_dir(&canon_root) else {
-        return;
-    };
-    let mut entries: Vec<std::fs::DirEntry> = rd.filter_map(|e| e.ok()).collect();
-    entries.sort_by_key(|e| e.file_name().to_string_lossy().to_ascii_lowercase());
-
-    for entry in entries {
+    for entry in one_level_entries(&canon_root) {
         let Ok(ft) = entry.file_type() else {
             continue;
         };
@@ -598,8 +724,12 @@ pub fn read_enabled_skill_file(
 /// single/double quoted strings, block/folded multiline scalars (`|`, `|-`, `>`, `>-`),
 /// and graceful fallback to directory name + first body paragraph.
 pub fn parse_skill_frontmatter(text: &str, fallback_dir_name: &str) -> (String, String) {
-    let norm = text.replace("\r\n", "\n");
-    let lines: Vec<&str> = norm.lines().collect();
+    let (name, description, _) = parse_frontmatter(text, fallback_dir_name);
+    (name, description)
+}
+
+fn parse_frontmatter<'a>(text: &'a str, fallback_dir_name: &str) -> (String, String, &'a str) {
+    let lines: Vec<&str> = text.lines().collect();
 
     let mut fm_name: Option<String> = None;
     let mut fm_desc: Option<String> = None;
@@ -704,7 +834,8 @@ pub fn parse_skill_frontmatter(text: &str, fallback_dir_name: &str) -> (String, 
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| extract_first_body_paragraph(&lines[body_start_idx..]));
 
-    (name, description)
+    let offset = text.split_inclusive('\n').take(body_start_idx).map(str::len).sum::<usize>();
+    (name, description, &text[offset..])
 }
 
 fn unquote_yaml_scalar(raw: &str) -> String {
@@ -902,6 +1033,63 @@ fn truncate_utf8_bytes(text: &str, max_bytes: usize, suffix: &str) -> String {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn markdown_commands_are_bounded_and_project_commands_shadow_global() {
+        let temp = tempfile::tempdir().unwrap();
+        let ws = temp.path().join("workspace");
+        let home = temp.path().join("home");
+        let global = vec![
+            (home.join(".agents/skills"), String::new()),
+            (home.join(".claude/skills"), String::new()),
+        ];
+        let project = ws.join(".claude/commands");
+        let user = home.join(".agents/commands");
+        std::fs::create_dir_all(project.join("nested")).unwrap();
+        std::fs::create_dir_all(&user).unwrap();
+        for (path, body) in [
+            (project.join("run.md"), "project $ARGUMENTS"),
+            (user.join("run.md"), "global"),
+            (
+                user.join("explain.md"),
+                "---\r\ndescription: Explain\r\n---\r\nExplain here",
+            ),
+            (project.join("new.md"), "reserved"),
+            (project.join("bad.name.md"), "invalid"),
+            (project.join("nested/hidden.md"), "nested"),
+        ] {
+            std::fs::write(path, body).unwrap();
+        }
+        std::fs::write(
+            project.join("large.md"),
+            vec![b'x'; MAX_SKILL_READ_BYTES + 1],
+        )
+        .unwrap();
+        let legacy: SkillsOverview =
+            serde_json::from_value(serde_json::json!({"skills":[]})).unwrap();
+        assert!(legacy.commands.is_empty());
+        let catalog = list_commands(Some(&ws), &global);
+        assert_eq!(
+            catalog.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            ["explain", "run"]
+        );
+        assert_eq!(catalog[0].scope, SkillScope::Global);
+        assert_eq!(catalog[0].description, "Explain");
+        assert_eq!(catalog[1].scope, SkillScope::Project);
+        let context = |text| command_context(text, Some(&ws), &global);
+        assert_eq!(
+            context("/run\t#42").as_deref(),
+            Some("[自定义工作流指令: /run]\nproject #42")
+        );
+        assert_eq!(
+            context("/explain x").as_deref(),
+            Some("[自定义工作流指令: /explain]\nExplain here\n\n用户输入参数：x")
+        );
+        assert!(context("/explain").unwrap().ends_with("Explain here"));
+        for prompt in ["/run-extra", "/../run", "/new", "/large", "regular /run"] {
+            assert!(context(prompt).is_none());
+        }
+    }
 
     #[test]
     fn scans_one_level_only_dedups_project_over_global_and_parses_frontmatter() {

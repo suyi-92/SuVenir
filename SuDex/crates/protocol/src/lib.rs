@@ -2727,9 +2727,21 @@ pub struct ProjectRuleInfo {
     pub char_count: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceCommandInfo {
+    pub name: String,
+    pub description: String,
+    pub scope: SkillScope,
+    pub source_label: String,
+    pub file_path: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillsOverview {
+    #[serde(default)]
+    pub commands: Vec<WorkspaceCommandInfo>,
     #[serde(default)]
     pub skills: Vec<SkillEntry>,
     #[serde(default)]

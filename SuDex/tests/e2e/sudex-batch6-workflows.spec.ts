@@ -74,6 +74,18 @@ test.describe('SuDex Batch 6 delivery workflows & controls', () => {
       slashPopup.locator('[data-testid^="sudex-slash-item-preset-"]').first(),
     ).toBeVisible();
 
+    const customCommand = page.getByTestId('sudex-slash-item-fix-issue');
+    await expect(customCommand).toContainText('修复指定问题');
+    await customCommand.click();
+    await expect(composer).toHaveValue('/fix-issue ');
+    await composer.fill('/fix-i');
+    await composer.press('Enter');
+    await expect(composer).toHaveValue('/fix-issue ');
+    await composer.fill('/fix-issue #42');
+    await page.getByTestId('sudex-send-btn').click();
+    await expect(page.getByTestId('sudex-transcript')).toContainText('/fix-issue #42');
+    await expect(page.getByTestId('sudex-stop-btn')).toHaveCount(0);
+
     // Clear and type `$` to trigger `$skill` autocomplete popup and pin `sukit-ui`
     await composer.fill('$');
     const skillPopup = page.getByTestId('sudex-skill-popup');

@@ -552,8 +552,16 @@ enum LogicalStep<'a> {
     },
 }
 
-const STALE_SPILL_FOLD_TURN_AGE: usize = 4;
-const STALE_IMAGE_OFFLOAD_TURN_AGE: usize = 6;
+const FOLD_STEP_STRIDE: usize = 4;
+
+fn staged_cutoff(total: usize, threshold: usize) -> usize {
+    if total <= threshold {
+        0
+    } else {
+        ((total - threshold - 1) / FOLD_STEP_STRIDE) * FOLD_STEP_STRIDE + 2
+    }
+}
+
 const STALE_SPILL_FOLD_MIN_BYTES: usize = 4096;
 const STALE_SPILL_HEAD_BYTES: usize = 1200;
 const STALE_SPILL_TAIL_BYTES: usize = 600;
@@ -728,18 +736,11 @@ fn build_logical_steps<'a>(
             }
         }
     }
-    let recent_spill_turns: HashSet<&'a str> = ordered_turns
-        .iter()
-        .rev()
-        .take(STALE_SPILL_FOLD_TURN_AGE)
-        .copied()
-        .collect();
-    let recent_image_turns: HashSet<&'a str> = ordered_turns
-        .iter()
-        .rev()
-        .take(STALE_IMAGE_OFFLOAD_TURN_AGE)
-        .copied()
-        .collect();
+    let total = ordered_turns.len();
+    let spill_fold_cutoff = staged_cutoff(total, 4);
+    let image_offload_cutoff = staged_cutoff(total, 6);
+    let folded_turns: HashSet<_> = ordered_turns[..spill_fold_cutoff].iter().copied().collect();
+    let offloaded_turns: HashSet<_> = ordered_turns[..image_offload_cutoff].iter().copied().collect();
 
     let mut steps = Vec::new();
     if let Some(summary) = compaction_summary.map(str::trim).filter(|s| !s.is_empty()) {
@@ -766,8 +767,7 @@ fn build_logical_steps<'a>(
                 let mut formatted = format_user_text(text, context_label.as_deref(), attachment);
                 let mut images = Vec::new();
                 let mut placeholders = Vec::new();
-                let offload_old_images = ordered_turns.len() > STALE_IMAGE_OFFLOAD_TURN_AGE
-                    && !recent_image_turns.contains(turn_id.as_str());
+                let offload_old_images = offloaded_turns.contains(turn_id.as_str());
                 for att in attachments {
                     if offload_old_images {
                         placeholders.push(format!("[早期轮次图片附件已折叠: {}]", att.name));
@@ -814,8 +814,7 @@ fn build_logical_steps<'a>(
             } => {
                 let mut calls = Vec::new();
                 let mut lookahead = idx + 1;
-                let fold_spill = ordered_turns.len() > STALE_SPILL_FOLD_TURN_AGE
-                    && !recent_spill_turns.contains(turn_id.as_str());
+                let fold_spill = folded_turns.contains(turn_id.as_str());
                 while lookahead < items.len() {
                     if reminder(items[lookahead]).is_some() { break; }
                     if matches!(
@@ -873,8 +872,7 @@ fn build_logical_steps<'a>(
                 ..
             } => {
                 let in_seg = is_idx_in_active_segment(idx, turn_id);
-                let fold_spill = ordered_turns.len() > STALE_SPILL_FOLD_TURN_AGE
-                    && !recent_spill_turns.contains(turn_id.as_str());
+                let fold_spill = folded_turns.contains(turn_id.as_str());
                 if let Some((first_turn_id, first_assistant_id, first_act)) =
                     try_extract_native_action(items[idx], in_seg, has_tools_defined, fold_spill)
                 {
@@ -1288,16 +1286,7 @@ pub fn compile_provider_request_full(
                 })
             }));
 
-    let base_system = system_instructions.map(str::trim).filter(|s| !s.is_empty());
-    let ultra_composed_system = if reasoning_effort == ReasoningEffort::Ultra {
-        Some(match base_system {
-            Some(sys) => format!("{sys}\n\n{ULTRA_ORCHESTRATION_INSTRUCTIONS}"),
-            None => format!("{DEFAULT_RESPONSES_INSTRUCTIONS}\n\n{ULTRA_ORCHESTRATION_INSTRUCTIONS}"),
-        })
-    } else {
-        None
-    };
-    let clean_system = ultra_composed_system.as_deref().or(base_system);
+    let clean_system = system_instructions.map(str::trim).filter(|s| !s.is_empty());
 
     match provider.protocol {
         WireProtocol::OpenAiResponses => compile_openai_responses(
@@ -3836,20 +3825,7 @@ mod tests {
             ReasoningEffort::Ultra,
         );
         assert_eq!(astra_ultra.body["reasoning"]["effort"], "max");
-        assert!(
-            astra_ultra.body["instructions"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("Ultra 深度编排模式"),
-            "Ultra must inject proactive orchestration instructions while mapping wire effort to max"
-        );
-        assert!(
-            !astra_max.body["instructions"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("Ultra 深度编排模式"),
-            "Standard Max must not inject Ultra proactive orchestration instructions"
-        );
+        assert_eq!(astra_ultra.body["instructions"], astra_max.body["instructions"]);
 
         // Explicit `compat.effort_wire_map["ultra"]` still overrides the default `"max"` wire mapping
         let mut custom_ultra_caps = ModelCapabilities::default();
@@ -4076,7 +4052,7 @@ mod tests {
         assert_eq!(sol_req.body["service_tier"], "priority");
         assert_eq!(sol_req.body["reasoning"]["effort"], "max");
         assert!(
-            sol_req.body["instructions"]
+            !sol_req.body["instructions"]
                 .as_str()
                 .unwrap_or_default()
                 .contains("Ultra 深度编排模式")
@@ -4312,7 +4288,9 @@ mod tests {
         let huge_log = "X".repeat(8000);
         let mut multi_items: Vec<ConversationItem> = Vec::new();
         let mut all_turn_set = HashSet::new();
-        for idx in 1..=6 {
+        let mut memory = crate::thread_memory::ThreadMemory::default();
+        let mut previous = Vec::new();
+        for idx in 1..=9 {
             let tid = format!("turn-{idx}");
             all_turn_set.insert(tid.clone());
             multi_items.push(ConversationItem::UserMessage {
@@ -4358,31 +4336,36 @@ mod tests {
                 undone: false,
                 created_at: idx as i64,
             });
+
+            let folded_req = compile_provider_request_full(
+                &oai_prov,
+                "gpt-6.2-sol",
+                "seg-fold",
+                &multi_items[..multi_items.len() - 3],
+                &multi_items[multi_items.len() - 3..],
+                &[],
+                &dummy_tools,
+                Some(&all_turn_set),
+                None,
+                None,
+                ReasoningEffort::Medium,
+                None,
+                None,
+            );
+            let input = folded_req.body["input"].as_array().unwrap();
+            let serialized = serde_json::to_string(input).unwrap();
+            let cutoff = match idx { 1..=4 => 0, 5..=8 => 2, _ => 6 };
+            for turn in 1..=idx {
+                assert_eq!(serialized.contains(&format!("spill_id=spill-turn-{turn}")), turn <= cutoff);
+            }
+            memory.record_request(&folded_req.body, "seg-fold", None);
+            assert_eq!(memory.cache_note == Some("历史消息前缀已重整"), matches!(idx, 5 | 9));
+            if matches!(idx, 6..=8) {
+                assert_eq!(serde_json::to_vec(&input[..previous.len()]).unwrap(), serde_json::to_vec(&previous).unwrap());
+            }
+            previous = input.clone();
         }
-        let folded_req = compile_provider_request_full(
-            &oai_prov,
-            "gpt-6.2-sol",
-            "seg-fold",
-            &multi_items[..multi_items.len() - 3],
-            &multi_items[multi_items.len() - 3..],
-            &[],
-            &dummy_tools,
-            Some(&all_turn_set),
-            None,
-            None,
-            ReasoningEffort::Medium,
-            None,
-            None,
-        );
-        let serialized = serde_json::to_string(&folded_req.body["input"]).unwrap();
-        assert!(
-            serialized.contains("spill_id=spill-turn-1"),
-            "turn-1 (>4 turns old) large spill output must be folded"
-        );
-        assert!(
-            !serialized.contains("spill_id=spill-turn-6"),
-            "recent turn-6 spill output must remain verbatim"
-        );
+        assert_eq!((1..=11).map(|n| staged_cutoff(n, 6)).collect::<Vec<_>>(), [0,0,0,0,0,0,2,2,2,2,6]);
         let _ = OperationState::Succeeded;
     }
 }

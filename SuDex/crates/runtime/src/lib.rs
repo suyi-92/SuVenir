@@ -2918,6 +2918,10 @@ impl SuDexRuntime {
             ));
         }
 
+        if let Some(block) = skills::command_context(prompt_text, turn_workspace_root.as_deref().map(Path::new), &self.global_skill_roots) {
+            ref_context_blocks.push(block);
+        }
+
         let (matched_skill_names, skill_context_blocks) = self.resolve_direct_skills_for_turn(
             turn_workspace_root.as_deref(),
             &clean_pinned_skills,
@@ -2986,6 +2990,7 @@ impl SuDexRuntime {
                 .get_thread_row(&input.thread_id)?
                 .ok_or_else(|| format!("未找到会话：{}", input.thread_id))?;
             let previous_mode = row.approval_mode;
+            let previous_effort = row.reasoning_effort;
             if input.reasoning_effort.is_some() || input.approval_mode.is_some() {
                 row.reasoning_effort = input.reasoning_effort.unwrap_or(row.reasoning_effort);
                 row.approval_mode = input.approval_mode.unwrap_or(row.approval_mode);
@@ -3135,14 +3140,21 @@ impl SuDexRuntime {
                     }
                 }
             }
+            let previous_context = guard.store.last_turn_context(&row.id)?.unwrap_or_default();
+            if row.reasoning_effort == ReasoningEffort::Ultra {
+                turn_context_sections.push(context::ULTRA_ORCHESTRATION_INSTRUCTIONS.into());
+            } else if previous_effort == ReasoningEffort::Ultra
+                || previous_context.split("\n\n").any(|s| s == context::ULTRA_ORCHESTRATION_INSTRUCTIONS)
+            {
+                turn_context_sections.push("[当前会话模式：已从 Ultra 切回常规推理档位 — 按常规节奏直接推进]".into());
+            }
             if row.approval_mode == ApprovalMode::PlanOnly {
                 turn_context_sections.push("[当前会话模式：规划只读模式 (Plan Mode)]\n\
                  - 当前会话处于严格只读规划阶段：禁止修改任何文件或执行终端命令。\n\
                  - 请先使用只读工具（如 `workspace_list`、`workspace_search`、`file_read`）或并行调用 `delegate_subagent`（`explore` / `review`）核对真实代码与行号。\n\
                  - 若需求边界或方案路线存在关键取舍，请调用 `ask_user` 弹出结构化选项卡片请用户确认，并调用 `todo_write` 更新实施步骤清单。\n\
                  - 请给出清晰的实施方案（涉及文件、关键改动点、风险与验证方式），供用户确认后一键切换至执行模式落地。".into());
-            } else if previous_mode == ApprovalMode::PlanOnly || guard.store.last_turn_context(&row.id)?
-                .is_some_and(|ctx| ctx.lines().any(|l| l == "[当前会话模式：规划只读模式 (Plan Mode)]"))
+            } else if previous_mode == ApprovalMode::PlanOnly || previous_context.lines().any(|l| l == "[当前会话模式：规划只读模式 (Plan Mode)]")
             {
                 turn_context_sections.push("[当前会话模式：已切换为执行模式 — 规划只读限制已解除，可按需修改文件并运行验证命令]".into());
             }
@@ -8464,6 +8476,13 @@ impl SuDexRuntime {
         )
     }
 
+    fn skills_overview(&self, disabled_ids: &[String]) -> SkillsOverview {
+        let ws = self.current_workspace_path();
+        let mut overview = scan_skills_and_rules(ws.as_deref(), &self.global_skill_roots, disabled_ids).overview;
+        overview.commands = skills::list_commands(ws.as_deref(), &self.global_skill_roots);
+        overview
+    }
+
     pub fn list_skills(&self) -> Result<SkillsOverview, String> {
         let disabled_ids = {
             let mut ext = self
@@ -8473,7 +8492,7 @@ impl SuDexRuntime {
             ext.sync_from_disk_graceful();
             ext.data.disabled_skill_ids.clone()
         };
-        Ok(self.scan_skills_bundle(&disabled_ids).overview)
+        Ok(self.skills_overview(&disabled_ids))
     }
 
     /// Clears all session-scoped MCP approvals (`mcp:<server_id>:*`) across active threads.
@@ -8506,7 +8525,7 @@ impl SuDexRuntime {
                 Ok(data.disabled_skill_ids.clone())
             })?
         };
-        Ok(self.scan_skills_bundle(&disabled_ids).overview)
+        Ok(self.skills_overview(&disabled_ids))
     }
 
     pub fn list_prompts(&self) -> Result<PromptsOverview, String> {
@@ -12969,7 +12988,7 @@ mod tests {
 
         // Create workspace AGENTS.md and one project skill
         std::fs::write(ws.path().join("AGENTS.md"), "# 仓库规范\n严禁泄漏密钥。").unwrap();
-        let skill_dir = ws.path().join(".agents/skills/mesh-check");
+        let skill_dir = ws.path().join(".claude/skills/mesh-check");
         std::fs::create_dir_all(&skill_dir).unwrap();
         std::fs::write(
             skill_dir.join("SKILL.md"),
@@ -13061,6 +13080,13 @@ mod tests {
         assert!(composed.contains("严禁泄漏密钥"));
         assert!(composed.contains("project:mesh-check"));
         assert!(!composed.contains("SECRET_SKILL_BODY_ONLY_VIA_TOOL"));
+        let dir = ws.path().join(".claude/commands");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("fix-issue.md"), "---\ndescription: 修复问题\n---\n处理 $ARGUMENTS").unwrap();
+        let overview = rt.list_skills().unwrap();
+        assert_eq!(overview.commands[0].name, "fix-issue");
+        assert_eq!(overview.commands[0].description, "修复问题");
+        assert_eq!(rt.compose_system_instructions().unwrap(), composed);
 
         // Mock OpenAI Responses server: round 1 invokes `skill_read`, round 2 receives tool output and finishes
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -15934,6 +15960,96 @@ mod tests {
             .unwrap()
             .unwrap()
             .status
+    }
+
+    #[tokio::test]
+    async fn ultra_and_custom_workflows_change_only_the_current_turn_context() {
+        let ws = tempfile::tempdir().unwrap();
+        let commands = ws.path().join(".claude/commands");
+        std::fs::create_dir_all(&commands).unwrap();
+        std::fs::write(
+            commands.join("fix-issue.md"),
+            "---\r\ndescription: ISSUE-DESCRIPTION\r\n---\r\nInvestigate $ARGUMENTS",
+        )
+        .unwrap();
+        let rt = SuDexRuntime::open_in_memory(Arc::new(MemorySecretStore::new()), None).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let thread = r2_thread(
+            &rt,
+            format!("http://{}/v1", listener.local_addr().unwrap()),
+            WireProtocol::OpenAiResponses,
+            "gpt-5.4",
+            Some(ws.path()),
+        );
+        let server = tokio::spawn(async move {
+            let mut prefix = None;
+            for round in 0..3 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let req = read_http_request(&mut sock).await.body;
+                let system = req["instructions"].as_str().unwrap();
+                assert!(!system.contains("Ultra 深度编排模式") && !system.contains("fix-issue"));
+                assert!(!req.to_string().contains("ISSUE-DESCRIPTION"));
+                let head = serde_json::to_vec(&(system, &req["tools"])).unwrap();
+                assert_eq!(prefix.get_or_insert_with(|| head.clone()), &head);
+                let last = req["input"].as_array().unwrap().last().unwrap().to_string();
+                assert_eq!(last.contains("Ultra 深度编排模式"), round == 1);
+                assert_eq!(last.contains("已从 Ultra 切回常规推理档位"), round == 2);
+                assert_eq!(last.contains("[自定义工作流指令: /fix-issue]"), round == 1);
+                assert_eq!(last.contains("Investigate #42"), round == 1);
+                assert!(!last.contains("$ARGUMENTS"));
+                write_sse_headers(&mut sock).await;
+                sock.write_all(b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n").await.unwrap();
+            }
+        });
+        for (index, effort) in [
+            ReasoningEffort::Medium,
+            ReasoningEffort::Ultra,
+            ReasoningEffort::High,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if index == 2 {
+                // The desktop effort picker persists its setting before submitting the turn.
+                rt.update_thread_settings(UpdateThreadSettingsInput {
+                    thread_id: thread.id.clone(),
+                    reasoning_effort: Some(effort),
+                    ..Default::default()
+                }).unwrap();
+            }
+            let StartTurnOutcome::Started { turn, .. } = rt
+                .start_turn(StartTurnInput {
+                    thread_id: thread.id.clone(),
+                    client_command_id: format!("effort-{index}"),
+                    text: if index == 1 {
+                        "/fix-issue #42"
+                    } else {
+                        "继续"
+                    }
+                    .into(),
+                    reasoning_effort: Some(effort),
+                    ..Default::default()
+                })
+                .unwrap()
+            else {
+                panic!("expected started turn")
+            };
+            let done = tokio::time::timeout(Duration::from_secs(10), rt.wait_for_turn(&turn.id))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(done.status, TurnStatus::Completed);
+            assert_ne!(
+                rt.open_thread(&thread.id)
+                    .unwrap()
+                    .context_usage
+                    .unwrap()
+                    .cache_status_note
+                    .as_deref(),
+                Some("系统规则或工作区已变更")
+            );
+        }
+        server.await.unwrap();
     }
 
     #[tokio::test]
