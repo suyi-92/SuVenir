@@ -1557,7 +1557,7 @@ impl SuDexRuntime {
             ));
         }
 
-        if let Some(block) = skills::command_context(prompt_text, turn_workspace_root.as_deref().map(Path::new), &self.global_skill_roots) {
+        if let Some(block) = self.slash_workflow_context(prompt_text, turn_workspace_root.as_deref()) {
             ref_context_blocks.push(block);
         }
 
@@ -2252,6 +2252,21 @@ impl SuDexRuntime {
         Ok(snapshot)
     }
 
+    fn slash_workflow_context(&self, text: &str, workspace: Option<&str>) -> Option<String> {
+        if let Some(custom) = skills::command_context(text, workspace.map(Path::new), &self.global_skill_roots) {
+            return Some(custom);
+        }
+        parse_slash_command_arg(text, "/commit")?;
+        let snapshot = self.tools.build_git_review_context(workspace)
+            .unwrap_or_else(|err| format!("Git 快照采集失败：{err}。请先核实当前工作树与改动范围。"));
+        Some(format!(
+            "[内置工作流指令: /commit 受控本地提交]\n\
+             按用户指定范围核对下方 Git 快照，区分已暂存、未暂存与未跟踪改动。排除 .env、私钥和无关未跟踪文件，保留范围外的暂存内容。\n\
+             为选定改动拟定精炼中文提交信息。规划只读模式仅列出提交范围和拟提交信息。执行模式下使用受审批工具按精确路径完成本地提交，或引导用户在右侧 Git 工作树选择文件并提交。\n\
+             本工作流仅本地提交，未经用户明确要求严禁执行 git push。\n\n{snapshot}"
+        ))
+    }
+
     fn consume_pending_steers_for_turn(
         &self,
         thread_id: &str,
@@ -2296,11 +2311,7 @@ impl SuDexRuntime {
                 }
             }
             let added_rules = rules.append_references(&valid_refs, &mut extra_ref_blocks);
-            if let Some(command) = skills::command_context(
-                &q.text,
-                turn_workspace_root.map(Path::new),
-                &self.global_skill_roots,
-            ) {
+            if let Some(command) = self.slash_workflow_context(&q.text, turn_workspace_root) {
                 extra_ref_blocks.push(command);
             }
             for tatt in &q.text_attachments {

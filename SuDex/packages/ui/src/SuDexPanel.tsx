@@ -2008,6 +2008,24 @@ export function SuDexPanel({
     [ingestImageFiles, ingestTextFiles],
   );
 
+  const workflowCommands = React.useMemo(() => {
+    const commands = (skillsOverview?.commands ?? []).map(({ name, description, sourceLabel }) => ({
+      command: '/' + name,
+      description,
+      sourceLabel,
+      workspaceCommand: true,
+    }));
+    if (!commands.some(({ command }) => command.toLowerCase() === '/commit')) {
+      commands.push({
+        command: '/commit',
+        description: '核查当前工作区改动并生成本地中文提交',
+        sourceLabel: '内置工作流',
+        workspaceCommand: false,
+      });
+    }
+    return commands;
+  }, [skillsOverview?.commands]);
+
   // Slash command matching (single line starting with '/' before any space, including custom prompt presets)
   const slashMatches = React.useMemo<SlashCommandDef[]>(() => {
     if (
@@ -2039,12 +2057,8 @@ export function SuDexPanel({
         presetName: p.name,
       };
     });
-    const workspaceCommands: SlashCommandDef[] = (skillsOverview?.commands ?? []).map(({ name, description }) => ({
-      command: '/' + name,
-      description,
-      workspaceCommand: true,
-    }));
-    return [...SLASH_COMMANDS, ...presetCommands, ...workspaceCommands].filter((c) => {
+    const candidates: SlashCommandDef[] = [...SLASH_COMMANDS, ...presetCommands, ...workflowCommands];
+    return candidates.filter((c) => {
       if (c.command === '/compact' && !client.compactThread) {
         return false;
       }
@@ -2062,7 +2076,7 @@ export function SuDexPanel({
     pendingImages.length,
     pendingTextFiles.length,
     promptsOverview?.presets,
-    skillsOverview?.commands,
+    workflowCommands,
     slashDismissed,
     view,
   ]);
@@ -2325,7 +2339,7 @@ export function SuDexPanel({
         }
         return;
       }
-      if (def.command === '/review' || def.command === '/init') {
+      if (def.command === '/review' || def.command === '/init' || def.command === '/commit') {
         const fullText = argText?.trim() ? `${def.command} ${argText.trim()}` : def.command;
         await submitPromptRef.current(fullText, undefined, { skipSlashCheck: true });
         return;
@@ -3380,6 +3394,7 @@ export function SuDexPanel({
           if (chosen) {
             if (
               chosen.command === '/compact' ||
+              chosen.command === '/commit' ||
               chosen.command === '/review' ||
               chosen.command === '/init'
             ) {
@@ -4975,15 +4990,15 @@ export function SuDexPanel({
         onSelect: () => handleNewThread(),
       },
     ];
-    for (const command of skillsOverview?.commands ?? []) {
+    for (const command of workflowCommands) {
       list.push({
-        id: 'workflow-' + command.name,
+        id: 'workflow-' + command.command.slice(1),
         group: '工作流与斜杠命令',
-        label: '/' + command.name,
+        label: command.command,
         hint: command.description,
         keywords: command.sourceLabel,
         icon: <Sparkles size={14} strokeWidth={1.8} />,
-        onSelect: () => fillWorkspaceCommand('/' + command.name),
+        onSelect: () => fillWorkspaceCommand(command.command),
       });
     }
     if (client.isolateThreadWorktree && threadProjectRoot) {
@@ -5204,7 +5219,7 @@ export function SuDexPanel({
     client.renameThread,
     commandPaletteOpen,
     fillWorkspaceCommand,
-    skillsOverview?.commands,
+    workflowCommands,
     compacting,
     effectiveReasoningEffort,
     enterDraftSession,

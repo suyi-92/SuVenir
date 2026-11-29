@@ -5907,17 +5907,44 @@ async fn ultra_and_custom_workflows_change_only_the_current_turn_context() {
     server.await.unwrap();
 }
 
+#[test]
+fn commit_workflow_is_opt_in_and_project_commands_override_global_and_builtin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace = tmp.path().join("workspace");
+    let project = workspace.join(".claude/commands");
+    let user = tmp.path().join("home/.agents");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(user.join("commands")).unwrap();
+    let rt = SuDexRuntime::open_in_memory_with_config(
+        SuDexRuntimeConfig {
+            global_skill_roots: Some(vec![(user.join("skills"), "global".into())]),
+            ..Default::default()
+        },
+        Arc::new(MemorySecretStore::new()),
+        None,
+    ).unwrap();
+    let context = |prompt| rt.slash_workflow_context(prompt, workspace.to_str());
+    for prompt in ["ordinary message", "explain /commit", "/commitment"] {
+        assert!(context(prompt).is_none());
+    }
+    assert!(context("/commit").unwrap().contains("[内置工作流指令: /commit 受控本地提交]"));
+    std::fs::write(user.join("commands/COMMIT.md"), "global $ARGUMENTS").unwrap();
+    assert_eq!(context("/commit runtime").unwrap(), "[自定义工作流指令: /commit]\nglobal runtime");
+    std::fs::write(project.join("commit.md"), "project $ARGUMENTS").unwrap();
+    assert_eq!(context("/commit runtime").unwrap(), "[自定义工作流指令: /commit]\nproject runtime");
+}
+
 #[tokio::test]
 async fn steer_context_preserves_tool_prefix_and_forks_by_message() {
     let ws = tempfile::tempdir().unwrap();
     let root = ws.path();
     std::fs::create_dir(root.join("sub")).unwrap();
     std::fs::create_dir_all(root.join(".claude/commands")).unwrap();
-    std::fs::write(root.join(".claude/commands/check.md"), "COMMAND $ARGUMENTS").unwrap();
     std::fs::write(root.join("first.txt"), "FIRST\0-BLOCK").unwrap();
     std::fs::write(root.join("sub/new.txt"), "STEER\0-BLOCK").unwrap();
     std::fs::write(root.join("sub/AGENTS.md"), "SCOPED-RULE").unwrap();
-    let rt = SuDexRuntime::open_in_memory(
+    let rt = SuDexRuntime::open_in_memory_with_config(
+        SuDexRuntimeConfig { global_skill_roots: Some(vec![]), ..Default::default() },
         Arc::new(MemorySecretStore::new()),
         Some(Arc::new(Batch3FsToolProvider::new(root.to_owned()))),
     )
@@ -5978,10 +6005,13 @@ async fn steer_context_preserves_tool_prefix_and_forks_by_message() {
                 .unwrap();
             assert_eq!(tool_step["reasoning_content"], "TOOL-THINKING");
             assert_eq!(tool_step["reasoning_details"], json!([{"step": round - 1}]));
+            if round == 3 {
+                std::fs::write(root.join(".claude/commands/commit.md"), "COMMAND $ARGUMENTS").unwrap();
+            }
             for text in if round == 1 {
-                &["普通插话"][..]
+                &["普通插话", "/commit 仅提交本轮改动"][..]
             } else {
-                &["/check one", "/check two"][..]
+                &["/commit one", "/commit two"][..]
             } {
                 rt.enqueue_prompt(EnqueuePromptInput {
                     thread_id: th.id.clone(),
@@ -6008,7 +6038,10 @@ async fn steer_context_preserves_tool_prefix_and_forks_by_message() {
                 .as_str()
                 .unwrap()
                 .contains("STEER-BLOCK"));
-            assert!(users[1]["content"].as_str().unwrap().contains("普通插话"));
+            let steer = users[1]["content"].as_str().unwrap();
+            assert!(steer.contains("普通插话") && steer.contains("/commit 仅提交本轮改动"));
+            assert!(steer.contains("[内置工作流指令: /commit 受控本地提交]"));
+            assert!(steer.contains("未经用户明确要求严禁执行 git push"));
             assert!(!users[1]["content"]
                 .as_str()
                 .unwrap()
@@ -6020,11 +6053,12 @@ async fn steer_context_preserves_tool_prefix_and_forks_by_message() {
                 .map(|m| m["content"].as_str().unwrap().to_owned())
                 .collect();
             let merged = &user_messages[2];
+            assert!(!merged.contains("[内置工作流指令: /commit"));
             let (one, two) = merged.split_once("COMMAND two").unwrap();
             assert!(one.contains("COMMAND one"));
             assert_eq!(merged.matches("SCOPED-RULE").count(), 1);
             assert_eq!(merged.matches("STEER-BLOCK").count(), 2);
-            assert!(two.contains("/check two") && !merged.contains("FIRST-BLOCK"));
+            assert!(two.contains("/commit two") && !merged.contains("FIRST-BLOCK"));
             assert!(user_messages.iter().all(|m| !m.contains('\0')));
         }
         let response = if round == 0 || round == 2 {

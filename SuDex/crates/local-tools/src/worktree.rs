@@ -728,14 +728,14 @@ pub fn build_git_review_context(workspace_root_raw: &str) -> Result<String, Stri
         .map(|(_, out, _)| out)
         .unwrap_or_default();
         return Ok(format!(
-            "[当前工作区 Git 状态快照 (/review 自动采集 · 分支 `{branch_label}`)]\n\
+            "[当前工作区 Git 状态快照 (分支 `{branch_label}`)]\n\
              当前工作树干净（无未提交改动）。最近提交摘要：\n{}",
             clip_utf8_bytes(&recent_log, 8 * 1024, "\n...[日志已截断]")
         ));
     }
 
     let mut out = format!(
-        "[当前工作区 Git 变更快照 (/review 自动采集 · 分支 `{branch_label}` · 共 {} 个文件 · +{} / -{})]\n### 变更文件清单\n",
+        "[当前工作区 Git 变更快照 (分支 `{branch_label}` · 共 {} 个文件 · +{} / -{})]\n### 变更文件清单\n",
         overview.files.len(),
         overview.total_added,
         overview.total_removed

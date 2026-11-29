@@ -471,7 +471,19 @@ async fn slash_review_dollar_skill_prefix_allowlist_and_bg_process_controls_work
             write_sse_text_reply(&mut s1, "已完成 P0-P3 审查：`src/lib.rs:2` 无并发缺陷。").await;
         }
 
-        // Request 2: spawn background process via `command_bg_start`
+        // /commit reuses the real repository snapshot, but only in its user message.
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let body = read_http_json_body(&mut socket).await;
+        let messages = body["messages"].as_array().unwrap();
+        assert!(!messages[0]["content"].as_str().unwrap().contains("/commit"));
+        let input = messages.last().unwrap()["content"].as_str().unwrap();
+        for expected in ["/commit 仅提交 src", "[内置工作流指令: /commit 受控本地提交]",
+                         "src/lib.rs", "+    777", "仅本地提交", "严禁执行 git push"] {
+            assert!(input.contains(expected), "missing {expected}: {input}");
+        }
+        write_sse_text_reply(&mut socket, "已核查本地改动。").await;
+
+        // Spawn background process via `command_bg_start`
         {
             let (mut s2, _) = listener.accept().await.unwrap();
             let _ = read_http_json_body(&mut s2).await;
@@ -598,7 +610,15 @@ async fn slash_review_dollar_skill_prefix_allowlist_and_bg_process_controls_work
     assert!(user_msg_ctx.contains("/review"));
     assert!(user_msg_ctx.contains("$audit-pro"));
 
-    // Turn 2: Start managed background process, inspect via `list_background_processes`, then stop via `stop_background_process`
+    let StartTurnOutcome::Started { turn, .. } = runtime.start_turn(StartTurnInput {
+        thread_id: thread.id.clone(),
+        client_command_id: "cmd-local-commit".into(),
+        text: "/commit 仅提交 src".into(),
+        ..Default::default()
+    }).unwrap() else { panic!("expected /commit turn") };
+    assert_eq!(runtime.wait_for_turn(&turn.id).await.unwrap().status, TurnStatus::Completed);
+
+    // Start managed background process, inspect via `list_background_processes`, then stop via `stop_background_process`
     let mut rx = runtime.subscribe();
     let StartTurnOutcome::Started { turn: t2, .. } = runtime
         .start_turn(StartTurnInput {
