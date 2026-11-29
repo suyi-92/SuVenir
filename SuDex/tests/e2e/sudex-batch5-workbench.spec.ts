@@ -6,7 +6,7 @@ test.describe('SuDex 第五批：Worktree 隔离、命令前缀白名单、并�
   }) => {
     await page.setViewportSize({ width: 1320, height: 840 });
     await page.goto('/?mock=1&streamDelay=10&workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuDex');
-    await page.getByTestId('sudex-new-thread-btn').click();
+    await page.getByTestId('sudex-rail-group-new-SuDex').click();
 
     const wtBtn = page.getByTestId('sudex-isolate-worktree-btn');
     await expect(wtBtn).toBeVisible();
@@ -36,7 +36,7 @@ test.describe('SuDex 第五批：Worktree 隔离、命令前缀白名单、并�
   }) => {
     await page.setViewportSize({ width: 1320, height: 840 });
     await page.goto('/?mock=1&streamDelay=10&workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuDex');
-    await page.getByTestId('sudex-new-thread-btn').click();
+    await page.getByTestId('sudex-rail-group-new-SuDex').click();
 
     const input = page.getByTestId('sudex-composer-input');
     await input.fill('请运行测试 [cmd-prefix]');

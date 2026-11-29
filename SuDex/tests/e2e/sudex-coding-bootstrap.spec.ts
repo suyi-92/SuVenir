@@ -102,6 +102,8 @@ test('360x760 narrow sidebar mode verifies ApproveForThread auto-grant, Reject f
   await page.goto('/?mode=sidebar&streamDelay=15&workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuTerm');
 
   await expect(page.getByTestId('sudex-sidebar-frame')).toBeVisible();
+  await page.getByTestId('sudex-workspace-trigger').click();
+  await page.getByTestId('sudex-workspace-pick-btn').click();
   await expect(page.getByTestId('sudex-workspace-trigger')).toContainText('项目 · SuTerm');
   await assertZeroOverflowAndCleanFocus(page);
 
@@ -145,13 +147,13 @@ test('360x760 narrow sidebar mode verifies ApproveForThread auto-grant, Reject f
   await assertZeroOverflowAndCleanFocus(page);
 });
 
-test('interrupting pending Approval via Stop button renders 已取消 receipt, unlocks composer for next turn, blocks workspace switch while active, and guards synchronous double-click', async ({
+test('interrupting pending Approval via Stop button renders 已取消 receipt, unlocks composer for next turn, preserves approval across workspace draft switches, and guards synchronous double-click', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/?streamDelay=15&workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuTerm');
 
-  await page.getByTestId('sudex-new-thread-btn').click();
+  await page.getByTestId('sudex-rail-group-new-SuTerm').click();
   const composer = page.getByTestId('sudex-composer-input');
   await composer.fill('[coding] 触发待审批卡片后测试停止与工作区切换保护');
   await composer.press('Enter');
@@ -167,16 +169,15 @@ test('interrupting pending Approval via Stop button renders 已取消 receipt, u
   await expect(composer).toHaveValue('取消审批后继续正常提问');
   await expect(page.getByTestId('sudex-approval-card')).toBeVisible();
 
-  // 3. [P1-2] Attempting to switch workspace while awaiting approval displays active-turn Notice error
+  // 3. Select another draft workspace and return to the still-pending approval.
   await page.getByTestId('sudex-workspace-trigger').click();
   await expect(page.getByTestId('sudex-workspace-popover')).toBeVisible();
   await page.getByTestId('sudex-workspace-input').fill('D:\\SuMeshing\\SuVenir\\SuDex');
   await page.getByTestId('sudex-workspace-save-btn').click();
-  await expect(page.getByTestId('sudex-workspace-error')).toContainText(
-    '当前有正在运行或等待审批的对话轮次',
-  );
-  await page.keyboard.press('Escape');
-  await expect(page.getByTestId('sudex-workspace-popover')).toHaveCount(0);
+  await expect(page.getByTestId('sudex-hero-project-selector')).toHaveText('SuDex');
+  await page.getByTestId('sudex-cross-thread-approval-jump').click();
+  await expect(page.getByTestId('sudex-approval-card')).toBeVisible();
+  await expect(composer).toHaveValue('取消审批后继续正常提问');
 
   // 4. [P0-1] Click Stop button -> pending Approval card immediately becomes "已取消" receipt and composer unlocks!
   await page.getByTestId('sudex-stop-btn').click();
@@ -200,7 +201,8 @@ test('interrupting pending Approval via Stop button renders 已取消 receipt, u
   await page.goto(
     '/?mode=sidebar&streamDelay=15&workspace=D%3A%5CSuMeshing%5CSuVenir%5CDeepNestedWorkspaceFolder%5CSuTermSubProject%5CSrcTree',
   );
-  await page.getByTestId('sudex-new-thread-btn').click();
+  await page.getByTestId('sudex-workspace-trigger').click();
+  await page.getByTestId('sudex-recent-ws-0').click();
   await composer.fill('[coding] 窄栏超长反斜杠路径换行与同帧连点防护测试');
   await composer.press('Enter');
 

@@ -28,12 +28,16 @@ test('Battle 2 wide mode: workspace-grouped rail, auto-switch & missing-dir read
     '/?streamDelay=60&workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuTerm&seedMissingWorkspace=1',
   );
 
-  // 1. Grouped rail: current bound workspace pinned & highlighted at top, plus SuDex, ArchivedRepo, and 最近
+  // Explicitly select the project draft; switching scope preserves the established group order.
   const railList = page.getByTestId('sudex-rail-list');
   await expect(railList).toBeVisible();
-  const firstGroup = railList.locator('section.sudex-rail-group').first();
-  await expect(firstGroup).toHaveAttribute('data-active-workspace', 'true');
-  await expect(firstGroup).toHaveAttribute('data-workspace-label', 'SuTerm');
+  const groups = railList.locator('section.sudex-rail-group');
+  await expect(groups).toHaveCount(3);
+  const labels = () => groups.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-workspace-label')));
+  const before = await labels();
+  await page.getByTestId('sudex-rail-group-new-SuTerm').click();
+  await expect(railList.locator('[data-active-workspace="true"]')).toHaveAttribute('data-workspace-label', 'SuTerm');
+  expect(await labels()).toEqual(before);
   await expect(page.getByTestId('sudex-rail-group-general')).toContainText('最近');
 
   // Clicking a thread in SuDex automatically switches bound workspace to SuDex
@@ -46,7 +50,7 @@ test('Battle 2 wide mode: workspace-grouped rail, auto-switch & missing-dir read
   await page.getByTestId('sudex-rail-thread-thread-seed-missing').click();
   await expect(page.locator('.sudex-item-assistant').first()).toContainText('只读查阅');
   await expect(
-    railList.locator('section.sudex-rail-group[data-workspace-label="SuDex"]'),
+    railList.locator('section.sudex-rail-group[data-workspace-label="ArchivedRepo"]'),
   ).toHaveAttribute('data-active-workspace', 'true');
 
   // Create a fresh thread inside SuDex group via group '+' button
@@ -179,7 +183,8 @@ test('Battle 2 360x760 narrow sidebar mode: @file popup, /compact popup, image c
   await expect(page.getByTestId('sudex-context-usage')).toBeVisible();
   await assertZeroOverflow(page);
 
-  await page.getByTestId('sudex-new-thread-btn').click();
+  await page.getByTestId('sudex-workspace-trigger').click();
+  await page.getByTestId('sudex-workspace-pick-btn').click();
   const composer = page.getByTestId('sudex-composer-input');
   await composer.fill('/');
   await expect(page.getByTestId('sudex-slash-popup')).toBeVisible();
@@ -207,7 +212,7 @@ test('Battle 2 failed turn retry preserves original @file & image without mixing
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/?streamDelay=15&workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuDex');
 
-  await page.getByTestId('sudex-new-thread-btn').click();
+  await page.getByTestId('sudex-rail-group-new-SuDex').click();
   const composer = page.getByTestId('sudex-composer-input');
 
   // Attach @SuDexPanel + image and trigger a failed turn ([fail-once])
@@ -258,7 +263,7 @@ test('Battle 2 failed turn retry preserves original @file & image without mixing
 test('切换项目会话时，文件与斜杠补全跟随会话，即使另一项目仍在等待审批', async ({ page }) => {
   await page.setViewportSize({ width: 1320, height: 840 });
   await page.goto('/?mock=1&streamDelay=10&workspace=D%3A%5Cfixtures%5CProjectA');
-  await page.getByTestId('sudex-new-thread-btn').click();
+  await page.getByTestId('sudex-rail-group-new-ProjectA').click();
   const input = page.getByTestId('sudex-composer-input');
   async function checkCatalog(command: string, other: string) {
     await input.fill('@.claude/commands/');
@@ -278,7 +283,7 @@ test('切换项目会话时，文件与斜杠补全跟随会话，即使另一�
   await expect(page.locator('.sudex-header-breadcrumb-ws')).toHaveText('SuDex');
   await checkCatalog('Fix-Issue', 'check-projecta');
   await expect(page.locator('section.sudex-rail-group[data-active-workspace="true"]'))
-    .toHaveAttribute('data-workspace-label', 'ProjectA');
+    .toHaveAttribute('data-workspace-label', 'SuDex');
 
   await page.getByTestId('sudex-activity-skills').click();
   const toggle = page.getByTestId('sudex-skill-row-project:mesh-check').getByRole('switch');
@@ -323,6 +328,74 @@ test('待审批期间可从侧栏并发发送项目草稿与通用草稿', async
   await send.click();
   await expect(page.getByTestId('sudex-rail-group-general')).toContainText('通用会话并发提问');
   await expect(page.getByTestId('sudex-cross-thread-approval-banner')).toBeVisible();
+  await page.getByTestId('sudex-cross-thread-approval-jump').click();
+  await expect(page.getByTestId('sudex-approval-card')).toBeVisible();
+});
+
+test('待审批期间从历史会话新建继承其目录，添加项目立即进入草稿', async ({ page }) => {
+  await page.setViewportSize({ width: 1320, height: 840 });
+  await page.goto('/?mock=1&streamDelay=10&workspace=D%3A%5Cfixtures%5CProjectA');
+  await page.getByTestId('sudex-rail-group-new-ProjectA').click();
+  const input = page.getByTestId('sudex-composer-input');
+  await input.fill('[coding] 项目 A 等待审批');
+  await page.getByTestId('sudex-send-btn').click();
+  await expect(page.getByTestId('sudex-approval-card')).toBeVisible();
+
+  const projectB = page.getByTestId('sudex-rail-thread-thread-seed-lock');
+  const general = page.getByTestId('sudex-rail-thread-thread-seed-cert');
+  const picker = page.getByTestId('sudex-workspace-trigger');
+  const hero = page.getByTestId('sudex-hero-project-selector');
+  const activeGroup = page.locator('section.sudex-rail-group[data-active-workspace="true"]');
+  await projectB.click();
+  await expect(activeGroup).toHaveAttribute('data-workspace-label', 'SuDex');
+  await page.getByTestId('sudex-rail-filter-btn').click();
+  await expect(general).toHaveCount(0);
+  await page.getByTestId('sudex-rail-filter-btn').click();
+
+  await page.getByRole('button', { name: '收起侧栏', exact: true }).click();
+  await expect(picker).toHaveText('项目 · SuDex');
+  await page.locator('.sudex-panel-header').getByTestId('sudex-new-thread-btn').click();
+  await expect(hero).toHaveText('SuDex');
+  await page.getByRole('button', { name: '展开侧栏', exact: true }).click();
+
+  await projectB.click();
+  await picker.click();
+  const path = page.getByTestId('sudex-workspace-input');
+  await expect(path).toHaveValue(/SuDex$/);
+  await path.fill('D:\\__nonexistent__\\Missing');
+  await page.getByTestId('sudex-workspace-save-btn').click();
+  await expect(page.getByTestId('sudex-workspace-error')).toContainText('不存在');
+  await path.fill('D:\\fixtures\\ProjectC');
+  await page.getByTestId('sudex-workspace-save-btn').click();
+  await expect(hero).toHaveText('ProjectC');
+  await expect(activeGroup).toHaveAttribute('data-workspace-label', 'ProjectC');
+  await expect(input).toBeFocused();
+  await hero.click();
+  await expect(page.getByRole('menuitem', { name: 'ProjectC', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await projectB.click();
+  await input.fill('/new');
+  await input.press('Enter');
+  await expect(hero).toHaveText('SuDex');
+
+  await projectB.click();
+  await page.keyboard.press('Control+k');
+  await page.getByTestId('sudex-command-palette-input').fill('Worktree');
+  await page.getByTestId('sudex-command-palette-item-new-worktree-thread').click();
+  await expect(hero).toHaveText('SuDex');
+  await expect(page.getByTestId('sudex-isolate-worktree-btn')).toHaveAttribute('data-active', 'true');
+
+  await general.click();
+  await expect(picker).toHaveAccessibleName('添加项目文件夹');
+  await page.getByTestId('sudex-new-thread-btn').click();
+  await expect(hero).toHaveText('选择项目目录');
+  await expect(activeGroup).toHaveCount(0);
+
+  await projectB.click();
+  await input.focus();
+  await page.keyboard.press('Control+n');
+  await expect(hero).toHaveText('SuDex');
   await page.getByTestId('sudex-cross-thread-approval-jump').click();
   await expect(page.getByTestId('sudex-approval-card')).toBeVisible();
 });

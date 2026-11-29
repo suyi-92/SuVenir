@@ -33,7 +33,7 @@ test.describe('SuDex Batch 8 resilience, text/log attachments, @dir mention & se
   }) => {
     await page.setViewportSize({ width: 1320, height: 840 });
     await page.goto(WS_URL);
-    await page.getByTestId('sudex-new-thread-btn').click();
+    await page.getByTestId('sudex-rail-group-new-SuDex').click();
 
     // 1. Secret `.env` file via hidden file input is blocked with security toast
     await page.getByTestId('sudex-hidden-text-file-input').setInputFiles({

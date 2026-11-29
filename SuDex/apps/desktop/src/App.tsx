@@ -180,7 +180,11 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   const [workspace, setWorkspace] = React.useState<WorkspaceInfo>(EMPTY_WORKSPACE);
   const [draftWorkspaceOverride, setDraftWorkspaceOverride] = React.useState<string | null>();
   const draftRoot = draftWorkspaceOverride === undefined ? workspace.rootPath : draftWorkspaceOverride;
-  const pickerRoot = activeThreadId ? workspace.rootPath : draftRoot;
+  const activeThread = threads.find((thread) => thread.id === activeThreadId);
+  const pickerRoot = activeThread
+    ? activeThread.worktreeBaseRoot ?? activeThread.workspaceRoot ?? null
+    : activeThreadId ? workspace.rootPath : draftRoot;
+  const activeWorkspaceKey = normalizeWorkspaceKey(pickerRoot);
   const pickerLabel = pickerRoot ? formatWorkspaceShortLabel(pickerRoot) : null;
   const [wsPopoverOpen, setWsPopoverOpen] = React.useState(false);
   const [wsDraftPath, setWsDraftPath] = React.useState('');
@@ -297,19 +301,6 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     setAvatarPopoverOpen(false);
   }, [railCollapsed]);
 
-  React.useEffect(() => {
-    if (typeof window === 'undefined' || layoutMode !== 'workspace') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === ',') {
-        e.preventDefault();
-        setActiveSettingsTab('models');
-        navigateView('settings');
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [layoutMode, navigateView]);
-
   const releaseWorkspacePopoverFocus = React.useCallback(() => {
     suppressTriggerFocusRef.current = true;
     if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
@@ -408,21 +399,70 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     return unsub;
   }, [client, refreshThreads]);
 
-  const selectWorkspace = React.useCallback(async (root: string | null, forDraft: boolean) => {
+  const focusComposerInput = React.useCallback(() => {
+    if (typeof document === 'undefined') return;
+    requestAnimationFrame(() => {
+      const input = document.querySelector<HTMLTextAreaElement>(
+        '[data-testid="sudex-composer-input"]',
+      );
+      input?.focus();
+    });
+  }, []);
+
+  const handleActiveThreadChange = React.useCallback(
+    (nextId: string | null, target = activeThread ? pickerRoot : undefined) => {
+      if (nextId === null && target !== undefined) setDraftWorkspaceOverride(target);
+      setActiveThreadId(nextId);
+    },
+    [activeThread, pickerRoot],
+  );
+
+  const openDraft = React.useCallback((target?: string | null) => {
+    handleActiveThreadChange(null, target);
+    setDraftSessionSeq((seq) => seq + 1);
+    navigateView('chat');
+    focusComposerInput();
+  }, [handleActiveThreadChange, navigateView, focusComposerInput]);
+
+  const handleRailNewThread = () => openDraft();
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+      if (e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        openDraft();
+      } else if (layoutMode === 'workspace' && e.key === ',') {
+        e.preventDefault();
+        setActiveSettingsTab('models');
+        navigateView('settings');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [layoutMode, navigateView, openDraft]);
+
+  const selectWorkspace = React.useCallback(async (root: string | null, newDraft = false) => {
     if (!client.setWorkspace) return;
+    let targetRoot = root;
     try {
       const next = await client.setWorkspace({ rootPath: root });
+      targetRoot = next.rootPath;
       setWorkspace(next);
-      setDraftWorkspaceOverride(undefined);
-      setWsDraftPath(next.rootPath ?? '');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (!forDraft || !isWorkspaceBusy(msg)) throw err;
-      setDraftWorkspaceOverride(root);
-      setWsDraftPath(root ?? '');
+      if (!isWorkspaceBusy(msg)) throw err;
+      newDraft ||= activeThreadIdRef.current !== null;
       toast(root ? `草稿已关联 ${formatWorkspaceShortLabel(root)}，可并发发送` : '已切换为通用草稿，可并发发送', { tone: 'neutral' });
     }
-  }, [client, toast]);
+    setWsDraftPath(targetRoot ?? '');
+    if (newDraft || (activeThreadIdRef.current && normalizeWorkspaceKey(targetRoot) !== activeWorkspaceKey)) {
+      openDraft(targetRoot);
+    } else {
+      setDraftWorkspaceOverride(targetRoot);
+    }
+  }, [client, activeWorkspaceKey, openDraft, toast]);
 
   const bindWorkspacePath = React.useCallback(
     async (targetPath: string | null) => {
@@ -431,9 +471,10 @@ function DesktopShell({ client }: { client: SuDexClient }) {
       setSavingWs(true);
       setWsError(null);
       try {
-        await selectWorkspace(root, !activeThreadIdRef.current);
+        await selectWorkspace(root);
         setWsPopoverOpen(false);
         releaseWorkspacePopoverFocus();
+        focusComposerInput();
       } catch (err) {
         setWsDraftPath(root ?? '');
         setWsPopoverOpen(true);
@@ -442,7 +483,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         setSavingWs(false);
       }
     },
-    [selectWorkspace, releaseWorkspacePopoverFocus],
+    [selectWorkspace, releaseWorkspacePopoverFocus, focusComposerInput],
   );
 
   const handleSaveWorkspace = React.useCallback(async () => {
@@ -469,10 +510,6 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   const handleClearWorkspace = React.useCallback(() => bindWorkspacePath(null), [bindWorkspacePath]);
 
   const recentWorkspaces = workspace.recentWorkspaces ?? [];
-  const activeWorkspaceKey = React.useMemo(
-    () => normalizeWorkspaceKey(workspace.rootPath),
-    [workspace.rootPath],
-  );
   const groupOrderRef = React.useRef<string[]>([]);
   const migratedLegacyPinsRef = React.useRef(false);
 
@@ -531,7 +568,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     const q = railFilterQuery.trim().toLowerCase();
     return base.filter((th) => {
       if (th.id === activeThreadId) return true;
-      if (railProjectOnlyFilter && activeWorkspaceKey) {
+      if (railProjectOnlyFilter) {
         const projectRoot = th.worktreeBaseRoot ?? th.workspaceRoot;
         if (normalizeWorkspaceKey(projectRoot) !== activeWorkspaceKey) {
           return false;
@@ -591,6 +628,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     if (workspace.rootPath) {
       ensureProjectEntry(workspace.rootPath, workspace.displayName);
     }
+    if (draftRoot) ensureProjectEntry(draftRoot);
     for (const recent of recentWorkspaces) {
       ensureProjectEntry(recent);
     }
@@ -659,31 +697,13 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     };
   }, [
     activeWorkspaceKey,
+    draftRoot,
     pinnedSet,
     recentWorkspaces,
     visibleThreads,
     workspace.displayName,
     workspace.rootPath,
   ]);
-
-  const focusComposerInput = React.useCallback(() => {
-    if (typeof document === 'undefined') return;
-    requestAnimationFrame(() => {
-      const input = document.querySelector<HTMLTextAreaElement>(
-        '[data-testid="sudex-composer-input"]',
-      );
-      input?.focus();
-    });
-  }, []);
-
-  const handleRailNewThread = React.useCallback(() => {
-    const current = threads.find((thread) => thread.id === activeThreadId);
-    if (current?.workspaceRoot) setDraftWorkspaceOverride(current.worktreeBaseRoot ?? current.workspaceRoot);
-    setActiveThreadId(null);
-    setDraftSessionSeq((s) => s + 1);
-    navigateView('chat');
-    focusComposerInput();
-  }, [activeThreadId, threads, focusComposerInput, navigateView]);
 
   const handleGroupNewThread = React.useCallback(
     async (groupRootPath: string | null) => {
@@ -694,10 +714,6 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         if (effectiveRoot && targetKey) {
           setCollapsedGroups((prev) => ({ ...prev, [targetKey]: false }));
         }
-        setActiveThreadId(null);
-        setDraftSessionSeq((s) => s + 1);
-        navigateView('chat');
-        focusComposerInput();
       } catch (err) {
         toast(
           `新建对话失败：${err instanceof Error ? err.message : String(err)}`,
@@ -705,7 +721,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         );
       }
     },
-    [selectWorkspace, focusComposerInput, navigateView, toast],
+    [selectWorkspace, toast],
   );
 
   const handleDeleteRailThread = React.useCallback(
@@ -753,7 +769,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     async (threadWorkspaceRoot: string | null | undefined, reqSeq: number) => {
       const targetRoot = normalizeWorkspaceDisplayPath(threadWorkspaceRoot) || null;
       const targetKey = normalizeWorkspaceKey(targetRoot);
-      if (targetKey === activeWorkspaceKey || !client.setWorkspace) {
+      if (targetKey === normalizeWorkspaceKey(workspace.rootPath) || !client.setWorkspace) {
         return;
       }
       const hasRunning = threads.some((item) => Boolean(item.runningTurnId));
@@ -781,7 +797,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         );
       }
     },
-    [activeWorkspaceKey, client, threads, toast],
+    [workspace.rootPath, client, threads, toast],
   );
 
   const handleSelectRailThread = React.useCallback(
@@ -911,7 +927,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         const el = e.currentTarget;
         queueMicrotask(() => {
           if (document.activeElement === el) {
-            el.blur();
+            focusComposerInput();
           }
         });
       }
@@ -1395,11 +1411,11 @@ function DesktopShell({ client }: { client: SuDexClient }) {
               presentation="sidebar"
               activeThreadId={activeThreadId}
               draftSessionSeq={draftSessionSeq}
-              onActiveThreadChange={setActiveThreadId}
+              onActiveThreadChange={handleActiveThreadChange}
               onSelectThreadWorkspace={handleSelectThreadWorkspaceFromPanel}
               onThreadsChanged={handleThreadsChanged}
               defaultScopeLabel={pickerLabel ? `@${pickerLabel}` : ''}
-              defaultWorkspaceRoot={draftRoot}
+              defaultWorkspaceRoot={pickerRoot}
             />
           </div>
         </main>
@@ -2439,12 +2455,12 @@ function DesktopShell({ client }: { client: SuDexClient }) {
             }
             activeThreadId={activeThreadId}
             draftSessionSeq={draftSessionSeq}
-            onActiveThreadChange={setActiveThreadId}
+            onActiveThreadChange={handleActiveThreadChange}
             onSelectThreadWorkspace={handleSelectThreadWorkspaceFromPanel}
             onThreadsChanged={handleThreadsChanged}
             onExtensionsSummaryChange={handleExtensionsSummaryChange}
             defaultScopeLabel=""
-            defaultWorkspaceRoot={draftRoot}
+            defaultWorkspaceRoot={pickerRoot}
           />
         </div>
       </main>

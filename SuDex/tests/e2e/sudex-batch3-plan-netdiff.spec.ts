@@ -26,7 +26,7 @@ test('Batch 3: PlanOnly read-only enforcement & Shift+Tab, live Todo progress ca
   await page.setViewportSize({ width: 1320, height: 840 });
   await page.goto('/?streamDelay=40&workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuDex');
 
-  await page.getByTestId('sudex-new-thread-btn').click();
+  await page.getByTestId('sudex-rail-group-new-SuDex').click();
   const composer = page.getByTestId('sudex-composer-input');
   const modeBtn = page.getByTestId('sudex-approval-mode-selector');
 

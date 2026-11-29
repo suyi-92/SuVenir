@@ -8,7 +8,7 @@ test.describe('SuDex Batch 6 delivery workflows & controls', () => {
   }) => {
     await page.setViewportSize({ width: 1320, height: 840 });
     await page.goto(WS_URL);
-    await page.getByTestId('sudex-new-thread-btn').click();
+    await page.getByTestId('sudex-rail-group-new-SuDex').click();
 
     // Toggle isolated Git Worktree before starting thread
     const isolateBtn = page.getByTestId('sudex-isolate-worktree-btn');
@@ -61,7 +61,7 @@ test.describe('SuDex Batch 6 delivery workflows & controls', () => {
   }) => {
     await page.setViewportSize({ width: 1320, height: 840 });
     await page.goto(WS_URL);
-    await page.getByTestId('sudex-new-thread-btn').click();
+    await page.getByTestId('sudex-rail-group-new-SuDex').click();
     const composer = page.getByTestId('sudex-composer-input');
 
     // Type `/` to inspect built-in `/review`, `/init`, and `/preset:*` commands
@@ -111,7 +111,7 @@ test.describe('SuDex Batch 6 delivery workflows & controls', () => {
   }) => {
     await page.setViewportSize({ width: 1320, height: 840 });
     await page.goto(WS_URL);
-    await page.getByTestId('sudex-new-thread-btn').click();
+    await page.getByTestId('sudex-rail-group-new-SuDex').click();
 
     // Open Settings via Ctrl+, and switch to `常规`
     await page.keyboard.press('Control+,');

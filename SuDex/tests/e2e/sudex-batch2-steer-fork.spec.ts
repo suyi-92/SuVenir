@@ -27,7 +27,7 @@ test('Batch 2: in-flight Steer & Follow-up queue/recall, rail status indicators,
   await page.goto('/?streamDelay=110&workspace=D%3A%5CSuMeshing%5CSuVenir%5CSuDex');
 
   // 1. Start a [multi-step] turn and verify running rail indicator + Steer + Follow-up queue/recall
-  await page.getByTestId('sudex-new-thread-btn').click();
+  await page.getByTestId('sudex-rail-group-new-SuDex').click();
   const composer = page.getByTestId('sudex-composer-input');
   await composer.fill('[multi-step] 梳理运行时与面板事件流');
   await composer.press('Enter');
