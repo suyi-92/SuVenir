@@ -72,11 +72,12 @@ impl<'a> MessageContexts<'a> {
     }
 
     fn for_message(&self, turn: &str, id: &str, first: bool) -> Option<&str> {
-        match self.by_item.get(id) {
-            Some(body) => Some(*body),
-            None if first => self.leading.get(turn).copied(),
-            None => None,
-        }
+        self.by_item
+            .get(id)
+            .or_else(|| self.leading.get(turn).filter(|_| first))
+            .copied()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     }
 }
 
@@ -105,7 +106,7 @@ fn estimate_single_item_tokens(
             }
             let first = counted_turn_ctx.insert(turn_id.clone());
             if let Some(body) = contexts.for_message(turn_id, id, first) {
-                t += u64::from(estimate_text_tokens(body.trim()));
+                t += u64::from(estimate_text_tokens(body));
             }
             for att in attachments {
                 t += u64::from(ESTIMATED_TOKENS_PER_IMAGE);
@@ -573,7 +574,6 @@ struct NativeToolAction<'a> {
 enum LogicalStep<'a> {
     RuntimeReminder(&'a str),
     User {
-        steer: bool,
         text: String,
         images: Vec<CompiledImage>,
     },
@@ -781,7 +781,6 @@ fn build_logical_steps<'a>(
     let mut steps = Vec::new();
     if let Some(summary) = compaction_summary.map(str::trim).filter(|s| !s.is_empty()) {
         steps.push(LogicalStep::User {
-            steer: false,
             text: format!(
                 "[此前对话摘要（已压缩历史事实）]\n{summary}\n\n[以下是未压缩的近期对话]"
             ),
@@ -840,7 +839,6 @@ fn build_logical_steps<'a>(
                 }
                 if !formatted.trim().is_empty() || !images.is_empty() {
                     steps.push(LogicalStep::User {
-                        steer: !first,
                         text: formatted,
                         images,
                     });
@@ -1420,41 +1418,26 @@ fn push_responses_typed_message(
     content_type: &str,
     text: &str,
 ) {
-    if let Some(last) = input.last_mut() {
-        if last.get("type").and_then(Value::as_str) == Some("message")
-            && last.get("role").and_then(Value::as_str) == Some(role)
-        {
-            if let Some(first_part) = last
-                .get_mut("content")
-                .and_then(Value::as_array_mut)
-                .and_then(|arr| arr.last_mut())
-            {
-                if first_part.get("type").and_then(Value::as_str) == Some(content_type) {
-                    if let Some(prev_txt) = first_part.get("text").and_then(Value::as_str) {
-                        first_part["text"] = json!(format!("{prev_txt}\n\n{text}"));
-                        return;
-                    }
-                }
+    let part = json!({"type": content_type, "text": text});
+    if let Some(parts) = input
+        .last_mut()
+        .filter(|m| m["type"] == "message" && m["role"] == role)
+        .and_then(|m| m["content"].as_array_mut())
+    {
+        if let Some(tail) = parts.last_mut().filter(|p| p["type"] == content_type) {
+            if let Some(previous) = tail["text"].as_str() {
+                tail["text"] = json!(format!("{previous}\n\n{text}"));
+                return;
             }
         }
+        parts.push(part);
+        return;
     }
-    input.push(json!({
-        "type": "message",
-        "role": role,
-        "content": [{
-            "type": content_type,
-            "text": text,
-        }],
-    }));
+    input.push(json!({"type": "message", "role": role, "content": [part]}));
 }
 
-fn push_responses_user_step(
-    input: &mut Vec<Value>,
-    text: &str,
-    images: &[CompiledImage],
-    steer: bool,
-) {
-    if images.is_empty() && !steer {
+fn push_responses_user_step(input: &mut Vec<Value>, text: &str, images: &[CompiledImage]) {
+    if images.is_empty() {
         if !text.trim().is_empty() {
             push_responses_typed_message(input, "user", "input_text", text);
         }
@@ -1475,7 +1458,7 @@ fn push_responses_user_step(
         }));
     }
 
-    if let Some(last) = input.last_mut().filter(|_| !steer) {
+    if let Some(last) = input.last_mut() {
         if last.get("type").and_then(Value::as_str) == Some("message")
             && last.get("role").and_then(Value::as_str) == Some("user")
         {
@@ -1562,10 +1545,10 @@ fn compile_openai_responses(
     for step in steps {
         match step {
             LogicalStep::RuntimeReminder(text) => {
-                push_responses_user_step(&mut input, text, &[], false);
+                push_responses_user_step(&mut input, text, &[]);
             }
-            LogicalStep::User { text, images, steer } => {
-                push_responses_user_step(&mut input, &text, &images, steer);
+            LogicalStep::User { text, images } => {
+                push_responses_user_step(&mut input, &text, &images);
             }
             LogicalStep::AssistantPlain { item_id, text } => {
                 if let Some(id) = item_id {
@@ -1758,7 +1741,7 @@ fn compile_anthropic_messages(
             LogicalStep::RuntimeReminder(text) => {
                 push_anthropic_block(&mut merged_messages, "user", vec![json!({"type":"text","text":text})]);
             }
-            LogicalStep::User { text, images, steer } => {
+            LogicalStep::User { text, images } => {
                 let mut blocks: Vec<Value> = Vec::with_capacity(images.len() + 1);
                 if !text.trim().is_empty() {
                     blocks.push(json!({ "type": "text", "text": text }));
@@ -1773,9 +1756,7 @@ fn compile_anthropic_messages(
                         }
                     }));
                 }
-                if steer {
-                    merged_messages.push(("user".into(), blocks));
-                } else if !blocks.is_empty() {
+                if !blocks.is_empty() {
                     push_anthropic_block(&mut merged_messages, "user", blocks);
                 }
             }
@@ -2155,12 +2136,10 @@ fn compile_chat_completions(
         }));
     }
     let mut reused_tool_extra = false;
-    let mut reasoning_boundary = 0;
 
     for step in steps {
         let step = match step {
             LogicalStep::RuntimeReminder(text) if !use_developer_role => LogicalStep::User {
-                steer: false,
                 text: text.to_owned(),
                 images: Vec::new(),
             },
@@ -2170,12 +2149,9 @@ fn compile_chat_completions(
             LogicalStep::RuntimeReminder(text) => {
                 messages.push(json!({"role": "developer", "content": text}));
             }
-            LogicalStep::User { text, images, steer } => {
-                if !steer {
-                    reasoning_boundary = messages.len();
-                }
+            LogicalStep::User { text, images } => {
                 if images.is_empty() {
-                    if let Some(last) = messages.last_mut().filter(|_| !steer) {
+                    if let Some(last) = messages.last_mut() {
                         if last.get("role").and_then(Value::as_str) == Some("user") {
                             if let Some(prev_txt) = last.get("content").and_then(Value::as_str) {
                                 last["content"] = json!(format!("{prev_txt}\n\n{text}"));
@@ -2207,7 +2183,7 @@ fn compile_chat_completions(
                             }
                         }));
                     }
-                    if let Some(last) = messages.last_mut().filter(|_| !steer) {
+                    if let Some(last) = messages.last_mut() {
                         if last.get("role").and_then(Value::as_str) == Some("user") {
                             if let Some(prev_txt) = last.get("content").and_then(Value::as_str) {
                                 let mut combined = Vec::with_capacity(parts.len() + 1);
@@ -2352,11 +2328,13 @@ fn compile_chat_completions(
         }
     }
 
-    for message in &mut messages[..reasoning_boundary] {
-        if message["role"] == "assistant" {
-            if let Some(fields) = message.as_object_mut() {
-                fields.remove("reasoning_content");
-                fields.remove("reasoning_details");
+    if let Some(last_user_idx) = messages.iter().rposition(|m| m["role"] == "user") {
+        for message in &mut messages[..last_user_idx] {
+            if message["role"] == "assistant" {
+                if let Some(fields) = message.as_object_mut() {
+                    fields.remove("reasoning_content");
+                    fields.remove("reasoning_details");
+                }
             }
         }
     }
@@ -2530,10 +2508,10 @@ mod tests {
             })
             .collect();
         let refs: Vec<_> = users.iter().collect();
-        for first in ["", "FIRST context"] {
+        for first in ["", "  ", " FIRST context "] {
             let contexts = HashMap::from([(
                 "turn".into(),
-                format!("{first}{ITEM_CONTEXT_MARKER}extra\nEXTRA context"),
+                format!("{first}{ITEM_CONTEXT_MARKER}extra\n EXTRA context "),
             )]);
             let parsed = MessageContexts::new(Some(&contexts));
             let mut seen = HashSet::new();
@@ -2548,11 +2526,18 @@ mod tests {
                 false,
             );
             for ((user, step), expected) in
-                users.iter().zip(steps).zip([first, "", "EXTRA context"])
+                users
+                    .iter()
+                    .zip(steps)
+                    .zip([first.trim(), "", "EXTRA context"])
             {
                 let LogicalStep::User { text, .. } = step else {
                     panic!("expected user step")
                 };
+                assert_eq!(
+                    parsed.for_message("turn", user.id(), user.id() == "start"),
+                    (!expected.is_empty()).then_some(expected)
+                );
                 assert_eq!(text, format_user_text("message", None, Some(expected)));
                 let tokens = estimate_single_item_tokens(user, &mut seen, &parsed).0;
                 assert_eq!(
@@ -2692,10 +2677,8 @@ mod tests {
         assert_eq!(msgs[2]["content"], "继续总结");
     }
 
-    #[test]
-    fn native_tool_calls_encode_across_all_three_protocols_and_degrade_across_segments() {
-        let tools = sample_tools();
-        let current_turn = vec![
+    fn native_tool_turn() -> Vec<ConversationItem> {
+        vec![
             ConversationItem::UserMessage {
                 id: "u1".into(),
                 turn_id: "turn-1".into(),
@@ -2758,8 +2741,142 @@ mod tests {
                 undone: false,
                 created_at: 4,
             },
-        ];
+        ]
+    }
 
+    #[test]
+    fn responses_appends_text_after_an_image_to_the_same_user_message() {
+        let mut input = vec![];
+        let image = CompiledImage {
+            mime_type: "image/png".into(),
+            base64_data: "AA==".into(),
+        };
+        push_responses_user_step(&mut input, "", &[image]);
+        push_responses_user_step(&mut input, "next", &[]);
+        assert_eq!(input.len(), 1);
+        assert_eq!(input[0]["content"][0]["type"], "input_image");
+        assert_eq!(
+            input[0]["content"][1],
+            json!({"type":"input_text","text":"next"})
+        );
+    }
+
+    #[test]
+    fn steers_merge_after_tool_results_and_plain_replies() {
+        let turn = native_tool_turn();
+        let tools = sample_tools();
+        let steers: Vec<_> = ["one", "two"]
+            .map(|text| ConversationItem::UserMessage {
+                id: text.into(),
+                turn_id: "turn-1".into(),
+                text: text.into(),
+                context_label: None,
+                attachments: vec![],
+                referenced_files: vec![],
+                text_attachments: vec![],
+                created_at: 5,
+            })
+            .into();
+        for protocol in [
+            WireProtocol::AnthropicMessages,
+            WireProtocol::OpenAiResponses,
+        ] {
+            let anthropic = protocol == WireProtocol::AnthropicMessages;
+            let model = if anthropic { "claude" } else { "gpt-5.4" };
+            let provider = ProviderProfile {
+                id: model.into(),
+                name: model.into(),
+                protocol,
+                endpoint: "http://localhost".into(),
+                models: vec![],
+                default_model: model.into(),
+                verified_at: None,
+                external_consent_granted: true,
+                has_api_key: false,
+                is_local_loopback: true,
+                capabilities: ModelCapabilities::default(),
+            };
+            let messages = |items: &[ConversationItem]| {
+                let req = compile_provider_request_for_segment(
+                    &provider,
+                    model,
+                    "seg",
+                    &[],
+                    items,
+                    &[],
+                    &tools,
+                    None,
+                );
+                let rows = req.body[if anthropic { "messages" } else { "input" }]
+                    .as_array()
+                    .unwrap();
+                if anthropic {
+                    assert!(rows
+                        .windows(2)
+                        .all(|pair| pair[0]["role"] != pair[1]["role"]));
+                    assert!(rows
+                        .iter()
+                        .all(|m| !m["content"].as_array().unwrap().is_empty()));
+                }
+                rows.clone()
+            };
+            let first = messages(&turn[..1]);
+            for after in [2, turn.len()] {
+                for count in 1..=steers.len() {
+                    let mut items = turn[..after].to_vec();
+                    let before = messages(&items);
+                    items.extend_from_slice(&steers[..count]);
+                    let sent = messages(&items);
+                    assert_eq!(
+                        serde_json::to_vec(&sent[..1]).unwrap(),
+                        serde_json::to_vec(&first).unwrap()
+                    );
+                    let last = sent.last().unwrap();
+                    assert_eq!(last["role"], "user");
+                    let blocks = last["content"].as_array().unwrap();
+                    if anthropic {
+                        let results = after - 2;
+                        assert_eq!(blocks.len(), results + count);
+                        assert!(blocks[..results].iter().all(|b| b["type"] == "tool_result"));
+                        for (block, text) in blocks[results..].iter().zip(["one", "two"]) {
+                            assert_eq!(block["text"], text);
+                        }
+                    } else {
+                        assert_eq!(sent.len(), before.len() + 1);
+                        assert_eq!(
+                            serde_json::to_vec(&sent[..before.len()]).unwrap(),
+                            serde_json::to_vec(&before).unwrap()
+                        );
+                        assert_eq!(
+                            blocks[0]["text"],
+                            if count == 1 { "one" } else { "one\n\ntwo" }
+                        );
+                    }
+                    let mut reply = turn[1].clone();
+                    if let ConversationItem::AssistantMessage { id, text, .. } = &mut reply {
+                        *id = "reply".into();
+                        *text = "done".into();
+                    }
+                    let mut next = turn[0].clone();
+                    if let ConversationItem::UserMessage { id, turn_id, .. } = &mut next {
+                        *id = "next".into();
+                        *turn_id = "turn-2".into();
+                    }
+                    items.extend([reply, next]);
+                    let resumed = messages(&items);
+                    assert_eq!(
+                        serde_json::to_vec(&resumed[sent.len() - 1]).unwrap(),
+                        serde_json::to_vec(last).unwrap()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_tool_calls_encode_across_all_three_protocols_and_degrade_across_segments() {
+        let tools = sample_tools();
+        let current_turn = native_tool_turn();
         let mut seg1_turns = HashSet::new();
         seg1_turns.insert("turn-1".to_string());
 

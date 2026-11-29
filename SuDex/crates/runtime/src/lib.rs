@@ -16276,76 +16276,94 @@ mod tests {
             panic!("expected started turn")
         };
 
-        let mut previous = Vec::new();
+        let mut first_user = Vec::new();
         let mut diagnostic = thread_memory::ThreadMemory::default();
         let mut user_messages = Vec::new();
-        for round in 0..3 {
+        for round in 0..5 {
             let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
                 .await
                 .unwrap()
                 .unwrap();
             let req = read_http_request(&mut sock).await.body;
             let messages = req["messages"].as_array().unwrap();
-            assert_eq!(
-                serde_json::to_vec(&messages[..previous.len()]).unwrap(),
-                serde_json::to_vec(&previous).unwrap(),
-                "request prefix changed on round {round}"
-            );
+            let users: Vec<_> = messages.iter().filter(|m| m["role"] == "user").collect();
+            let first = serde_json::to_vec(users[0]).unwrap();
+            if round == 0 {
+                first_user = first;
+            } else {
+                assert_eq!(first, first_user);
+            }
+            let boundary = messages.iter().rposition(|m| m["role"] == "user").unwrap();
+            assert!(messages[..boundary]
+                .iter()
+                .filter(|m| m["role"] == "assistant")
+                .all(|m| m.get("reasoning_content").is_none()
+                    && m.get("reasoning_details").is_none()));
+            assert!(!messages
+                .windows(2)
+                .any(|pair| pair[0]["role"] == "user" && pair[1]["role"] == "user"));
             diagnostic.record_request(&req, "segment", None);
             assert_ne!(diagnostic.cache_note, Some("历史消息前缀已重整"));
-            previous = messages.clone();
-            if round == 1 {
-                assert!(messages
+            if round == 1 || round == 3 {
+                let tool_step = messages[boundary + 1..]
                     .iter()
-                    .any(|m| m["reasoning_content"] == "TOOL-THINKING"));
-                assert!(messages.iter().any(|m| m["role"] == "tool"));
-                for (text, refs) in [
-                    ("普通插话", vec![]),
-                    ("/check one", vec!["sub/new.txt".into()]),
-                    ("/check two", vec!["sub/new.txt".into()]),
-                ] {
+                    .find(|m| m.get("tool_calls").is_some())
+                    .unwrap();
+                assert_eq!(tool_step["reasoning_content"], "TOOL-THINKING");
+                assert_eq!(tool_step["reasoning_details"], json!([{"step": round - 1}]));
+                for text in if round == 1 {
+                    &["普通插话"][..]
+                } else {
+                    &["/check one", "/check two"][..]
+                } {
                     rt.enqueue_prompt(EnqueuePromptInput {
                         thread_id: th.id.clone(),
-                        client_command_id: text.into(),
+                        client_command_id: (*text).into(),
                         mode: InboxDeliveryMode::Steer,
-                        text: text.into(),
-                        referenced_files: refs,
+                        text: (*text).into(),
+                        referenced_files: if round == 1 {
+                            vec![]
+                        } else {
+                            vec!["sub/new.txt".into()]
+                        },
                         ..Default::default()
                     })
                     .unwrap();
                 }
             }
-            if round == 2 {
-                user_messages = messages
+            if round == 2 || round == 4 {
+                assert_eq!(users.len(), if round == 2 { 2 } else { 3 });
+                assert!(users[0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("FIRST-BLOCK"));
+                assert!(!users[0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("STEER-BLOCK"));
+                assert!(users[1]["content"].as_str().unwrap().contains("普通插话"));
+                assert!(!users[1]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("FIRST-BLOCK"));
+            }
+            if round == 4 {
+                user_messages = users
                     .iter()
-                    .filter(|m| m["role"] == "user")
                     .map(|m| m["content"].as_str().unwrap().to_owned())
                     .collect();
-                assert_eq!(user_messages.len(), 4);
-                assert!(user_messages[0].contains("FIRST-BLOCK"));
-                assert!(user_messages[1].contains("普通插话"));
-                assert!(user_messages[1..]
-                    .iter()
-                    .all(|m| !m.contains("FIRST-BLOCK")));
-                assert!(user_messages[..2]
-                    .iter()
-                    .all(|m| !m.contains("STEER-BLOCK")));
-                assert!(
-                    user_messages[2].contains("COMMAND one")
-                        && user_messages[2].contains("SCOPED-RULE")
-                );
-                assert!(
-                    user_messages[3].contains("COMMAND two")
-                        && !user_messages[3].contains("SCOPED-RULE")
-                );
-                assert!(user_messages[2..]
-                    .iter()
-                    .all(|m| m.contains("STEER-BLOCK") && m.contains("sub/new.txt")));
+                let merged = &user_messages[2];
+                let (one, two) = merged.split_once("COMMAND two").unwrap();
+                assert!(one.contains("COMMAND one"));
+                assert_eq!(merged.matches("SCOPED-RULE").count(), 1);
+                assert_eq!(merged.matches("STEER-BLOCK").count(), 2);
+                assert!(two.contains("/check two") && !merged.contains("FIRST-BLOCK"));
                 assert!(user_messages.iter().all(|m| !m.contains('\0')));
             }
-            let response = if round == 0 {
+            let response = if round == 0 || round == 2 {
                 json!({"message":{"role":"assistant","reasoning_content":"TOOL-THINKING",
-                    "tool_calls":[{"id":"c1","type":"function","function":{"name":"workspace_search",
+                    "reasoning_details":[{"step":round}],
+                    "tool_calls":[{"id":format!("c{round}"),"type":"function","function":{"name":"workspace_search",
                     "arguments":"{}"}}]},"finish_reason":"tool_calls"})
             } else {
                 json!({"message":{"role":"assistant","content":"done"},"finish_reason":"stop"})
@@ -16400,52 +16418,6 @@ mod tests {
             .map(|m| m["content"].as_str().unwrap())
             .collect();
         assert_eq!(cloned, user_messages);
-
-        let steer_index = fork
-            .items
-            .iter()
-            .position(|item| {
-                matches!(
-                    item, ConversationItem::UserMessage { text, .. } if text == "普通插话"
-                )
-            })
-            .unwrap();
-        for protocol in [
-            WireProtocol::OpenAiResponses,
-            WireProtocol::AnthropicMessages,
-        ] {
-            let mut wire = provider.clone();
-            wire.protocol = protocol;
-            let messages = |items: &[ConversationItem]| {
-                let req = context::compile_provider_request_with_options(
-                    &wire,
-                    &fork.active_model_id,
-                    "fork",
-                    &[],
-                    items,
-                    &[],
-                    &[],
-                    None,
-                    None,
-                    Some(&contexts),
-                    ReasoningEffort::Auto,
-                );
-                req.body
-                    .get("input")
-                    .or_else(|| req.body.get("messages"))
-                    .unwrap()
-                    .as_array()
-                    .unwrap()
-                    .clone()
-            };
-            let prefix = messages(&fork.items[..steer_index]);
-            let with_steers = messages(&fork.items[..steer_index + 3]);
-            assert_eq!(with_steers.len(), prefix.len() + 3);
-            assert_eq!(
-                serde_json::to_vec(&with_steers[..prefix.len()]).unwrap(),
-                serde_json::to_vec(&prefix).unwrap()
-            );
-        }
     }
 
     #[tokio::test]
@@ -16470,9 +16442,13 @@ mod tests {
                     "id":id, "type":"function", "function":{"name":name,"arguments":args.to_string()}
                 })
             };
-            for round in 0..6 {
+            let mut diagnostic = thread_memory::ThreadMemory::default();
+            for round in 0..7 {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let req = read_http_request(&mut sock).await.body;
+                diagnostic.record_request(&req, "segment", None);
+                // Starting turn two removes the turn-scoped reminder from the wire history.
+                assert_eq!(diagnostic.cache_note == Some("历史消息前缀已重整"), round == 3, "request {round}");
                 let messages = req["messages"].as_array().unwrap();
                 assert!(messages.iter().skip(1).all(|m| m["role"] != "system"));
                 let boundary = messages.iter().rposition(|m| m["role"] == "user").unwrap();
@@ -16489,7 +16465,7 @@ mod tests {
                         .unwrap()
                         .starts_with(context::STOP_REMINDER));
                 }
-                if round >= 3 {
+                if (3..6).contains(&round) {
                     assert!(messages[..boundary]
                         .iter()
                         .any(|m| m["tool_calls"][0]["id"] == "e"));
@@ -16541,6 +16517,10 @@ mod tests {
             run_mock_turn(&rt, &thread.id, "再检查一次").await,
             TurnStatus::Completed
         );
+        assert_eq!(
+            run_mock_turn(&rt, &thread.id, "总结结果").await,
+            TurnStatus::Completed
+        );
         server.await.unwrap();
         let snap = rt.open_thread(&thread.id).unwrap();
         assert_eq!(
@@ -16548,7 +16528,7 @@ mod tests {
                 .iter()
                 .filter(|i| matches!(i, ConversationItem::UserMessage { .. }))
                 .count(),
-            2
+            3
         );
         assert_eq!(snap.items.iter().filter(|i| matches!(i, ConversationItem::SystemNotice { turn_id: Some(_), text,.. } if text.starts_with(context::STOP_REMINDER))).count(),1);
         let usage = snap.context_usage.unwrap();

@@ -187,6 +187,24 @@ impl ThreadMemory {
             value.hash(&mut hasher);
             hasher.finish()
         }
+        fn message_hash(message: &Value) -> u64 {
+            if message["role"] == "assistant"
+                && (message.get("reasoning_content").is_some()
+                    || message.get("reasoning_details").is_some())
+            {
+                let stable = message
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .filter(|(key, _)| {
+                        !matches!(key.as_str(), "reasoning_content" | "reasoning_details")
+                    })
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect();
+                return hash(Some(&Value::Object(stable)));
+            }
+            hash(Some(message))
+        }
         let instructions = body
             .get("instructions")
             .or_else(|| body.get("system"))
@@ -199,7 +217,7 @@ impl ThreadMemory {
             tools: hash(body.get("tools")),
             segment: segment.into(),
             message_hashes: body.get("input").or_else(|| body.get("messages"))
-                .and_then(Value::as_array).into_iter().flatten().map(|message| hash(Some(message))).collect(),
+                .and_then(Value::as_array).into_iter().flatten().map(message_hash).collect(),
         };
         self.cache_percent = usage.and_then(ProviderUsage::cache_hit_percent);
         self.cache_note = match self.prefix.as_ref() {
@@ -306,6 +324,55 @@ mod tests {
         m.compacted_segment = Some("compact".into());
         m.record_request(&body, "compact", None);
         assert_eq!(m.cache_note, Some("历史压缩已换段"));
+    }
+
+    #[test]
+    fn message_hash_ignores_only_transient_chat_reasoning() {
+        let chat = json!({"messages":[{"role":"user","content":"read"},
+            {"role":"assistant","content":"checking","tool_calls":[{"id":"c1"}]},
+            {"role":"tool","content":"result","tool_call_id":"c1"}]});
+        let mut memory = ThreadMemory::default();
+        for (key, value) in [
+            ("reasoning_content", json!("thinking")),
+            ("reasoning_details", json!([{"step":1}])),
+        ] {
+            let mut thinking = chat.clone();
+            thinking["messages"][1][key] = value;
+            memory.record_request(&thinking, "s", None);
+            let mut continued = chat.clone();
+            continued["messages"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"role":"user","content":"continue"}));
+            memory.record_request(&continued, "s", None);
+            assert_eq!(memory.cache_note, None);
+        }
+        for path in [
+            "/messages/1/content",
+            "/messages/1/tool_calls/0/id",
+            "/messages/2/content",
+        ] {
+            let mut changed = chat.clone();
+            memory.record_request(&chat, "s", None);
+            *changed.pointer_mut(path).unwrap() = json!("changed");
+            memory.record_request(&changed, "s", None);
+            assert_eq!(memory.cache_note, Some("历史消息前缀已重整"));
+        }
+        for (mut body, path) in [
+            (
+                json!({"input":[{"type":"reasoning","encrypted_content":"x"}]}),
+                "/input/0/encrypted_content",
+            ),
+            (
+                json!({"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"s"}]}]}),
+                "/messages/0/content/0/signature",
+            ),
+        ] {
+            memory.record_request(&body, "s", None);
+            *body.pointer_mut(path).unwrap() = json!("changed");
+            memory.record_request(&body, "s", None);
+            assert_eq!(memory.cache_note, Some("历史消息前缀已重整"));
+        }
     }
 
     #[test]
