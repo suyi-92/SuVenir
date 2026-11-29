@@ -851,6 +851,20 @@
 }
 
 /* Whole-turn intermediate process aggregation bar (Codex-aligned) */
+.sudex-command-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sudex-command-summary {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font: 12px/1.5 var(--sk-font-mono);
+}
+
 .sudex-turn-process-group {
   display: flex;
   flex-direction: column;

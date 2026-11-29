@@ -1129,9 +1129,7 @@ impl LocalCodingToolProvider {
                         }
                     }
 
-                    let wrapped_ps = format!(
-                        "$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n{command}"
-                    );
+                    let wrapped_ps = crate::process::powershell_script(command);
                     let ps_args = vec![
                         "-NoLogo".to_string(),
                         "-NoProfile".to_string(),
@@ -1141,7 +1139,7 @@ impl LocalCodingToolProvider {
                     ];
 
                     let proc_res = run_managed_process_streaming(
-                        "powershell.exe",
+                        crate::process::powershell_host(),
                         &ps_args,
                         &resolved_cwd.full_path,
                         Duration::from_millis(timeout_ms),
@@ -1475,6 +1473,11 @@ impl ToolProvider for LocalCodingToolProvider {
         match info.root_path.as_deref() {
             Some(root) => {
                 let name = info.display_name.as_deref().unwrap_or(root);
+                let shell = if crate::process::powershell_host() == "pwsh.exe" {
+                    "PowerShell 7 (pwsh.exe，原生支持 && / ||)"
+                } else {
+                    "Windows PowerShell 5.1 (powershell.exe)"
+                };
                 let git_note = if info.is_git_repo { "Git 仓库" } else { "普通目录" };
                 let sukit_note = if info.has_sukit_skill || info.has_sukit_checker {
                     "\n- 当前工程接入了 SuKit UI 体系：改动前端界面前请先调用 `sukit_context` 核对组件契约，完工后调用 `sukit_check` 确保 0 违例。"
@@ -1486,8 +1489,9 @@ impl ToolProvider for LocalCodingToolProvider {
                      [当前工作区环境]\n\
                      - 项目名称：{name}（{git_note}）\n\
                      - 工作区根目录：{root}\n\
-                     - 运行系统：Windows（命令工具默认在 PowerShell 下执行）\n\
+                     - 运行系统：Windows，命令工具使用 {shell}\n\
                      [工具与协作准则]\n\
+                     - 多步探索或修改时，首批工具调用前和关键阶段转换处先用一两句中文说明当前意图或阶段发现，再调用工具。\n\
                      - 浏览或定位代码优先使用最小范围的 `workspace_list` 与 `workspace_search`，避免无差别全量遍历。\n\
                      - 单文件精确编辑可先调用 `file_read` 获取 `sha256` 后调用 `file_edit`；涉及多文件同时增、删、改、重命名时优先使用单次原子工具 `apply_patch`（`*** Begin Patch` ... `*** End Patch`）。\n\
                      - 常规测试或构建使用 `command_run`；需持续驻留的本地服务或监听进程使用 `command_bg_start` / `command_bg_poll` / `command_bg_stop`，用毕及时停止。\n\

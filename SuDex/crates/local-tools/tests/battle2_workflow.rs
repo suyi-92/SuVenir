@@ -180,12 +180,17 @@ async fn runtime_emits_action_output_delta_and_overlays_live_output_on_open_thre
         // Step 1: request command_run
         {
             let (mut sock, _) = listener.accept().await.unwrap();
-            let _ = read_http_json_body(&mut sock).await;
-            let cmd = concat!(
-                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;",
-                "Write-Output 'LIVE_CHUNK_ALPHA'; [Console]::Out.Flush();",
-                "Start-Sleep -Milliseconds 400;",
-                "Write-Output 'LIVE_CHUNK_BETA'; [Console]::Out.Flush();"
+            let req = read_http_json_body(&mut sock).await;
+            let instructions = req["instructions"].as_str().unwrap();
+            let host_check = if instructions.contains("PowerShell 7 (pwsh.exe") {
+                "echo ok && echo done"
+            } else {
+                assert!(instructions.contains("Windows PowerShell 5.1 (powershell.exe)"));
+                "if ($PSVersionTable.PSVersion.Major -ne 5) { exit 1 }; echo done"
+            };
+            let cmd = format!(
+                "Write-Output 'LIVE_CHUNK_ALPHA'; Start-Sleep -Milliseconds 400; {host_check}; \
+                 Write-Output \"中文-$ProgressPreference\"; Write-Output 'LIVE_CHUNK_BETA'"
             );
             let args_json = serde_json::to_string(&json!({ "command": cmd })).unwrap();
             let sse = format!(
@@ -337,6 +342,10 @@ async fn runtime_emits_action_output_delta_and_overlays_live_output_on_open_thre
         "open_thread during running command must preserve live_action_output overlay"
     );
 
+    let snapshot = rt.open_thread(&th.id).unwrap();
+    assert!(snapshot.items.iter().any(|it| matches!(it, ConversationItem::Action {
+        exit_code: Some(0), output_text: Some(text), ..
+    } if text.lines().any(|line| line == "done") && text.contains("中文-SilentlyContinue") && text.contains("LIVE_CHUNK_BETA"))));
     server.await.unwrap();
 }
 

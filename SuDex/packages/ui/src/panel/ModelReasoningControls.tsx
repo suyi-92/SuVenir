@@ -350,11 +350,41 @@ export function buildSessionDraftKey(
   return `draft:${normalizeWorkspaceKey(wsRoot) ?? '__general__'}`;
 }
 
-type TranscriptRenderEntry =
-  | {
-      type: 'single';
-      item: ConversationItem;
+type CommandAction = Extract<ConversationItem, { kind: 'action' }>;
+export type TimelineEntry =
+  | { type: 'single'; item: ConversationItem }
+  | { type: 'commandCluster'; items: CommandAction[] };
+
+const commandTools = new Set(['command_run', 'command_bg_start', 'command_bg_poll', 'command_bg_stop']);
+
+function isCommand(item: ConversationItem): item is CommandAction {
+  return item.kind === 'action' && commandTools.has(item.toolName ?? '');
+}
+
+export function groupCommandRuns(items: ReadonlyArray<ConversationItem>): TimelineEntry[] {
+  const entries: TimelineEntry[] = [];
+  for (const item of items) {
+    // A completed tool-only step has an assistant placeholder with no visible row.
+    if (item.kind === 'assistantMessage' && !item.streaming && !item.interrupted &&
+        !item.text.trim() && !item.reasoningText?.trim()) continue;
+    if (isCommand(item)) {
+      const prev = entries.at(-1);
+      if (prev?.type === 'commandCluster' && prev.items[0]!.turnId === item.turnId) {
+        prev.items.push(item);
+        continue;
+      }
+      if (prev?.type === 'single' && isCommand(prev.item) && prev.item.turnId === item.turnId) {
+        entries[entries.length - 1] = { type: 'commandCluster', items: [prev.item, item] };
+        continue;
+      }
     }
+    entries.push({ type: 'single', item });
+  }
+  return entries;
+}
+
+type TranscriptRenderEntry =
+  | TimelineEntry
   | {
       type: 'processGroup';
       id: string;
@@ -413,7 +443,7 @@ function buildProcessGroupSummary(
     ) {
       editCount += 1;
     } else if (
-      tName === 'command_run' ||
+      commandTools.has(tName) ||
       tName === 'sukit_check' ||
       verb.includes('运行') ||
       verb.includes('门禁')
@@ -425,7 +455,8 @@ function buildProcessGroupSummary(
   }
   const parts: string[] = [];
   if (turnDurationSec && turnDurationSec > 0) {
-    parts.push(`用时 ${turnDurationSec}s`);
+    const minutes = Math.floor(turnDurationSec / 60);
+    parts.push(`用时 ${minutes ? `${minutes}分` : ''}${turnDurationSec % 60}秒`);
   } else {
     parts.push(`已执行 ${actionItems.length} 步操作`);
   }
@@ -451,6 +482,7 @@ export function partitionTranscriptEntries(
     turnStatusMap.set(t.id, t.status);
   }
   const out: TranscriptRenderEntry[] = [];
+  let start = 0;
   let i = 0;
   while (i < items.length) {
     const cur = items[i]!;
@@ -505,15 +537,7 @@ export function partitionTranscriptEntries(
                 it.state === 'queued')),
         );
         if (actionItems.length >= 2 && !hasLiveGate) {
-          const hasAuditItem = intermediate.some(
-            (it) =>
-              it.kind === 'approval' ||
-              it.kind === 'userInputRequest' ||
-              (it.kind === 'action' &&
-                (Boolean(it.undoToken) ||
-                  (Boolean(it.diffPreview && it.diffPreview.trim()) &&
-                    it.toolName !== 'command_run'))),
-          );
+          for (const entry of groupCommandRuns(items.slice(start, i))) out.push(entry);
           out.push({
             type: 'processGroup',
             id: `proc-${intermediate[0]!.id}`,
@@ -523,18 +547,17 @@ export function partitionTranscriptEntries(
               actionItems,
               turnDurationSecMap.get(turnId) ?? null,
             ),
-            defaultOpen: hasAuditItem,
+            defaultOpen: false,
           });
-          out.push({ type: 'single', item: last });
+          start = j - 1;
           i = j;
           continue;
         }
       }
     }
-    out.push({ type: 'single', item: cur });
     i += 1;
   }
-  return out;
+  return out.concat(groupCommandRuns(items.slice(start)));
 }
 
 export function reconstructImageInputFromMeta(att: ImageAttachmentMeta): ImageAttachmentInput | null {

@@ -12,6 +12,34 @@ pub const MAX_SUBPROCESS_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 const SUBPROCESS_TAIL_PRESERVE_BYTES: usize = 32 * 1024;
 pub type ProcessChunkCallback = Arc<dyn Fn(&str) + Send + Sync>;
 
+pub(crate) fn powershell_host() -> &'static str {
+    static HOST: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+    HOST.get_or_init(|| {
+        let mut probe = std::process::Command::new("pwsh.exe");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            probe.creation_flags(CREATE_NO_WINDOW_FLAG);
+        }
+        if probe
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+        {
+            "pwsh.exe"
+        } else {
+            "powershell.exe"
+        }
+    })
+}
+
+pub(crate) fn powershell_script(command: &str) -> String {
+    format!("$ProgressPreference = 'SilentlyContinue'\n$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n{command}")
+}
+
 struct AbortOnDrop(tokio::task::AbortHandle);
 
 impl Drop for AbortOnDrop {

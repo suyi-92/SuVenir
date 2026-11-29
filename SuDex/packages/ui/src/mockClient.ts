@@ -3096,7 +3096,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         };
       }
 
-      const isCmdStreamPrompt = text.includes('[cmd-stream]');
+      const commandCluster = text.includes('[cmd-cluster]');
+      const isCmdStreamPrompt = commandCluster || text.includes('[cmd-stream]');
       if (isCmdStreamPrompt) {
         const cmdActionId = nextId('item');
         const cmdDeltas = [
@@ -3114,6 +3115,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
                 it.kind === 'assistantMessage' && it.id === assistantId,
             );
             if (asst) {
+              if (commandCluster) asst.text = '先检查项目，再运行测试。';
               asst.streaming = false;
               emit(t.id, { type: 'itemUpserted', item: structuredClone(asst) });
             }
@@ -3135,6 +3137,21 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
               artifactRef: null,
               createdAt: Date.now(),
             };
+            if (commandCluster) {
+              const failed: ConversationItem = {
+                ...cmdAct, id: nextId('item'), toolCallId: nextId('call'), operationId: nextId('op'),
+                targetLabel: 'cargo check', argumentsJson: '{"command":"cargo check"}',
+                state: 'failed', exitCode: 1, detail: '退出码 1', diffPreview: null,
+                outputText: 'error: missing fixture',
+              };
+              t.items.push(failed);
+              emit(t.id, { type: 'itemUpserted', item: structuredClone(failed) });
+              if (asst) {
+                const step = { ...asst, id: nextId('item'), text: '' };
+                t.items.push(step);
+                emit(t.id, { type: 'itemUpserted', item: structuredClone(step) });
+              }
+            }
             t.items.push(cmdAct);
             emit(t.id, { type: 'itemUpserted', item: structuredClone(cmdAct) });
           }

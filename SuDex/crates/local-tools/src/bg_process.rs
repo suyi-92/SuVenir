@@ -185,11 +185,9 @@ impl BackgroundProcessRegistry {
             format!("bg-{}", self.seq.fetch_add(1, Ordering::Relaxed))
         };
 
-        let wrapped_ps = format!(
-            "$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n{command}"
-        );
+        let wrapped_ps = crate::process::powershell_script(command);
         let clean_cwd = PathBuf::from(strip_verbatim_prefix(resolved_cwd));
-        let mut cmd = Command::new("powershell.exe");
+        let mut cmd = Command::new(crate::process::powershell_host());
         cmd.args([
             "-NoLogo",
             "-NoProfile",

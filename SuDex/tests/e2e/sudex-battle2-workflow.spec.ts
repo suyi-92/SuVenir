@@ -154,6 +154,7 @@ test('Battle 2 wide mode: workspace-grouped rail, auto-switch & missing-dir read
   await expect(page.getByTestId('sudex-approval-card')).toHaveCount(0);
   await expect(page.getByTestId('sudex-stop-btn')).toHaveCount(0);
 
+  await page.getByTestId('sudex-turn-process-toggle').last().click();
   await page.getByText(/已完成 · 修改文件 src\/SessionLatencyHint\.tsx/).click();
   const undoBtn = page.getByTestId('sudex-undo-edit-btn');
   await expect(undoBtn).toBeVisible();
@@ -398,4 +399,38 @@ test('待审批期间从历史会话新建继承其目录，添加项目立即�
   await expect(hero).toHaveText('SuDex');
   await page.getByTestId('sudex-cross-thread-approval-jump').click();
   await expect(page.getByTestId('sudex-approval-card')).toBeVisible();
+});
+
+test('流式思考随正文收拢，连续命令在运行中和完成后均可逐条查看', async ({ page }) => {
+  await page.goto('/?streamDelay=160');
+  await page.getByTestId('sudex-new-thread-btn').first().click();
+  const input = page.getByTestId('sudex-composer-input');
+  await input.fill('[think] 核对计划');
+  await input.press('Enter');
+  const reasoning = page.getByTestId('sudex-reasoning-block').last();
+  await expect(reasoning.getByRole('button')).toHaveAttribute('aria-expanded', 'true');
+  await expect(reasoning).toContainText('拆解问题边界');
+  await expect(reasoning.getByRole('button')).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('sudex-stop-btn')).toHaveCount(0);
+
+  await input.fill('[cmd-cluster] 验证命令束');
+  await input.press('Enter');
+  const cluster = page.getByTestId('sudex-command-cluster');
+  await expect(cluster.getByRole('button', { name: '正在运行命令…' })).toBeVisible();
+  const group = page.getByTestId('sudex-turn-process-group').last();
+  const toggle = group.getByTestId('sudex-turn-process-toggle');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(toggle).toHaveText(/用时 (?:\d+分)?\d+秒 · 命令\/检查 2 次/);
+  await expect(page.getByText('命令实时流式执行完成', { exact: false }).last()).toBeVisible();
+  await toggle.click();
+  await expect(group).toContainText('先检查项目，再运行测试。');
+  await cluster.getByRole('button', { name: '运行了命令 (2)' }).click();
+  const rows = cluster.getByTestId('sudex-action-row');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first().getByRole('button')).toContainText('命令执行失败 · cargo check');
+  await expect(rows.last().getByRole('button')).toContainText('cargo test --workspace');
+  await rows.first().getByRole('button').click();
+  await expect(rows.first().getByTestId('sudex-action-output')).toHaveText('error: missing fixture');
+  await rows.last().getByRole('button').click();
+  await expect(rows.last().getByTestId('sudex-action-output')).toContainText('全部 42 项检查通过');
 });

@@ -61,6 +61,9 @@ pub fn extract_safe_command_prefix(command: &str) -> Option<String> {
     let prog = normalize_bare_program(first)?;
 
     match prog.as_str() {
+        "get-childitem" | "get-content" | "select-string" | "get-item" | "test-path"
+        | "get-location" => (first.eq_ignore_ascii_case(&prog) && !command.contains(['(', ')', '{', '}']))
+            .then_some(prog),
         "cargo" => {
             let sub_raw = tokens.get(1)?.trim_matches(|c| c == '"' || c == '\'');
             let sub = sub_raw.to_ascii_lowercase();
@@ -220,6 +223,21 @@ pub fn command_matches_allowed_prefix(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_prefixes_require_a_single_command() {
+        for (command, prefix) in [
+            ("Get-ChildItem src", "get-childitem"), ("Get-Content a", "get-content"),
+            ("Select-String -Path a -Pattern b", "select-string"), ("Get-Item a", "get-item"),
+            ("TEST-PATH a", "test-path"), ("Get-Location", "get-location"),
+            ("dotnet test", "dotnet test"), ("dotnet restore", "dotnet restore"),
+        ] {
+            assert_eq!(extract_safe_command_prefix(command).as_deref(), Some(prefix));
+        }
+        for tail in ["; echo b", "| echo b", "&& echo b", "> b", "< b", "$(echo b)", "(echo b)"] {
+            assert_eq!(extract_safe_command_prefix(&format!("Get-ChildItem src {tail}")), None);
+        }
+    }
 
     #[test]
     fn safe_prefix_extracts_clean_dev_commands_and_blocks_chaining_or_destructive() {

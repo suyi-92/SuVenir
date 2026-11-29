@@ -26,7 +26,7 @@ import { Badge, Button, IconButton, Inline, Notice, Spinner, Stack, Text, useThe
 import { resolveEndpointPreview, sanitizeUrlForDisplay } from './endpointPreview.ts';
 import { detectCodeArtifactKind, type ThreadArtifactItem } from './panel/ArtifactPreviewPane.tsx';
 import { type DiffRenderMode } from './panel/DiffSplitView.tsx';
-import { ConversationItemRow, TurnProcessGroup, type FailedTurnRetryInfo } from './panel/TranscriptRows.tsx';
+import { CommandCluster, ConversationItemRow, TurnProcessGroup, type FailedTurnRetryInfo } from './panel/TranscriptRows.tsx';
 import {
   REASONING_EFFORT_OPTIONS,
   type ProviderPreset,
@@ -36,6 +36,8 @@ import {
   isForbiddenTextAttachmentName,
   buildThreadMarkdownDocument,
   buildSessionDraftKey,
+  groupCommandRuns,
+  type TimelineEntry,
   partitionTranscriptEntries,
   reconstructImageInputFromMeta,
   formatProjectBadge,
@@ -5531,7 +5533,7 @@ export function SuDexPanel({
                         turnDurationSecMap,
                       );
                       let lastShownUserTs = 0;
-                      const renderSingleItem = (item: ConversationItem) => {
+                      const renderSingleItem = (item: ConversationItem, compactCommand = false) => {
                         let userTimestampLabel: string | null = null;
                         if (item.kind === 'userMessage' && item.createdAt > 0) {
                           if (
@@ -5570,6 +5572,7 @@ export function SuDexPanel({
                         );
                         return (
                           <ConversationItemRow
+                            compactCommand={compactCommand}
                             key={item.id}
                             item={item}
                             userTimestampLabel={userTimestampLabel}
@@ -5629,6 +5632,22 @@ export function SuDexPanel({
                         );
                       };
 
+                      const containsHit = (items: ConversationItem[]) =>
+                        items.some((item) => item.id === highlightedItemId || item.id === activeFindHit?.itemId);
+                      const renderEntry = (entry: TimelineEntry) => {
+                        if (entry.type === 'single') return renderSingleItem(entry.item);
+                        return (
+                          <CommandCluster
+                            key={entry.items[0]!.id}
+                            count={entry.items.length}
+                            running={entry.items.some((item) => item.state === 'running' || item.state === 'queued' || item.state === 'awaitingApproval')}
+                            forceOpen={containsHit(entry.items)}
+                          >
+                            {entry.items.map((item) => renderSingleItem(item, true))}
+                          </CommandCluster>
+                        );
+                      };
+
                       const shouldWindow =
                         !showAllTranscript && entries.length > TRANSCRIPT_WINDOW_SIZE;
                       const visibleEntries = shouldWindow
@@ -5649,23 +5668,15 @@ export function SuDexPanel({
                             </button>
                           ) : null}
                           {visibleEntries.map((entry) => {
-                            if (entry.type === 'single') {
-                              return renderSingleItem(entry.item);
-                            }
-                            const containsHighlighted = Boolean(
-                              (highlightedItemId &&
-                                entry.items.some((inner) => inner.id === highlightedItemId)) ||
-                                (activeFindHit &&
-                                  entry.items.some((inner) => inner.id === activeFindHit.itemId)),
-                            );
+                            if (entry.type !== 'processGroup') return renderEntry(entry);
                             return (
                               <TurnProcessGroup
                                 key={entry.id}
                                 summaryLabel={entry.summaryLabel}
                                 defaultOpen={entry.defaultOpen}
-                                forceOpen={containsHighlighted}
+                                forceOpen={containsHit(entry.items)}
                               >
-                                {entry.items.map((inner) => renderSingleItem(inner))}
+                                {groupCommandRuns(entry.items).map(renderEntry)}
                               </TurnProcessGroup>
                             );
                           })}

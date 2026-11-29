@@ -25,6 +25,13 @@ async function assertZeroOverflowAndCleanFocus(page: Page, expectNoButtonFocus =
   }
 }
 
+async function openCompletedSteps(page: Page) {
+  await expect(page.getByTestId('sudex-stop-btn')).toHaveCount(0);
+  // Verify approval released focus before the user focuses the disclosure button.
+  await assertZeroOverflowAndCleanFocus(page, true);
+  await page.getByTestId('sudex-turn-process-toggle').last().click();
+}
+
 test('workspace binding, inline Unified Diff approval (ApproveOnce), expandable Action diff, and theme toggle in 1280x800 wide mode', async ({
   page,
 }) => {
@@ -80,11 +87,12 @@ test('workspace binding, inline Unified Diff approval (ApproveOnce), expandable 
   // 4. Click "允许一次" -> collapses into compact single-line receipt, completes turn, leaves zero button focus ring
   await page.getByTestId('sudex-approve-once-btn').click();
   await expect(page.getByTestId('sudex-approval-card')).toHaveCount(0);
+  await openCompletedSteps(page);
   const receipt = page.getByTestId('sudex-approval-receipt');
   await expect(receipt).toBeVisible();
   await expect(receipt).toContainText('已允许执行');
   await expect(page.locator('.sudex-item-assistant')).toContainText('activeFindingsCount === 0');
-  await assertZeroOverflowAndCleanFocus(page, true);
+  await assertZeroOverflowAndCleanFocus(page);
 
   // 5. Expand completed Action rows to inspect Unified Diff and SuKit 0-violation check JSON
   await page.getByText(/已完成 · 修改文件 src\/SessionLatencyHint\.tsx/).click();
@@ -122,10 +130,11 @@ test('360x760 narrow sidebar mode verifies ApproveForThread auto-grant, Reject f
   await assertZeroOverflowAndCleanFocus(page);
 
   await page.getByTestId('sudex-approve-reject-btn').click();
+  await openCompletedSteps(page);
   await expect(page.getByTestId('sudex-approval-receipt')).toContainText('已拒绝');
   await expect(page.getByText(/已取消 · 修改文件 src\/SessionLatencyHint\.tsx/)).toBeVisible();
   await expect(page.locator('.sudex-item-assistant')).toContainText('保持原样未变动');
-  await assertZeroOverflowAndCleanFocus(page, true);
+  await assertZeroOverflowAndCleanFocus(page);
 
   // 2. Test ApproveForThread ("本会话允许") -> subsequent edit in same thread executes without prompting again
   await composer.fill('[coding] 正式重构 SessionLatencyHint');
@@ -134,9 +143,10 @@ test('360x760 narrow sidebar mode verifies ApproveForThread auto-grant, Reject f
   await expect(page.getByTestId('sudex-approval-card')).toBeVisible();
   await page.getByTestId('sudex-approve-thread-btn').click();
 
+  await openCompletedSteps(page);
   await expect(page.getByTestId('sudex-approval-receipt').last()).toContainText('本会话已授权');
   await expect(page.locator('.sudex-item-assistant').last()).toContainText('activeFindingsCount === 0');
-  await assertZeroOverflowAndCleanFocus(page, true);
+  await assertZeroOverflowAndCleanFocus(page);
 
   // Second coding turn in same thread must NOT show another pending approval card
   await composer.fill('[coding] 补充微调 SessionLatencyHint 文案');
@@ -218,10 +228,11 @@ test('interrupting pending Approval via Stop button renders 已取消 receipt, u
   });
 
   await expect(page.getByTestId('sudex-approval-card')).toHaveCount(0);
+  await openCompletedSteps(page);
   await expect(page.getByTestId('sudex-approval-receipt')).toContainText('已允许执行');
   await expect(page.locator('.sudex-item-assistant').last()).toContainText('activeFindingsCount === 0');
   await expect(page.locator('.sudex-banner')).toHaveCount(0);
-  await assertZeroOverflowAndCleanFocus(page, true);
+  await assertZeroOverflowAndCleanFocus(page);
 });
 
 test('inTauri frameless split header starts dragging once synchronously on mousedown and toggles maximize on double-click without conflict', async ({

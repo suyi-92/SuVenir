@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Settings,
   SquarePen,
+  Terminal,
 } from 'lucide-react';
 import {
   Badge,
@@ -149,6 +150,7 @@ function formatApprovalDecisionMeta(decision: ApprovalChoice): {
 
 function ActionItemRow({
   item,
+  compact,
   highlighted,
   undoingItemId,
   canUndo,
@@ -156,6 +158,7 @@ function ActionItemRow({
   onUndoAction,
 }: {
   item: Extract<ConversationItem, { kind: 'action' }>;
+  compact?: boolean;
   highlighted: boolean;
   undoingItemId: string | null;
   canUndo: boolean;
@@ -208,7 +211,7 @@ function ActionItemRow({
     }
   }, [isStreamingCommand, item.outputText]);
 
-  const effectiveOpen = userOpenOverride ?? isStreamingCommand;
+  const effectiveOpen = userOpenOverride ?? (!compact && isStreamingCommand);
   const stateLabel = formatActionStateLabel(item.state);
   const checkSuffix =
     item.toolName === 'sukit_check' &&
@@ -239,7 +242,12 @@ function ActionItemRow({
     >
       <Collapsible
         flush
-        title={actionTitle}
+        title={compact ? (
+          <span className="sudex-command-summary" title={item.targetLabel}>
+            {item.state === 'failed' || (item.exitCode != null && item.exitCode !== 0) ? '命令执行失败 · ' : ''}
+            {item.toolName?.startsWith('command_bg_') ? `${item.verb} ` : ''}{item.targetLabel}
+          </span>
+        ) : actionTitle}
         open={effectiveOpen}
         onOpenChange={(nextOpen) => setUserOpenOverride(nextOpen)}
       >
@@ -302,25 +310,22 @@ function ReasoningDisclosure({
   title,
   text,
   forceOpen = false,
+  streaming,
 }: {
   title: string;
   text: string;
   forceOpen?: boolean;
+  streaming: boolean;
 }) {
-  const [open, setOpen] = React.useState(false);
-  React.useEffect(() => {
-    if (forceOpen) {
-      setOpen(true);
-    }
-  }, [forceOpen]);
-  const effectiveOpen = forceOpen || open;
+  const [manualOpen, setManualOpen] = React.useState<boolean | null>(null);
+  const effectiveOpen = forceOpen || (manualOpen ?? streaming);
   return (
     <div className="sudex-reasoning-wrap" data-testid="sudex-reasoning-block">
       <button
         type="button"
         className="sudex-reasoning-trigger"
         aria-expanded={effectiveOpen}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => setManualOpen(!effectiveOpen)}
       >
         <span>{title}</span>
         <ChevronRight
@@ -332,6 +337,29 @@ function ReasoningDisclosure({
         />
       </button>
       {effectiveOpen ? <div className="sudex-reasoning-text">{text}</div> : null}
+    </div>
+  );
+}
+
+export function CommandCluster({ running, count, forceOpen, children }: {
+  running: boolean;
+  count: number;
+  forceOpen: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = React.useState(false);
+  return (
+    <div data-testid="sudex-command-cluster">
+      <Collapsible
+        flush
+        open={forceOpen || open}
+        onOpenChange={setOpen}
+        title={<span className="sudex-command-heading"><Terminal size={14} aria-hidden="true" />
+          {running ? '正在运行命令…' : `运行了命令 (${count})`}
+        </span>}
+      >
+        {children}
+      </Collapsible>
     </div>
   );
 }
@@ -387,6 +415,7 @@ export function TurnProcessGroup({
 
 export function ConversationItemRow({
   item,
+  compactCommand,
   userTimestampLabel,
   turnDurationSec,
   highlighted,
@@ -418,6 +447,7 @@ export function ConversationItemRow({
   onOpenProviderSettings,
 }: {
   item: ConversationItem;
+  compactCommand?: boolean;
   userTimestampLabel?: string | null;
   turnDurationSec: number | null;
   highlighted: boolean;
@@ -636,6 +666,7 @@ export function ConversationItemRow({
       >
         {hasReasoning ? (
           <ReasoningDisclosure
+            streaming={Boolean(item.streaming && !item.text.trim())}
             title={reasoningTitle}
             text={item.reasoningText ?? ''}
             forceOpen={forceOpenReasoning}
@@ -831,6 +862,7 @@ export function ConversationItemRow({
   if (item.kind === 'action') {
     return (
       <ActionItemRow
+        compact={compactCommand}
         item={item}
         highlighted={highlighted}
         undoingItemId={undoingItemId}
