@@ -79,6 +79,10 @@
     padding: 3px 10px 3px 4px;
   }
 
+  .sk-input-wrap:has(> .sk-input-affix:last-child > :is(.sk-btn[data-icon-only], .sk-icon-btn)) {
+    padding-inline-end: 4px;
+  }
+
   .sk-input {
     flex: 1;
     min-width: 0;

@@ -1,4 +1,15 @@
-use base64::{engine::general_purpose::STANDARD, Engine as _};
+use base64::{
+    alphabet,
+    engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
+    Engine as _,
+};
+
+const LENIENT_BASE64: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new()
+        .with_decode_allow_trailing_bits(true)
+        .with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
 use hmac::{Hmac, Mac};
 use serde::Serialize;
 use sha1::Sha1;
@@ -66,11 +77,35 @@ fn user_files() -> Result<Vec<PathBuf>, String> {
             .map(|path| vec![path])
             .map_err(|error| file_error(&path, "无法定位文件", error));
     }
-    let directory = profile_directory()?.join(".ssh");
-    Ok(vec![
-        directory.join("known_hosts"),
-        directory.join("known_hosts2"),
-    ])
+    let mut files = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push_ssh_dir = |root: PathBuf| {
+        if root.as_os_str().is_empty() {
+            return;
+        }
+        let ssh_dir = root.join(".ssh");
+        for name in ["known_hosts", "known_hosts2"] {
+            let candidate = ssh_dir.join(name);
+            let normalized = if cfg!(windows) {
+                candidate.to_string_lossy().replace('/', "\\").to_ascii_lowercase()
+            } else {
+                candidate.to_string_lossy().into_owned()
+            };
+            if seen.insert(normalized) {
+                files.push(candidate);
+            }
+        }
+    };
+    push_ssh_dir(profile_directory()?);
+    for variable in ["USERPROFILE", "HOME"] {
+        if let Some(value) = std::env::var_os(variable) {
+            let root = PathBuf::from(value);
+            if root.is_absolute() {
+                push_ssh_dir(root);
+            }
+        }
+    }
+    Ok(files)
 }
 
 #[cfg(windows)]
@@ -183,16 +218,19 @@ fn literal(token: &[u8], target: &Target) -> bool {
     let Ok(token) = str::from_utf8(token) else {
         return false;
     };
-    let address = if let Some(token) = token.strip_prefix('[') {
-        let Some((address, port)) = token.split_once("]:") else {
-            return false;
-        };
-        if !port.bytes().all(|byte| byte.is_ascii_digit())
-            || !port.parse::<u16>().is_ok_and(|port| port != 0)
-        {
+    let address = if let Some(inner) = token.strip_prefix('[') {
+        if let Some((address, port)) = inner.split_once("]:") {
+            if !port.bytes().all(|byte| byte.is_ascii_digit())
+                || !port.parse::<u16>().is_ok_and(|port| port != 0)
+            {
+                return false;
+            }
+            address
+        } else if let Some(address) = inner.strip_suffix(']') {
+            address
+        } else {
             return false;
         }
-        address
     } else {
         token
     };
@@ -242,8 +280,8 @@ fn decode_hash(token: &[u8]) -> Option<(Sha1Bytes, Sha1Bytes)> {
     let mut fields = token.strip_prefix(b"|1|")?.split(|byte| *byte == b'|');
     let mut salt = [0; 20];
     let mut digest = [0; 20];
-    if STANDARD.decode_slice(fields.next()?, &mut salt).ok()? != salt.len()
-        || STANDARD.decode_slice(fields.next()?, &mut digest).ok()? != digest.len()
+    if LENIENT_BASE64.decode_slice(fields.next()?, &mut salt).ok()? != salt.len()
+        || LENIENT_BASE64.decode_slice(fields.next()?, &mut digest).ok()? != digest.len()
         || fields.next().is_some()
     {
         return None;
@@ -303,16 +341,20 @@ fn host_field(line: &[u8]) -> Option<(usize, usize)> {
 }
 
 fn valid_key_envelope(kind: &[u8], key: &[u8]) -> bool {
-    let Ok(wire) = STANDARD.decode(key) else {
+    let Ok(wire) = LENIENT_BASE64.decode(key) else {
         return false;
     };
+    let expected_wire_kind: &[u8] = match kind {
+        b"rsa-sha2-256" | b"rsa-sha2-512" => b"ssh-rsa",
+        other => other,
+    };
     // The binary SSH public key begins with its length-prefixed algorithm name.
-    let Ok(length) = u32::try_from(kind.len()) else {
+    let Ok(length) = u32::try_from(expected_wire_kind.len()) else {
         return false;
     };
     wire.starts_with(&length.to_be_bytes())
-        && wire[4..].starts_with(kind)
-        && wire.len() > 4 + kind.len()
+        && wire.get(4..).is_some_and(|rest| rest.starts_with(expected_wire_kind))
+        && wire.len() > 4 + expected_wire_kind.len()
 }
 
 fn filter_records(
@@ -324,9 +366,14 @@ fn filter_records(
 ) -> Result<(Vec<u8>, usize), &'static str> {
     use std::collections::hash_map::Entry;
 
+    let (bom, body) = match original.strip_prefix(b"\xef\xbb\xbf") {
+        Some(rest) => (&b"\xef\xbb\xbf"[..], rest),
+        None => (&b""[..], original),
+    };
     let mut output = Vec::with_capacity(original.len());
+    output.extend_from_slice(bom);
     let mut count = 0;
-    for line in original.split_inclusive(|byte| *byte == b'\n') {
+    for line in body.split_inclusive(|byte| *byte == b'\n') {
         let Some((start, end)) = host_field(line) else {
             output.extend_from_slice(line);
             continue;
@@ -898,5 +945,32 @@ mod tests {
         for invalid in ["", "dev@host.example", "host.example:22", "*.example.com", "a b"] {
             assert_eq!(parse_target(invalid, true).unwrap_err(), INVALID_TARGET);
         }
+    }
+
+    #[test]
+    fn matches_utf8_bom_bracketed_bare_addresses_and_rsa_sha2_envelopes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_hosts");
+        let rsa_wire = [
+            &7u32.to_be_bytes()[..],
+            b"ssh-rsa",
+            &[1, 2, 3, 4],
+        ]
+        .concat();
+        let unpadded_rsa = LENIENT_BASE64.encode(&rsa_wire).trim_end_matches('=').to_owned();
+        let original = format!(
+            "\u{feff}216.36.89.73 {KEY}\r\n\
+             [216.36.89.73] rsa-sha2-512 {unpadded_rsa}\r\n\
+             198.51.100.8 {KEY}\r\n"
+        );
+        fs::write(&path, original.as_bytes()).unwrap();
+        let prepared = plan("216.36.89.73", vec![path.clone()]).unwrap();
+        assert_eq!(prepared.preview.count, 2);
+        let result = apply(prepared, std::slice::from_ref(&path)).unwrap();
+        assert_eq!(result.count, 2);
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            format!("\u{feff}198.51.100.8 {KEY}\r\n").into_bytes()
+        );
     }
 }

@@ -57,6 +57,7 @@ import { multilinePasteConfirmationPreferenceKey, pasteNeedsConfirmation, readMu
   resolveTerminalShortcut, type TerminalAction } from "./terminal-actions";
 import { ConnectionPanel } from "./ConnectionPanel";
 import { ForgetHostDialog, ForgetHostPopover, type ForgetHostTarget } from "./ForgetHostPopover";
+import { parseSshHostKeyConflict } from "./ssh-host-key-conflict";
 import { HostHome } from "./HostHome";
 import { LocalSshMenu, NewSessionMenu, WorkspaceTabs } from "./WorkspaceTabs";
 import { formatQuickTarget, type QuickSshTarget } from "./quick-connection";
@@ -2532,8 +2533,24 @@ function Workbench() {
     (host: Host, entry: HTMLElement | null, action?: "remove") => latestCallbacksRef.current.openHost(host, entry, action),
     [],
   );
-  const handleForgetHost = useCallback((host: Host, entry: HTMLElement | null) => {
-    setForgetHostTarget({ host, entry });
+  const handleForgetHost = useCallback((
+    host: Host,
+    entry: HTMLElement | null,
+    options?: { initialAddress?: string; onReconnect?: () => void },
+  ) => {
+    const current = latestCallbacksRef.current;
+    const conflictSession = current.sessions.find(session =>
+      session.host.id === host.id &&
+      (session.status === "error" || session.status === "disconnected") &&
+      parseSshHostKeyConflict(session.message) !== null,
+    );
+    const conflict = conflictSession ? parseSshHostKeyConflict(conflictSession.message) : null;
+    setForgetHostTarget({
+      host,
+      entry,
+      initialAddress: options?.initialAddress ?? conflict?.target ?? undefined,
+      onReconnect: options?.onReconnect ?? (conflictSession ? () => current.runTerminalAction("reconnect", conflictSession.id) : undefined),
+    });
   }, []);
   const handleCloseForgetHost = useCallback(() => {
     setForgetHostTarget(null);
@@ -2572,6 +2589,15 @@ function Workbench() {
         { id: "split-other", label: local ? "在右侧打开 SSH 会话…" : "在右侧打开本地 PowerShell",
           disabled: horizontalDisabled || modalToolBlocked,
           onSelect: () => local ? latestCallbacksRef.current.chooseHost(tab.sessionId) : latestCallbacksRef.current.openLocalShell(undefined, tab.sessionId) },
+        ...(snapshot.source === "saved-ssh" ? [{
+          id: "edit-host",
+          label: "编辑主机",
+          disabled: modalToolBlocked || !latestCallbacksRef.current.hosts.some(item => item.id === snapshot.host.id),
+          onSelect: () => {
+            const host = latestCallbacksRef.current.hosts.find(item => item.id === snapshot.host.id) ?? snapshot.host;
+            latestCallbacksRef.current.openHost(host, tabButtons.current.get(tab.id) ?? null);
+          },
+        }] : []),
         ...(snapshot.source === "temporary-ssh" ? [{ id: "save-host", label: "保存为主机", onSelect: () => {
           const session = latestCallbacksRef.current.sessions.find(item => item.id === tab.sessionId);
           if (session) void latestCallbacksRef.current.saveTemporaryAsHost(session);
@@ -2581,7 +2607,7 @@ function Workbench() {
       { id: "commands", label: "终端命令", onSelect: () => latestCallbacksRef.current.openTerminalCommands(tabButtons.current.get(tab.id)) },
       { id: "close", label: "关闭标签", onSelect: () => latestCallbacksRef.current.closeTab(tab.id) },
     ];
-  }, [sessionManager, workspace.tabs, stageSize.width, stageSize.height, modalToolBlocked, persistedSessionsKey]);
+  }, [sessionManager, workspace.tabs, stageSize.width, stageSize.height, modalToolBlocked, persistedSessionsKey, hosts]);
   const newSessionAction = useMemo(
     () => (
       <NewSessionMenu
@@ -2823,7 +2849,7 @@ function Workbench() {
           tools={toolManager} configRevision={sshEnvironment?.configRevision}
           request={toolRequests.forward} blocked={modalToolBlocked} onPresented={handleToolPresented}
           hostMessage={handleForwardHostMessage} onScan={handleScanSsh} />
-        {sidebar && !filesWorkspaceActive && <SidebarResizeHandle key={sidebar} panelId={sidebar === "hosts" ? "connection-panel" : sidebar + "-panel"}
+        {sidebar && !filesWorkspaceActive && <SidebarResizeHandle panelId={sidebar === "hosts" ? "connection-panel" : sidebar + "-panel"}
           onResizingChange={resizing => sessionManager.setResizing(resizing, "sidebar")} />}
         <div className="workspace-content" hidden={filesWorkspaceActive}>
           {(active || automationRunning) && <header className="workspace-topbar" data-automation-running={automationRunning || undefined}>
@@ -2958,9 +2984,10 @@ function Workbench() {
                           const restored = session.attempt < 0;
                           const local = session.source === "local-powershell";
                           const hostIssue = session.source === "saved-ssh" && disconnected ? missingHostMessage(session.host.id) : "";
+                          const hostKeyConflict = disconnected && !local && !restored ? parseSshHostKeyConflict(session.message) : null;
                           const connectionStatus = restored ? (local ? "等待启动" : "等待连接") : sessionStatusLabel(session);
                           const connectionDescription = disconnected
-                            ? hostIssue || (restored ? "工作区已恢复" : session.message || "输出已保留")
+                            ? hostIssue || (restored ? "工作区已恢复" : hostKeyConflict?.summary || session.message || "输出已保留")
                             : local ? (session.shellVersion ? `${session.shellVersion.startsWith("5.") ? "Windows PowerShell" : "PowerShell"} ${session.shellVersion}` : session.message)
                               : terminalEndpoint(session.host, session.effectiveConfig).label;
                           connectionStatusView = (
@@ -2973,6 +3000,19 @@ function Workbench() {
                               <p role="status">{connectionDescription}</p>
                               {disconnected && (
                                 <div className="disconnected-actions">
+                                  {desktop && !local && hostKeyConflict && !hostIssue && (
+                                    <Button
+                                      size="sm"
+                                      variant="secondary"
+                                      disabled={workbenchControlsDisabled}
+                                      onClick={event => handleForgetHost(session.host, event.currentTarget, {
+                                        initialAddress: hostKeyConflict.target ?? session.host.address,
+                                        onReconnect: () => runTerminalAction("reconnect", session.id),
+                                      })}
+                                    >
+                                      清除旧指纹
+                                    </Button>
+                                  )}
                                   <Button
                                     size="sm"
                                     icon="refresh"

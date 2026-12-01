@@ -341,7 +341,7 @@ for (const scale of [1, 1.5]) {
       await expect(top.getByRole("button",{name:/命令片段|上下分屏|左右分屏|更多终端操作/})).toHaveCount(0);
       await page.screenshot({path:testInfo.outputPath("terminal-tabs.png")});
       await firstTab.press("Shift+F10");
-      await expect(page.getByRole("menuitem")).toHaveText(["另开会话","左右分屏","上下分屏","在右侧打开本地 PowerShell","重连","终端命令","关闭标签"]);
+      await expect(page.getByRole("menuitem")).toHaveText(["另开会话","左右分屏","上下分屏","在右侧打开本地 PowerShell","编辑主机","重连","终端命令","关闭标签"]);
       await page.getByRole("menuitem",{name:"终端命令"}).press("Enter");
       const search=page.getByRole("combobox",{name:"搜索终端命令"});
       await expect(search).toBeFocused();

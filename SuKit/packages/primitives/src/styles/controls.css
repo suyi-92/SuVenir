@@ -220,6 +220,17 @@
     text-overflow: ellipsis;
   }
 
+  .sk-btn-label > svg:only-child {
+    display: block;
+  }
+
+  .sk-btn[data-icon-only] > .sk-btn-label {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+  }
+
   .sk-btn[data-treatment="text"] {
     height: auto;
     min-height: var(--sk-h-xs);

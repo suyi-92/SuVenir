@@ -406,3 +406,87 @@ test("switching theme mode repeatedly inside settings dialog keeps the dialog op
   await settings.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(settings).toBeHidden();
 });
+
+test("host key conflict status bar clears offending fingerprint and reconnects, sidebars share one width, and tab menu edits host", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const targetHost = {
+    id: "shandun",
+    name: "ShanDun-US-9929-GTT",
+    address: "216.36.89.73",
+    port: 22,
+    user: "root",
+    group: "VPS",
+    note: "",
+  };
+  await installSshMock(page);
+  await page.addInitScript(item => localStorage.setItem("suterm.hosts.v1", JSON.stringify([item])), targetHost);
+  await page.goto("/");
+  await page.evaluate(() => {
+    const runtime = (window as any).__TAURI_INTERNALS__;
+    const original = runtime.invoke;
+    let remaining = 1;
+    runtime.invoke = async (command: string, args: Record<string, unknown>) => {
+      if (command === "ssh_known_hosts_preview") {
+        return { ip: String(args.ip), count: remaining, revision: "rev-conflict-1" };
+      }
+      if (command === "ssh_known_hosts_forget") {
+        const deleted = remaining;
+        remaining = 0;
+        return { count: deleted, errors: [] };
+      }
+      return original(command, args);
+    };
+  });
+
+  const rail = page.getByRole("navigation", { name: "活动栏", exact: true });
+  const connectionPanel = page.getByRole("complementary", { name: "连接面板", exact: true });
+  const initialWidth = Math.round((await connectionPanel.boundingBox())!.width);
+
+  await page.getByRole("separator", { name: "调整侧栏宽度", exact: true }).focus();
+  await page.keyboard.press("ArrowRight");
+  const resizedWidth = initialWidth + 16;
+  await expect.poll(async () => Math.round((await connectionPanel.boundingBox())!.width)).toBe(resizedWidth);
+  expect(await page.evaluate(() => localStorage.getItem("suterm.sidebar-width.v1"))).toBe(String(resizedWidth));
+
+  for (const label of ["常用指令", "Linux 主机监控", "端口转发"] as const) {
+    await rail.getByRole("button", { name: label, exact: true }).click();
+    const panel = page.locator(".workbench-body > aside:visible");
+    await expect.poll(async () => Math.round((await panel.boundingBox())!.width)).toBe(resizedWidth);
+  }
+
+  await rail.getByRole("button", { name: "主机", exact: true }).click();
+  await expect.poll(async () => Math.round((await connectionPanel.boundingBox())!.width)).toBe(resizedWidth);
+
+  await hostRowConnect(page.getByRole("article", { name: "ShanDun-US-9929-GTT" })).click();
+  const firstBackendId = await activeBackendId(page);
+  await emitSsh(page, firstBackendId, {
+    type: "status",
+    status: "error",
+    message: "SSH transport 已断开: @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@ @ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @ @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@ Offending ED25519 key in C:\\\\Users\\\\suyi/.ssh/known_hosts:273 Host key for 216.36.89.73 has changed and you have requested strict checking. Host key verification failed.",
+  });
+
+  const statusOverlay = page.locator('.session-pane[data-primary="true"] .terminal-connection-status');
+  await expect(statusOverlay).toContainText("远端主机密钥已变更（known_hosts:273 指纹冲突），请核实后清除旧指纹再重连");
+  await expect(statusOverlay).not.toContainText("@@@@@@");
+
+  await statusOverlay.getByRole("button", { name: "清除旧指纹", exact: true }).click();
+  const forgetDialog = page.getByRole("dialog", { name: "忘记主机", exact: true });
+  await expect(forgetDialog).toBeVisible();
+  await expect(forgetDialog.getByText("找到 216.36.89.73 的 1 条主机指纹记录，确认后将清除。", { exact: true })).toBeVisible();
+  await forgetDialog.getByRole("button", { name: "忘记所有端口", exact: true }).click();
+  await expect(forgetDialog.getByText("216.36.89.73 · 已清除 1 条主机指纹记录。", { exact: true })).toBeVisible();
+  await forgetDialog.getByRole("button", { name: "重新连接", exact: true }).click();
+  await expect(forgetDialog).toBeHidden();
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);
+
+  await rail.getByRole("button", { name: "文件", exact: true }).click();
+  const sftpPanel = page.locator("#sftp-panel");
+  await expect.poll(async () => Math.round((await sftpPanel.boundingBox())!.width)).toBe(resizedWidth);
+
+  const tabButton = page.getByRole("button", { name: "切换到 ShanDun-US-9929-GTT 会话 1", exact: true });
+  await tabButton.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "编辑主机", exact: true }).click();
+  const editDialog = page.getByRole("dialog", { name: "编辑主机", exact: true });
+  await expect(editDialog).toBeVisible();
+  await expect(editDialog.getByRole("textbox", { name: "连接名称", exact: true })).toHaveValue("ShanDun-US-9929-GTT");
+});

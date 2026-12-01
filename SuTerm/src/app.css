@@ -118,7 +118,7 @@ body:has(.workbench) {
   --app-selected: var(--sk-bg-selected);
 }
 .workbench {
-  --sidebar-default: clamp(180px, calc(32vw - 115px), 260px);
+  --sidebar-default: clamp(180px, calc(24vw - 24px), 268px);
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -126,12 +126,6 @@ body:has(.workbench) {
   overflow: hidden;
   color: var(--app-text);
   background: var(--app-canvas);
-}
-.workbench[data-sidebar="commands"] {
-  --sidebar-default: clamp(236px, 22vw, 272px);
-}
-.workbench:is([data-sidebar="sftp"], [data-sidebar="monitor"], [data-sidebar="forward"]) {
-  --sidebar-default: clamp(284px, 24vw, 336px);
 }
 .skip-link {
   position: fixed;

@@ -18,6 +18,8 @@ interface Result {
 export interface ForgetHostTarget {
   host: Host;
   entry: HTMLElement | null;
+  initialAddress?: string;
+  onReconnect?(): void;
 }
 
 const label = "忘记主机";
@@ -240,7 +242,7 @@ export function ForgetHostDialog({ target, blocked, onClose }: {
       return;
     }
     returnEntry.current = target.entry;
-    const initial = target.host.address.trim();
+    const initial = (target.initialAddress ?? target.host.address).trim();
     setAddress(initial);
     setPreview(null);
     setResult(null);
@@ -253,6 +255,17 @@ export function ForgetHostDialog({ target, blocked, onClose }: {
   const description = host
     ? host.name === host.address ? host.address : `${host.name} · ${host.address}`
     : undefined;
+  const canReconnect = Boolean(
+    target?.onReconnect && !busy && ((result && !result.errors.length) || (preview && preview.count === 0)),
+  );
+
+  function reconnectFromDialog() {
+    const callback = target?.onReconnect;
+    if (!callback || operation?.kind === "forget") return;
+    returnEntry.current = null;
+    onClose();
+    callback();
+  }
 
   return <Dialog
     open={open}
@@ -263,6 +276,7 @@ export function ForgetHostDialog({ target, blocked, onClose }: {
     dismissOnOutsidePointer={operation?.kind !== "forget"}
     footer={<>
       <Button type="button" variant="secondary" disabled={operation?.kind === "forget"} onClick={closeDialog}>关闭</Button>
+      {canReconnect && <Button type="button" icon="refresh" onClick={reconnectFromDialog}>重新连接</Button>}
       {!!preview?.count && <ActionButton key={preview.revision} action="delete" type="button" label="忘记所有端口"
         loading={operation?.kind === "forget"} disabled={busy} onClick={() => void runForget()} />}
     </>}

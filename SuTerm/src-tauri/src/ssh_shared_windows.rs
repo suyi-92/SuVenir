@@ -838,10 +838,23 @@ fn spawn_transport(host: &SshHost, identity: Option<&std::path::Path>, connectio
         users: Mutex::new(HashMap::new()), prompt: Mutex::new(None), prompt_ready: Condvar::new(), password_auth: Mutex::new(PasswordAuth::default()), alive: AtomicBool::new(true), closing: AtomicBool::new(false), connected: AtomicBool::new(false), authenticated: AtomicBool::new(false), suspect_since: Mutex::new(None), next_channel: AtomicU32::new(1), diagnostics: Mutex::new(Vec::new()), effective_config: Mutex::new(Default::default()), proxy_configs: Mutex::new(Vec::new()), security_context_generation: AtomicU64::new(0), cached_security_context: Mutex::new(None), security_sources: Mutex::new(Vec::new()), scoped_revision, local_proxy, direct_route: host.direct_route(), runtime_bundle,
     });
     let mut startup = TransportStartup(Some(transport.clone()));
+    fn append_diagnostic(diagnostics: &Mutex<Vec<u8>>, error: &str) {
+        if error.is_empty() { return; }
+        if let Ok(mut output) = diagnostics.lock() {
+            if !output.is_empty() && !output.ends_with(b"\n") {
+                output.push(b'\n');
+            }
+            output.extend_from_slice(error.as_bytes());
+            if output.len() > 16384 {
+                let overflow = output.len() - 16384;
+                output.drain(..overflow);
+            }
+        }
+    }
     let reader_transport = transport.clone();
     thread::Builder::new().name("suterm-broker-control".into()).spawn(move || {
         let result = controller.connect(pid, || !reader_transport.alive.load(Ordering::Acquire)).and_then(|_| events.connect(pid, || !reader_transport.alive.load(Ordering::Acquire))).and_then(|_| { reader_transport.connected.store(true, Ordering::Release); receive(&reader_transport, &events) });
-        if let Err(error) = result { if let Ok(mut diagnostics) = reader_transport.diagnostics.lock() { diagnostics.extend_from_slice(error.as_bytes()); } }
+        if let Err(error) = result { append_diagnostic(&reader_transport.diagnostics, &error); }
         reader_transport.stop();
     }).map_err(|e| e.to_string())?;
 
@@ -852,7 +865,7 @@ fn spawn_transport(host: &SshHost, identity: Option<&std::path::Path>, connectio
             source_transport.try_authenticated()?;
             receive_sources(&source_transport, &sources)
         });
-        if let Err(error) = result { if let Ok(mut diagnostics) = source_transport.diagnostics.lock() { diagnostics.extend_from_slice(error.as_bytes()); } }
+        if let Err(error) = result { append_diagnostic(&source_transport.diagnostics, &error); }
         source_transport.stop();
     }).map_err(|e| e.to_string())?;
     let output_transport = transport.clone();
@@ -885,7 +898,12 @@ fn receive(transport: &Arc<Transport>, controller: &pipe::Pipe) -> Result<(), St
     let mut config_pending = String::new();
     let mut config_bytes = 0usize;
     loop {
-        let mut length = [0u8; 4]; reader.read_exact(&mut length).map_err(|e| e.to_string())?;
+        let mut length = [0u8; 4];
+        match reader.read_exact(&mut length) {
+            Ok(()) => {}
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::BrokenPipe) => return Ok(()),
+            Err(error) => return Err(error.to_string()),
+        }
         let length = u32::from_be_bytes(length) as usize;
         if !(148..=65536).contains(&length) { return Err("SSH broker 事件长度无效".into()); }
         let mut bytes = vec![0; length]; reader.read_exact(&mut bytes).map_err(|e| e.to_string())?;
@@ -979,8 +997,12 @@ fn receive_sources(transport: &Arc<Transport>, sources: &pipe::Pipe) -> Result<(
     let mut bytes = vec![0u8; 65536];
     let mut total = 0usize;
     loop {
-        let length = reader.read(&mut bytes).map_err(|e| e.to_string())?;
-        if length == 0 { return Err("SSH 跳板来源管道已断开".into()); }
+        let length = match reader.read(&mut bytes) {
+            Ok(0) => return Ok(()),
+            Ok(length) => length,
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => return Ok(()),
+            Err(error) => return Err(error.to_string()),
+        };
         total += length;
         if length < 152 || total > 8 * 1024 * 1024 { return Err("SSH 跳板来源报告超过协议预算".into()); }
         let u32_at = |offset| u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap());

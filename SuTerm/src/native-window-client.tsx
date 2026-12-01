@@ -518,7 +518,7 @@ function AuthenticationView({ node, context, path }: { node: NativeWireElement; 
       aria-label={shared ? "OpenSSH 提示" : undefined}>{promptText}</pre>
     <form id="native-tool-authentication" onSubmit={event => void submit(event)}>
       <TextField label="认证响应" type={hostKeyConfirmation || visible ? "text" : "password"} value={response} autoComplete="off" disabled={pending} onChange={event => setResponse(event.target.value)}
-        trailing={shared && !hostKeyConfirmation && <Button type="button" size="sm" variant="ghost" disabled={pending} aria-label={revealLabel} title={revealLabel} aria-pressed={visible} onClick={toggleVisibility}>
+        trailing={shared && !hostKeyConfirmation && <Button type="button" size="sm" variant="ghost" data-icon-only="" disabled={pending} aria-label={revealLabel} title={revealLabel} aria-pressed={visible} onClick={toggleVisibility}>
           {visible ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
         </Button>} />
       {canRemember && <Checkbox label="记住密码" description="保存在 Windows 凭据管理器" checked={remember} disabled={pending}

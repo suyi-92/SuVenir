@@ -1,13 +1,36 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 
 const preference = "suterm.sidebar-width.v1";
+const legacyPanelPreferences = [
+  `${preference}.connection-panel`,
+  `${preference}.commands-panel`,
+  `${preference}.sftp-panel`,
+  `${preference}.monitor-panel`,
+  `${preference}.forward-panel`,
+];
 const minimum = 180;
 const maximum = 840;
 const mainReserve = 320;
 
+function readSavedWidth(): number | null {
+  const shared = localStorage.getItem(preference);
+  if (shared !== null) {
+    if (shared === "default") return null;
+    const parsed = Number(shared);
+    return Number.isInteger(parsed) && parsed >= minimum && parsed <= maximum ? parsed : null;
+  }
+  for (const key of legacyPanelPreferences) {
+    const legacy = localStorage.getItem(key);
+    if (legacy === null) continue;
+    if (legacy === "default") return null;
+    const parsed = Number(legacy);
+    if (Number.isInteger(parsed) && parsed >= minimum && parsed <= maximum) return parsed;
+  }
+  return null;
+}
+
 export function SidebarResizeHandle({ panelId, onResizingChange }: { panelId: string; onResizingChange(resizing: boolean): void }) {
   const handle = useRef<HTMLDivElement>(null);
-  const panelPreference = `${preference}.${panelId}`;
   const resizing = useRef(onResizingChange);
   resizing.current = onResizingChange;
   const drag = useRef<{ pointer: number; x: number; start: number; previous: string } | null>(null);
@@ -29,8 +52,8 @@ export function SidebarResizeHandle({ panelId, onResizingChange }: { panelId: st
     const panel = document.getElementById(panelId);
     if (!parent || !panel) return;
     try {
-      const saved = Number(localStorage.getItem(panelPreference) ?? localStorage.getItem(preference));
-      if (Number.isInteger(saved) && saved >= minimum && saved <= maximum)
+      const saved = readSavedWidth();
+      if (saved !== null)
         parent.style.setProperty("--sidebar-preferred", saved + "px");
       else parent.style.removeProperty("--sidebar-preferred");
     } catch { /* Width can still be adjusted for this window. */ }
@@ -61,7 +84,7 @@ export function SidebarResizeHandle({ panelId, onResizingChange }: { panelId: st
       }
       delete parent.dataset.sidebarResizing;
     };
-  }, [panelId, panelPreference]);
+  }, [panelId]);
 
   function setWidth(value: number) {
     const width = Math.round(Math.min(range.max, Math.max(minimum, value)));
@@ -71,7 +94,7 @@ export function SidebarResizeHandle({ panelId, onResizingChange }: { panelId: st
 
   function save(width: number | null) {
     try {
-      localStorage.setItem(panelPreference, width === null ? "default" : String(width));
+      localStorage.setItem(preference, width === null ? "default" : String(width));
     } catch { /* The current width remains usable without storage. */ }
   }
 
