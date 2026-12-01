@@ -272,6 +272,8 @@ function WorkbenchInner() {
   const editorMdRef = React.useRef<MarkdownEditorHandle | null>(null);
   const calAgendaRef = React.useRef<HTMLDivElement | null>(null);
   const editingDraftRef = React.useRef<{ id: string; title: string; content: string; dirty: boolean } | null>(null);
+  const inFlightSaveCountRef = React.useRef(0);
+  const latestLoadReqRef = React.useRef(0);
   const ephemeralIdsRef = React.useRef<Set<string>>(new Set());
   const prevSelectedIdRef = React.useRef<string | null>(null);
   const saveTimerRef = React.useRef<number | null>(null);
@@ -304,8 +306,10 @@ function WorkbenchInner() {
   }, [section]);
 
   const refreshSnapshot = React.useCallback(async () => {
+    const reqId = ++latestLoadReqRef.current;
     try {
       const next = await client.snapshot();
+      if (reqId !== latestLoadReqRef.current) return;
       setSnapshot(next);
       setSelectedId((prev) => {
         if (prev && next.items.some((it) => it.id === prev)) return prev;
@@ -433,16 +437,31 @@ function WorkbenchInner() {
         cur.dirty = false;
         return;
       }
+      const targetId = cur.id;
+      const sentTitle = cur.title;
+      const sentContent = cur.content;
       cur.dirty = false;
+      inFlightSaveCountRef.current += 1;
       try {
-        await client.updateItem({
-          id: cur.id,
-          title: cur.title,
-          contentMd: cur.content,
+        const saved = await client.updateItem({
+          id: targetId,
+          title: sentTitle,
+          contentMd: sentContent,
           originWindowId: ORIGIN_MAIN,
         });
+        latestLoadReqRef.current += 1;
+        setSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                items: prev.items.map((it) => (it.id === saved.id ? saved : it)),
+              }
+            : prev,
+        );
       } catch {
         // Ignore transient write errors
+      } finally {
+        inFlightSaveCountRef.current = Math.max(0, inFlightSaveCountRef.current - 1);
       }
     }
   }, [client]);
@@ -474,7 +493,7 @@ function WorkbenchInner() {
         title: selectedItem.title,
         content: selectedItem.contentMd,
       });
-    } else if (!editingDraftRef.current.dirty) {
+    } else if (!editingDraftRef.current.dirty && inFlightSaveCountRef.current === 0) {
       // Keep clean local draft synced with external updates (e.g. card checkbox toggles)
       if (
         editingDraftRef.current.title !== selectedItem.title ||
@@ -509,21 +528,45 @@ function WorkbenchInner() {
         return;
       }
       editingDraftRef.current = { id: itemId, title, content: contentMd, dirty: false };
+      inFlightSaveCountRef.current += 1;
       try {
-        await client.updateItem({ id: itemId, title, contentMd, originWindowId: ORIGIN_MAIN });
+        const saved = await client.updateItem({ id: itemId, title, contentMd, originWindowId: ORIGIN_MAIN });
+        latestLoadReqRef.current += 1;
+        setSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                items: prev.items.map((it) => (it.id === saved.id ? saved : it)),
+              }
+            : prev,
+        );
       } catch {
         // Ignore transient write errors
+      } finally {
+        inFlightSaveCountRef.current = Math.max(0, inFlightSaveCountRef.current - 1);
       }
     },
     [client],
   );
 
-  const scheduleDraftSave = (itemId: string, nextTitle: string, nextContent: string) => {
+  const scheduleDraftSave = (
+    itemId: string,
+    nextTitle: string,
+    nextContent: string,
+    immediate = false,
+  ) => {
     if (nextTitle.trim() || nextContent.trim()) {
       ephemeralIdsRef.current.delete(itemId);
     }
     editingDraftRef.current = { id: itemId, title: nextTitle, content: nextContent, dirty: true };
-    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (immediate) {
+      void flushPendingDraft();
+      return;
+    }
     saveTimerRef.current = window.setTimeout(() => {
       void flushPendingDraft();
     }, 240);
@@ -2713,7 +2756,7 @@ function WorkbenchInner() {
                           ? '无正文内容'
                           : '随手记录灵感与待办… 支持 - 列表、[] 待办、# 标题、**加粗** 与粘贴截图'
                       }
-                      onChange={(next) => {
+                      onChange={(next, immediate) => {
                         if (isTrashedSelected) return;
                         const curTitle =
                           editingDraftRef.current?.id === selectedItem.id
@@ -2724,7 +2767,7 @@ function WorkbenchInner() {
                           title: curTitle,
                           content: next,
                         });
-                        scheduleDraftSave(selectedItem.id, curTitle, next);
+                        scheduleDraftSave(selectedItem.id, curTitle, next, immediate);
                       }}
                       onBlur={(latest) => {
                         if (isTrashedSelected) return;

@@ -1,5 +1,8 @@
 use sumemo_protocol::PinLayer;
 
+/// System-wide per-session mutex name preventing duplicate `sumemo.exe` instances across any launch path.
+pub const DEFAULT_SINGLE_INSTANCE_MUTEX: &str = "Local\\com.suvenir.sumemo.single-instance.v1";
+
 /// Clamp a sticky window top-left coordinate into a visible monitor work area.
 pub fn clamp_rect_to_work_area(
     x: i32,
@@ -21,27 +24,191 @@ mod imp {
     use super::*;
     use std::ffi::c_void;
     use std::thread;
-    use windows::core::w;
-    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, WPARAM};
+    use std::time::Duration;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, SetLastError, COLORREF, ERROR_ALREADY_EXISTS, HANDLE, HWND,
+        LPARAM, LRESULT, POINT, WIN32_ERROR, WPARAM,
+    };
     use windows::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
     };
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
         MOD_SHIFT, VK_LBUTTON,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetCursorPos, GetMessageW, GetWindowLongPtrW, SendMessageTimeoutW,
-        SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_BOTTOM,
+        AllowSetForegroundWindow, BringWindowToTop, CreateWindowExW, DefWindowProcW,
+        DispatchMessageW, FindWindowExW, FindWindowW, GetCursorPos, GetMessageW, GetWindowLongPtrW,
+        GetWindowThreadProcessId, IsIconic, PostMessageW, RegisterClassW, SendMessageTimeoutW,
+        SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
+        ShowWindow, TranslateMessage, ASFW_ANY, GWL_EXSTYLE, HWND_BOTTOM, HWND_MESSAGE,
         HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MSG, SMTO_NORMAL, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_HOTKEY, WS_EX_APPWINDOW, WS_EX_LAYERED,
-        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE,
+        WM_APP, WM_HOTKEY, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+        WS_EX_TRANSPARENT,
     };
 
     const HOTKEY_NEW_STICKY: i32 = 1001;
     const HOTKEY_TOGGLE_MAIN: i32 = 1002;
     const VK_M: u32 = 0x4D;
     const VK_N: u32 = 0x4E;
+    const WM_SUMEMO_ACTIVATE: u32 = WM_APP + 0x51;
+
+    /// RAII kernel handle holding the single-instance named mutex for the lifetime of `sumemo.exe`.
+    pub struct SingleInstanceGuard {
+        handle: isize,
+    }
+
+    impl Drop for SingleInstanceGuard {
+        fn drop(&mut self) {
+            if self.handle != 0 {
+                unsafe {
+                    let _ = CloseHandle(HANDLE(self.handle as *mut c_void));
+                }
+                self.handle = 0;
+            }
+        }
+    }
+
+    pub enum SingleInstanceAcquisition {
+        Primary(SingleInstanceGuard),
+        SecondaryAlreadyRunning,
+    }
+
+    pub fn try_acquire_single_instance(mutex_name: &str) -> SingleInstanceAcquisition {
+        let mut wide: Vec<u16> = mutex_name.encode_utf16().collect();
+        wide.push(0);
+        unsafe {
+            SetLastError(WIN32_ERROR(0));
+            match CreateMutexW(None, false, PCWSTR::from_raw(wide.as_ptr())) {
+                Ok(handle) => {
+                    if GetLastError() == ERROR_ALREADY_EXISTS {
+                        let _ = CloseHandle(handle);
+                        SingleInstanceAcquisition::SecondaryAlreadyRunning
+                    } else {
+                        SingleInstanceAcquisition::Primary(SingleInstanceGuard {
+                            handle: handle.0 as isize,
+                        })
+                    }
+                }
+                Err(_) => {
+                    // Fail-open only if kernel object creation itself errors unexpectedly
+                    SingleInstanceAcquisition::Primary(SingleInstanceGuard { handle: 0 })
+                }
+            }
+        }
+    }
+
+    extern "system" fn single_instance_ipc_wndproc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    /// Spawns a lightweight hidden `HWND_MESSAGE` receiver so secondary `sumemo.exe` launches
+    /// immediately wake and focus the existing running instance instead of spawning duplicates.
+    pub fn start_single_instance_listener<F>(on_activate: F)
+    where
+        F: Fn() + Send + 'static,
+    {
+        let _ = thread::Builder::new()
+            .name("sumemo-single-instance".to_string())
+            .spawn(move || unsafe {
+                let hinstance = GetModuleHandleW(None).unwrap_or_default();
+                let class_name = w!("SuMemoSingleInstanceIPC_v1");
+                let wc = WNDCLASSW {
+                    lpfnWndProc: Some(single_instance_ipc_wndproc),
+                    hInstance: hinstance.into(),
+                    lpszClassName: class_name,
+                    ..Default::default()
+                };
+                let _ = RegisterClassW(&wc);
+                let Ok(hwnd) = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    class_name,
+                    w!("SuMemoSingleInstanceHost"),
+                    WINDOW_STYLE(0),
+                    0,
+                    0,
+                    0,
+                    0,
+                    Some(HWND_MESSAGE),
+                    None,
+                    Some(hinstance.into()),
+                    None,
+                ) else {
+                    return;
+                };
+                let _ = hwnd;
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    if msg.message == WM_SUMEMO_ACTIVATE {
+                        on_activate();
+                    } else {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+            });
+    }
+
+    /// Transfers foreground activation rights to the running `sumemo.exe` instance and posts
+    /// `WM_SUMEMO_ACTIVATE` to bring its main workbench window out of the tray or background.
+    pub fn notify_existing_instance() -> bool {
+        unsafe {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            for _ in 0..15 {
+                if let Ok(ipc_hwnd) = FindWindowExW(
+                    Some(HWND_MESSAGE),
+                    None,
+                    w!("SuMemoSingleInstanceIPC_v1"),
+                    w!("SuMemoSingleInstanceHost"),
+                ) {
+                    if !ipc_hwnd.0.is_null() {
+                        let mut primary_pid = 0u32;
+                        let _ = GetWindowThreadProcessId(ipc_hwnd, Some(&mut primary_pid));
+                        if primary_pid != 0 {
+                            let _ = AllowSetForegroundWindow(primary_pid);
+                        }
+                        if PostMessageW(
+                            Some(ipc_hwnd),
+                            WM_SUMEMO_ACTIVATE,
+                            WPARAM(0),
+                            LPARAM(0),
+                        )
+                        .is_ok()
+                        {
+                            return true;
+                        }
+                    }
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+            false
+        }
+    }
+
+    pub fn bring_hwnd_to_foreground(hwnd_raw: isize) {
+        if hwnd_raw == 0 {
+            return;
+        }
+        let hwnd = hwnd_from_raw(hwnd_raw);
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            } else {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
 
     fn hwnd_from_raw(raw: isize) -> HWND {
         HWND(raw as *mut c_void)
@@ -242,6 +409,29 @@ mod imp {
 mod imp {
     use super::*;
 
+    pub struct SingleInstanceGuard;
+
+    pub enum SingleInstanceAcquisition {
+        Primary(SingleInstanceGuard),
+        SecondaryAlreadyRunning,
+    }
+
+    pub fn try_acquire_single_instance(_mutex_name: &str) -> SingleInstanceAcquisition {
+        SingleInstanceAcquisition::Primary(SingleInstanceGuard)
+    }
+
+    pub fn start_single_instance_listener<F>(_on_activate: F)
+    where
+        F: Fn() + Send + 'static,
+    {
+    }
+
+    pub fn notify_existing_instance() -> bool {
+        false
+    }
+
+    pub fn bring_hwnd_to_foreground(_hwnd_raw: isize) {}
+
     pub fn apply_pin_layer(_hwnd_raw: isize, _layer: PinLayer) -> Result<(), String> {
         Ok(())
     }
@@ -267,8 +457,10 @@ mod imp {
 }
 
 pub use imp::{
-    apply_click_through, apply_pin_layer, apply_window_opacity, cursor_screen_pos_and_lbutton,
-    start_global_hotkeys,
+    apply_click_through, apply_pin_layer, apply_window_opacity, bring_hwnd_to_foreground,
+    cursor_screen_pos_and_lbutton, notify_existing_instance, start_global_hotkeys,
+    start_single_instance_listener, try_acquire_single_instance, SingleInstanceAcquisition,
+    SingleInstanceGuard,
 };
 
 #[cfg(test)]
@@ -282,5 +474,38 @@ mod tests {
 
         let (x2, y2) = clamp_rect_to_work_area(200, 150, 320, 360, 0, 0, 1920, 1040);
         assert_eq!((x2, y2), (200, 150));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn single_instance_mutex_blocks_duplicate_and_releases_on_drop() {
+        let unique_name = format!(
+            "Local\\com.suvenir.sumemo.test.single_instance.{}",
+            std::process::id()
+        );
+        let first = match try_acquire_single_instance(&unique_name) {
+            SingleInstanceAcquisition::Primary(guard) => guard,
+            SingleInstanceAcquisition::SecondaryAlreadyRunning => {
+                panic!("first acquisition must succeed as primary")
+            }
+        };
+
+        assert!(
+            matches!(
+                try_acquire_single_instance(&unique_name),
+                SingleInstanceAcquisition::SecondaryAlreadyRunning
+            ),
+            "second acquisition while guard is alive must report SecondaryAlreadyRunning"
+        );
+
+        drop(first);
+
+        assert!(
+            matches!(
+                try_acquire_single_instance(&unique_name),
+                SingleInstanceAcquisition::Primary(_)
+            ),
+            "dropping Primary guard must release OS mutex immediately"
+        );
     }
 }

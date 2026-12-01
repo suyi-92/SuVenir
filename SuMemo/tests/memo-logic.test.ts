@@ -18,7 +18,12 @@ import {
   searchItemsLocal,
   toggleChecklistLineAt,
 } from '../src/lib/memoLogic.ts';
-import { docToMarkdown, markdownToDoc, stripInlineMarkdown } from '../src/lib/markdownCodec.ts';
+import {
+  docToMarkdown,
+  isTaskCheckboxToggleOnly,
+  markdownToDoc,
+  stripInlineMarkdown,
+} from '../src/lib/markdownCodec.ts';
 import {
   EDITABLE_TEXT_SELECTOR,
   shouldAllowNativeEditingContextMenu,
@@ -338,5 +343,31 @@ test('guards desktop contextmenu so only editable text surfaces keep native edit
   assert.equal(shouldAllowNativeEditingContextMenu(makeTarget(false, false)), false);
   assert.equal(shouldAllowNativeEditingContextMenu(null), false);
 });
+
+test('detects task checkbox check and uncheck transitions for immediate persistence', () => {
+  const checkedMd = [
+    '- [x] 对齐郭永杰的四种点选细化方式',
+    '- [ ] 解决罗婷的 `2-1-2.su` 螺旋天线初始网格问题',
+    '- [ ] EModel 新建、释放内存、删除，ACIS 初始化、终止',
+  ].join('\n');
+  const uncheckedMd = [
+    '- [ ] 对齐郭永杰的四种点选细化方式',
+    '- [ ] 解决罗婷的 `2-1-2.su` 螺旋天线初始网格问题',
+    '- [ ] EModel 新建、释放内存、删除，ACIS 初始化、终止',
+  ].join('\n');
+
+  assert.equal(isTaskCheckboxToggleOnly(checkedMd, uncheckedMd), true);
+  assert.equal(isTaskCheckboxToggleOnly(uncheckedMd, checkedMd), true);
+  assert.equal(isTaskCheckboxToggleOnly(uncheckedMd, uncheckedMd), false);
+  assert.equal(isTaskCheckboxToggleOnly(uncheckedMd, `${uncheckedMd}\n- [ ] 新增项`), false);
+
+  const doc = markdownToDoc(checkedMd);
+  const taskList = doc.content?.[0];
+  assert.equal(taskList?.type, 'taskList');
+  assert.equal(taskList?.content?.[0]?.attrs?.checked, true);
+  taskList!.content![0]!.attrs = { checked: false };
+  assert.equal(docToMarkdown(doc), uncheckedMd);
+});
+
 
 

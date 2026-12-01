@@ -11,7 +11,7 @@ import { BubbleMenu, EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { Bold, CheckSquare, Code, Highlighter, Italic, Strikethrough } from 'lucide-react';
 import { isImeComposingEvent, Tooltip } from '@sukit/primitives';
-import { docToMarkdown, markdownToDoc } from '../lib/markdownCodec.ts';
+import { docToMarkdown, isTaskCheckboxToggleOnly, markdownToDoc } from '../lib/markdownCodec.ts';
 
 export interface MarkdownEditorHandle {
   focusStart: () => void;
@@ -26,7 +26,7 @@ export interface MarkdownEditorProps {
   readOnly?: boolean;
   compact?: boolean;
   ariaLabel?: string;
-  onChange: (nextMarkdown: string) => void;
+  onChange: (nextMarkdown: string, immediate?: boolean) => void;
   onBlur?: (latestMarkdown: string) => void;
   onEscapeWhenEmpty?: () => void;
 }
@@ -212,6 +212,13 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
           }
         },
         handleDOMEvents: {
+          mousedown: (_view, event) => {
+            const target = event.target as HTMLElement | null;
+            if (target?.closest('li[data-type="taskItem"] > label')) {
+              event.preventDefault();
+            }
+            return false;
+          },
           compositionstart: () => {
             composingRef.current = true;
             return false;
@@ -302,14 +309,16 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         },
       },
       onUpdate: ({ editor: ed }) => {
+        const prevMd = lastNormalizedMdRef.current;
         const md = docToMarkdown(ed.getJSON());
-        if (md === lastNormalizedMdRef.current) {
+        if (md === prevMd) {
           return;
         }
+        const immediate = isTaskCheckboxToggleOnly(prevMd, md);
         lastNormalizedMdRef.current = md;
         lastKnownMdRef.current = md;
-        userDirtyRef.current = true;
-        callbacksRef.current.onChange(md);
+        userDirtyRef.current = !immediate;
+        callbacksRef.current.onChange(md, immediate);
       },
       onBlur: ({ editor: ed }) => {
         suppressNextInsertParagraphRef.current = false;
@@ -330,11 +339,11 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     }, [editor, readOnly]);
 
     // Sync external updates (e.g. cross-window BroadcastChannel / Note Card checkbox toggle)
-    // ONLY when the editor is not actively focused by the user.
+    // ONLY when the editor is not actively focused or holding uncommitted local changes.
     React.useEffect(() => {
       if (!editor) return;
       if (value === lastKnownMdRef.current || value === lastNormalizedMdRef.current) return;
-      if (editor.isFocused || composingRef.current) return;
+      if (editor.isFocused || composingRef.current || userDirtyRef.current) return;
       const doc = markdownToDoc(value);
       lastKnownMdRef.current = value;
       lastNormalizedMdRef.current = docToMarkdown(doc);

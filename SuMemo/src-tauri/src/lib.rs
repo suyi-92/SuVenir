@@ -408,6 +408,10 @@ fn open_or_sync_sticky_window(
 fn show_main_window(app: &AppHandle) {
     if let Some(main) = app.get_webview_window("main") {
         reveal_window_safely(&main, true);
+        #[cfg(windows)]
+        if let Ok(hwnd) = main.hwnd() {
+            sumemo_win32::bring_hwnd_to_foreground(hwnd.0 as isize);
+        }
     }
 }
 
@@ -679,8 +683,19 @@ async fn sumemo_patch_sticky(
     patch: PatchStickyInput,
 ) -> Result<StickyWindowConfig, String> {
     let origin = patch.origin_window_id.clone();
+    let just_unlocked = patch.click_through == Some(false);
+    if just_unlocked {
+        if let Ok(mut map) = state.passthrough_hotspots.lock() {
+            let entry = map.entry(patch.id.clone()).or_default();
+            entry.enabled = false;
+            entry.interactive_now = false;
+        }
+        if let Some(win) = app.get_webview_window(&sticky_label(&patch.id)) {
+            let _ = win.set_ignore_cursor_events(false);
+        }
+    }
     let (cfg, rev) = state.store.patch_sticky_window(patch)?;
-    open_or_sync_sticky_window(&app, Arc::clone(&state.store), &cfg, false)?;
+    open_or_sync_sticky_window(&app, Arc::clone(&state.store), &cfg, just_unlocked)?;
     emit_state_changed(&app, rev, origin, "sticky_patched");
     Ok(cfg)
 }
@@ -1006,6 +1021,23 @@ fn fit_main_window_to_monitor(main: &WebviewWindow) {
 }
 
 pub fn run() {
+    let allow_multi = std::env::var("SUMEMO_ALLOW_MULTI_INSTANCE")
+        .map(|v| v.trim() == "1")
+        .unwrap_or(false);
+    let _single_instance_guard = if allow_multi {
+        None
+    } else {
+        match sumemo_win32::try_acquire_single_instance(
+            sumemo_win32::DEFAULT_SINGLE_INSTANCE_MUTEX,
+        ) {
+            sumemo_win32::SingleInstanceAcquisition::Primary(guard) => Some(guard),
+            sumemo_win32::SingleInstanceAcquisition::SecondaryAlreadyRunning => {
+                let _ = sumemo_win32::notify_existing_instance();
+                return;
+            }
+        }
+    };
+
     let db_path = default_db_path();
     let store = Arc::new(
         SuMemoStore::open(&db_path).expect("Failed to initialize SuMemo SQLite database"),
@@ -1158,6 +1190,18 @@ pub fn run() {
                     }
                 }
             });
+
+            // Start global single-instance activation receiver so launching `sumemo.exe` again
+            // wakes and focuses this existing workbench instead of spawning duplicate windows/stickies.
+            if !allow_multi {
+                let activate_app = handle.clone();
+                sumemo_win32::start_single_instance_listener(move || {
+                    let app_for_ui = activate_app.clone();
+                    let _ = activate_app.run_on_main_thread(move || {
+                        show_main_window(&app_for_ui);
+                    });
+                });
+            }
 
             // Start native Windows global hotkeys (Alt+N quick sticky, Ctrl+Shift+M toggle main)
             let hk_app_new = handle.clone();

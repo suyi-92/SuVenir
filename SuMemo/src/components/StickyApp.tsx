@@ -285,12 +285,16 @@ function StickyBoardInner() {
     body: string;
   } | null>(null);
   const editingRef = React.useRef<{ id: string; title: string; body: string; dirty: boolean } | null>(null);
+  const inFlightSaveCountRef = React.useRef(0);
+  const latestLoadReqRef = React.useRef(0);
   const ephemeralIdsRef = React.useRef<Set<string>>(new Set());
   const prevActiveItemIdRef = React.useRef<string | null>(null);
   const saveTimerRef = React.useRef<number | null>(null);
 
   const loadSnapshot = React.useCallback(async () => {
+    const reqId = ++latestLoadReqRef.current;
     const snap = await client.snapshot();
+    if (reqId !== latestLoadReqRef.current) return;
     setSnapshot(snap);
     setPreset(snap.settings.themePreset);
     setMode(snap.settings.themeMode);
@@ -492,16 +496,33 @@ function StickyBoardInner() {
         cur.dirty = false;
         return;
       }
+      const targetId = cur.id;
+      const sentTitle = cur.title;
+      const sentBody = cur.body;
       cur.dirty = false;
+      inFlightSaveCountRef.current += 1;
       try {
-        await client.updateItem({
-          id: cur.id,
-          title: cur.title,
-          contentMd: cur.body,
+        const saved = await client.updateItem({
+          id: targetId,
+          title: sentTitle,
+          contentMd: sentBody,
           originWindowId: originId,
         });
+        // Invalidate any older in-flight snapshot reads and merge saved item immediately
+        // so task checkbox toggles never snap back to stale pre-save contentMd.
+        latestLoadReqRef.current += 1;
+        setSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                items: prev.items.map((it) => (it.id === saved.id ? saved : it)),
+              }
+            : prev,
+        );
       } catch {
         // Ignore transient write error
+      } finally {
+        inFlightSaveCountRef.current = Math.max(0, inFlightSaveCountRef.current - 1);
       }
     }
   }, [client, originId]);
@@ -534,7 +555,7 @@ function StickyBoardInner() {
         title: activeItem.title,
         body: activeItem.contentMd,
       });
-    } else if (!editingRef.current.dirty) {
+    } else if (!editingRef.current.dirty && inFlightSaveCountRef.current === 0) {
       if (
         editingRef.current.title !== activeItem.title ||
         editingRef.current.body !== activeItem.contentMd
@@ -556,12 +577,24 @@ function StickyBoardInner() {
     };
   }, [flushPendingDraft]);
 
-  const scheduleNoteSave = (itemId: string, nextTitle: string, nextBody: string) => {
+  const scheduleNoteSave = (
+    itemId: string,
+    nextTitle: string,
+    nextBody: string,
+    immediate = false,
+  ) => {
     if (nextTitle.trim() || nextBody.trim()) {
       ephemeralIdsRef.current.delete(itemId);
     }
     editingRef.current = { id: itemId, title: nextTitle, body: nextBody, dirty: true };
-    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (immediate) {
+      void flushPendingDraft();
+      return;
+    }
     saveTimerRef.current = window.setTimeout(() => {
       void flushPendingDraft();
     }, 220);
@@ -1871,7 +1904,7 @@ function StickyBoardInner() {
                   compact
                   ariaLabel="便签正文"
                   placeholder="随手记下想法（支持 - 列表、[] 待办、粘贴截图）…"
-                  onChange={(next) => {
+                  onChange={(next, immediate) => {
                     const curTitle =
                       editingRef.current?.id === activeItem.id
                         ? editingRef.current.title
@@ -1881,7 +1914,7 @@ function StickyBoardInner() {
                       title: curTitle,
                       body: next,
                     });
-                    scheduleNoteSave(activeItem.id, curTitle, next);
+                    scheduleNoteSave(activeItem.id, curTitle, next, immediate);
                   }}
                   onBlur={() => void flushPendingDraft()}
                   onEscapeWhenEmpty={

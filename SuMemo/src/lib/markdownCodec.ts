@@ -538,3 +538,13 @@ export function docToMarkdown(doc: JSONContent | null | undefined): string {
   if (!doc || !Array.isArray(doc.content)) return '';
   return serializeBlocks(doc.content);
 }
+
+/**
+ * Returns true when two Markdown documents differ solely by `- [ ]` <-> `- [x]` task checkbox state,
+ * allowing task-item clicks to flush to SQLite immediately without keystroke debounce delay.
+ */
+export function isTaskCheckboxToggleOnly(prevMd: string, nextMd: string): boolean {
+  if (prevMd === nextMd) return false;
+  const normalizeTasks = (s: string) => s.replace(/^([ \t]*-\s*\[)[ xX](\])/gm, '$1 $2');
+  return normalizeTasks(prevMd) === normalizeTasks(nextMd);
+}
