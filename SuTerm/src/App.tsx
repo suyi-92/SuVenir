@@ -83,6 +83,7 @@ import { SftpFiles } from "./SftpFiles";
 import { NativeDialog as Dialog, NativeWindowsProvider, useNativeWindows } from "./native-windows";
 import { invoke } from "@tauri-apps/api/core";
 import type { HostRowSession } from "./HostRow";
+import { copyHostMetadata, joinWorkbenchMenuGroups } from "./WorkbenchContextMenu";
 import { pendingTmuxRecoveries, recentToolJobs, toolNames, type ToolKind, type ToolRequest, type ToolTarget } from "./tool-workflow";
 import { resolveTerminalColorScheme, resolveTerminalTheme } from "./terminal-theme";
 import { createWorkspaceDocument, isTerminalSettings, MAX_RECENT_HOSTS, readSidebarPreference, readWorkspaceStorage,
@@ -2380,6 +2381,7 @@ function Workbench() {
     sessionManager,
     attachRecovery,
     recoveryLayout,
+    toast,
   });
   latestCallbacksRef.current = {
     scheduleFocus,
@@ -2415,6 +2417,7 @@ function Workbench() {
     sessionManager,
     attachRecovery,
     recoveryLayout,
+    toast,
   };
 
   const handleCheckPreview = useCallback((host: Host) => {
@@ -2578,35 +2581,87 @@ function Workbench() {
     const local = snapshot?.source === "local-powershell";
     const horizontalDisabled = !current.canSplit("horizontal", tab.sessionId);
     const verticalDisabled = !current.canSplit("vertical", tab.sessionId);
-    return [
-      { id: "duplicate", label: "另开会话", onSelect: () => {
-        const session = latestCallbacksRef.current.sessions.find(item => item.id === tab.sessionId);
-        if (session) latestCallbacksRef.current.duplicateSession(session);
-      } },
-      { id: "horizontal", label: "左右分屏", disabled: horizontalDisabled, onSelect: () => latestCallbacksRef.current.splitSession("horizontal", tab.sessionId), onFocusAfterSelect: () => latestCallbacksRef.current.focusCurrentPane() },
-      { id: "vertical", label: "上下分屏", disabled: verticalDisabled, onSelect: () => latestCallbacksRef.current.splitSession("vertical", tab.sessionId), onFocusAfterSelect: () => latestCallbacksRef.current.focusCurrentPane() },
-      ...(snapshot ? [
-        { id: "split-other", label: local ? "在右侧打开 SSH 会话…" : "在右侧打开本地 PowerShell",
+    const resolvedHost = snapshot
+      ? (snapshot.source === "saved-ssh"
+        ? (current.hosts.find(item => item.id === snapshot.host.id) ?? snapshot.host)
+        : snapshot.host)
+      : null;
+    const hostName = resolvedHost && !local ? resolvedHost.name.trim() : "";
+    const hostAddress = snapshot && resolvedHost && !local
+      ? terminalEndpoint(resolvedHost, snapshot.effectiveConfig).address.trim()
+      : "";
+
+    return joinWorkbenchMenuGroups([
+      [
+        { id: "duplicate", label: "另开会话", onSelect: () => {
+          const session = latestCallbacksRef.current.sessions.find(item => item.id === tab.sessionId);
+          if (session) latestCallbacksRef.current.duplicateSession(session);
+        } },
+        { id: "horizontal", label: "左右分屏", disabled: horizontalDisabled, onSelect: () => latestCallbacksRef.current.splitSession("horizontal", tab.sessionId), onFocusAfterSelect: () => latestCallbacksRef.current.focusCurrentPane() },
+        { id: "vertical", label: "上下分屏", disabled: verticalDisabled, onSelect: () => latestCallbacksRef.current.splitSession("vertical", tab.sessionId), onFocusAfterSelect: () => latestCallbacksRef.current.focusCurrentPane() },
+        ...(snapshot ? [{
+          id: "split-other",
+          label: local ? "在右侧打开 SSH 会话…" : "在右侧打开本地 PowerShell",
           disabled: horizontalDisabled || modalToolBlocked,
-          onSelect: () => local ? latestCallbacksRef.current.chooseHost(tab.sessionId) : latestCallbacksRef.current.openLocalShell(undefined, tab.sessionId) },
+          onSelect: () => local ? latestCallbacksRef.current.chooseHost(tab.sessionId) : latestCallbacksRef.current.openLocalShell(undefined, tab.sessionId),
+        }] : []),
+      ],
+      snapshot && !local ? [
         ...(snapshot.source === "saved-ssh" ? [{
           id: "edit-host",
           label: "编辑主机",
-          disabled: modalToolBlocked || !latestCallbacksRef.current.hosts.some(item => item.id === snapshot.host.id),
+          disabled: modalToolBlocked || !current.hosts.some(item => item.id === snapshot.host.id),
           onSelect: () => {
             const host = latestCallbacksRef.current.hosts.find(item => item.id === snapshot.host.id) ?? snapshot.host;
             latestCallbacksRef.current.openHost(host, tabButtons.current.get(tab.id) ?? null);
           },
         }] : []),
-        ...(snapshot.source === "temporary-ssh" ? [{ id: "save-host", label: "保存为主机", onSelect: () => {
-          const session = latestCallbacksRef.current.sessions.find(item => item.id === tab.sessionId);
-          if (session) void latestCallbacksRef.current.saveTemporaryAsHost(session);
-        } }] : []),
-      ] : []),
-      { id: "reconnect", label: local ? "重新启动" : "重连", onSelect: () => latestCallbacksRef.current.runTerminalAction("reconnect", tab.sessionId) },
-      { id: "commands", label: "终端命令", onSelect: () => latestCallbacksRef.current.openTerminalCommands(tabButtons.current.get(tab.id)) },
-      { id: "close", label: "关闭标签", onSelect: () => latestCallbacksRef.current.closeTab(tab.id) },
-    ];
+        ...(snapshot.source === "temporary-ssh" ? [{
+          id: "save-host",
+          label: "保存为主机",
+          onSelect: () => {
+            const session = latestCallbacksRef.current.sessions.find(item => item.id === tab.sessionId);
+            if (session) void latestCallbacksRef.current.saveTemporaryAsHost(session);
+          },
+        }] : []),
+        {
+          id: "copy-host-name",
+          label: "复制主机名称",
+          disabled: !hostName,
+          onSelect: () => {
+            const latest = latestCallbacksRef.current;
+            const liveSnapshot = latest.sessionManager.get(tab.sessionId)?.getSnapshot();
+            const liveHost = liveSnapshot?.source === "saved-ssh"
+              ? (latest.hosts.find(item => item.id === liveSnapshot.host.id) ?? liveSnapshot.host)
+              : liveSnapshot?.host;
+            if (liveHost) void copyHostMetadata(liveHost.name, "主机名称", latest.toast);
+          },
+        },
+        {
+          id: "copy-host-address",
+          label: "复制主机地址",
+          disabled: !hostAddress,
+          onSelect: () => {
+            const latest = latestCallbacksRef.current;
+            const liveSnapshot = latest.sessionManager.get(tab.sessionId)?.getSnapshot();
+            const liveHost = liveSnapshot?.source === "saved-ssh"
+              ? (latest.hosts.find(item => item.id === liveSnapshot.host.id) ?? liveSnapshot.host)
+              : liveSnapshot?.host;
+            if (liveSnapshot && liveHost) {
+              const liveAddress = terminalEndpoint(liveHost, liveSnapshot.effectiveConfig).address;
+              void copyHostMetadata(liveAddress, "主机地址", latest.toast);
+            }
+          },
+        },
+      ] : [],
+      [
+        { id: "reconnect", label: local ? "重新启动" : "重连", onSelect: () => latestCallbacksRef.current.runTerminalAction("reconnect", tab.sessionId) },
+        { id: "commands", label: "终端命令", onSelect: () => latestCallbacksRef.current.openTerminalCommands(tabButtons.current.get(tab.id)) },
+      ],
+      [
+        { id: "close", label: "关闭标签", onSelect: () => latestCallbacksRef.current.closeTab(tab.id) },
+      ],
+    ]);
   }, [sessionManager, workspace.tabs, stageSize.width, stageSize.height, modalToolBlocked, persistedSessionsKey, hosts]);
   const newSessionAction = useMemo(
     () => (
@@ -2671,6 +2726,8 @@ function Workbench() {
       } catch (error) { toast(error instanceof Error ? error.message : String(error)); }
     } },
     { id: "copy-command", label: sshRoute(active.host) === "local" ? "复制 OpenSSH 命令" : "复制 SSH 命令", disabled: active.source === "local-powershell", onSelect: copyConnection },
+    { id: "copy-host-name", label: "复制主机名称", disabled: active.source === "local-powershell" || !active.host.name.trim(), onSelect: () => { void copyHostMetadata(active.host.name, "主机名称", toast); } },
+    { id: "copy-host-address", label: "复制主机地址", disabled: active.source === "local-powershell" || !terminalEndpoint(active.host, active.effectiveConfig).address.trim(), onSelect: () => { void copyHostMetadata(terminalEndpoint(active.host, active.effectiveConfig).address, "主机地址", toast); } },
     { id: "shared-recovery", label: "连接状态与恢复", disabled: active.source === "local-powershell", onSelect: () => openReconnectSettings("all", `terminal:${active.id}`) },
     { id: "replace", label: "更换主机", disabled: active.source !== "saved-ssh" || active.attempt >= 0, onSelect: () => {
       if (active) { setReplacementId(active.id); setReplacementHostId(""); }

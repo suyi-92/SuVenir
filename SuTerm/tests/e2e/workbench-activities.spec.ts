@@ -15,7 +15,8 @@ test("a host row menu accepts pointer clicks beside a wide tool at minimum size"
   const row = page.getByRole("complementary", { name: "连接面板" }).getByRole("article", { name: "row-target" });
   const button = hostRowConnect(row);
   await button.click({button:"right"});
-  await expect(page.getByRole("menuitem")).toHaveText(["编辑主机","忘记主机","移除主机"]);
+  await expect(page.getByRole("menuitem")).toHaveText(["编辑主机","复制主机名称","复制主机地址","忘记主机","移除主机"]);
+  await expect(page.locator('[data-sk-menu-content][data-state="open"] [role="separator"]')).toHaveCount(2);
   await page.keyboard.press("Escape");
   await button.press("Enter");
   await button.press("Shift+F10");
@@ -330,7 +331,8 @@ for (const scale of [1, 1.5]) {
       const firstHost=hostRowConnect(page.getByRole("article",{name:"build-01"}));
       await page.screenshot({path:testInfo.outputPath("idle.png")});
       await firstHost.press("Shift+F10");
-      await expect(page.getByRole("menuitem")).toHaveText(["编辑主机","忘记主机","移除主机"]);
+      await expect(page.getByRole("menuitem")).toHaveText(["编辑主机","复制主机名称","复制主机地址","忘记主机","移除主机"]);
+      await expect(page.locator('[data-sk-menu-content][data-state="open"] [role="separator"]')).toHaveCount(2);
       await page.screenshot({path:testInfo.outputPath("host-menu.png")});
       await page.keyboard.press("Escape");
       await firstHost.press("Enter");
@@ -341,7 +343,8 @@ for (const scale of [1, 1.5]) {
       await expect(top.getByRole("button",{name:/命令片段|上下分屏|左右分屏|更多终端操作/})).toHaveCount(0);
       await page.screenshot({path:testInfo.outputPath("terminal-tabs.png")});
       await firstTab.press("Shift+F10");
-      await expect(page.getByRole("menuitem")).toHaveText(["另开会话","左右分屏","上下分屏","在右侧打开本地 PowerShell","编辑主机","重连","终端命令","关闭标签"]);
+      await expect(page.getByRole("menuitem")).toHaveText(["另开会话","左右分屏","上下分屏","在右侧打开本地 PowerShell","编辑主机","复制主机名称","复制主机地址","重连","终端命令","关闭标签"]);
+      await expect(page.locator('[data-sk-menu-content][data-state="open"] [role="separator"]')).toHaveCount(3);
       await page.getByRole("menuitem",{name:"终端命令"}).press("Enter");
       const search=page.getByRole("combobox",{name:"搜索终端命令"});
       await expect(search).toBeFocused();
@@ -379,4 +382,38 @@ test("Ctrl+Shift+T selects a host without duplicating a connection, and host enc
   await expect(preferences).toBeHidden();
   await expect(editor.getByRole("button", {name:"主机编码与命令历史"})).toBeFocused();
   await expect(editor.getByRole("textbox",{name:"连接名称"})).toHaveValue("two");
+});
+
+test("tab and host context menus group options with separators and copy host name and address", async ({ page }) => {
+  await installSshMock(page, true, []);
+  await page.addInitScript(() => {
+    const writes: string[] = [];
+    Object.assign(window, { __copiedHostValues: writes });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text: string) => { writes.push(text); } },
+    });
+    localStorage.setItem("suterm.hosts.v1", JSON.stringify([
+      { id: "ntr-jp", name: "NTR-JP-KDDI", address: "203.0.113.88", user: "root", port: 58514, group: "JP", note: "" },
+    ]));
+  });
+  await page.goto("/");
+
+  const hostButton = hostRowConnect(page.getByRole("article", { name: "NTR-JP-KDDI" }));
+  await hostButton.click({ button: "right" });
+  await expect(page.locator('[data-sk-menu-content][data-state="open"] [role="separator"]')).toHaveCount(2);
+  await page.getByRole("menuitem", { name: "复制主机名称", exact: true }).click();
+  await expect(page.getByText("主机名称已复制", { exact: true })).toBeVisible();
+
+  await hostButton.click();
+  const tabButton = page.getByRole("button", { name: "切换到 NTR-JP-KDDI 会话 1", exact: true });
+  await tabButton.click({ button: "right" });
+  await expect(page.locator('[data-sk-menu-content][data-state="open"] [role="separator"]')).toHaveCount(3);
+  await page.getByRole("menuitem", { name: "复制主机地址", exact: true }).click();
+  await expect(page.getByText("主机地址已复制", { exact: true })).toBeVisible();
+
+  expect(await page.evaluate(() => (window as unknown as { __copiedHostValues: string[] }).__copiedHostValues)).toEqual([
+    "NTR-JP-KDDI",
+    "203.0.113.88",
+  ]);
 });

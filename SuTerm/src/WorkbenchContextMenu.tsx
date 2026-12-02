@@ -1,8 +1,38 @@
 import { cloneElement, useRef, type HTMLAttributes, type KeyboardEvent, type ReactElement } from "react";
 import { ContextMenu, type ContextMenuItem } from "@sukit/primitives";
 import { flushSync } from "react-dom";
+import { writeTerminalClipboard } from "./terminal-clipboard";
 
 export type WorkbenchMenuItem = ContextMenuItem & { onFocusAfterSelect?: () => void };
+
+export function joinWorkbenchMenuGroups(groups: readonly (readonly WorkbenchMenuItem[])[]): WorkbenchMenuItem[] {
+  const result: WorkbenchMenuItem[] = [];
+  let groupIndex = 0;
+  for (const group of groups) {
+    if (!group.length) continue;
+    if (groupIndex > 0) {
+      result.push({ type: "separator", id: `sep-${groupIndex}` });
+    }
+    result.push(...group);
+    groupIndex += 1;
+  }
+  return result;
+}
+
+export async function copyHostMetadata(
+  value: string,
+  label: string,
+  notify: (title: string, options?: { tone?: "positive" }) => unknown,
+): Promise<void> {
+  const trimmed = value.trim();
+  if (!trimmed) return;
+  try {
+    await writeTerminalClipboard(trimmed);
+    notify(`${label}已复制`, { tone: "positive" });
+  } catch {
+    notify(`复制${label}失败，请重试。`);
+  }
+}
 
 /** WebView2 and browser previews both open the same application menu for Menu / Shift+F10. */
 function openKeyboardContextMenu(event: KeyboardEvent<HTMLElement>) {

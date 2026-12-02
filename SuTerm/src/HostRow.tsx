@@ -1,8 +1,8 @@
 import { memo, useRef } from "react";
-import { Button } from "@sukit/primitives";
+import { Button, useToast } from "@sukit/primitives";
 import { Pencil } from "lucide-react";
 import type { Host } from "./hosts";
-import { WorkbenchContextMenu } from "./WorkbenchContextMenu";
+import { copyHostMetadata, joinWorkbenchMenuGroups, WorkbenchContextMenu } from "./WorkbenchContextMenu";
 import type { SshStatus } from "./ssh";
 import { SuTermTooltip as Tooltip } from "./SuTermTooltip";
 
@@ -42,8 +42,11 @@ function sameHostRowProps(previous: HostRowProps, next: HostRowProps): boolean {
 
 export const HostRow = memo(function HostRow({ host, session, current, identityLabel, qualifier, choosingSplitHost, onOpen, onSelectSession, onEdit, onForget }: HostRowProps) {
   const entry = useRef<HTMLButtonElement>(null);
+  const { toast } = useToast();
   const status = session?.label ?? "无会话";
   const address = host.port === 22 ? host.address : `${host.address}:${host.port}`;
+  const hostName = host.name.trim();
+  const hostAddress = host.address.trim();
   const actionName = choosingSplitHost ? `在右侧打开 ${host.name} 终端` : session ? `切换到 ${host.name} 终端` : `打开 ${host.name} 终端`;
   const openButton = (
     <Button ref={entry} aria-keyshortcuts="Shift+F10" size="sm" variant="ghost" fullWidth
@@ -57,12 +60,20 @@ export const HostRow = memo(function HostRow({ host, session, current, identityL
       </span>
     </Button>
   );
-  const contextButton = <WorkbenchContextMenu label={`${host.name} 操作`} trigger={openButton} items={[
-    { id: "edit", label: "编辑主机", onSelect: () => onEdit(host, entry.current) },
-    ...(session ? [{ id: "new-session", label: "另开会话", onSelect: () => onOpen(host) }] : []),
-    ...(onForget ? [{ id: "forget", label: "忘记主机", onSelect: () => onForget(host, entry.current) }] : []),
-    { id: "remove", label: "移除主机", danger: true, onSelect: () => onEdit(host, entry.current, "remove") },
-  ]} />;
+  const contextButton = <WorkbenchContextMenu label={`${host.name} 操作`} trigger={openButton} items={joinWorkbenchMenuGroups([
+    [
+      { id: "edit", label: "编辑主机", onSelect: () => onEdit(host, entry.current) },
+      ...(session ? [{ id: "new-session", label: "另开会话", onSelect: () => onOpen(host) }] : []),
+    ],
+    [
+      { id: "copy-host-name", label: "复制主机名称", disabled: !hostName, onSelect: () => { void copyHostMetadata(hostName, "主机名称", toast); } },
+      { id: "copy-host-address", label: "复制主机地址", disabled: !hostAddress, onSelect: () => { void copyHostMetadata(hostAddress, "主机地址", toast); } },
+    ],
+    [
+      ...(onForget ? [{ id: "forget", label: "忘记主机", onSelect: () => onForget(host, entry.current) }] : []),
+      { id: "remove", label: "移除主机", danger: true, onSelect: () => onEdit(host, entry.current, "remove") },
+    ],
+  ])} />;
   return (
     <article className="host-row" aria-label={host.name} aria-current={current || undefined} data-opened={!!session} data-qualified={!!qualifier}>
       <div className="host-row-action">
