@@ -184,6 +184,11 @@ test("explicit reconnect uses the current host configuration after layout restor
   await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(0);
   await readWorkspaceAfterConflict(page, archive);
   await expect(page.locator(".disconnected-overlay")).toBeVisible();
+  const stageBox = (await page.locator(".terminal-stage-viewport").boundingBox())!;
+  const overlayBox = (await page.locator(".disconnected-overlay").boundingBox())!;
+  expect(Math.abs(overlayBox.x - stageBox.x)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs((overlayBox.x + overlayBox.width) - (stageBox.x + stageBox.width))).toBeLessThanOrEqual(0.5);
+  expect(Math.abs((overlayBox.y + overlayBox.height) - (stageBox.y + stageBox.height))).toBeLessThanOrEqual(0.5);
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
   await page.locator(".disconnected-overlay").getByRole("button", { name: "重新连接", exact: true }).click();
   await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);

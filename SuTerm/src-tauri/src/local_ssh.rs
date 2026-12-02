@@ -13,6 +13,7 @@ const POWERSHELL_COMMAND: &str = concat!(
 );
 const BASH_COMMAND: &str = r#"export MSYS2_ARG_CONV_EXCL='*'; "$@"; exit $?"#;
 
+#[derive(Clone)]
 pub(super) struct ShellExecutable {
     pub(super) path: PathBuf,
     pub(super) packaged: bool,
@@ -21,6 +22,13 @@ pub(super) struct ShellExecutable {
 impl ShellExecutable {
     fn unpackaged(path: PathBuf) -> Self {
         Self { path, packaged: false }
+    }
+
+    fn is_valid(&self) -> bool {
+        self.path
+            .metadata()
+            .ok()
+            .is_some_and(|metadata| metadata.is_file() && metadata.len() > 0)
     }
 }
 
@@ -42,9 +50,28 @@ impl LocalSshShell {
     }
 
     pub(super) fn executable(self) -> Result<ShellExecutable, String> {
+        static CACHE: std::sync::OnceLock<Mutex<HashMap<LocalSshShell, ShellExecutable>>> = std::sync::OnceLock::new();
+        let cache = CACHE.get_or_init(Default::default);
+        if let Ok(mut guard) = cache.lock() {
+            if let Some(cached) = guard.get(&self) {
+                if cached.is_valid() {
+                    return Ok(cached.clone());
+                }
+                guard.remove(&self);
+            }
+        }
+        let resolved = self.discover_executable()?;
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(self, resolved.clone());
+        }
+        Ok(resolved)
+    }
+
+    fn discover_executable(self) -> Result<ShellExecutable, String> {
         match self {
-            Self::PowerShell => powershell7_executable().map_or_else(
-                || Self::WindowsPowerShell.executable(), Ok),
+            Self::PowerShell => Self::PowerShell7
+                .executable()
+                .or_else(|_| Self::WindowsPowerShell.executable()),
             Self::WindowsPowerShell => local_powershell::windows_powershell_binary().map(ShellExecutable::unpackaged)
                 .ok_or_else(|| "找不到本机 Windows PowerShell。".into()),
             Self::PowerShell7 => powershell7_executable()

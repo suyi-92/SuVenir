@@ -47,6 +47,8 @@ pub struct SshSessions {
     registry: Arc<Mutex<SessionRegistry>>,
     completion: Arc<Condvar>,
     previews: config_preview::Previews,
+    #[cfg(windows)]
+    warm_powershell: Arc<local_powershell::WarmPool>,
 }
 
 #[derive(Default)]
@@ -321,6 +323,10 @@ impl SshSessions {
 
     fn cancel_all(&self, shutdown: bool) {
         self.previews.cancel_all();
+        #[cfg(windows)]
+        if shutdown {
+            local_powershell::WarmPool::shutdown(&self.warm_powershell);
+        }
         let sessions = if let Ok(mut registry) = self.registry.lock() {
             registry.shutting_down |= shutdown;
             registry.generation = registry.generation.wrapping_add(1);
@@ -358,14 +364,31 @@ impl SshSessions {
         self.cancel_all(true);
     }
 
+    #[cfg(windows)]
+    pub fn enable_warm_powershell(&self) {
+        if self.registry.lock().is_ok_and(|registry| !registry.shutting_down) {
+            local_powershell::WarmPool::enable_and_warm(&self.warm_powershell);
+        }
+    }
+
     pub fn shutdown_and_wait(&self, timeout: Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
         self.shutdown();
-        let Ok(registry) = self.registry.lock() else {
-            return false;
+        let sessions_done = {
+            let Ok(registry) = self.registry.lock() else {
+                return false;
+            };
+            self.completion
+                .wait_timeout_while(registry, timeout, |registry| registry.in_flight != 0)
+                .is_ok_and(|(registry, _)| registry.in_flight == 0)
         };
-        self.completion
-            .wait_timeout_while(registry, timeout, |registry| registry.in_flight != 0)
-            .is_ok_and(|(registry, _)| registry.in_flight == 0)
+        #[cfg(windows)]
+        let warm_done = self
+            .warm_powershell
+            .wait_idle(deadline.saturating_duration_since(std::time::Instant::now()));
+        #[cfg(not(windows))]
+        let warm_done = true;
+        sessions_done && warm_done
     }
 
     fn remove_active(&self, id: &str, session: &Arc<SshSession>) {
@@ -1134,7 +1157,7 @@ pub async fn ssh_connect(
     .map_err(|error| format!("SSH 启动任务失败：{error}"))?
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LocalSshShell {
     PowerShell,

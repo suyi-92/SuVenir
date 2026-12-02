@@ -400,7 +400,9 @@ for (const theme of ["dark", "light"] as const) {
         radius: style.borderRadius, clip: style.backgroundClip, hover: style.backgroundColor };
     });
     expect(sliderStyle).toMatchObject({ width: 14, border: "4px", radius: "8px", clip: "padding-box" });
+    const stageViewportBox = (await page.locator(".terminal-stage-viewport").boundingBox())!;
     const sliderBox = (await slider.boundingBox())!;
+    expect(Math.abs((stageViewportBox.x + stageViewportBox.width) - (sliderBox.x + sliderBox.width))).toBeLessThanOrEqual(0.5);
     const beforeDrag = await bufferViewport(page);
     await page.mouse.move(sliderBox.x + sliderBox.width / 2, sliderBox.y + sliderBox.height / 2);
     await page.mouse.down();

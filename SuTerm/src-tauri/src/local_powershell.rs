@@ -137,6 +137,7 @@ struct EngineFile {
 
 pub(super) fn engine_version(binary: &Path, stopped: &AtomicBool) -> Option<String> {
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, (EngineFile, String)>>> = OnceLock::new();
+    static PROBE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
     let metadata = binary.metadata().ok()?;
     let identity = EngineFile {
         path: binary.to_owned(),
@@ -149,6 +150,22 @@ pub(super) fn engine_version(binary: &Path, stopped: &AtomicBool) -> Option<Stri
     }
     // Windows PowerShell's exe reports the OS version, and its registry value
     // omits servicing updates. Ask the selected engine without running profiles.
+    if stopped.load(Ordering::Acquire) { return None; }
+    let probe_lock = {
+        let mut locks = PROBE_LOCKS.get_or_init(Default::default).lock().ok()?;
+        locks.entry(binary.to_owned()).or_default().clone()
+    };
+    let _probe_guard = loop {
+        if stopped.load(Ordering::Acquire) { return None; }
+        match probe_lock.try_lock() {
+            Ok(guard) => break guard,
+            Err(std::sync::TryLockError::Poisoned(_)) => return None,
+            Err(std::sync::TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    if let Some((_, version)) = cache.lock().ok()?.get(binary).filter(|(file, _)| file == &identity) {
+        return Some(version.clone());
+    }
     if stopped.load(Ordering::Acquire) { return None; }
     let args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
         "[Console]::Write($PSVersionTable.PSVersion.ToString())"].map(OsString::from);
@@ -236,6 +253,518 @@ impl Drop for Running {
     }
 }
 
+const STANDBY_COLS: u16 = 80;
+const STANDBY_ROWS: u16 = 24;
+const STANDBY_MAX_BYTES: usize = 64 * 1024;
+const STANDBY_REPLENISH_DELAY: Duration = Duration::from_millis(350);
+
+struct SharedPipeWriter(Arc<Mutex<Option<File>>>);
+
+impl Write for SharedPipeWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut guard = self
+            .0
+            .lock()
+            .map_err(|_| std::io::Error::other("终端输入状态不可用"))?;
+        let file = guard
+            .as_mut()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "终端输入管道已关闭"))?;
+        file.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let mut guard = self
+            .0
+            .lock()
+            .map_err(|_| std::io::Error::other("终端输入状态不可用"))?;
+        if let Some(file) = guard.as_mut() {
+            file.flush()?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SharedPipeWriter {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.0.lock() {
+            guard.take();
+        }
+    }
+}
+
+enum StandbyRelay {
+    Buffering {
+        bytes: Vec<u8>,
+        overflowed: bool,
+        closed: bool,
+        error: Option<String>,
+    },
+    Claimed {
+        tx: std::sync::mpsc::SyncSender<ReaderSegment>,
+    },
+    Discarded,
+}
+
+struct WarmStandby {
+    binary: PathBuf,
+    directory: PathBuf,
+    process: Arc<NativeProcess>,
+    console: Option<PseudoConsole>,
+    writer: Arc<Mutex<Option<File>>>,
+    relay: Arc<Mutex<StandbyRelay>>,
+    reader_thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for WarmStandby {
+    fn drop(&mut self) {
+        if self.console.is_none() {
+            return;
+        }
+        if let Ok(mut guard) = self.relay.lock() {
+            *guard = StandbyRelay::Discarded;
+        }
+        let _ = self.process.wait_tree();
+        self.console.take();
+        if let Ok(mut writer) = self.writer.lock() {
+            writer.take();
+        }
+        if let Some(reader) = self.reader_thread.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+impl WarmStandby {
+    fn spawn_default() -> Option<Self> {
+        let executable = LocalSshShell::PowerShell.executable().ok()?;
+        let directory = home_directory().filter(|path| path.is_absolute() && path.is_dir())?;
+        let (console, writer_file, mut reader) = PseudoConsole::open(STANDBY_COLS, STANDBY_ROWS).ok()?;
+        let arguments = [OsString::from("-NoLogo")];
+        let process = Arc::new(
+            console
+                .spawn(
+                    &executable.path,
+                    NativeArguments::Quoted(&arguments),
+                    &directory,
+                    None,
+                    executable.packaged,
+                )
+                .ok()?,
+        );
+        let writer = Arc::new(Mutex::new(Some(writer_file)));
+        let relay = Arc::new(Mutex::new(StandbyRelay::Buffering {
+            bytes: Vec::with_capacity(4096),
+            overflowed: false,
+            closed: false,
+            error: None,
+        }));
+        let relay_ref = relay.clone();
+        let writer_ref = writer.clone();
+        let reader_thread = match thread::Builder::new()
+            .name("suterm-warm-console-reader".into())
+            .spawn(move || {
+                let mut buffer = vec![0u8; OUTPUT_READ_BUFFER_BYTES];
+                loop {
+                    match reader.read(&mut buffer) {
+                        Ok(0) => {
+                            if let Ok(mut guard) = relay_ref.lock() {
+                                match &mut *guard {
+                                    StandbyRelay::Buffering { closed, .. } => *closed = true,
+                                    StandbyRelay::Claimed { .. } | StandbyRelay::Discarded => {
+                                        *guard = StandbyRelay::Discarded;
+                                    }
+                                }
+                            }
+                            break;
+                        }
+                        Err(error) => {
+                            let message = format!("SSH 输出读取失败：{error}");
+                            let claimed_tx = relay_ref.lock().ok().and_then(|mut guard| match &mut *guard {
+                                StandbyRelay::Buffering { error: slot, closed, .. } => {
+                                    *slot = Some(message.clone());
+                                    *closed = true;
+                                    None
+                                }
+                                StandbyRelay::Claimed { tx } => {
+                                    let tx = tx.clone();
+                                    *guard = StandbyRelay::Discarded;
+                                    Some(tx)
+                                }
+                                StandbyRelay::Discarded => None,
+                            });
+                            if let Some(tx) = claimed_tx {
+                                let _ = tx.send(ReaderSegment::Error(message));
+                            }
+                            break;
+                        }
+                        Ok(length) => {
+                            let chunk = &buffer[..length];
+                            let mut answer_dsr = false;
+                            let forward_tx = {
+                                let Ok(mut guard) = relay_ref.lock() else {
+                                    break;
+                                };
+                                match &mut *guard {
+                                    StandbyRelay::Buffering { bytes, overflowed, .. } => {
+                                        if !*overflowed {
+                                            if bytes.len() + chunk.len() <= STANDBY_MAX_BYTES {
+                                                bytes.extend_from_slice(chunk);
+                                                if chunk.windows(4).any(|window| window == b"\x1b[6n") {
+                                                    answer_dsr = true;
+                                                }
+                                            } else {
+                                                bytes.clear();
+                                                *overflowed = true;
+                                            }
+                                        }
+                                        None
+                                    }
+                                    StandbyRelay::Claimed { tx } => Some(tx.clone()),
+                                    StandbyRelay::Discarded => break,
+                                }
+                            };
+                            if answer_dsr {
+                                if let Ok(mut w) = writer_ref.lock() {
+                                    if let Some(file) = w.as_mut() {
+                                        let _ = file.write_all(b"\x1b[1;1R").and_then(|()| file.flush());
+                                    }
+                                }
+                            }
+                            if let Some(tx) = forward_tx {
+                                if tx
+                                    .send(ReaderSegment::Data {
+                                        bytes: chunk.to_vec(),
+                                        origin: "localShell",
+                                    })
+                                    .is_err()
+                                {
+                                    if let Ok(mut guard) = relay_ref.lock() {
+                                        *guard = StandbyRelay::Discarded;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }) {
+            Ok(handle) => handle,
+            Err(_) => {
+                let _ = process.wait_tree();
+                drop(console);
+                return None;
+            }
+        };
+        Some(Self {
+            binary: executable.path,
+            directory,
+            process,
+            console: Some(console),
+            writer,
+            relay,
+            reader_thread: Some(reader_thread),
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct WarmPool {
+    state: Mutex<WarmPoolState>,
+    idle: Condvar,
+}
+
+#[derive(Default)]
+struct WarmPoolState {
+    enabled: bool,
+    shutting_down: bool,
+    warming: bool,
+    in_flight: usize,
+    standby: Option<WarmStandby>,
+}
+
+struct WarmFlightGuard {
+    pool: Arc<WarmPool>,
+    clear_warming: bool,
+}
+
+impl Drop for WarmFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.pool.state.lock() {
+            if self.clear_warming {
+                state.warming = false;
+            }
+            state.in_flight = state.in_flight.saturating_sub(1);
+            self.pool.idle.notify_all();
+        }
+    }
+}
+
+enum WarmClaim {
+    Started,
+    Fallback(LaunchReservation),
+}
+
+impl WarmPool {
+    pub(super) fn enable_and_warm(pool: &Arc<Self>) {
+        {
+            let Ok(mut state) = pool.state.lock() else {
+                return;
+            };
+            if state.shutting_down {
+                return;
+            }
+            state.enabled = true;
+        }
+        Self::schedule_replenish(pool, Duration::ZERO);
+    }
+
+    pub(super) fn shutdown(pool: &Arc<Self>) {
+        let taken = {
+            let Ok(mut state) = pool.state.lock() else {
+                return;
+            };
+            state.shutting_down = true;
+            state.enabled = false;
+            let standby = state.standby.take();
+            if standby.is_some() {
+                state.in_flight += 1;
+            }
+            pool.idle.notify_all();
+            standby
+        };
+        if let Some(standby) = taken {
+            Self::drop_standby_with_guard(pool.clone(), standby);
+        }
+    }
+
+    pub(super) fn wait_idle(&self, timeout: Duration) -> bool {
+        let Ok(state) = self.state.lock() else {
+            return false;
+        };
+        self.idle
+            .wait_timeout_while(state, timeout, |state| state.in_flight != 0 || state.standby.is_some())
+            .is_ok_and(|(state, _)| state.in_flight == 0 && state.standby.is_none())
+    }
+
+    fn drop_standby_async(pool: &Arc<Self>, standby: WarmStandby) {
+        let Ok(mut state) = pool.state.lock() else {
+            drop(standby);
+            return;
+        };
+        state.in_flight += 1;
+        drop(state);
+        Self::drop_standby_with_guard(pool.clone(), standby);
+    }
+
+    fn drop_standby_with_guard(pool: Arc<Self>, standby: WarmStandby) {
+        let guard = WarmFlightGuard { pool, clear_warming: false };
+        // If thread creation fails, dropping the closure drops `standby` and `guard` inline.
+        let _ = thread::Builder::new()
+            .name("suterm-reap-warm-powershell".into())
+            .spawn(move || {
+                let _guard = guard;
+                drop(standby);
+            });
+    }
+
+    fn schedule_replenish(pool: &Arc<Self>, delay: Duration) {
+        {
+            let Ok(mut state) = pool.state.lock() else {
+                return;
+            };
+            if !state.enabled || state.shutting_down || state.warming || state.standby.is_some() {
+                return;
+            }
+            state.warming = true;
+            state.in_flight += 1;
+        }
+        let pool_ref = pool.clone();
+        let guard = WarmFlightGuard {
+            pool: pool.clone(),
+            clear_warming: true,
+        };
+        let _ = thread::Builder::new()
+            .name("suterm-warm-powershell".into())
+            .spawn(move || {
+                let _guard = guard;
+                if !delay.is_zero() {
+                    let Ok(state) = pool_ref.state.lock() else {
+                        return;
+                    };
+                    let Ok((state, _)) = pool_ref.idle.wait_timeout_while(state, delay, |s| !s.shutting_down) else {
+                        return;
+                    };
+                    if !state.enabled || state.shutting_down || state.standby.is_some() {
+                        return;
+                    }
+                }
+                let Some(warm) = WarmStandby::spawn_default() else {
+                    return;
+                };
+                let discard = {
+                    let Ok(mut state) = pool_ref.state.lock() else {
+                        drop(warm);
+                        return;
+                    };
+                    if !state.enabled || state.shutting_down || state.standby.is_some() {
+                        Some(warm)
+                    } else {
+                        state.standby = Some(warm);
+                        None
+                    }
+                };
+                drop(discard);
+            });
+    }
+
+    fn try_claim(
+        pool: &Arc<Self>,
+        launch: LaunchReservation,
+        size: PtySize,
+        binary: &Path,
+        directory: &Path,
+        label: &'static str,
+        probe_engine: bool,
+        events: &Channel<SshEvent>,
+    ) -> Result<WarmClaim, String> {
+        let candidate = {
+            let Ok(mut state) = pool.state.lock() else {
+                return Ok(WarmClaim::Fallback(launch));
+            };
+            let matches = state
+                .standby
+                .as_ref()
+                .is_some_and(|standby| standby.binary == binary && standby.directory == directory);
+            if matches {
+                state.standby.take()
+            } else {
+                None
+            }
+        };
+        let Some(mut standby) = candidate else {
+            return Ok(WarmClaim::Fallback(launch));
+        };
+        Self::schedule_replenish(pool, STANDBY_REPLENISH_DELAY);
+
+        if let Err(error) = launch.check_current() {
+            Self::drop_standby_async(pool, standby);
+            return Err(error);
+        }
+        if !matches!(standby.process.try_wait(), Ok(None)) {
+            Self::drop_standby_async(pool, standby);
+            return Ok(WarmClaim::Fallback(launch));
+        }
+
+        let (rx, relay_handle) = {
+            let Ok(mut relay_guard) = standby.relay.lock() else {
+                Self::drop_standby_async(pool, standby);
+                return Ok(WarmClaim::Fallback(launch));
+            };
+            let usable = matches!(
+                &*relay_guard,
+                StandbyRelay::Buffering {
+                    overflowed: false,
+                    closed: false,
+                    error: None,
+                    ..
+                }
+            );
+            if !usable {
+                drop(relay_guard);
+                Self::drop_standby_async(pool, standby);
+                return Ok(WarmClaim::Fallback(launch));
+            }
+            let initial = match &mut *relay_guard {
+                StandbyRelay::Buffering { bytes, .. } => std::mem::take(bytes),
+                _ => Vec::new(),
+            };
+            let (tx, rx) = std::sync::mpsc::sync_channel::<ReaderSegment>(8);
+            if !initial.is_empty() {
+                let _ = tx.try_send(ReaderSegment::Data {
+                    bytes: initial,
+                    origin: "localShell",
+                });
+            }
+            *relay_guard = StandbyRelay::Claimed { tx };
+            (rx, standby.relay.clone())
+        };
+
+        let console = standby.console.take().expect("standby console");
+        let reader_thread = standby.reader_thread.take().expect("standby reader");
+        let process = standby.process.clone();
+        let writer_box: Box<dyn Write + Send> = Box::new(SharedPipeWriter(standby.writer.clone()));
+        let session = Arc::new(SshSession {
+            writer: Mutex::new(Some(writer_box)),
+            master: Mutex::new(Some(console)),
+            killer: Mutex::new(Box::new(JobKiller(process.clone()))),
+            shared: None,
+            cancelled: AtomicBool::new(false),
+            output: Mutex::new(OutputWindow::default()),
+            emission: Mutex::new(()),
+            output_ready: Condvar::new(),
+        });
+        let mut running = Running {
+            process,
+            session: session.clone(),
+            reader: None,
+            info_stopped: Arc::new(AtomicBool::new(false)),
+            info: None,
+            launch,
+        };
+        if let Err(error) = running.launch.register(&session) {
+            if let Ok(mut guard) = relay_handle.lock() {
+                *guard = StandbyRelay::Discarded;
+            }
+            running.reader = Some(reader_thread);
+            return Err(error);
+        }
+        let name = binary.file_name().unwrap_or_default().to_string_lossy();
+        let ready = SshEvent::Status {
+            status: "connected".into(),
+            phase: Some("process".into()),
+            message: format!("{label} 已启动（{name}）"),
+            windows_pty: windows_pty(),
+        };
+        if events.send(ready).is_err() {
+            if let Ok(mut guard) = relay_handle.lock() {
+                *guard = StandbyRelay::Discarded;
+            }
+            running.reader = Some(reader_thread);
+            return Err(format!("{label}面板已关闭。"));
+        }
+        if size.cols != STANDBY_COLS || size.rows != STANDBY_ROWS {
+            if let Ok(master) = session.master.lock() {
+                if let Some(pty) = master.as_ref() {
+                    let _ = pty.resize(size.cols, size.rows);
+                }
+            }
+        }
+        let output_events = events.clone();
+        let output_session = session.clone();
+        let relay_cleanup = relay_handle.clone();
+        running.reader = Some(
+            thread::Builder::new()
+                .name("suterm-console-output".into())
+                .spawn(move || {
+                    emit_coalesced_output(rx, output_session, output_events);
+                    if let Ok(mut guard) = relay_cleanup.lock() {
+                        *guard = StandbyRelay::Discarded;
+                    }
+                    let _ = reader_thread.join();
+                })
+                .map_err(|error| {
+                    if let Ok(mut guard) = relay_handle.lock() {
+                        *guard = StandbyRelay::Discarded;
+                    }
+                    error.to_string()
+                })?,
+        );
+        let engine = probe_engine.then(|| binary.to_owned());
+        finish_running_shell(running, label, engine, events.clone())?;
+        Ok(WarmClaim::Started)
+    }
+}
+
 pub(super) fn start(
     launch: LaunchReservation, size: PtySize, shell: Option<LocalSshShell>, events: Channel<SshEvent>,
 ) -> Result<(), String> {
@@ -247,9 +776,21 @@ pub(super) fn start(
         LocalSshShell::Cmd => (&[], false),
         LocalSshShell::GitBash => (&["--login", "-i"], false),
     };
-    let arguments = arguments.iter().copied().map(OsString::from).collect::<Vec<_>>();
     let directory = home_directory().filter(|path| path.is_absolute() && path.is_dir())
         .ok_or("找不到本机用户目录。")?;
+    let launch = if probe_engine {
+        let pool = launch.state.warm_powershell.clone();
+        match WarmPool::try_claim(&pool, launch, size, &binary, &directory, shell.label(), probe_engine, &events)? {
+            WarmClaim::Started => return Ok(()),
+            WarmClaim::Fallback(launch) => {
+                WarmPool::schedule_replenish(&pool, STANDBY_REPLENISH_DELAY);
+                launch
+            }
+        }
+    } else {
+        launch
+    };
+    let arguments = arguments.iter().copied().map(OsString::from).collect::<Vec<_>>();
     let command = ConsoleCommand {
         binary: &binary,
         arguments: NativeArguments::Quoted(&arguments),
@@ -273,7 +814,16 @@ fn start_shell(
         message: format!("{label} 已启动（{name}）"), windows_pty: windows_pty(),
     };
     let engine = probe_engine.then(|| command.binary.to_owned());
-    let mut running = start_console(launch, size, &events, command, ready, || Ok(()))?;
+    let running = start_console(launch, size, &events, command, ready, || Ok(()))?;
+    finish_running_shell(running, label, engine, events)
+}
+
+fn finish_running_shell(
+    mut running: Running,
+    label: &'static str,
+    engine: Option<PathBuf>,
+    events: Channel<SshEvent>,
+) -> Result<(), String> {
     if let Some(engine) = engine {
         let info_events = events.clone();
         let info_stopped = running.info_stopped.clone();
@@ -534,5 +1084,54 @@ mod tests {
                 assert!(ver.contains('.'), "expected dotted concrete version, got {ver}");
             }
         }
+    }
+
+    #[test]
+    fn warm_powershell_session_claims_prompt_fast_and_shuts_down_cleanly() {
+        let _ = crate::ssh::collect_local_shells();
+        let (mut fixture, channel) = Fixture::new();
+        fixture.sessions.enable_warm_powershell();
+        // Wait for the background standby PowerShell to finish loading its prompt.
+        let warm_deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < warm_deadline {
+            let buffered_ready = fixture
+                .sessions
+                .warm_powershell
+                .state
+                .lock()
+                .ok()
+                .and_then(|state| {
+                    state.standby.as_ref().and_then(|standby| {
+                        standby.relay.lock().ok().map(|relay| match &*relay {
+                            StandbyRelay::Buffering { bytes, .. } => {
+                                bytes.windows(3).any(|w| w == b"PS ") && bytes.contains(&b'>')
+                            }
+                            _ => false,
+                        })
+                    })
+                })
+                .unwrap_or(false);
+            if buffered_ready {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+
+        let claim_started = Instant::now();
+        let launch = fixture.sessions.reserve("local-test", 0).unwrap();
+        start(launch, terminal_size(96, 30).unwrap(), None, channel).unwrap();
+        fixture.expect_started();
+        fixture.wait_for("PS ");
+        let prompt_elapsed = claim_started.elapsed();
+        println!("Warm PowerShell prompt delivered in {prompt_elapsed:?}");
+        assert!(
+            prompt_elapsed < Duration::from_millis(250),
+            "expected sub-250ms warm prompt delivery, got {prompt_elapsed:?}"
+        );
+        fixture.wait_for("VERSION_REPORTED");
+        fixture.write("[Console]::WriteLine('WARM_' + 'CMD_OK'); exit 0\r");
+        fixture.wait_for("WARM_CMD_OK");
+        fixture.wait_for("SESSION_ENDED");
+        assert!(fixture.sessions.shutdown_and_wait(Duration::from_secs(8)));
     }
 }

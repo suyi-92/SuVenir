@@ -2640,20 +2640,6 @@ function Workbench() {
       : "";
 
     return joinWorkbenchMenuGroups([
-      [
-        { id: "duplicate", label: "另开会话", onSelect: () => {
-          const session = latestCallbacksRef.current.sessions.find(item => item.id === tab.sessionId);
-          if (session) latestCallbacksRef.current.duplicateSession(session);
-        } },
-        { id: "horizontal", label: "左右分屏", disabled: horizontalDisabled, onSelect: () => latestCallbacksRef.current.splitSession("horizontal", tab.sessionId), onFocusAfterSelect: () => latestCallbacksRef.current.focusCurrentPane() },
-        { id: "vertical", label: "上下分屏", disabled: verticalDisabled, onSelect: () => latestCallbacksRef.current.splitSession("vertical", tab.sessionId), onFocusAfterSelect: () => latestCallbacksRef.current.focusCurrentPane() },
-        ...(snapshot ? [{
-          id: "split-other",
-          label: local ? "在右侧打开 SSH 会话…" : "在右侧打开本地 PowerShell",
-          disabled: horizontalDisabled || modalToolBlocked,
-          onSelect: () => local ? latestCallbacksRef.current.chooseHost(tab.sessionId) : latestCallbacksRef.current.openLocalShell(undefined, tab.sessionId),
-        }] : []),
-      ],
       snapshot && !local ? [
         ...(snapshot.source === "saved-ssh" ? [{
           id: "edit-host",
@@ -2705,6 +2691,20 @@ function Workbench() {
       [
         { id: "reconnect", label: local ? "重新启动" : "重连", onSelect: () => latestCallbacksRef.current.runTerminalAction("reconnect", tab.sessionId) },
         { id: "commands", label: "终端命令", onSelect: () => latestCallbacksRef.current.openTerminalCommands(tabButtons.current.get(tab.id)) },
+      ],
+      [
+        { id: "duplicate", label: "另开会话", onSelect: () => {
+          const session = latestCallbacksRef.current.sessions.find(item => item.id === tab.sessionId);
+          if (session) latestCallbacksRef.current.duplicateSession(session);
+        } },
+        { id: "horizontal", label: "左右分屏", disabled: horizontalDisabled, onSelect: () => latestCallbacksRef.current.splitSession("horizontal", tab.sessionId), onFocusAfterSelect: () => latestCallbacksRef.current.focusCurrentPane() },
+        { id: "vertical", label: "上下分屏", disabled: verticalDisabled, onSelect: () => latestCallbacksRef.current.splitSession("vertical", tab.sessionId), onFocusAfterSelect: () => latestCallbacksRef.current.focusCurrentPane() },
+        ...(snapshot ? [{
+          id: "split-other",
+          label: local ? "在右侧打开 SSH 会话…" : "在右侧打开本地 PowerShell",
+          disabled: horizontalDisabled || modalToolBlocked,
+          onSelect: () => local ? latestCallbacksRef.current.chooseHost(tab.sessionId) : latestCallbacksRef.current.openLocalShell(undefined, tab.sessionId),
+        }] : []),
       ],
       [
         { id: "close", label: "关闭标签", onSelect: () => latestCallbacksRef.current.closeTab(tab.id) },

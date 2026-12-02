@@ -857,7 +857,6 @@ body:has(.workbench) {
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  scrollbar-gutter: stable;
 }
 .terminal-stage {
   position: relative;
@@ -924,6 +923,12 @@ body:has(.workbench) {
   opacity: 1;
   transition: opacity 120ms ease;
 }
+.session-pane .terminal-emulator {
+  margin-inline-end: -12px;
+}
+.terminal-stage[data-split="true"] > .session-pane .terminal-emulator {
+  margin-inline-end: -6px;
+}
 .terminal-stage[data-split="true"] > .session-pane[data-primary="false"] .terminal-emulator {
   opacity: 0.68;
 }
@@ -964,9 +969,8 @@ body:has(.workbench) {
   color: var(--app-muted);
 }
 .terminal-stage[data-split="true"] > .session-pane > .terminal-connection-status.disconnected-overlay {
-  margin: 0 -8px -6px;
+  margin: 0 -6px -6px;
   padding: 4px 8px;
-  border-radius: 0 0 var(--sk-radius-sm) var(--sk-radius-sm);
 }
 .terminal-connection-status strong {
   font-size: 12px;

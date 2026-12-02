@@ -153,10 +153,13 @@ pub fn run() {
                 tokio::time::sleep(Duration::from_millis(450)).await;
                 startup::reveal_main_window_once(&reveal_handle);
             });
+            let warm_sessions = app.state::<ssh::SshSessions>().inner().clone();
             std::thread::Builder::new()
                 .name("suterm-warm-shells".into())
-                .spawn(|| {
+                .spawn(move || {
                     let _ = ssh::collect_local_shells();
+                    #[cfg(windows)]
+                    warm_sessions.enable_warm_powershell();
                 })
                 .ok();
             Ok(())
