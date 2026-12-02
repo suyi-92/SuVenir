@@ -98,3 +98,17 @@
   unicode-bidi: plaintext;
 }
 .linux-service-confirmation p { margin: 0; }
+.linux-service-confirm-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--sk-warning, var(--sk-border-strong));
+  border-radius: var(--sk-radius-md);
+  background: var(--sk-bg-surface, var(--app-card));
+}
+.linux-service-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}

@@ -379,7 +379,7 @@ test('a stopped monitor leaves another target ready for a separate manual start'
 
 test('authentication blocks tool entries and unblocks them on cancellation',async({page})=>{
  await seed(page);await hostTool(page,one,'主机诊断');const check=tool(page,'主机诊断');await check.getByRole('button',{name:'开始检查'}).click();const id=(await sshCalls(page,'tool_start')).at(-1)!.args.request.jobId;
- await emitSsh(page,id,{type:'prompt',id:'auth',text:'Password'});const auth=tool(page,'工具 SSH 认证');await expect(auth).toBeFocused();
+ await emitSsh(page,id,{type:'prompt',id:'auth',text:'Password'});const auth=tool(page,'工具 SSH 认证');await expect(auth.getByLabel('认证响应',{exact:true})).toBeFocused();
  const files = page.locator('.activity-bar button[aria-controls="sftp-panel"]');
  await expect(files).toBeDisabled();await auth.getByRole('button',{name:'取消此工具作业'}).click();await expect(auth).toHaveCount(0);await expect(files).toBeEnabled();
 });

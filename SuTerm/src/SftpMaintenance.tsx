@@ -334,5 +334,5 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
     mirror: (path: string) => { if (available) setMirrorPath(path); },
     readPlans: manager.maintenancePlans ? () => { void run(() => readPlans(), ""); } : undefined,
     drafts: drafts.map(document => ({ id: document.docId, label: displayRemote(document.path), open: () => { void run(() => selectDoc(document.docId)); } })),
-    modal: panel !== null || closeDocId !== null };
+    modal: panel !== null };
 }

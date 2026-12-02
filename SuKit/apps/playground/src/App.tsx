@@ -116,6 +116,7 @@ function PlaygroundContent() {
   const [radio, setRadio] = React.useState('balanced');
   const [draft, setDraft] = React.useState('请检查 @sukit/tokens 的 5 套主题对比度并生成 Diff 摘要');
   const [dialogOpen, setDialogOpen] = React.useState(false);
+  const [modelessOpen, setModelessOpen] = React.useState(false);
   const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [popoverOpen, setPopoverOpen] = React.useState(false);
   const [cmdOpen, setCmdOpen] = React.useState(false);
@@ -441,6 +442,7 @@ function PlaygroundContent() {
               </Text>
               <Inline gap={2} wrap>
                 <Button variant="primary" onClick={() => setDialogOpen(true)}>打开可拖拽 Dialog</Button>
+                <Button variant="secondary" onClick={() => setModelessOpen(true)}>打开非模态浮窗 (modal=false)</Button>
                 <Button variant="danger" onClick={() => setConfirmOpen(true)}>打开 ConfirmDialog</Button>
                 <Popover
                   open={popoverOpen}
@@ -556,6 +558,27 @@ function PlaygroundContent() {
               { value: 'relaxed', label: '自动执行' },
             ]}
           />
+        </Stack>
+      </Dialog>
+
+      <Dialog
+        open={modelessOpen}
+        onOpenChange={setModelessOpen}
+        modal={false}
+        dismissOnOutsidePointer={false}
+        title="非模态可拖拽工具浮窗"
+        description="无遮罩且不锁死主界面；打开期间可自由点击底层页面、切换 5×2 主题或编辑输入。"
+        footer={
+          <Button variant="secondary" size="sm" onClick={() => setModelessOpen(false)}>
+            关闭浮窗
+          </Button>
+        }
+      >
+        <Stack gap={3}>
+          <Text size="sm" tone="secondary">
+            按住标题栏可将其拖动到一旁对照查看，按 Esc 在焦点位于浮窗内时安全关闭。
+          </Text>
+          <ThemePicker showModeSwitch={false} />
         </Stack>
       </Dialog>
 

@@ -136,7 +136,7 @@ export function ConfigBackup({ open, onOpenChange, onRestored }: Props) {
     </div>
   </div>;
 
-  return <Dialog open={open} onOpenChange={changeOpen} title="连接备份与迁移" dismissOnOutsidePointer={false}
+  return <Dialog open={open} modal={false} draggable onOpenChange={changeOpen} title="连接备份与迁移" dismissOnOutsidePointer={false}
     footer={<Button variant="secondary" disabled={busy} onClick={() => changeOpen(false)}>关闭</Button>}>
     {open && <div className="config-backup-tabs">
       <Tabs label="连接备份与迁移操作" value={page} onValueChange={next => {

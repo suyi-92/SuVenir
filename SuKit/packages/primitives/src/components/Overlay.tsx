@@ -590,7 +590,14 @@ export function TooltipProvider({
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
     const onDismiss = () => dismissAll();
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') dismissAll();
+      if (e.key !== 'Escape' || isImeComposingEvent(e)) return;
+      const openTooltip =
+        activeIdRef.current !== null &&
+        document.querySelector('.sk-tooltip[data-state="instant-open"], .sk-tooltip[data-state="delayed-open"]');
+      dismissAll();
+      if (openTooltip) {
+        e.preventDefault();
+      }
     };
     const docEl = document.documentElement;
     window.addEventListener('blur', onDismiss);

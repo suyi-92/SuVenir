@@ -1454,6 +1454,15 @@ button.sm-sheet-tag-pill:hover .sm-sheet-tag-x {
   border-color: var(--sk-border-focus);
 }
 
+.sm-sidebar-folder-form {
+  padding: 2px 6px;
+}
+
+.sm-sidebar-folder-icon {
+  flex: none;
+  color: var(--sk-fg-muted);
+}
+
 .sm-mini-pop-option {
   display: flex;
   align-items: center;

@@ -137,7 +137,7 @@ export function CommandInput({ target, localShell, host, shell, repository, hist
       <IconButton icon="close" label="关闭命令栏" size="sm" variant="ghost" onClick={onClose} /></div></header>
     {editor}
   </section>;
-  return <Dialog title="编辑命令" description={target} open onOpenChange={open => { if (!open) onClose(); }}
+  return <Dialog title="编辑命令" description={target} open modal={false} dismissOnOutsidePointer={false} draggable onOpenChange={open => { if (!open) onClose(); }}
     footer={<><Button variant="secondary" onClick={onClose}>取消</Button>{submit}</>}>
     {editor}
   </Dialog>;

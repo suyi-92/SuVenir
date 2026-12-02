@@ -274,11 +274,23 @@ function Workbench() {
   const requestSerial = useRef(0);
   const [toolRequests,setToolRequests]=useState<Partial<Record<ToolKind,ToolRequest>>>({});
   const [fileConfirmationOpen,setFileConfirmationOpen]=useState(false);
-  const modalToolBlocked = nativeWindows.toolsBlocked || fileConfirmationOpen || sharedAuthentication.length > 0 || hasToolPrompt;
+  const modalToolBlocked = nativeWindows.toolsBlocked || (!nativeWindows.desktop && (sharedAuthentication.length > 0 || hasToolPrompt));
   const nativeWorkbenchBlocked = nativeWindows.desktop && nativeWindows.mainBlocked;
   const workbenchControlsDisabled = modalToolBlocked && !nativeWorkbenchBlocked;
+  const sftpToolBlocked = modalToolBlocked || nativeWindows.isBlocked("sftp") || sharedAuthentication.length > 0 || allToolJobs.some(job => job.owner === "sftp" && job.prompts.length > 0);
+  const monitorToolBlocked = modalToolBlocked || nativeWindows.isBlocked("monitor") || sharedAuthentication.length > 0 || allToolJobs.some(job => job.owner === "monitor" && job.prompts.length > 0);
+  const forwardToolBlocked = modalToolBlocked || nativeWindows.isBlocked("forward") || sharedAuthentication.length > 0 || allToolJobs.some(job => job.owner === "forward" && job.prompts.length > 0);
+  const checkToolBlocked = modalToolBlocked || nativeWindows.isBlocked("check") || sharedAuthentication.length > 0 || allToolJobs.some(job => job.owner === "check" && job.prompts.length > 0);
+  const recoveryToolBlocked = modalToolBlocked || nativeWindows.isBlocked("session-recovery") || sharedAuthentication.length > 0 || allToolJobs.some(job => job.owner === "recovery" && job.prompts.length > 0);
+  function isToolKindBlocked(kind: ToolKind) {
+    if (kind === "sftp") return sftpToolBlocked || fileConfirmationOpen;
+    if (kind === "monitor") return monitorToolBlocked;
+    if (kind === "forward") return forwardToolBlocked;
+    if (kind === "check") return checkToolBlocked;
+    return recoveryToolBlocked;
+  }
   function openTool(kind: ToolKind, target: ToolTarget, entry: HTMLElement | null) {
-    if (modalToolBlocked) { toast("请先完成工具认证或文件确认，再重新打开工具。"); return; }
+    if (isToolKindBlocked(kind)) { toast("请先完成工具认证或文件确认，再重新打开工具。"); return; }
     if (target.jobId) {
       if (!toolManager.getSnapshot().some(job => job.owner === kind && job.id === target.jobId && job.host.id === target.hostId)) {
         toast("此作业已释放或被替换，请查看最新记录。"); return;
@@ -332,6 +344,11 @@ function Workbench() {
   const [terminalSettingsOpen, setTerminalSettingsOpen] = useState(false);
   const settingsTrigger = useRef<HTMLButtonElement>(null);
   const [settingsTipSuppressed, setSettingsTipSuppressed] = useState(false);
+  useEffect(() => {
+    if (!terminalSettingsOpen && document.documentElement.dataset.uiInputModality === "pointer") {
+      setSettingsTipSuppressed(false);
+    }
+  }, [terminalSettingsOpen]);
   const [terminalInitializing, setTerminalInitializing] = useState(false);
   const [terminalFeedback, setTerminalFeedback] = useState("");
   const [sshFeedback, setSshFeedback] = useState("");
@@ -681,7 +698,7 @@ function Workbench() {
   }
   function selectSavedCommand(command: SavedCommand, target: QuickCommandTarget, origin: CommandFillOrigin, source?: HTMLButtonElement) {
     if (commandEditor) {
-      void nativeWindows.show("shell-commands");
+      activateCommandWindow();
       return false;
     }
     try {
@@ -703,7 +720,7 @@ function Workbench() {
     if (getQuickCommandRuntime(target) && !modalToolBlocked && !nativeWindows.isBlocked("shell-commands")) focusSession(target.sessionId);
   }
   function openCommandLibrary(source?: HTMLButtonElement) {
-    if (commandEditor) { void nativeWindows.show("shell-commands"); return; }
+    if (commandEditor) { activateCommandWindow(); return; }
     commandWindowSidebarSource.current = source ? { button: source, fromEditor: false } : null;
     if (commandsOpen) activateCommandWindow();
     setQuickCommandDraft(null);
@@ -875,7 +892,7 @@ function Workbench() {
   }, [commandWindowOpen, modalToolBlocked, nativeWindows.desktop]);
   function openCommandSidebarEditor(command: SavedCommand | undefined, source: HTMLButtonElement, defaultGroup?: string) {
     if (modalToolBlocked || nativeWindows.isBlocked("shell-commands")) return;
-    if (commandEditor) { void nativeWindows.show("shell-commands"); return; }
+    if (commandEditor) { activateCommandWindow(); return; }
     const message = shellCommands.openSidebarEditor(command, defaultGroup);
     if (message) { toast(message); return; }
     commandWindowSidebarSource.current = { button: source, fromEditor: true };
@@ -1854,6 +1871,7 @@ function Workbench() {
     || (configLocked && sourceHost?.canOverride === true && !removingHost));
   const hostDetailsOpen = hostDialog && (hostDetails === "sources" ? configInfoAvailable
     : hostDetails === "preferences" && !!editingHost && !removingHost && !hostFieldsDisabled);
+  const hostEditorBlocked = hostFieldsDisabled || hostDetailsOpen;
 
   function openHost(host?: Host, entry: HTMLElement | null = null, action?: "remove" | "preferences") {
     saveTargetGeneration.current++;
@@ -2895,16 +2913,16 @@ function Workbench() {
           onForget={desktop ? handleForgetHost : undefined}
           onCreate={handleCreateHost}
         />
-        <CommandSidebar open={commandSidebarOpen} disabled={modalToolBlocked || !!commandEditor} repository={commandRepository} target={quickCommandTarget}
+        <CommandSidebar open={commandSidebarOpen} disabled={modalToolBlocked} repository={commandRepository} target={quickCommandTarget}
           onSelect={(command, target, source) => { if (selectSavedCommand(command, target, "sidebar", source)) focusQuickCommandTarget(target); }}
           onEdit={openCommandSidebarEditor} onManage={openCommandLibrary} />
         <LinuxHostMonitor reconnectControl={toolReconnectControl} open={sidebar === "monitor"} onOpenChange={handleCloseMonitorSidebar}
           hosts={hosts} manager={monitorManager} tools={toolManager} configRevision={sshEnvironment?.configRevision}
-          hostMessage={handleMissingHostMessage} request={toolRequests.monitor} blocked={modalToolBlocked} onPresented={handleToolPresented}/>
-        <SftpFiles expanded={filesWorkspaceActive} onExpandChange={handleSftpExpandChange} activeSessionId={sidebar === "sftp" ? active?.id : undefined} authenticatingJobIds={authenticatingToolJobIds} reconnectControl={toolReconnectControl} terminalDirectory={sftpTerminalDirectory} open={sidebar === "sftp"} onOpenChange={handleCloseSftpSidebar} hosts={sftpHosts} manager={sftpManager} request={toolRequests.sftp} blocked={modalToolBlocked} onPresented={handleToolPresented} onModalChange={setFileConfirmationOpen} interactionBlocked={nativeWindows.fileInterrupted} />
+          hostMessage={handleMissingHostMessage} request={toolRequests.monitor} blocked={monitorToolBlocked} onPresented={handleToolPresented}/>
+        <SftpFiles expanded={filesWorkspaceActive} onExpandChange={handleSftpExpandChange} activeSessionId={sidebar === "sftp" ? active?.id : undefined} authenticatingJobIds={authenticatingToolJobIds} reconnectControl={toolReconnectControl} terminalDirectory={sftpTerminalDirectory} open={sidebar === "sftp"} onOpenChange={handleCloseSftpSidebar} hosts={sftpHosts} manager={sftpManager} request={toolRequests.sftp} blocked={sftpToolBlocked} onPresented={handleToolPresented} onModalChange={setFileConfirmationOpen} interactionBlocked={nativeWindows.fileInterrupted} />
         <PortForwarding open={sidebar === "forward"} onOpenChange={handleCloseForwardSidebar} hosts={hosts} manager={forwardManager}
           tools={toolManager} configRevision={sshEnvironment?.configRevision}
-          request={toolRequests.forward} blocked={modalToolBlocked} onPresented={handleToolPresented}
+          request={toolRequests.forward} blocked={forwardToolBlocked} onPresented={handleToolPresented}
           hostMessage={handleForwardHostMessage} onScan={handleScanSsh} />
         {sidebar && !filesWorkspaceActive && <SidebarResizeHandle panelId={sidebar === "hosts" ? "connection-panel" : sidebar + "-panel"}
           onResizingChange={resizing => sessionManager.setResizing(resizing, "sidebar")} />}
@@ -3174,12 +3192,13 @@ function Workbench() {
         open={commandWindowVisible} onOpenChange={open => { if (!open) (commandEditor?.close ?? closeCommandWindow)(); }}
         title={commandEditor?.title ?? (quickFill ? "填入常用指令" : "命令")}
         description={commandEditor ? undefined : quickFill ? "核对指令后填入原 SSH 分屏，由你按回车执行。" : active?.host.name}
-        modal={!!commandEditor} nativeBusy={commandEditor?.busy} dismissOnOutsidePointer={false} draggable
+        modal={false} nativeBusy={commandEditor?.busy} dismissOnOutsidePointer={false} draggable
         size={commandEditor ? undefined : "wide"} footer={commandEditor?.footer ?? <Button variant="secondary" onClick={closeCommandWindow}>关闭命令窗口</Button>}>
         {commandWindowVisible && (commandEditor ? commandEditor.content : shellCommands.content)}
       </Dialog>
       {commandInput && !commandInput.docked && commandInputView}
       <Dialog nativeKind="paste" nativeSource={pasteDraft ? `${pasteDraft.sessionId}:${pasteDraft.attempt}:${pasteDraft.intent}` : ""} open={pasteDraft !== null} onOpenChange={open => { if (!open) cancelPaste(); }}
+        modal={false} dismissOnOutsidePointer={false} draggable
         title="确认多行粘贴" description={`目标：${pasteSession?.host.name ?? "已关闭的终端"}。多行文本可能立即执行命令，请核对内容。`}
         footer={<><Button variant="secondary" onClick={cancelPaste}>取消</Button><Button disabled={!pasteAvailable || !pasteDraft?.text} onClick={confirmPaste}>粘贴</Button></>}>
         {!pasteAvailable && <Notice tone="warning">连接已变化，本次粘贴已失效。请取消后重新粘贴。</Notice>}
@@ -3218,7 +3237,7 @@ function Workbench() {
         title="终端录制与回放" modal={false} dismissOnOutsidePointer={false} description="输出录制、asciicast 导入导出与独立播放器" draggable size="wide">
         {recordingsOpen && terminalRecordingView}
       </Dialog>
-      <ToolConnectionCheck onPreview={handleCheckPreview} open={toolCheckOpen} onOpenChange={setToolCheckOpen} hosts={hosts} manager={toolManager} request={toolRequests.check} blocked={modalToolBlocked} onPresented={handleToolPresented}/>
+      <ToolConnectionCheck onPreview={handleCheckPreview} open={toolCheckOpen} onOpenChange={setToolCheckOpen} hosts={hosts} manager={toolManager} request={toolRequests.check} blocked={checkToolBlocked} onPresented={handleToolPresented}/>
       <SharedAuthentication prompt={sharedAuthentication[0]} />
       {!sharedAuthentication.length && <ToolAuthenticationQueue manager={toolManager} />}
       <ApplicationLifecycle documents={sftpManager.editorDocuments} flushHistory={async () => { await workspaceStorage.flush(); await recordingManager.stop(); monitorManager.stopAll(); await monitorManager.flushHistory(); await sessionManager.history.flush(); }} />
@@ -3228,7 +3247,7 @@ function Workbench() {
         activeSessionIds={activeManagedSessionIds}
         activeRecordIds={activeRecoveryRecordIds}
         onDetach={handleDetachRecovery}
-        captureLayout={handleCaptureRecoveryLayout} blocked={modalToolBlocked} configRevision={sshEnvironment?.configRevision} />
+        captureLayout={handleCaptureRecoveryLayout} blocked={recoveryToolBlocked} configRevision={sshEnvironment?.configRevision} />
       <SshConfigPreview origin={configPreviewOrigin} open={configPreviewOpen} onOpenChange={handleConfigPreviewOpenChange} host={configPreviewOpen && configPreviewFromDraft ? {
         ...draft, id: draft.id || "draft-preview", port: inheritPort ? 22 : Number(draft.port), name: draft.name || draft.sshAlias || draft.address,
         sshAlias: newConfigHost ? (draft.sshAlias || draft.name).trim() || undefined : draft.sshAlias,
@@ -3292,6 +3311,8 @@ function Workbench() {
       <Dialog
         nativeKind="details" nativeSource={`${detailsSessionId ?? ""}:${detailsSession?.attempt ?? ""}`} open={detailsOpen}
         onOpenChange={setDetailsOpen}
+        modal={false}
+        dismissOnOutsidePointer={false}
         title="连接信息"
         description={
           detailsTarget?.label ?? "当前会话资料"
@@ -3315,7 +3336,7 @@ function Workbench() {
           </>
         }
       >
-        {detailsSession && (
+        {detailsSession ? (
           <div className="connection-panel">
             <div className="connection-summary">
               <span className="server-symbol">
@@ -3389,11 +3410,14 @@ function Workbench() {
               </Button>
             </div>
           </div>
+        ) : (
+          <Notice tone="info">原终端会话已关闭。</Notice>
         )}
       </Dialog>
 
       <Dialog
         ref={hostDialogRef} nativeKind="host" nativeSource={`${draft.id}:${draftSource.current.sourceRaw ?? ""}`} nativeBusy={saving} open={hostDialog}
+        modal={false} dismissOnOutsidePointer={false}
         onOpenChange={(open) => { if (!savingRef.current && !hostDetailsOpen) setHostDialog(open); }}
         title={removingHost ? "移除主机" : savingTemporary ? "保存为主机" : draft.id ? "编辑主机" : "新建连接"}
         description={removingHost ? (writeConfig ? "核对别名和来源文件后删除此 Host 块。" : "移除此主机的本机记录。SSH 配置中存在的别名仍会显示。") :
@@ -3420,12 +3444,12 @@ function Workbench() {
           </div>}
           {removingHost ? <p>{draft.name} · {draft.user}@{draft.address}:{draft.port}
             {sourceHost && <> · Host {sourceHost.alias}</>}
-          </p> : <fieldset className="host-form-fields" disabled={hostFieldsDisabled}>
+          </p> : <fieldset className="host-form-fields" disabled={hostEditorBlocked}>
             <div className="host-editor-pair">
               <TextField label="连接名称" placeholder="例如 mesh-dev" value={draft.name} maxLength={80}
                 onChange={event => setDraft({...draft, name:event.target.value})} />
               <Combobox label="分组" value={draft.group || null} allowCustomValue maxLength={100}
-                disabled={hostFieldsDisabled} placeholder="输入或选择分组" options={hostGroupOptions}
+                disabled={hostEditorBlocked} placeholder="输入或选择分组" options={hostGroupOptions}
                 onValueChange={group => setDraft(current => ({ ...current, group: group ?? "" }))} />
             </div>
             <div className="host-form-address">
@@ -3486,17 +3510,28 @@ function Workbench() {
             {sourcePaths.map(source => <li key={source}><code>{source}</code></li>)}
           </ul>}
           {!removingHost ? <div className="host-editor-actions">
-            <Button type="button" size="sm" variant="secondary" ref={hostConfigPreviewButton} disabled={hostFieldsDisabled || (newConfigHost && !(draft.sshAlias || draft.name).trim())}
-              onClick={() => { setConfigPreviewOrigin("draft"); setHostDialog(false); setConfigPreviewOpen(true); }}>{newConfigHost ? "查看现有 SSH 配置" : "SSH 有效配置"}</Button>
-            {editingHost && <Button type="button" size="sm" variant="secondary" disabled={hostFieldsDisabled} onClick={() => {
-              setPendingHostDiagnostic(editingHost.id); setHostDialog(false);
+            <Button type="button" size="sm" variant="secondary" ref={hostConfigPreviewButton} disabled={hostEditorBlocked || (newConfigHost && !(draft.sshAlias || draft.name).trim())}
+              onClick={() => {
+                setConfigPreviewOrigin("draft");
+                if (!nativeWindows.desktop) setHostDialog(false);
+                setConfigPreviewOpen(true);
+                if (configPreviewOpen && nativeWindows.desktop) void nativeWindows.show("ssh-config-preview");
+              }}>{newConfigHost ? "查看现有 SSH 配置" : "SSH 有效配置"}</Button>
+            {editingHost && <Button type="button" size="sm" variant="secondary" disabled={hostEditorBlocked} onClick={() => {
+              if (nativeWindows.desktop) {
+                openHostTool("check", editingHost.id, hostDialogEntry.current);
+                if (toolCheckOpen) void nativeWindows.show("check");
+              } else {
+                setPendingHostDiagnostic(editingHost.id); setHostDialog(false);
+              }
             }}>主机诊断</Button>}
             {editingHost && <Button type="button" size="sm" variant="secondary" aria-haspopup="dialog"
-              ref={nativeWindows.desktop ? undefined : hostPreferencesButton} disabled={hostFieldsDisabled}
+              ref={nativeWindows.desktop ? undefined : hostPreferencesButton} disabled={hostEditorBlocked}
               onClick={() => setHostDetails("preferences")}>主机编码与命令历史</Button>}
             {configInfoAvailable && <Button type="button" size="sm" variant="secondary" aria-haspopup="dialog"
+              disabled={hostEditorBlocked}
               onClick={() => { setHostSourceError(""); setHostDetails("sources"); }}>SSH 配置来源</Button>}
-            {localAuthentication && isDesktop() && draft.id && <Button type="button" size="sm" variant="secondary" disabled={hostFieldsDisabled} onClick={() => {
+            {localAuthentication && isDesktop() && draft.id && <Button type="button" size="sm" variant="secondary" disabled={hostEditorBlocked} onClick={() => {
               let key = draft.keyPath;
               if (draft.auth === "common") {
                 try { key = localStorage.getItem(commonKeyStorageKey) ?? ""; } catch(error) { setFormError(String(error)); return; }
@@ -3515,7 +3550,7 @@ function Workbench() {
       <Dialog nativeKind="host-support" nativeSource={draft.id} open={hostDetailsOpen}
         onOpenChange={open => { if (!open) setHostDetails(null); }}
         title={hostDetails === "sources" ? "SSH 配置来源" : "主机编码与命令历史"}
-        dismissOnOutsidePointer={false} footer={<Button variant="secondary" onClick={() => setHostDetails(null)}>关闭</Button>}>
+        modal={false} dismissOnOutsidePointer={false} footer={<Button variant="secondary" onClick={() => setHostDetails(null)}>关闭</Button>}>
         {hostDetailsOpen && (hostDetails === "sources" ? <div className="host-editor-support-content">
           {hostSourceError && <Notice tone="danger">{hostSourceError}</Notice>}
           {sourcePaths.length > 0 && <ul className="host-editor-sources">
@@ -3545,6 +3580,7 @@ function Workbench() {
       </Dialog>
 
       <Dialog nativeKind="terminal-settings" nativeBusy={settingsBusy} open={terminalSettingsOpen}
+        modal={false} dismissOnOutsidePointer={false}
         onOpenChange={open => { if (!open) closeSettings(); }}
         title="应用设置" size="wide" footer={<div className="settings-dialog-footer">
           <Button variant="ghost" size="sm" disabled={settingsBusy} onClick={() => setHelpOpen(true)}>使用帮助</Button>
@@ -3637,6 +3673,7 @@ function Workbench() {
 
       <Dialog
         nativeKind="replacement" nativeSource={replacementId ?? ""} open={replacementId !== null}
+        modal={false} dismissOnOutsidePointer={false}
         onOpenChange={open => { if (!open) setReplacementId(null); }}
         title="更换主机"
         description="保留面板位置，更换连接引用。应用后仍需点击重新连接。"
@@ -3660,6 +3697,7 @@ function Workbench() {
 
       <Dialog
         nativeKind="help" nativeSource="terminal-settings" open={helpOpen}
+        modal={false} dismissOnOutsidePointer={false}
         onOpenChange={setHelpOpen}
         title="SuTerm 使用帮助"
         description="通过内置 OpenSSH 共享连接与独立通道连接远端主机。"

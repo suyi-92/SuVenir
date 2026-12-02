@@ -287,7 +287,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
       setDropResult({ job, message });
     });
   }, fail);
-  useEffect(()=>{onModalChange?.(!interactionBlocked&&(confirmation!==null||historyConfirmation!==null||recoveryAction!==null||treeRecoveryAction!==null||copyChoice!==null||maintenance.modal));},[confirmation,historyConfirmation,recoveryAction,treeRecoveryAction,copyChoice,maintenance.modal,onModalChange,interactionBlocked]);
+  useEffect(()=>{onModalChange?.(!interactionBlocked&&(confirmation!==null||recoveryAction!==null||treeRecoveryAction!==null||copyChoice!==null||maintenance.modal));},[confirmation,recoveryAction,treeRecoveryAction,copyChoice,maintenance.modal,onModalChange,interactionBlocked]);
   useEffect(() => {
     if (!interactionBlocked) return;
     // A main-window modal revokes idle child confirmations. An operation already
@@ -1198,6 +1198,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
       </div>
     </Surface>
     <EmbeddedDialog title="复制到远端目录" open={open && copyChoice !== null && !interactionBlocked}
+      modal={false} dismissOnOutsidePointer={false}
       onOpenChange={value => { if (!value) setCopyChoice(null); }}
       footer={<><Button variant="secondary" onClick={() => setCopyChoice(null)}>取消</Button>
         <Button disabled={!copyChoice?.destination} onClick={() => void submitRemoteCopy()}>复制文件</Button></>}>
@@ -1272,7 +1273,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
         {error?.hostId === confirmation.host.id && <Notice tone="danger">{error.message}</Notice>}
       </form>}
     </Dialog>
-    <Dialog nativeKind="sftp-history" nativeSource={historyConfirmation ? JSON.stringify([historyConfirmation.id,historyConfirmation.updatedAt]) : ""} nativeBusy={historyAcknowledging} open={historyConfirmation !== null && !interactionBlocked} dismissOnOutsidePointer={false} onOpenChange={value => { if (!value && !historyAcknowledging) setHistoryConfirmation(null); }} title="确认人工核实/处理历史"
+    <Dialog nativeKind="sftp-history" nativeSource={historyConfirmation ? JSON.stringify([historyConfirmation.id,historyConfirmation.updatedAt]) : ""} nativeBusy={historyAcknowledging} open={historyConfirmation !== null && !interactionBlocked} modal={false} dismissOnOutsidePointer={false} onOpenChange={value => { if (!value && !historyAcknowledging) setHistoryConfirmation(null); }} title="确认人工核实/处理历史"
       footer={<><Button variant="secondary" disabled={historyAcknowledging} onClick={() => setHistoryConfirmation(null)}>取消</Button><Button disabled={historyAcknowledging} onClick={() => void acknowledgeHistory()}>确认已人工核实/处理</Button></>}>
       {historyConfirmation && <div className="sftp-confirm">
         <p className="sftp-path">原目标：{displayRemote(historyConfirmation.target.label)}{`\n`}{displayRemote(historyConfirmation.target.user)}@{displayRemote(historyConfirmation.target.address)}:{historyConfirmation.target.port}{historyConfirmation.target.sshAlias ? `\nSSH config 别名：${displayRemote(historyConfirmation.target.sshAlias)}` : ""}{historyConfirmation.target.hostId ? `\n原主机 ID：${displayRemote(historyConfirmation.target.hostId)}` : ""}</p>

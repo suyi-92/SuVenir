@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Badge, Button, ConfirmDialog, Notice, SearchField } from "@sukit/primitives";
+import { Badge, Button, isImeComposingEvent, Notice, SearchField } from "@sukit/primitives";
 import type { Host } from "./hosts";
 import {
   actionForLinuxServiceRow, displayLinuxServiceText, followLinuxServiceLog, linuxServiceActions, linuxServiceActionNames as actionNames,
@@ -281,11 +281,30 @@ function ServiceLists({ target, tools, configRevision }: {
       onReadLog={(row, trigger) => { void read(kind, { kind, row, trigger }); }} onCloseLog={closeLog}
       following={follow?.selection.kind === kind} onToggleFollow={toggleFollow}
       onAction={(row, serviceAction) => askAction(kind, row, serviceAction)} />)}
-    <ConfirmDialog open={!!confirmation} onOpenChange={open => { if (!open) setConfirmation(undefined); }}
-      title={confirmation ? `确认${actionNames[confirmation.action]}${confirmation.kind === "docker" ? "容器" : "服务"}` : "确认远程操作"}
-      confirmLabel={confirmation ? `确认${actionNames[confirmation.action]}` : undefined}
-      description="将通过当前 SSH 账户在所选主机上执行。" onConfirm={confirmAction}>
-      {confirmation && <div className="linux-service-confirmation">
+    {confirmation && <section
+      role="alertdialog"
+      aria-modal="false"
+      aria-label={`确认${actionNames[confirmation.action]}${confirmation.kind === "docker" ? "容器" : "服务"}`}
+      className="linux-service-confirm-card"
+      ref={node => {
+        if (node && !node.contains(document.activeElement)) {
+          node.scrollIntoView({ block: "nearest" });
+          node.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
+        }
+      }}
+      onKeyDown={event => {
+        if (event.key === "Escape" && !isImeComposingEvent(event.nativeEvent)) {
+          event.preventDefault();
+          event.stopPropagation();
+          setConfirmation(undefined);
+        }
+      }}
+    >
+      <div className="linux-service-heading">
+        <h4>{`确认${actionNames[confirmation.action]}${confirmation.kind === "docker" ? "容器" : "服务"}`}</h4>
+      </div>
+      <p className="monitor-note">将通过当前 SSH 账户在所选主机上执行。</p>
+      <div className="linux-service-confirmation">
         <dl>
           <dt>主机</dt><dd>{displayLinuxServiceText(describeHost(target.host))}</dd>
           <dt>目标</dt><dd><code>{displayLinuxServiceText(confirmation.row.name)}</code></dd>
@@ -297,8 +316,12 @@ function ServiceLists({ target, tools, configRevision }: {
           : confirmation.action === "start" ? "Docker 将启动此容器。"
           : confirmation.action === "restart" ? "Docker 将停止并重新启动此容器，停止阶段等待 10 秒后可能强制结束容器进程。"
           : "Docker 将停止此容器，等待 10 秒后可能强制结束容器进程。"}</p>
-      </div>}
-    </ConfirmDialog>
+      </div>
+      <div className="linux-service-confirm-actions">
+        <Button size="sm" variant="secondary" onClick={() => setConfirmation(undefined)}>取消</Button>
+        <Button size="sm" variant="primary" onClick={confirmAction}>{`确认${actionNames[confirmation.action]}`}</Button>
+      </div>
+    </section>}
   </div>;
 }
 

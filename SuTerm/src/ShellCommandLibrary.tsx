@@ -415,7 +415,7 @@ export function ShellCommandCard({ children, "data-selected": selected, "data-co
 
 /** The library may live in its own webview. Open the editor in that same surface. */
 export function ShellCommandEditorDialog(props: Pick<DialogProps, "open" | "onOpenChange" | "title" | "children" | "footer">) {
-  return <Dialog {...props} draggable={false} dismissOnOutsidePointer={false} />;
+  return <Dialog {...props} modal={false} draggable dismissOnOutsidePointer={false} />;
 }
 
 export function ShellCommandFillButton({ disabled, onClick, "data-native-focus-key": focusKey }: {

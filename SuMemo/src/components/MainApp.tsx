@@ -285,6 +285,28 @@ function WorkbenchInner() {
   const [newFolderName, setNewFolderName] = React.useState('');
   const [renameFolderTarget, setRenameFolderTarget] = React.useState<{ id: string; name: string } | null>(null);
   const [renameFolderInput, setRenameFolderInput] = React.useState('');
+  const newFolderInputRef = React.useRef<HTMLInputElement | null>(null);
+  const renameFolderInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  React.useEffect(() => {
+    if (!folderDialogOpen) return;
+    const timer = window.setTimeout(() => {
+      newFolderInputRef.current?.focus();
+    }, 30);
+    return () => window.clearTimeout(timer);
+  }, [folderDialogOpen]);
+
+  React.useEffect(() => {
+    if (!renameFolderTarget) return;
+    const timer = window.setTimeout(() => {
+      const input = renameFolderInputRef.current;
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    }, 30);
+    return () => window.clearTimeout(timer);
+  }, [renameFolderTarget?.id]);
   const [pendingDeleteFolder, setPendingDeleteFolder] = React.useState<{ id: string; name: string } | null>(null);
   const [confirmEmptyTrashOpen, setConfirmEmptyTrashOpen] = React.useState(false);
   const [dragOverQuadrant, setDragOverQuadrant] = React.useState<QuadrantKey | null>(null);
@@ -1882,7 +1904,10 @@ function WorkbenchInner() {
                     id: 'group-new-folder',
                     label: '新建清单…',
                     icon: <FolderPlus size={14} />,
-                    onSelect: () => setFolderDialogOpen(true),
+                    onSelect: () => {
+                      setRenameFolderTarget(null);
+                      setFolderDialogOpen(true);
+                    },
                   },
                 ]}
               >
@@ -1894,16 +1919,116 @@ function WorkbenchInner() {
                       variant="ghost"
                       label="新建清单"
                       icon={<FolderPlus size={12} />}
-                      onClick={() => setFolderDialogOpen(true)}
+                      onClick={() => {
+                        setRenameFolderTarget(null);
+                        setFolderDialogOpen(true);
+                      }}
                     />
                   </Tooltip>
                 </div>
               </MemoContextMenu>
               <Stack gap={1}>
+                {folderDialogOpen ? (
+                  <form
+                    className="sm-inline-folder-form sm-sidebar-folder-form"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleCreateFolder();
+                    }}
+                  >
+                    <FolderPlus size={13} className="sm-sidebar-folder-icon" aria-hidden="true" />
+                    <input
+                      ref={newFolderInputRef}
+                      className="sm-inline-folder-input"
+                      aria-label="清单名称"
+                      placeholder="输入清单名称…"
+                      value={newFolderName}
+                      onChange={(e) => setNewFolderName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (isImeComposingEvent(e.nativeEvent)) return;
+                        if (e.key === 'Escape') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setFolderDialogOpen(false);
+                          setNewFolderName('');
+                        }
+                      }}
+                    />
+                    <IconButton
+                      type="submit"
+                      size="xs"
+                      variant="primary"
+                      label="确认创建清单"
+                      disabled={!newFolderName.trim()}
+                      icon={<Check size={12} />}
+                    />
+                    <IconButton
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      label="取消新建清单"
+                      icon={<X size={12} />}
+                      onClick={() => {
+                        setFolderDialogOpen(false);
+                        setNewFolderName('');
+                      }}
+                    />
+                  </form>
+                ) : null}
                 {folders.map((folder) => {
                   const count = items.filter(
                     (it) => it.trashedAt === null && it.folderId === folder.id,
                   ).length;
+                  if (renameFolderTarget?.id === folder.id) {
+                    return (
+                      <form
+                        key={folder.id}
+                        className="sm-inline-folder-form sm-sidebar-folder-form"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void handleRenameFolder();
+                        }}
+                      >
+                        <Folder size={13} className="sm-sidebar-folder-icon" aria-hidden="true" />
+                        <input
+                          ref={renameFolderInputRef}
+                          className="sm-inline-folder-input"
+                          aria-label="清单名称"
+                          placeholder="输入新的清单名称…"
+                          value={renameFolderInput}
+                          onChange={(e) => setRenameFolderInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (isImeComposingEvent(e.nativeEvent)) return;
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setRenameFolderTarget(null);
+                              setRenameFolderInput('');
+                            }
+                          }}
+                        />
+                        <IconButton
+                          type="submit"
+                          size="xs"
+                          variant="primary"
+                          label="保存清单名称"
+                          disabled={!renameFolderInput.trim()}
+                          icon={<Check size={12} />}
+                        />
+                        <IconButton
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          label="取消重命名清单"
+                          icon={<X size={12} />}
+                          onClick={() => {
+                            setRenameFolderTarget(null);
+                            setRenameFolderInput('');
+                          }}
+                        />
+                      </form>
+                    );
+                  }
                   return (
                     <MemoContextMenu
                       key={folder.id}
@@ -3346,40 +3471,9 @@ function WorkbenchInner() {
       />
 
       <Dialog
-        open={folderDialogOpen}
-        onOpenChange={setFolderDialogOpen}
-        title="新建清单"
-        size="sm"
-        footer={
-          <Inline gap={2} justify="end">
-            <Button variant="secondary" onClick={() => setFolderDialogOpen(false)}>
-              取消
-            </Button>
-            <Button variant="primary" onClick={() => void handleCreateFolder()}>
-              创建
-            </Button>
-          </Inline>
-        }
-      >
-        <TextField
-          label="清单名称"
-          placeholder="输入清单名称…"
-          autoFocus
-          value={newFolderName}
-          onChange={(e) => setNewFolderName(e.target.value)}
-          onKeyDown={(e) => {
-            if (isImeComposingEvent(e)) return;
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              void handleCreateFolder();
-            }
-          }}
-        />
-      </Dialog>
-
-      <Dialog
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
+        modal={false}
         title="设置"
         size="md"
       >
@@ -3460,53 +3554,6 @@ function WorkbenchInner() {
             </Stack>
           ) : null}
         </Stack>
-      </Dialog>
-
-      <Dialog
-        open={Boolean(renameFolderTarget)}
-        onOpenChange={(open) => {
-          if (!open) {
-            setRenameFolderTarget(null);
-            setRenameFolderInput('');
-          }
-        }}
-        title="重命名清单"
-        size="sm"
-        footer={
-          <Inline gap={2} justify="end">
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setRenameFolderTarget(null);
-                setRenameFolderInput('');
-              }}
-            >
-              取消
-            </Button>
-            <Button
-              variant="primary"
-              disabled={!renameFolderInput.trim()}
-              onClick={() => void handleRenameFolder()}
-            >
-              保存
-            </Button>
-          </Inline>
-        }
-      >
-        <TextField
-          label="清单名称"
-          placeholder="输入新的清单名称…"
-          autoFocus
-          value={renameFolderInput}
-          onChange={(e) => setRenameFolderInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (isImeComposingEvent(e)) return;
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              void handleRenameFolder();
-            }
-          }}
-        />
       </Dialog>
 
       <Dialog

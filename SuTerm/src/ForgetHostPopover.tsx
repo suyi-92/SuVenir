@@ -272,8 +272,9 @@ export function ForgetHostDialog({ target, blocked, onClose }: {
     onOpenChange={next => { if (!next) closeDialog(); }}
     title={label}
     description={description}
-    draggable={false}
-    dismissOnOutsidePointer={operation?.kind !== "forget"}
+    modal={false}
+    draggable
+    dismissOnOutsidePointer={false}
     footer={<>
       <Button type="button" variant="secondary" disabled={operation?.kind === "forget"} onClick={closeDialog}>关闭</Button>
       {canReconnect && <Button type="button" icon="refresh" onClick={reconnectFromDialog}>重新连接</Button>}

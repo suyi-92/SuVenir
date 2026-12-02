@@ -245,7 +245,7 @@ export class NativeWindowsOwner {
     record.handlers = encoded.handlers;
     const view = { kind: d.kind, lease: record.lease, opening: record.opening, title: d.title, description: encoded.description, tree: encoded.tree, footer: encoded.footer,
       modal: d.modal !== false, blocked: nativeWindowBlocked(d.kind, this.state), busy: !!d.busy || this.maintenanceActions.get(d.kind)?.record === record && this.maintenanceActions.get(d.kind)?.lease === record.lease,
-      theme: this.theme, themePreset: this.themePreset, ...(d.kind === "host" && this.state.mainModal === "host-support" && (this.state.authOwner === null || this.state.authOwner === "sftp") ? { blockedByHostSupport: true } : {}),
+      theme: this.theme, themePreset: this.themePreset, ...(d.kind === "host" && this.state.hostSupportOpen && !this.state.mainModal ? { blockedByHostSupport: true } : {}),
       ...(record.maintenanceError ? { error: record.maintenanceError } : {}) };
     const fingerprint = JSON.stringify(view);
     if (fingerprint !== record.fingerprint) { record.fingerprint = fingerprint; record.revision++; this.revisions.set(d.kind, record.revision); }
@@ -367,7 +367,6 @@ export class NativeWindowsOwner {
   }
   private ownerKind(kind: NativeWindowKind, descriptor: Descriptor) {
     if (kind === "host-support") return "host";
-    if (kind === "help" && descriptor.sourceKey === "terminal-settings") return "terminal-settings";
     if (kind === "ssh-config-preview" && descriptor.sourceKey === "check") return "check";
     if (kind === "auth") {
       if (descriptor.authOwner === "tmux-verification") return this.records.get("shared-recovery")?.descriptor.open ? "shared-recovery" : "main";
@@ -375,6 +374,7 @@ export class NativeWindowsOwner {
       return descriptor.authOwner === "check" ? "check" : "main";
     }
     if (kind === "sftp-editor-close") return "sftp-editor";
+    if (kind === "sftp-properties" || kind === "sftp-history" || kind === "sftp-editor") return null;
     if (kind.startsWith("sftp-")) return "main";
     return mainModalKinds.includes(kind) ? "main" : null;
   }
@@ -665,7 +665,7 @@ function OwnedNativeDialog({ nativeKind, nativeSource, nativeBusy, nativeAuthOwn
     if (!owner) return false;
     const scopes = owner.getSnapshot();
     const blocked = nativeWindowBlocked(nativeKind, scopes);
-    if (blocked && !(nativeKind === "host" && scopes.mainModal === "host-support")) return false;
+    if (blocked && !(nativeKind === "host" && scopes.hostSupportOpen && !scopes.mainModal)) return false;
     const record = owner.records.get(nativeKind);
     if (record) {
       record.entryFocus = document.activeElement;

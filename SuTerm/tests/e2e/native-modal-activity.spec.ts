@@ -103,6 +103,7 @@ test("backup opens on the main page only after the native settings window hides"
 
 for (const theme of ["light", "dark"]) {
   test(`native host modals keep background activity buttons stable in ${theme}`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
     const host = { alias: "modal-fixture", address: "192.0.2.53", port: 22, user: "fixture" };
     await installSshMock(page, true, [host]);
     await installNativeModalFixture(page);
@@ -137,45 +138,59 @@ for (const theme of ["light", "dark"]) {
     await edit.click();
     await waitForView("host");
     expect(await page.evaluate(() => (window as any).__nativeModalTest.hostFormAutocomplete())).toBe("off");
-    await expect(shell).toHaveAttribute("inert", "");
+    await expect(shell).not.toHaveAttribute("inert", "");
     expect(await measureButtons()).toEqual(baseline);
 
-    const forget = shell.locator('.activity-bar button[aria-label="忘记主机"]');
-    await forget.evaluate((button: HTMLButtonElement) => { button.focus(); button.click(); });
-    await expect(forget).not.toBeFocused();
-    await expect(page.getByRole("dialog", { name: "忘记主机", exact: true })).toHaveCount(0);
-
+    // Main workbench remains interactive while the host editor is open.
     const files = shell.locator('button[aria-controls="sftp-panel"]');
-    await files.evaluate(element => (element as HTMLElement).focus());
-    await expect(files).not.toBeFocused();
-    const fileBox = await files.boundingBox();
-    expect(fileBox).not.toBeNull();
-    await page.mouse.click(fileBox!.x + fileBox!.width / 2, fileBox!.y + fileBox!.height / 2);
-    await page.keyboard.press("Alt+F10");
-    await page.keyboard.press("F5");
-    await page.keyboard.press("Control+r");
+    await files.click();
+    await expect(shell).toHaveAttribute("data-sidebar", "sftp");
+    await shell.locator('button[aria-controls="connection-panel"]').click();
     await expect(shell).toHaveAttribute("data-sidebar", "hosts");
-    await expect(page.getByRole("dialog", { name: /^(工作台|终端)命令$/u })).toHaveCount(0);
-    expect(await sshCalls(page, "lifecycle_request")).toHaveLength(0);
-
-    const recall = page.getByRole("button", { name: "找回当前窗口", exact: true });
-    await expect(recall).toBeVisible();
-    await recall.click();
-    await expect.poll(() => page.evaluate(() => (window as any).__nativeModalTest.shown.filter((kind: string) => kind === "host").length)).toBe(2);
-    await recall.evaluate(element => (element as HTMLElement).blur());
+    await page.mouse.move(0, 0);
 
     const actionError = await page.evaluate(() => (window as any).__nativeModalTest.press("host", "SSH 配置来源"));
     expect(actionError).toBeNull();
     await waitForView("host-support");
     await expect.poll(() => page.evaluate(() => (window as any).__nativeModalTest.hostSupportIsOpen())).toBe(true);
-    await expect(shell).toHaveAttribute("inert", "");
-    expect(await measureButtons()).toEqual(baseline);
+    await expect(shell).not.toHaveAttribute("inert", "");
+    await expect.poll(measureButtons).toEqual(baseline);
     await page.evaluate(() => (window as any).__nativeModalTest.close("host-support"));
     await expect.poll(() => page.evaluate(() => (window as any).__nativeModalTest.hostSupportIsOpen())).toBe(false);
-    await expect(shell).toHaveAttribute("inert", "");
+    await expect(shell).not.toHaveAttribute("inert", "");
+    await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
     await page.evaluate(() => (window as any).__nativeModalTest.close("host"));
     await expect(shell).not.toHaveAttribute("inert", "");
     await expect(edit).toBeFocused();
-    expect(await measureButtons()).toEqual(baseline);
+    await expect.poll(measureButtons).toEqual(baseline);
   });
 }
+
+test("global workspace reload modal still blocks the workbench and recalls cleanly", async ({ page }) => {
+  await installSshMock(page);
+  await installNativeModalFixture(page);
+  await page.addInitScript(() => {
+    localStorage.setItem("suterm.workspace.v1", "{corrupted-workspace-json");
+  });
+  await page.goto("/");
+  const shell = page.locator(".workbench");
+  await page.getByRole("button", { name: "重新读取工作区", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__nativeModalTest.hasView("reload-workspace"))).toBe(true);
+  await expect(shell).toHaveAttribute("inert", "");
+
+  const files = shell.locator('button[aria-controls="sftp-panel"]');
+  await files.evaluate(element => (element as HTMLElement).focus());
+  await expect(files).not.toBeFocused();
+  await page.keyboard.press("Alt+F10");
+  await page.keyboard.press("F5");
+  await expect(page.getByRole("dialog", { name: /^(工作台|终端)命令$/u })).toHaveCount(0);
+  expect(await sshCalls(page, "lifecycle_request")).toHaveLength(0);
+
+  const recall = page.getByRole("button", { name: "找回当前窗口", exact: true });
+  await expect(recall).toBeVisible();
+  await recall.click();
+  await expect.poll(() => page.evaluate(() => (window as any).__nativeModalTest.shown.filter((kind: string) => kind === "reload-workspace").length)).toBe(2);
+
+  await page.evaluate(() => (window as any).__nativeModalTest.close("reload-workspace"));
+  await expect(shell).not.toHaveAttribute("inert", "");
+});

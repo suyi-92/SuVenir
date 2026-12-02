@@ -36,7 +36,7 @@ export function RemoteDesktop({ initialHost, onClose }: { initialHost: string; o
     });
   }
 
-  return <Dialog title="远程桌面" open dismissOnOutsidePointer={false} onOpenChange={open => { if (!open && !busy) onClose(); }}
+  return <Dialog title="远程桌面" open modal={false} dismissOnOutsidePointer={false} draggable onOpenChange={open => { if (!open && !busy) onClose(); }}
     footer={<><Button variant="secondary" disabled={busy} onClick={onClose}>关闭</Button>
       <Button type="submit" form="remote-desktop-form" disabled={!desktop || busy || protocol === "vnc" && !viewer}>打开远程桌面</Button></>}>
     <form id="remote-desktop-form" className="host-form" onSubmit={launch}>
