@@ -236,6 +236,7 @@ function Workbench() {
   const workflowState = useSyncExternalStore(terminalWorkflow.subscribe, terminalWorkflow.getSnapshot);
   const automationRunning = workflowState.broadcast || workflowState.triggersEnabled || workflowState.running > 0;
   const [workflowOpen, setWorkflowOpen] = useState(false);
+  const [workflowIntent, setWorkflowIntent] = useState(0);
   const [workflowPage, setWorkflowPage] = useState<WorkflowPage>("broadcast");
   const [workflowSession, setWorkflowSession] = useState<string | null>(null);
   const [recordingSession, setRecordingSession] = useState<string | null>(null);
@@ -244,6 +245,7 @@ function Workbench() {
   }, [sessionManager, nativeWindows.desktop]);
   const [recordingManager] = useState(() => new TerminalRecordingManager());
   const [recordingsOpen, setRecordingsOpen] = useState(false);
+  const [recordingsIntent, setRecordingsIntent] = useState(0);
   const [monitorManager] = useState(() => new LinuxMonitorManager(toolManager));
   const [forwardManager] = useState(() => new PortForwardManager(toolManager));
   const forwardConfigured = useRef(false);
@@ -258,9 +260,11 @@ function Workbench() {
     setReconnectTarget(id); setReconnectIntent(undefined);
   }, []);
   const [sharedRecoveryOpen, setSharedRecoveryOpen] = useState(false);
+  const [sharedRecoveryIntent, setSharedRecoveryIntent] = useState(0);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [hasRecoverableSession, setHasRecoverableSession] = useState(false);
   const [configPreviewOpen, setConfigPreviewOpen] = useState(false);
+  const [configPreviewIntent, setConfigPreviewIntent] = useState(0);
   const [configPreviewHost, setConfigPreviewHost] = useState<Host | null>(null);
   const [configPreviewOrigin, setConfigPreviewOrigin] = useState<"draft" | "check" | "session">("session");
   const configPreviewFromDraft = configPreviewOrigin === "draft";
@@ -335,13 +339,14 @@ function Workbench() {
     setReconnectTarget(targetId);
     setReconnectIntent(intentId);
     setSharedRecoveryOpen(true);
-    if (sharedRecoveryOpen) void nativeWindows.show("shared-recovery");
+    setSharedRecoveryIntent(n => n + 1);
   }
   const sessionSnapshots = useSyncExternalStore(sessionManager.subscribe, sessionManager.getSnapshot);
   const [workspace, setWorkspace] = useState(createWorkspace);
   const [recentHostIds, setRecentHostIds] = useState(initialWorkspaceStorage.document.recentHostIds);
   const [terminalSettings, setTerminalSettings] = useState(initialWorkspaceStorage.document.terminalSettings);
   const [terminalSettingsOpen, setTerminalSettingsOpen] = useState(false);
+  const [settingsActivationIntent, setSettingsActivationIntent] = useState(0);
   const settingsTrigger = useRef<HTMLButtonElement>(null);
   const [settingsTipSuppressed, setSettingsTipSuppressed] = useState(false);
   useEffect(() => {
@@ -370,6 +375,7 @@ function Workbench() {
   }, []);
   const [reloadWorkspaceOpen, setReloadWorkspaceOpen] = useState(false);
   const [replacementId, setReplacementId] = useState<string | null>(null);
+  const [replacementIntent, setReplacementIntent] = useState(0);
   const [replacementHostId, setReplacementHostId] = useState("");
   const stageViewport = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
@@ -418,14 +424,19 @@ function Workbench() {
     action();
   }
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detailsIntent, setDetailsIntent] = useState(0);
   const [detailsSessionId, setDetailsSessionId] = useState<string | null>(null);
   const [recentOnly, setRecentOnly] = useState(false);
   const [openedOnly, setOpenedOnly] = useState(false);
   const [hostDialog, setHostDialog] = useState(false);
+  const [hostDialogIntent, setHostDialogIntent] = useState(0);
   const [configBackupEntry, setConfigBackupEntry] = useState<HTMLElement | null>(null);
-  const [remoteDesktop, setRemoteDesktop] = useState<{ host: string } | null>(null);
+  const [configBackupIntent, setConfigBackupIntent] = useState(0);
+  const [remoteDesktop, setRemoteDesktop] = useState<{ host: string; intent: number } | null>(null);
   const [extensionCatalogOpen, setExtensionCatalogOpen] = useState(false);
+  const [extensionCatalogIntent, setExtensionCatalogIntent] = useState(0);
   const [hostDetails, setHostDetails] = useState<"sources" | "preferences" | null>(null);
+  const [hostDetailsIntent, setHostDetailsIntent] = useState(0);
   const [hostSourceError, setHostSourceError] = useState("");
   const pendingHostPreferences = useRef(false);
   const hostPreferencesButton = useRef<HTMLButtonElement>(null);
@@ -433,6 +444,7 @@ function Workbench() {
   const pendingConfigPreviewReturn = useRef(false);
   const [pendingHostDiagnostic, setPendingHostDiagnostic] = useState("");
   const [forgetHostTarget, setForgetHostTarget] = useState<ForgetHostTarget | null>(null);
+  const forgetIntentRef = useRef(0);
   const [removingHost, setRemovingHost] = useState(false);
   const [writeConfig, setWriteConfig] = useState(false);
   const [configBase, setConfigBase] = useState<{ revision?: string; host?: SshConfigHost }>({});
@@ -493,20 +505,22 @@ function Workbench() {
   const [repairing, setRepairing] = useState(false);
   const repairingRef = useRef(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [helpIntent, setHelpIntent] = useState(0);
   const { toast } = useToast();
   const tabButtons = useRef(new Map<string, HTMLButtonElement>());
   const connectionsTrigger = useRef<HTMLButtonElement>(null);
   const pendingFocus = useRef<number>(0);
   useLayoutEffect(() => {
-    if (hostDialog && hostDialogEntry.current)
-      hostDialogRef.current?.activate({ returnFocus: hostDialogEntry.current, fallbackFocus: connectionsTrigger.current });
-  }, [hostDialog]);
+    if (!hostDialog || hostDialogIntent === 0) return;
+    hostDialogRef.current?.activate({ returnFocus: hostDialogEntry.current, fallbackFocus: connectionsTrigger.current });
+  }, [hostDialog, hostDialogIntent]);
   useEffect(() => {
     if (!hostDialog || !pendingHostPreferences.current) return;
     const frame = requestAnimationFrame(() => {
       hostPreferencesButton.current?.focus({ preventScroll: true });
       pendingHostPreferences.current = false;
       setHostDetails("preferences");
+      setHostDetailsIntent(n => n + 1);
     });
     return () => cancelAnimationFrame(frame);
   }, [hostDialog]);
@@ -599,7 +613,10 @@ function Workbench() {
   }
   async function openBackupFromSettings() {
     const closed = nativeWindows.desktop ? await nativeWindows.close("terminal-settings") : closeSettings();
-    if (closed && !nativeWindows.isBlocked("terminal-settings")) setConfigBackupEntry(settingsTrigger.current);
+    if (closed && !nativeWindows.isBlocked("terminal-settings")) {
+      setConfigBackupEntry(settingsTrigger.current);
+      setConfigBackupIntent(n => n + 1);
+    }
   }
   function closeConfigBackup() {
     setConfigBackupEntry(null);
@@ -760,6 +777,7 @@ function Workbench() {
     setWorkflowSession(sessionId ?? null);
     setWorkflowPage(page);
     setWorkflowOpen(true);
+    setWorkflowIntent(n => n + 1);
   }
   const workflowRuntime = workflowSession ? sessionManager.get(workflowSession) : undefined;
   const workflowTarget = workflowRuntime?.getSnapshot();
@@ -1122,12 +1140,14 @@ function Workbench() {
         if (page === "终端增强") captureEnhancementTarget();
         setSettingsNavigation(current => ({ page, request: current.request + 1 }));
       }
+      setSettingsActivationIntent(n => n + 1);
       void nativeWindows.show("terminal-settings"); return;
     }
     if (nativeWindows.isBlocked("terminal-settings")) return;
     captureEnhancementTarget();
     setSettingsNavigation(current => ({ page: page ?? "终端外观", request: current.request + 1 }));
     setTerminalSettingsOpen(true);
+    setSettingsActivationIntent(n => n + 1);
     setHostHistoryMessage(null); setTerminalFeedback(""); setSshFeedback("");
     loadSshSettings();
     setTerminalInitializing(true);
@@ -1874,10 +1894,15 @@ function Workbench() {
   const hostEditorBlocked = hostFieldsDisabled || hostDetailsOpen;
 
   function openHost(host?: Host, entry: HTMLElement | null = null, action?: "remove" | "preferences") {
+    if (savingRef.current) {
+      setHostDialogIntent(n => n + 1);
+      return;
+    }
     saveTargetGeneration.current++;
     setSavingTemporary(null);
     pendingHostPreferences.current = action === "preferences" && !nativeWindows.desktop;
     setHostDetails(action === "preferences" && nativeWindows.desktop ? "preferences" : null);
+    if (action === "preferences" && nativeWindows.desktop) setHostDetailsIntent(n => n + 1);
     setHostSourceError("");
     hostDialogEntry.current = entry;
     const snapshot = readHostStorage();
@@ -1901,7 +1926,9 @@ function Workbench() {
     setCreatingOverride(false); setOverrideDiff(null);
     pendingOwner.current="";
     setRemovingHost(action === "remove");
-    setWrittenHost(null); setFileRemoved(false); setFormError(""); setSaveConflict(false); setConnectionError(""); setHostDialog(true);
+    setWrittenHost(null); setFileRemoved(false); setFormError(""); setSaveConflict(false); setConnectionError("");
+    setHostDialog(true);
+    setHostDialogIntent(n => n + 1);
   }
 
   async function saveTemporaryAsHost(session: Session) {
@@ -1951,7 +1978,7 @@ function Workbench() {
       setDraft(draftForHost(host, host.keyPath ?? ""));
       setWriteConfig(true); setWrittenHost(host);setRemovingHost(pending.remove);setFileRemoved(pending.remove);
       setCreatingOverride(false);setOverrideDiff(null);setConfigBase({revision:config.revision,host:config.hosts.find(h=>h.alias===host.sshAlias)});
-      setFormError("已核对磁盘候选。本次重试仅补全本机备注和关联。");setSaveConflict(false);setHostDialog(true);
+      setFormError("已核对磁盘候选。本次重试仅补全本机备注和关联。");setSaveConflict(false);setHostDialog(true);setHostDialogIntent(n => n + 1);
     } catch(error) {setConnectionError(String(error));}
   }
 
@@ -2442,6 +2469,7 @@ function Workbench() {
     setConfigPreviewOrigin("check");
     setConfigPreviewHost(host);
     setConfigPreviewOpen(true);
+    setConfigPreviewIntent(n => n + 1);
   }, []);
   const handleAttachRecovery = useCallback(
     (record: RecoveryRecord, action: ManagedSession["action"]) => latestCallbacksRef.current.attachRecovery(record, action),
@@ -2534,6 +2562,7 @@ function Workbench() {
     if (!open && latestCallbacksRef.current.configPreviewFromDraft) {
       pendingConfigPreviewReturn.current = true;
       setHostDialog(true);
+      setHostDialogIntent(n => n + 1);
     }
   }, []);
   const handleSelectPreviewHost = useCallback((id: string) => {
@@ -2571,6 +2600,7 @@ function Workbench() {
       entry,
       initialAddress: options?.initialAddress ?? conflict?.target ?? undefined,
       onReconnect: options?.onReconnect ?? (conflictSession ? () => current.runTerminalAction("reconnect", conflictSession.id) : undefined),
+      intent: ++forgetIntentRef.current,
     });
   }, []);
   const handleCloseForgetHost = useCallback(() => {
@@ -2725,7 +2755,7 @@ function Workbench() {
   groups={[...(active ? [{ label: "会话与连接", items: [
     { id: "compose", label: "编辑命令", disabled: active.status !== "connected", reason: "终端连接后可用", onSelect: () => openCommandInput(active.id) },
     { id: "compose-dock", label: "打开底部命令栏", disabled: active.status !== "connected", reason: "终端连接后可用", onSelect: () => openCommandInput(active.id, true) },
-    { id: "extensions", label: "扩展市场", onSelect: () => setExtensionCatalogOpen(true) },
+    { id: "extensions", label: "扩展市场", onSelect: () => { setExtensionCatalogOpen(true); setExtensionCatalogIntent(n => n + 1); } },
     { id: "tab-scope", label: tabsForActiveHost ? "显示全部会话" : "只显示当前主机的会话", onSelect: () => setTabsForActiveHost(!tabsForActiveHost) },
     { id: "snippets", label: "命令片段", onSelect: openCommandLibrary },
     { id: "session-recovery", label: "终端现场恢复", disabled: active.source !== "saved-ssh" || Boolean(active.localShell), onSelect: () => openTool("recovery", { hostId: active.host.id }, commandSource.current) },
@@ -2734,8 +2764,8 @@ function Workbench() {
     { id: "new-transport", label: "新建物理 SSH 连接", disabled: active.source === "local-powershell" || Boolean(active.localShell), onSelect: () => {
       void newSharedConnectionGeneration(active.host.id).then(() => duplicateSession(active)).catch(error => toast(String(error)));
     } },
-    { id: "details", label: "连接信息", disabled: active.source === "local-powershell", onSelect: () => { setDetailsSessionId(active.id); setDetailsOpen(true); } },
-    { id: "remote-desktop", label: "远程桌面", onSelect: () => setRemoteDesktop({ host: active.effectiveConfig?.hostname?.[0] ?? active.host.address }) },
+    { id: "details", label: "连接信息", disabled: active.source === "local-powershell", onSelect: () => { setDetailsSessionId(active.id); setDetailsOpen(true); setDetailsIntent(n => n + 1); } },
+    { id: "remote-desktop", label: "远程桌面", onSelect: () => setRemoteDesktop(current => ({ host: active.effectiveConfig?.hostname?.[0] ?? active.host.address, intent: (current?.intent ?? 0) + 1 })) },
     { id: "text-log", label: "导出终端文本日志", onSelect: () => {
       try {
         const text = sessionManager.get(active.id)?.readTextLog();
@@ -2748,7 +2778,7 @@ function Workbench() {
     { id: "copy-host-address", label: "复制主机地址", disabled: active.source === "local-powershell" || !terminalEndpoint(active.host, active.effectiveConfig).address.trim(), onSelect: () => { void copyHostMetadata(terminalEndpoint(active.host, active.effectiveConfig).address, "主机地址", toast); } },
     { id: "shared-recovery", label: "连接状态与恢复", disabled: active.source === "local-powershell", onSelect: () => openReconnectSettings("all", `terminal:${active.id}`) },
     { id: "replace", label: "更换主机", disabled: active.source !== "saved-ssh" || active.attempt >= 0, onSelect: () => {
-      if (active) { setReplacementId(active.id); setReplacementHostId(""); }
+      if (active) { setReplacementId(active.id); setReplacementHostId(""); setReplacementIntent(n => n + 1); }
     } },
   ] }, { label: "字号与布局", items: [
     { id: "unsplit", label: "退出分屏", disabled: !isSplit, onSelect: separateSplit },
@@ -2777,7 +2807,7 @@ function Workbench() {
   ] }, { label: "输出、传输与录制", items: [
     { id: "commands", label: "命令输出", onSelect: () => openWorkflowSettings("commands") },
     { id: "transfer", label: "终端文件传输", disabled: active.source === "local-powershell", onSelect: () => openWorkflowSettings("transfer") },
-    { id: "terminal-recordings", label: "终端录制与回放", onSelect: () => { setRecordingSession(active?.id ?? null); setRecordingsOpen(true); } },
+    { id: "terminal-recordings", label: "终端录制与回放", onSelect: () => { setRecordingSession(active?.id ?? null); setRecordingsOpen(true); setRecordingsIntent(n => n + 1); } },
   ] }] : []), { label: "工具", items: (["sftp", "monitor", "forward"] as const).map(kind => ({
     id: `host-tool-${kind}`, label: toolNames[kind], disabled: modalToolBlocked,
     onSelect: () => openForegroundTool(kind, commandSource.current)
@@ -2786,10 +2816,11 @@ function Workbench() {
     { id: "workbench-host", label: "新建主机", onSelect: () => openHost() },
     { id: "workbench-shell", label: "本地 PowerShell", onSelect: () => openLocalShell() },
     { id: "workbench-ssh-route", label: "SSH 连接路径与有效配置", keywords: "主机拓扑 ProxyJump ProxyCommand 跳板 代理",
-      onSelect: () => { setConfigPreviewHost(active?.source === "saved-ssh" ? active.host : null); setConfigPreviewOrigin("check"); setConfigPreviewOpen(true); } },
+      onSelect: () => { setConfigPreviewHost(active?.source === "saved-ssh" ? active.host : null); setConfigPreviewOrigin("check"); setConfigPreviewOpen(true); setConfigPreviewIntent(n => n + 1); } },
     { id: "workbench-backup", label: "连接备份与迁移", onSelect: () => {
       const entry = document.activeElement;
       setConfigBackupEntry(entry instanceof HTMLElement && entry !== document.body ? entry : commandTrigger.current);
+      setConfigBackupIntent(n => n + 1);
     } },
     { id: "workbench-settings", label: "应用设置", onSelect: () => void openTerminalSettings() },
   ] }, { label: "已保存的主机", initialLimit: 8, items: hosts.map(host => ({
@@ -3020,10 +3051,10 @@ function Workbench() {
                 onBrowse={() => chooseHost()}
                 onQuickConnect={() => chooseHost()}
                 onLocalShell={openLocalShell}
-                onRemoteDesktop={() => setRemoteDesktop({ host: "" })}
+                onRemoteDesktop={() => setRemoteDesktop(current => ({ host: "", intent: (current?.intent ?? 0) + 1 }))}
                 onConnect={host => { const existing = hostSessions.get(host.id); if (existing) selectSession(existing.id); else connect(host); }}
                 onCreate={() => openHost()}
-                onRecover={hasRecoverableSession ? () => setRecoveryOpen(true) : undefined}
+                onRecover={hasRecoverableSession ? () => openTool("recovery", {}, null) : undefined}
               />
             )}
             <section
@@ -3182,9 +3213,9 @@ function Workbench() {
         </div>
       </div>
       <Suspense fallback={null}>
-        {configBackupEntry && <ConfigBackup open onOpenChange={open => { if (!open) closeConfigBackup(); }} onRestored={setHostStorage} />}
-        {remoteDesktop && <RemoteDesktop initialHost={remoteDesktop.host} onClose={() => setRemoteDesktop(null)} />}
-        {extensionCatalogOpen && <ExtensionCatalog repository={commandRepository} onClose={() => setExtensionCatalogOpen(false)}
+        {configBackupEntry && <ConfigBackup open activationKey={configBackupIntent} onOpenChange={open => { if (!open) closeConfigBackup(); }} onRestored={setHostStorage} />}
+        {remoteDesktop && <RemoteDesktop initialHost={remoteDesktop.host} activationKey={remoteDesktop.intent} onClose={() => setRemoteDesktop(null)} />}
+        {extensionCatalogOpen && <ExtensionCatalog repository={commandRepository} activationKey={extensionCatalogIntent} onClose={() => setExtensionCatalogOpen(false)}
           onOpenCommands={() => { setExtensionCatalogOpen(false); openCommandLibrary(); }} />}
       </Suspense>
       {desktop && <ForgetHostDialog target={forgetHostTarget} blocked={modalToolBlocked || nativeWorkbenchBlocked} onClose={handleCloseForgetHost} />}
@@ -3227,13 +3258,14 @@ function Workbench() {
         onSelect={handleSelectReconnectTarget}
         intentId={reconnectIntent}
         open={sharedRecoveryOpen}
+        activationKey={sharedRecoveryIntent}
         onOpenChange={setSharedRecoveryOpen}
       />
-      <Dialog nativeKind="terminal-workflow" nativeSource={`${workflowSession}:${workflowTarget?.attempt}:${workflowTarget?.tmux?.activePaneId ?? ""}:${workflowPage}`} open={workflowOpen} onOpenChange={setWorkflowOpen}
+      <Dialog nativeKind="terminal-workflow" activationKey={workflowIntent} nativeSource={`${workflowSession}:${workflowTarget?.attempt}:${workflowTarget?.tmux?.activePaneId ?? ""}:${workflowPage}`} open={workflowOpen} onOpenChange={setWorkflowOpen}
         title="终端工具" modal={false} dismissOnOutsidePointer={false} description={workflowTarget ? `${workflowTarget.host.name} · 终端 ${workflowTarget.sessionId.slice(0, 8)}` : "当前未选择可用终端"} size="wide">
         {workflowOpen && terminalWorkflowView}
       </Dialog>
-      <Dialog nativeKind="terminal-recordings" nativeSource={`recording-library:${recordingSession ?? ""}:${recordingSession ? sessionManager.get(recordingSession)?.getSnapshot().attempt ?? "" : ""}`} open={recordingsOpen} onOpenChange={setRecordingsOpen}
+      <Dialog nativeKind="terminal-recordings" activationKey={recordingsIntent} nativeSource={`recording-library:${recordingSession ?? ""}:${recordingSession ? sessionManager.get(recordingSession)?.getSnapshot().attempt ?? "" : ""}`} open={recordingsOpen} onOpenChange={setRecordingsOpen}
         title="终端录制与回放" modal={false} dismissOnOutsidePointer={false} description="输出录制、asciicast 导入导出与独立播放器" draggable size="wide">
         {recordingsOpen && terminalRecordingView}
       </Dialog>
@@ -3248,7 +3280,7 @@ function Workbench() {
         activeRecordIds={activeRecoveryRecordIds}
         onDetach={handleDetachRecovery}
         captureLayout={handleCaptureRecoveryLayout} blocked={recoveryToolBlocked} configRevision={sshEnvironment?.configRevision} />
-      <SshConfigPreview origin={configPreviewOrigin} open={configPreviewOpen} onOpenChange={handleConfigPreviewOpenChange} host={configPreviewOpen && configPreviewFromDraft ? {
+      <SshConfigPreview origin={configPreviewOrigin} open={configPreviewOpen} activationKey={configPreviewIntent} onOpenChange={handleConfigPreviewOpenChange} host={configPreviewOpen && configPreviewFromDraft ? {
         ...draft, id: draft.id || "draft-preview", port: inheritPort ? 22 : Number(draft.port), name: draft.name || draft.sshAlias || draft.address,
         sshAlias: newConfigHost ? (draft.sshAlias || draft.name).trim() || undefined : draft.sshAlias,
         ...sshRoutePreference(newConfigHost ? "config" : draft.route),
@@ -3309,7 +3341,7 @@ function Workbench() {
         {repairError && <Notice tone="danger" title="恢复未完成">{repairError}</Notice>}
       </Dialog>
       <Dialog
-        nativeKind="details" nativeSource={`${detailsSessionId ?? ""}:${detailsSession?.attempt ?? ""}`} open={detailsOpen}
+        nativeKind="details" activationKey={detailsIntent} nativeSource={`${detailsSessionId ?? ""}:${detailsSession?.attempt ?? ""}`} open={detailsOpen}
         onOpenChange={setDetailsOpen}
         modal={false}
         dismissOnOutsidePointer={false}
@@ -3384,7 +3416,7 @@ function Workbench() {
               <h3>当前共享连接</h3>
               <p>Transport {detailsSession.transportId} · channel {detailsSession.channelId} · epoch {detailsSession.epoch?.slice(0, 12)}</p>
               <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "240px", overflow: "auto" }}>{Object.entries(detailsSession.effectiveConfig ?? {}).flatMap(([key, values]) => values.map(value => `${key} ${value}`)).join("\n")}</pre>
-              <Button variant="secondary" onClick={() => { setDetailsOpen(false); setConfigPreviewHost(detailsSession.host); setConfigPreviewOrigin("session"); setConfigPreviewOpen(true); }}>重新解析 SSH 配置</Button>
+              <Button variant="secondary" onClick={() => { setDetailsOpen(false); setConfigPreviewHost(detailsSession.host); setConfigPreviewOrigin("session"); setConfigPreviewOpen(true); setConfigPreviewIntent(n => n + 1); }}>重新解析 SSH 配置</Button>
               <p>普通新终端按共享连接的实际快照打开。“新建物理 SSH 连接”重新解析配置并认证。</p>
             </section>}
             <div className="connection-command">
@@ -3416,7 +3448,7 @@ function Workbench() {
       </Dialog>
 
       <Dialog
-        ref={hostDialogRef} nativeKind="host" nativeSource={`${draft.id}:${draftSource.current.sourceRaw ?? ""}`} nativeBusy={saving} open={hostDialog}
+        ref={hostDialogRef} nativeKind="host" activationKey={hostDialogIntent} nativeSource={`${draft.id}:${draftSource.current.sourceRaw ?? ""}`} nativeBusy={saving} open={hostDialog}
         modal={false} dismissOnOutsidePointer={false}
         onOpenChange={(open) => { if (!savingRef.current && !hostDetailsOpen) setHostDialog(open); }}
         title={removingHost ? "移除主机" : savingTemporary ? "保存为主机" : draft.id ? "编辑主机" : "新建连接"}
@@ -3515,22 +3547,21 @@ function Workbench() {
                 setConfigPreviewOrigin("draft");
                 if (!nativeWindows.desktop) setHostDialog(false);
                 setConfigPreviewOpen(true);
-                if (configPreviewOpen && nativeWindows.desktop) void nativeWindows.show("ssh-config-preview");
+                setConfigPreviewIntent(n => n + 1);
               }}>{newConfigHost ? "查看现有 SSH 配置" : "SSH 有效配置"}</Button>
             {editingHost && <Button type="button" size="sm" variant="secondary" disabled={hostEditorBlocked} onClick={() => {
               if (nativeWindows.desktop) {
                 openHostTool("check", editingHost.id, hostDialogEntry.current);
-                if (toolCheckOpen) void nativeWindows.show("check");
               } else {
                 setPendingHostDiagnostic(editingHost.id); setHostDialog(false);
               }
             }}>主机诊断</Button>}
             {editingHost && <Button type="button" size="sm" variant="secondary" aria-haspopup="dialog"
               ref={nativeWindows.desktop ? undefined : hostPreferencesButton} disabled={hostEditorBlocked}
-              onClick={() => setHostDetails("preferences")}>主机编码与命令历史</Button>}
+              onClick={() => { setHostDetails("preferences"); setHostDetailsIntent(n => n + 1); }}>主机编码与命令历史</Button>}
             {configInfoAvailable && <Button type="button" size="sm" variant="secondary" aria-haspopup="dialog"
               disabled={hostEditorBlocked}
-              onClick={() => { setHostSourceError(""); setHostDetails("sources"); }}>SSH 配置来源</Button>}
+              onClick={() => { setHostSourceError(""); setHostDetails("sources"); setHostDetailsIntent(n => n + 1); }}>SSH 配置来源</Button>}
             {localAuthentication && isDesktop() && draft.id && <Button type="button" size="sm" variant="secondary" disabled={hostEditorBlocked} onClick={() => {
               let key = draft.keyPath;
               if (draft.auth === "common") {
@@ -3542,12 +3573,12 @@ function Workbench() {
             }}>写入 SSH 配置</Button>}
           </div> : configInfoAvailable && <div className="host-editor-support">
             <Button type="button" size="sm" variant="ghost" icon="chevron" aria-haspopup="dialog"
-              onClick={() => { setHostSourceError(""); setHostDetails("sources"); }}>SSH 配置来源</Button>
+              onClick={() => { setHostSourceError(""); setHostDetails("sources"); setHostDetailsIntent(n => n + 1); }}>SSH 配置来源</Button>
           </div>}
         </form>}
       </Dialog>
 
-      <Dialog nativeKind="host-support" nativeSource={draft.id} open={hostDetailsOpen}
+      <Dialog nativeKind="host-support" activationKey={hostDetailsIntent} nativeSource={draft.id} open={hostDetailsOpen}
         onOpenChange={open => { if (!open) setHostDetails(null); }}
         title={hostDetails === "sources" ? "SSH 配置来源" : "主机编码与命令历史"}
         modal={false} dismissOnOutsidePointer={false} footer={<Button variant="secondary" onClick={() => setHostDetails(null)}>关闭</Button>}>
@@ -3579,11 +3610,11 @@ function Workbench() {
         </div> : <div className="host-editor-support-content">{editHostEncoding}{historySetting(editingHost)}</div>)}
       </Dialog>
 
-      <Dialog nativeKind="terminal-settings" nativeBusy={settingsBusy} open={terminalSettingsOpen}
+      <Dialog nativeKind="terminal-settings" activationKey={settingsActivationIntent} nativeBusy={settingsBusy} open={terminalSettingsOpen}
         modal={false} dismissOnOutsidePointer={false}
         onOpenChange={open => { if (!open) closeSettings(); }}
         title="应用设置" size="wide" footer={<div className="settings-dialog-footer">
-          <Button variant="ghost" size="sm" disabled={settingsBusy} onClick={() => setHelpOpen(true)}>使用帮助</Button>
+          <Button variant="ghost" size="sm" disabled={settingsBusy} onClick={() => { setHelpOpen(true); setHelpIntent(n => n + 1); }}>使用帮助</Button>
           <Button variant="secondary" disabled={settingsBusy} onClick={closeSettings}>关闭</Button>
         </div>}>
         {terminalSettingsOpen && <SettingsCenter key={settingsNavigation.request} value={settingsNavigation.page} disabled={enhancements.installationBusy}>
@@ -3672,7 +3703,7 @@ function Workbench() {
       </Dialog>
 
       <Dialog
-        nativeKind="replacement" nativeSource={replacementId ?? ""} open={replacementId !== null}
+        nativeKind="replacement" activationKey={replacementIntent} nativeSource={replacementId ?? ""} open={replacementId !== null}
         modal={false} dismissOnOutsidePointer={false}
         onOpenChange={open => { if (!open) setReplacementId(null); }}
         title="更换主机"
@@ -3696,7 +3727,7 @@ function Workbench() {
 
 
       <Dialog
-        nativeKind="help" nativeSource="terminal-settings" open={helpOpen}
+        nativeKind="help" activationKey={helpIntent} nativeSource="terminal-settings" open={helpOpen}
         modal={false} dismissOnOutsidePointer={false}
         onOpenChange={setHelpOpen}
         title="SuTerm 使用帮助"

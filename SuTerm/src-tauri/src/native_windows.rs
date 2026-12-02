@@ -410,6 +410,29 @@ pub fn native_window_attach(window: WebviewWindow, state: State<'_, Broker>) -> 
     Ok(result)
 }
 
+#[cfg(windows)]
+fn raise_window_on_current_thread(child: &WebviewWindow) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn BringWindowToTop(window: isize) -> i32;
+        fn SetForegroundWindow(window: isize) -> i32;
+        fn SetWindowPos(window: isize, insert_after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+    }
+    const HWND_TOP: isize = 0;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
+    if let Ok(hwnd) = child.hwnd() {
+        let raw = hwnd.0 as isize;
+        unsafe {
+            let _ = SetWindowPos(raw, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            let _ = BringWindowToTop(raw);
+            let _ = SetForegroundWindow(raw);
+        }
+    }
+    let _ = child.set_focus();
+}
+
 fn complete_pending_first_show(app: &tauri::AppHandle, owner_epoch: u64, kind: Kind, lease: &str) {
     let label = kind.label();
     let should_show = {
@@ -448,6 +471,9 @@ fn complete_pending_first_show(app: &tauri::AppHandle, owner_epoch: u64, kind: K
                 || child.hide().map_err(|error| error.to_string()),
                 || child.show().map_err(|error| error.to_string()),
             );
+            #[cfg(windows)]
+            raise_window_on_current_thread(&child);
+            #[cfg(not(windows))]
             let _ = child.set_focus();
         }
     });
@@ -1101,6 +1127,11 @@ pub async fn native_windows_show(window: WebviewWindow, state: State<'_, Broker>
         };
         if current.is_err() { let _ = child.hide(); return Err(STALE.into()); }
         child.set_focus().map_err(|e|e.to_string())?;
+        #[cfg(windows)]
+        {
+            let child_for_raise = child.clone();
+            let _ = app.run_on_main_thread(move || raise_window_on_current_thread(&child_for_raise));
+        }
     }
     let needs_attach = {
         let inner = state.0.lock().unwrap();

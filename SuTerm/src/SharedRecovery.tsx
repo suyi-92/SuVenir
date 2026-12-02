@@ -128,6 +128,7 @@ export const SharedRecoveryDialog = memo(function SharedRecoveryDialog({
   onSelect,
   intentId,
   open,
+  activationKey,
   onOpenChange,
 }: {
   coordinator: SharedRecoveryCoordinator;
@@ -136,6 +137,7 @@ export const SharedRecoveryDialog = memo(function SharedRecoveryDialog({
   onSelect: (id: string) => void;
   intentId?: string;
   open: boolean;
+  activationKey?: string | number;
   onOpenChange: (open: boolean) => void;
 }) {
   const { view } = useSharedRecoveryView(coordinator, scope, selectedId, onSelect, intentId, open);
@@ -144,6 +146,7 @@ export const SharedRecoveryDialog = memo(function SharedRecoveryDialog({
       nativeKind="shared-recovery"
       nativeSource={JSON.stringify([scope, selectedId, intentId])}
       open={open}
+      activationKey={activationKey}
       onOpenChange={onOpenChange}
       title="连接状态与恢复"
       modal={false}

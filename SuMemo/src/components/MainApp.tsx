@@ -281,6 +281,11 @@ function WorkbenchInner() {
   // Overlays
   const [cmdOpen, setCmdOpen] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
+  const [settingsActivationKey, setSettingsActivationKey] = React.useState(0);
+  const openSettingsDialog = React.useCallback(() => {
+    setSettingsOpen(true);
+    setSettingsActivationKey((n) => n + 1);
+  }, []);
   const [folderDialogOpen, setFolderDialogOpen] = React.useState(false);
   const [newFolderName, setNewFolderName] = React.useState('');
   const [renameFolderTarget, setRenameFolderTarget] = React.useState<{ id: string; name: string } | null>(null);
@@ -1068,7 +1073,7 @@ function WorkbenchInner() {
         group: '设置',
         icon: <Settings size={14} />,
         keywords: ['主题', '设置', '纯白', 'theme'],
-        onSelect: () => setSettingsOpen(true),
+        onSelect: openSettingsDialog,
       },
     ];
 
@@ -1826,7 +1831,7 @@ function WorkbenchInner() {
                     variant="ghost"
                     label="设置与主题"
                     icon={<Settings size={15} />}
-                    onClick={() => setSettingsOpen(true)}
+                    onClick={openSettingsDialog}
                   />
                 </Tooltip>
               </Inline>
@@ -3472,6 +3477,7 @@ function WorkbenchInner() {
 
       <Dialog
         open={settingsOpen}
+        activationKey={settingsActivationKey}
         onOpenChange={setSettingsOpen}
         modal={false}
         title="设置"

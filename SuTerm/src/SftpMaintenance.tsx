@@ -47,6 +47,8 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
   const [error, setError] = useState("");
   const [modeResults, setModeResults] = useState<SftpModeResult[]>([]);
   const [boundJobId, setBoundJobId] = useState("");
+  const [maintenanceIntent, setMaintenanceIntent] = useState(0);
+  const [editorIntent, setEditorIntent] = useState(0);
   const [rebindApproval, setRebindApproval] = useState("");
   const activeDoc = drafts.find(document => document.docId === docId);
   const closingDoc = drafts.find(document => document.docId === closeDocId);
@@ -81,7 +83,7 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
     return await manager.maintenance<T>(jobId, requestValue);
   }
   async function showPlan(summary: SftpMaintenanceSummary, jobId = currentJobId): Promise<void> {
-    setBoundJobId(jobId); setPlan(summary); setPage(null); setPanel("plan"); setCursors([0]); setAcceptCleanup(false); setAccepted(false); setExtrasOnly(false);
+    setBoundJobId(jobId); setPlan(summary); setPage(null); setPanel("plan"); setMaintenanceIntent(n => n + 1); setCursors([0]); setAcceptCleanup(false); setAccepted(false); setExtrasOnly(false);
     const next = await readPage(summary.id, 0, jobId, false);
     setPage(next); setPlan(next.plan);
   }
@@ -107,7 +109,7 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
     if (!connection || !available) return;
     setSelection(items.map(({path,kind}) => ({path,kind})));
     setMode(items.length === 1 && items[0].permissions !== null ? sftpModeText(items[0].permissions) : "0644");
-    setBoundJobId(connection.jobId); setModeResults([]); setPanel("permissions"); setError("");
+    setBoundJobId(connection.jobId); setModeResults([]); setPanel("permissions"); setMaintenanceIntent(n => n + 1); setError("");
   }
   async function askClose(id: string): Promise<void> {
     const document = documents?.getSnapshot().find(value => value.docId === id);
@@ -118,7 +120,7 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
   }
   async function selectDoc(id: string): Promise<void> {
     const input = docId && docId !== id ? windows.flushInputs() : null;
-    try { await input?.completion; setDocId(id); }
+    try { await input?.completion; setDocId(id); setEditorIntent(n => n + 1); }
     finally { await input?.release(); }
   }
   async function finishClose(decision: "save" | "discard"): Promise<void> {
@@ -211,7 +213,7 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
   }
   const dialogs = <>
-    <Dialog nativeKind="sftp-maintenance" nativeSource={panel ? JSON.stringify([panel, boundJobId, plan?.id, selection]) : ""} nativeBusy={busy} open={panel !== null && !blocked} dismissOnOutsidePointer={false} onOpenChange={open => { if (!open && !busy) setPanel(null); }} title={panel === "forget" ? "移除本地维护计划" : panel === "permissions" ? "修改所选项目POSIX权限" : plan?.kind === "delete" ? "递归删除完整计划" : "单向镜像完整计划"}>
+    <Dialog nativeKind="sftp-maintenance" activationKey={maintenanceIntent} nativeSource={panel ? JSON.stringify([panel, boundJobId, plan?.id, selection]) : ""} nativeBusy={busy} open={panel !== null && !blocked} dismissOnOutsidePointer={false} onOpenChange={open => { if (!open && !busy) setPanel(null); }} title={panel === "forget" ? "移除本地维护计划" : panel === "permissions" ? "修改所选项目POSIX权限" : plan?.kind === "delete" ? "递归删除完整计划" : "单向镜像完整计划"}>
       {panel === "permissions" && <div className="sftp-confirm">
         <p>仅修改所选普通文件或真实目录本身的POSIX mode。</p>
         <div className="sftp-confirm-items sk-scroll" role="region" aria-label="权限修改范围" tabIndex={0}><ul>{selection.map(item => <li key={item.path} className="sftp-path">{displayRemote(item.path)} · {item.kind}</li>)}</ul></div>
@@ -248,7 +250,7 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
       {error && <Notice tone="danger">{error}</Notice>}
       {busy && operationJobId && <NativeSftpMaintenanceCancel key={operationJobId} onCancel={() => manager.cancelMaintenance?.(operationJobId).catch(reason => setError(String(reason)))} />}
     </Dialog>
-    <Dialog nativeKind="sftp-editor" nativeSource={activeDoc ? JSON.stringify([activeDoc.docId,activeDoc.jobId,activeDoc.target]) : ""} nativeBusy={activeDoc?.saving} open={!!activeDoc} onOpenChange={open => { if (!open && activeDoc) void askClose(activeDoc.docId).catch(reason => setError(String(reason))); }} title="内置文本编辑" size="wide" modal={false} dismissOnOutsidePointer={false}>
+    <Dialog nativeKind="sftp-editor" activationKey={editorIntent} nativeSource={activeDoc ? JSON.stringify([activeDoc.docId,activeDoc.jobId,activeDoc.target]) : ""} nativeBusy={activeDoc?.saving} open={!!activeDoc} onOpenChange={open => { if (!open && activeDoc) void askClose(activeDoc.docId).catch(reason => setError(String(reason))); }} title="内置文本编辑" size="wide" modal={false} dismissOnOutsidePointer={false}>
       {activeDoc && displayMetadata && documents && <>
         {!project && editorChoices.length > 0 && <SelectField label="打开当前目录中的文件" value="" onValueChange={openEditorChoice}
           options={[{ value: "", label: "选择其他文件", disabled: true },

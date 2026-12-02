@@ -26,8 +26,9 @@ function CommandPreview({ pack }: { pack: ExtensionPack }) {
   </ul>;
 }
 
-export default function ExtensionCatalog({ repository, onClose, onOpenCommands }: {
+export default function ExtensionCatalog({ repository, activationKey, onClose, onOpenCommands }: {
   repository: CommandRepositoryStore;
+  activationKey?: string | number;
   onClose(): void;
   onOpenCommands?(): void;
 }) {
@@ -87,7 +88,7 @@ export default function ExtensionCatalog({ repository, onClose, onOpenCommands }
   const visible = catalog.filter(({ entries }) => !installedOnly || entries.installed > 0);
   const previewEntries = preview && extensionEntries(preview.pack, saved.commands);
   const disabled = !!pending || saved.status !== "ready";
-  return <Dialog open modal={false} draggable onOpenChange={open => { if (!open) close(); }} title="扩展市场" size="wide" dismissOnOutsidePointer={false}
+  return <Dialog open activationKey={activationKey} modal={false} draggable onOpenChange={open => { if (!open) close(); }} title="扩展市场" size="wide" dismissOnOutsidePointer={false}
     description="安装常用命令包，在命令库预览和使用。适用的单行指令也会出现在命令编辑器的建议中。"
     footer={<><Button variant="secondary" disabled={!!pending} onClick={() => close()}>关闭</Button>
       {onOpenCommands && <Button disabled={!!pending} onClick={() => close(true)}>打开命令库</Button>}</>}>

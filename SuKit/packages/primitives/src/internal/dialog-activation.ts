@@ -28,9 +28,15 @@ const listeners = new WeakMap<Document, (event: KeyboardEvent) => void>();
 
 function update(doc: Document) {
   const stack = stacks.get(doc) ?? [];
-  for (const entry of stack) {
-    entry.node.dataset.skDialogFront = entry === stack.at(-1) ? 'true' : 'false';
-  }
+  stack.forEach((entry, index) => {
+    const isFront = index === stack.length - 1;
+    entry.node.dataset.skDialogFront = isFront ? 'true' : 'false';
+    if (isFront) {
+      entry.node.style.removeProperty('--sk-dialog-stack-offset');
+    } else {
+      entry.node.style.setProperty('--sk-dialog-stack-offset', String(stack.length - 1 - index));
+    }
+  });
   if (!stack.length) {
     const listener = listeners.get(doc);
     if (listener) doc.removeEventListener('keydown', listener, true);
@@ -69,12 +75,15 @@ export function useDialogActivation(
   close: () => void,
   focus: (options?: DialogActivationOptions, preferred?: HTMLElement | null) => void,
   isComposing: (event: KeyboardEvent) => boolean,
+  activationKey?: string | number,
 ) {
   const latest = useRef({ open, modal, close, focus, isComposing });
   latest.current = { open, modal, close, focus, isComposing };
   const [panel, setPanel] = useState<HTMLDivElement | null>(null);
   const entry = useRef<Entry | null>(null);
   const lastFocus = useRef<HTMLElement | null>(null);
+  const previousOpen = useRef(false);
+  const previousActivationKey = useRef(activationKey);
 
   const remove = useCallback(() => {
     const item = entry.current;
@@ -82,6 +91,7 @@ export function useDialogActivation(
     const doc = item.node.ownerDocument;
     stacks.set(doc, (stacks.get(doc) ?? []).filter((value) => value !== item));
     delete item.node.dataset.skDialogFront;
+    item.node.style.removeProperty('--sk-dialog-stack-offset');
     entry.current = null;
     update(doc);
   }, []);
@@ -135,6 +145,16 @@ export function useDialogActivation(
     sync();
     return remove;
   }, [open, modal, sync, remove]);
+
+  useLayoutEffect(() => {
+    const wasOpen = previousOpen.current;
+    const keyChanged = activationKey !== undefined && previousActivationKey.current !== activationKey;
+    previousOpen.current = open;
+    previousActivationKey.current = activationKey;
+    if (open && wasOpen && keyChanged && !modal && front()) {
+      latest.current.focus(undefined, lastFocus.current);
+    }
+  }, [open, modal, activationKey, front]);
 
   return {
     bind: sync,

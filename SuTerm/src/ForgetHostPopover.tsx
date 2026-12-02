@@ -20,6 +20,7 @@ export interface ForgetHostTarget {
   entry: HTMLElement | null;
   initialAddress?: string;
   onReconnect?(): void;
+  intent?: number;
 }
 
 const label = "忘记主机";
@@ -269,6 +270,7 @@ export function ForgetHostDialog({ target, blocked, onClose }: {
 
   return <Dialog
     open={open}
+    activationKey={target?.intent}
     onOpenChange={next => { if (!next) closeDialog(); }}
     title={label}
     description={description}

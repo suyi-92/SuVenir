@@ -46,6 +46,7 @@ export interface DialogProps {
   frameless?: boolean;
   modal?: boolean;
   dismissOnOutsidePointer?: boolean;
+  activationKey?: string | number;
   className?: string;
   ref?: React.Ref<DialogHandle>;
   children: React.ReactNode;
@@ -63,6 +64,7 @@ export function Dialog({
   frameless = false,
   modal: requestedModal = true,
   dismissOnOutsidePointer = true,
+  activationKey,
   className,
   ref: handle,
   children,
@@ -104,6 +106,7 @@ export function Dialog({
     () => owned.changeOpen(false),
     focus.activate,
     isComposing,
+    activationKey,
   );
   const popoverBackdropRef = React.useRef<Event | null>(null);
 

@@ -10,6 +10,7 @@ import { WebDavHostSync } from "./WebDavHostSync";
 
 interface Props {
   open: boolean;
+  activationKey?: string | number;
   onOpenChange(open: boolean): void;
   onRestored(snapshot: HostStorageSnapshot): void;
 }
@@ -32,7 +33,7 @@ function selectedBackup(form: HTMLFormElement): File {
   return file;
 }
 
-export function ConfigBackup({ open, onOpenChange, onRestored }: Props) {
+export function ConfigBackup({ open, activationKey, onOpenChange, onRestored }: Props) {
   const [page, setPage] = useState("export");
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
@@ -136,7 +137,7 @@ export function ConfigBackup({ open, onOpenChange, onRestored }: Props) {
     </div>
   </div>;
 
-  return <Dialog open={open} modal={false} draggable onOpenChange={changeOpen} title="连接备份与迁移" dismissOnOutsidePointer={false}
+  return <Dialog open={open} activationKey={activationKey} modal={false} draggable onOpenChange={changeOpen} title="连接备份与迁移" dismissOnOutsidePointer={false}
     footer={<Button variant="secondary" disabled={busy} onClick={() => changeOpen(false)}>关闭</Button>}>
     {open && <div className="config-backup-tabs">
       <Tabs label="连接备份与迁移操作" value={page} onValueChange={next => {

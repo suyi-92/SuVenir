@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button, Dialog, Notice, SelectField, TextField } from "@sukit/primitives";
 import { isDesktop } from "./ssh";
@@ -6,9 +6,12 @@ import { isDesktop } from "./ssh";
 type Protocol = "rdp" | "vnc";
 const defaultPort = { rdp: "3389", vnc: "5900" };
 
-export function RemoteDesktop({ initialHost, onClose }: { initialHost: string; onClose(): void }) {
+export function RemoteDesktop({ initialHost, activationKey, onClose }: { initialHost: string; activationKey?: string | number; onClose(): void }) {
   const [protocol, setProtocol] = useState<Protocol>("rdp");
   const [host, setHost] = useState(initialHost);
+  useEffect(() => {
+    setHost(initialHost);
+  }, [initialHost, activationKey]);
   const [ports, setPorts] = useState(defaultPort);
   const [viewer, setViewer] = useState("");
   const [busy, setBusy] = useState(false);
@@ -36,7 +39,7 @@ export function RemoteDesktop({ initialHost, onClose }: { initialHost: string; o
     });
   }
 
-  return <Dialog title="远程桌面" open modal={false} dismissOnOutsidePointer={false} draggable onOpenChange={open => { if (!open && !busy) onClose(); }}
+  return <Dialog title="远程桌面" open activationKey={activationKey} modal={false} dismissOnOutsidePointer={false} draggable onOpenChange={open => { if (!open && !busy) onClose(); }}
     footer={<><Button variant="secondary" disabled={busy} onClick={onClose}>关闭</Button>
       <Button type="submit" form="remote-desktop-form" disabled={!desktop || busy || protocol === "vnc" && !viewer}>打开远程桌面</Button></>}>
     <form id="remote-desktop-form" className="host-form" onSubmit={launch}>

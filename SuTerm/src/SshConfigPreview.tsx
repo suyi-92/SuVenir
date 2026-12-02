@@ -5,9 +5,10 @@ import type { Host } from "./hosts";
 import { terminalEndpoint } from "./session-source";
 import { cancelSshConfigPreview, resolveSshConfig, sshConfigPreviewCurrent, type SshConfigPreviewResult } from "./ssh";
 
-export const SshConfigPreview = memo(function SshConfigPreview({ origin, open, onOpenChange, host, commonKeyPath, hosts, onSelectHost, existingConfigOnly }: {
+export const SshConfigPreview = memo(function SshConfigPreview({ origin, open, activationKey, onOpenChange, host, commonKeyPath, hosts, onSelectHost, existingConfigOnly }: {
   origin: "draft" | "check" | "session";
   open: boolean;
+  activationKey?: string | number;
   onOpenChange: (open: boolean) => void;
   host: Host | null;
   commonKeyPath: string | null;
@@ -85,7 +86,7 @@ export const SshConfigPreview = memo(function SshConfigPreview({ origin, open, o
     <Button variant="primary" disabled={!host || busy} onClick={() => void resolve()}>{result ? "重新解析" : "执行配置解析"}</Button>
   </>;
 
-  return <Dialog open={open} onOpenChange={onOpenChange} nativeKind="ssh-config-preview" nativeSource={origin} modal={false} dismissOnOutsidePointer={false} draggable title="SSH 有效配置" description={host?.name ?? "请选择主机后主动解析"} footer={footer}>
+  return <Dialog open={open} activationKey={activationKey} onOpenChange={onOpenChange} nativeKind="ssh-config-preview" nativeSource={origin} modal={false} dismissOnOutsidePointer={false} draggable title="SSH 有效配置" description={host?.name ?? "请选择主机后主动解析"} footer={footer}>
     {hosts && onSelectHost && <SelectField label="解析主机" value={host?.id ?? ""} onValueChange={onSelectHost} options={[{value: "", label: "选择主机", disabled: true}, ...hosts.map(item => ({value: item.id, label: item.name}))]} />}
     {existingConfigOnly && <p>当前预览使用磁盘上已保存的配置。新主机保存后可查看实际生效的参数。</p>}
     <p>解析使用内置 OpenSSH 和此主机的连接参数。配置中的 Match exec 会执行本地命令，解析也可能查询 DNS。运行限时 15 秒，输出总量限 512 KiB。</p>

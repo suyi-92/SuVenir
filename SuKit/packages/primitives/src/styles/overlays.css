@@ -430,6 +430,6 @@
   }
 
   .sk-dialog-content[data-sk-dialog-front="false"] {
-    z-index: calc(var(--sk-z-modal) - 1);
+    z-index: calc(var(--sk-z-modal) - var(--sk-dialog-stack-offset, 1));
   }
 }

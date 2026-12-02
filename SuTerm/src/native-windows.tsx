@@ -655,11 +655,13 @@ export function NativeDialog(properties: NativeDialogProps) {
   if (!owner) return <EmbeddedDialog {...props} />;
   return <OwnedNativeDialog {...properties} />;
 }
-function OwnedNativeDialog({ nativeKind, nativeSource, nativeBusy, nativeAuthOwner, ...props }: NativeDialogProps) {
+function OwnedNativeDialog({ nativeKind, nativeSource, nativeBusy, nativeAuthOwner, activationKey, ...props }: NativeDialogProps) {
   const owner = useContext(NativeWindowsContext);
   const mountToken = useRef(crypto.randomUUID());
   const latest = useRef(props); latest.current = props;
   const active = useRef(false);
+  const previousOpen = useRef(false);
+  const previousActivationKey = useRef(activationKey);
   useSyncExternalStore(owner?.subscribe ?? (() => () => undefined), owner?.getSnapshot ?? (() => emptyModal));
   useImperativeHandle(props.ref, () => ({ activate(options) {
     if (!owner) return false;
@@ -678,8 +680,15 @@ function OwnedNativeDialog({ nativeKind, nativeSource, nativeBusy, nativeAuthOwn
   useLayoutEffect(() => {
     if (!owner) return;
     active.current = true;
+    const wasOpen = previousOpen.current;
+    const keyChanged = activationKey !== undefined && previousActivationKey.current !== activationKey;
+    previousOpen.current = props.open;
+    previousActivationKey.current = activationKey;
     owner.update({ kind: nativeKind, mountToken: mountToken.current, title: String(props.title), description: props.description, children: props.children, footer: props.footer,
       open: props.open, modal: props.modal, size: props.size, busy: nativeBusy, sourceKey: nativeSource, authOwner: nativeAuthOwner, onOpenChange: props.onOpenChange });
+    if (props.open && wasOpen && keyChanged && !nativeWindowBlocked(nativeKind, owner.getSnapshot())) {
+      void owner.show(nativeKind);
+    }
   });
   useEffect(() => () => { if (active.current) owner?.remove(nativeKind, mountToken.current); }, [owner, nativeKind]);
   if (!owner) return null;

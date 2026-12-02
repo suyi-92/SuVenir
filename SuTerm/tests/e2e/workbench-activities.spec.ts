@@ -417,3 +417,80 @@ test("tab and host context menus group options with separators and copy host nam
     "203.0.113.88",
   ]);
 });
+
+test("re-triggering or retargeting open dialogs brings them to the front in both embedded and native desktop modes", async ({ page }) => {
+  await installSshMock(page, true, [
+    { alias: "GanBei-ATT-4", address: "172.11.176.143", port: 55002, user: "root" },
+    { alias: "GanBei-ATT-CORONA-5", address: "198.51.100.55", port: 22, user: "root" },
+  ]);
+  await page.goto("/");
+
+  const editFirst = page.getByRole("button", { name: /^编辑 GanBei-ATT-4/ });
+  const editSecond = page.getByRole("button", { name: /^编辑 GanBei-ATT-CORONA-5/ });
+  const settingsBtn = page.getByRole("navigation", { name: "活动栏" }).getByRole("button", { name: "应用设置", exact: true });
+
+  await editFirst.click();
+  const hostDialog = page.getByRole("dialog", { name: "编辑主机", exact: true });
+  await expect(hostDialog).toBeVisible();
+  await expect(hostDialog.getByRole("textbox", { name: "连接名称", exact: true })).toHaveValue("GanBei-ATT-4");
+  await expect(hostDialog).toHaveAttribute("data-sk-dialog-front", "true");
+
+  await settingsBtn.click();
+  const settingsDialog = page.getByRole("dialog", { name: "应用设置", exact: true });
+  await expect(settingsDialog).toBeVisible();
+  await expect(settingsDialog).toHaveAttribute("data-sk-dialog-front", "true");
+  await expect(hostDialog).toHaveAttribute("data-sk-dialog-front", "false");
+
+  // Clicking another host's edit button while both dialogs are open must both update target AND bring host dialog to front
+  await editSecond.click();
+  await expect(hostDialog.getByRole("textbox", { name: "连接名称", exact: true })).toHaveValue("GanBei-ATT-CORONA-5");
+  await expect(hostDialog).toHaveAttribute("data-sk-dialog-front", "true");
+  await expect(settingsDialog).toHaveAttribute("data-sk-dialog-front", "false");
+  const zAfterHost = await page.evaluate(() => {
+    const dialogs = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')];
+    return Object.fromEntries(dialogs.map(el => [el.getAttribute("aria-label") || el.querySelector("h2")?.textContent || "", Number(getComputedStyle(el).zIndex)]));
+  });
+  expect(zAfterHost["编辑主机"]).toBeGreaterThan(zAfterHost["应用设置"]);
+
+  // Clicking Settings button again while Settings is already open in the background must bring Settings back to front
+  await settingsBtn.click();
+  await expect(settingsDialog).toHaveAttribute("data-sk-dialog-front", "true");
+  await expect(hostDialog).toHaveAttribute("data-sk-dialog-front", "false");
+
+  // Verify Tauri native-window mode calls native_windows_show on retarget and repeat click instead of refreshing silently in background
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "ipc", { value: {}, configurable: true });
+    const baseInvoke = (window as any).__TAURI_INTERNALS__.invoke.bind((window as any).__TAURI_INTERNALS__);
+    (window as any).__TAURI_INTERNALS__.invoke = async (command: string, args: Record<string, any> = {}) => {
+      if (command === "native_windows_owner_register") return 1;
+      if (command === "native_windows_owner_status") return { ownerEpoch: 1, clientEpoch: 1, windowId: `app-${args.kind}` };
+      if (command === "native_windows_show") {
+        await baseInvoke(command, args).catch(() => null);
+        return `app-${args.kind}`;
+      }
+      if (["native_windows_update", "native_windows_owner_publish", "native_windows_hide"].includes(command)) {
+        await baseInvoke(command, args).catch(() => null);
+        return null;
+      }
+      return baseInvoke(command, args);
+    };
+  });
+  await page.reload();
+
+  await editFirst.click();
+  await expect.poll(async () => (await sshCalls(page, "native_windows_show")).filter(c => c.args.kind === "host").length).toBe(1);
+
+  // Switch to another host while host window is already open -> must call native_windows_show again to focus/raise window
+  await editSecond.click();
+  await expect.poll(async () => (await sshCalls(page, "native_windows_show")).filter(c => c.args.kind === "host").length).toBe(2);
+
+  // Click same host edit button again while host window was occluded -> must call native_windows_show a 3rd time
+  await editSecond.click();
+  await expect.poll(async () => (await sshCalls(page, "native_windows_show")).filter(c => c.args.kind === "host").length).toBe(3);
+
+  // Open Settings, then click Settings again -> both must call native_windows_show
+  await settingsBtn.click();
+  await expect.poll(async () => (await sshCalls(page, "native_windows_show")).filter(c => c.args.kind === "terminal-settings").length).toBe(1);
+  await settingsBtn.click();
+  await expect.poll(async () => (await sshCalls(page, "native_windows_show")).filter(c => c.args.kind === "terminal-settings").length).toBe(2);
+});

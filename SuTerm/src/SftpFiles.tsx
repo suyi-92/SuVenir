@@ -144,6 +144,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
   const [rateDraft, setRateDraft] = useState("0");
   const [rateError, setRateError] = useState<{ jobId: string; message: string } | null>(null);
   const [properties, setProperties] = useState<ExplorerEntry | null>(null);
+  const [propertiesIntent, setPropertiesIntent] = useState(0);
   const treeRef = useRef<HTMLDivElement>(null);
   const propertiesDialog = useRef<DialogHandle>(null);
   const [batchChoice, setBatchChoice] = useState<{jobId: string; path: string; entries?: ExplorerEntry[]} | null>(null);
@@ -159,6 +160,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
   const [historyError, setHistoryError] = useState("");
   const [historyFeedback, setHistoryFeedback] = useState("");
   const [historyConfirmation, setHistoryConfirmation] = useState<SftpHistoryRecord | null>(null);
+  const [historyConfirmationIntent, setHistoryConfirmationIntent] = useState(0);
   const [historyAcknowledging, setHistoryAcknowledging] = useState(false);
   const [historyLocation, setHistoryLocation] = useState<{ jobId: string; path: string } | null>(null);
   const recoveriesVisible = view === "recoveries";
@@ -232,7 +234,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
   useEffect(() => { if (!canShowProperties) setProperties(null); }, [canShowProperties]);
   useLayoutEffect(() => {
     if (fileProperties) propertiesDialog.current?.activate({ returnFocus: treeRef.current });
-  }, [fileProperties]);
+  }, [fileProperties, propertiesIntent]);
   const active = sftpActive(connection);
   const authenticating = !!connection && (!!connection.job?.prompts.length || !!authenticatingJobIds?.has(connection.jobId));
   const status = connectionStatus(connection, authenticating);
@@ -744,7 +746,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
         action("permissions","修改POSIX权限",() => maintenance.permissions(items));
       if (maintenance.available && items.some(item => item.kind === "directory"))
         action("recursive","预览递归删除",() => maintenance.deletePlan(items.map(item => item.path)));
-      if (single) action("properties","属性",() => setProperties(single));
+      if (single) action("properties","属性",() => { setProperties(single); setPropertiesIntent(n => n + 1); });
     }
     return actions;
   }
@@ -842,7 +844,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
         <Badge tone={record.state === "completed" ? "positive" : attention ? "danger" : "neutral"}>{taskStates[record.state] ?? record.state}{record.acknowledged ? " · 已人工核实/处理" : ""}</Badge></div>
       <p className="sftp-path">原目标：{displayRemote(record.target.user)}@{displayRemote(record.target.address)}:{record.target.port}{record.target.sshAlias ? ` · SSH config 别名：${displayRemote(record.target.sshAlias)}` : ""}</p>
       <div className="sftp-actions"><Button size="sm" variant="ghost" onClick={() => void copyHistory("原目标", sftpHistoryTargetText(record.target))}>复制原目标</Button>
-        {attention && !record.active && <Button size="sm" variant="secondary" onClick={() => { setHistoryFeedback(""); setHistoryConfirmation(record); }}>标记已人工核实/处理</Button>}</div>
+        {attention && !record.active && <Button size="sm" variant="secondary" onClick={() => { setHistoryFeedback(""); setHistoryConfirmation(record); setHistoryConfirmationIntent(n => n + 1); }}>标记已人工核实/处理</Button>}</div>
       <p>{new Date(record.updatedAt).toLocaleString("zh-CN", { hour12: false })} · {historyPhases[record.phase] ?? record.phase}{record.active ? " · 当前仍在执行，刷新查看进展" : ""}</p>
       {record.message && <p className="sftp-path">{record.message}</p>}
       {record.state === "uncertain" && <Notice tone="warning">此记录不能证明操作已完成。请在原目标人工核实精确路径及实际结果。</Notice>}
@@ -1248,7 +1250,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
         {!!connection.job?.output.length && <details><summary>连接诊断</summary><pre className="sftp-diagnostic sk-scroll">{connection.job.output.map(item => item.text).join("")}</pre></details>}
       </div>}
     </EmbeddedDialog>
-    <Dialog ref={propertiesDialog} nativeKind="sftp-properties" nativeSource={fileProperties ? JSON.stringify([fileProperties.jobId, fileProperties.path, fileProperties.requestId]) : undefined}
+    <Dialog ref={propertiesDialog} nativeKind="sftp-properties" activationKey={propertiesIntent} nativeSource={fileProperties ? JSON.stringify([fileProperties.jobId, fileProperties.path, fileProperties.requestId]) : undefined}
       title="文件属性" open={fileProperties !== null} modal={false} onOpenChange={value => { if (!value) setProperties(null); }}
       footer={<Button variant="secondary" onClick={() => setProperties(null)}>关闭属性</Button>}>
       {fileProperties && <dl className="sftp-properties">
@@ -1273,7 +1275,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
         {error?.hostId === confirmation.host.id && <Notice tone="danger">{error.message}</Notice>}
       </form>}
     </Dialog>
-    <Dialog nativeKind="sftp-history" nativeSource={historyConfirmation ? JSON.stringify([historyConfirmation.id,historyConfirmation.updatedAt]) : ""} nativeBusy={historyAcknowledging} open={historyConfirmation !== null && !interactionBlocked} modal={false} dismissOnOutsidePointer={false} onOpenChange={value => { if (!value && !historyAcknowledging) setHistoryConfirmation(null); }} title="确认人工核实/处理历史"
+    <Dialog nativeKind="sftp-history" activationKey={historyConfirmationIntent} nativeSource={historyConfirmation ? JSON.stringify([historyConfirmation.id,historyConfirmation.updatedAt]) : ""} nativeBusy={historyAcknowledging} open={historyConfirmation !== null && !interactionBlocked} modal={false} dismissOnOutsidePointer={false} onOpenChange={value => { if (!value && !historyAcknowledging) setHistoryConfirmation(null); }} title="确认人工核实/处理历史"
       footer={<><Button variant="secondary" disabled={historyAcknowledging} onClick={() => setHistoryConfirmation(null)}>取消</Button><Button disabled={historyAcknowledging} onClick={() => void acknowledgeHistory()}>确认已人工核实/处理</Button></>}>
       {historyConfirmation && <div className="sftp-confirm">
         <p className="sftp-path">原目标：{displayRemote(historyConfirmation.target.label)}{`\n`}{displayRemote(historyConfirmation.target.user)}@{displayRemote(historyConfirmation.target.address)}:{historyConfirmation.target.port}{historyConfirmation.target.sshAlias ? `\nSSH config 别名：${displayRemote(historyConfirmation.target.sshAlias)}` : ""}{historyConfirmation.target.hostId ? `\n原主机 ID：${displayRemote(historyConfirmation.target.hostId)}` : ""}</p>
