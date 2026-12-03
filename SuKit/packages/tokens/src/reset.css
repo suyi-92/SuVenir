@@ -160,19 +160,19 @@
   .sk-scroll[data-scrollbar-dragging="true"]::-webkit-scrollbar-thumb {
     background-color: var(--sk-fg-subtle);
   }
-
-  @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after {
-      animation-duration: 0.01ms;
-      animation-iteration-count: 1;
-      transition-duration: 0.01ms;
-    }
-  }
 }
 
-/* Unlayered theme-switch freeze so consumer unlayered CSS transitions also snap cleanly */
+/* Unlayered theme-switch freeze and reduced-motion guard so layered/consumer animations also snap cleanly */
 :root[data-theme-changing="true"] *,
 :root[data-theme-changing="true"] *::before,
 :root[data-theme-changing="true"] *::after {
   transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+    transition-duration: 0.01ms;
+  }
 }

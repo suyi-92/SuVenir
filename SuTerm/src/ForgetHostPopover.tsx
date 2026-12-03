@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
+import { useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { ActionButton, Button, Dialog, IconButton, Notice, Popover, TextField } from "@sukit/primitives";
 import { invoke } from "@tauri-apps/api/core";
 import type { Host } from "./hosts";
@@ -120,15 +120,16 @@ export function ForgetHostPopover({ blocked, workbenchInert }: { blocked: boolea
       <TextField label="主机 IP" placeholder="IPv4 或 IPv6" required maxLength={45} value={ip} readOnly={busy}
         onChange={event => { setIp(event.target.value); setPreview(null); setResult(null); setError(""); }} />
       <p className="ssh-hint">按 IP 清除用户 known_hosts 中所有端口的指纹。新的 SSH 握手会重新核对指纹。</p>
-      {preview && <Notice tone={preview.count ? "warning" : "info"}>
-        {preview.count ? `找到 ${preview.ip} 的 ${preview.count} 条主机指纹记录，确认后将清除。` : `未找到 ${preview.ip} 的主机指纹记录。`}
-      </Notice>}
-      {operation?.kind === "forget" && !preview && <Notice tone="info">正在清除 {operation.ip} 的主机指纹记录。</Notice>}
-      {result && <Notice tone={result.errors.length ? "danger" : "positive"}>
-        <span>{result.ip} · 已清除 {result.count} 条主机指纹记录。</span>
-        {!!result.errors.length && <ul>{result.errors.map((message, index) => <li key={index}>{message}</li>)}</ul>}
-      </Notice>}
-      {error && <Notice tone="danger">{error}</Notice>}
+      {operation?.kind === "forget" ? <Notice tone="info">正在清除 {operation.ip} 的主机指纹记录。</Notice>
+        : operation?.kind === "preview" ? <Notice tone="info">正在查找 {operation.ip} 的主机指纹记录…</Notice>
+        : error ? <Notice tone="danger">{error}</Notice>
+        : result ? <Notice tone={result.errors.length ? "danger" : "positive"}>
+          <span>{result.ip} · 已清除 {result.count} 条主机指纹记录。</span>
+          {!!result.errors.length && <ul>{result.errors.map((message, index) => <li key={index}>{message}</li>)}</ul>}
+        </Notice>
+        : preview ? <Notice tone={preview.count ? "warning" : "info"}>
+          {preview.count ? `找到 ${preview.ip} 的 ${preview.count} 条主机指纹记录，确认后将清除。` : `未找到 ${preview.ip} 的主机指纹记录。`}
+        </Notice> : null}
       <div className="forget-host-actions">
         <Button type="submit" size="sm" variant="secondary" loading={operation?.kind === "preview"} disabled={!ip.trim() || busy}>
           查找指纹
@@ -201,7 +202,7 @@ export function ForgetHostDialog({ target, blocked, onClose }: {
     const revision = preview.revision;
     const request = { dismissed: false };
     pending.current = request;
-    form.current?.querySelector("input")?.focus({ preventScroll: true });
+    form.current?.closest<HTMLElement>('[role="dialog"]')?.focus({ preventScroll: true });
     setOperation({ kind: "forget", ip: targetAddress });
     setResult(null);
     setError("");
@@ -232,7 +233,7 @@ export function ForgetHostDialog({ target, blocked, onClose }: {
     }
   }, [blocked, target, onClose]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open || !target) {
       if (pending.current) pending.current.dismissed = true;
       pending.current = null;
@@ -291,16 +292,16 @@ export function ForgetHostDialog({ target, blocked, onClose }: {
       <TextField label="主机 IP 或主机名" placeholder="IPv4、IPv6 或主机名" required maxLength={253} value={address} readOnly={busy}
         onChange={event => { setAddress(event.target.value); setPreview(null); setResult(null); setError(""); }} />
       <p className="ssh-hint">按主机地址清除用户 known_hosts 中所有端口的指纹。新的 SSH 握手会重新核对指纹。</p>
-      {operation?.kind === "preview" && <Notice tone="info">正在查找 {operation.ip} 的主机指纹记录…</Notice>}
-      {preview && <Notice tone={preview.count ? "warning" : "info"}>
-        {preview.count ? `找到 ${preview.ip} 的 ${preview.count} 条主机指纹记录，确认后将清除。` : `未找到 ${preview.ip} 的主机指纹记录。`}
-      </Notice>}
-      {operation?.kind === "forget" && <Notice tone="info">正在清除 {operation.ip} 的主机指纹记录。</Notice>}
-      {result && <Notice tone={result.errors.length ? "danger" : "positive"}>
-        <span>{result.ip} · 已清除 {result.count} 条主机指纹记录。</span>
-        {!!result.errors.length && <ul>{result.errors.map((message, index) => <li key={index}>{message}</li>)}</ul>}
-      </Notice>}
-      {error && <Notice tone="danger">{error}</Notice>}
+      {operation?.kind === "forget" ? <Notice tone="info">正在清除 {operation.ip} 的主机指纹记录。</Notice>
+        : operation?.kind === "preview" ? <Notice tone="info">正在查找 {operation.ip} 的主机指纹记录…</Notice>
+        : error ? <Notice tone="danger">{error}</Notice>
+        : result ? <Notice tone={result.errors.length ? "danger" : "positive"}>
+          <span>{result.ip} · 已清除 {result.count} 条主机指纹记录。</span>
+          {!!result.errors.length && <ul>{result.errors.map((message, index) => <li key={index}>{message}</li>)}</ul>}
+        </Notice>
+        : preview ? <Notice tone={preview.count ? "warning" : "info"}>
+          {preview.count ? `找到 ${preview.ip} 的 ${preview.count} 条主机指纹记录，确认后将清除。` : `未找到 ${preview.ip} 的主机指纹记录。`}
+        </Notice> : null}
       <div className="forget-host-actions">
         <Button type="submit" size="sm" variant="secondary" loading={operation?.kind === "preview"} disabled={!address.trim() || busy}>
           查找指纹

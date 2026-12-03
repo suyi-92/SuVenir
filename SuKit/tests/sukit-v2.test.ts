@@ -57,4 +57,27 @@ describe('SuKit v2 tokens, architecture & boundary checks', () => {
       assert.match(out, /OK \(0 violations\)/, `Boundary check failed on ${target}`);
     }
   });
+
+  it('keeps Dialog and Popover callback refs referentially stable across re-renders and anchors top-left on resize', () => {
+    const overlaySrc = fs.readFileSync(
+      path.join(root, 'SuKit/packages/primitives/src/components/Overlay.tsx'),
+      'utf8',
+    );
+    assert.match(overlaySrc, /const bindDrag = drag\.bind;/);
+    assert.match(overlaySrc, /const bindActivation = activation\.bind;/);
+    assert.match(overlaySrc, /\[bindDrag,\s*bindOwner,\s*bindPortal,\s*bindActivation,\s*release\]/);
+    assert.equal(
+      overlaySrc.includes('[drag, bindOwner, bindPortal, activation, release]'),
+      false,
+      'Dialog bindContent must not depend on unstable drag/activation object literals',
+    );
+    assert.match(overlaySrc, /const bindTrigger = React\.useCallback\(/);
+
+    const dragSrc = fs.readFileSync(
+      path.join(root, 'SuKit/packages/primitives/src/internal/dialog-drag.ts'),
+      'utf8',
+    );
+    assert.match(dragSrc, /x:\s*offset\.current\.x\s*\+\s*\(width\s*-\s*prev\.width\)\s*\/\s*2/);
+    assert.match(dragSrc, /y:\s*offset\.current\.y\s*\+\s*\(height\s*-\s*prev\.height\)\s*\/\s*2/);
+  });
 });

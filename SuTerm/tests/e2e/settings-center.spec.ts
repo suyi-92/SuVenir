@@ -167,6 +167,7 @@ test("the activity rail previews an IP and only forgets all ports after explicit
 });
 
 test("a host row context menu forgets an IP or hostname host after automatic preview", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const mixedHosts = [
     { id: "ip-host", name: "Dmit-US-LA-EB", address: "192.0.2.10", port: 22, user: "root", group: "SSH config", note: "" },
     { id: "domain-host", name: "autodl-vGPU", address: "Connect.Example.COM", port: 31234, user: "root", group: "SSH config", note: "" },
@@ -179,7 +180,9 @@ test("a host row context menu forgets an IP or hostname host after automatic pre
     const original = runtime.invoke;
     const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
     const counts: Record<string, number> = { "192.0.2.10": 2, "connect.example.com": 3 };
+    const ctl = { holdForget: true, finishForget: null as (() => void) | null };
     (window as any).__hostRowForgetCalls = calls;
+    (window as any).__hostRowForgetCtl = ctl;
     runtime.invoke = async (command: string, args: Record<string, unknown>) => {
       if (command === "ssh_known_hosts_preview") {
         calls.push({ command, args });
@@ -189,6 +192,7 @@ test("a host row context menu forgets an IP or hostname host after automatic pre
       }
       if (command === "ssh_known_hosts_forget") {
         calls.push({ command, args });
+        if (ctl.holdForget) await new Promise<void>(resolve => { ctl.finishForget = resolve; });
         const key = String(args.ip ?? "").toLowerCase();
         const count = counts[key] ?? 0;
         counts[key] = 0;
@@ -202,8 +206,38 @@ test("a host row context menu forgets an IP or hostname host after automatic pre
   const dialog = page.getByRole("dialog", { name: "忘记主机", exact: true });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText("找到 192.0.2.10 的 2 条主机指纹记录，确认后将清除。", { exact: true })).toBeVisible();
+
+  // Drag the dialog left/up and verify clicking "忘记所有端口" neither stacks Notices nor resets/shifts dialog position
+  const beforeBox = (await dialog.boundingBox())!;
+  const header = dialog.locator(".sk-dialog-header");
+  const headerBox = (await header.boundingBox())!;
+  await page.mouse.move(headerBox.x + 80, headerBox.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(headerBox.x - 40, headerBox.y - 16, { steps: 4 });
+  await page.mouse.up();
+  const draggedBox = (await dialog.boundingBox())!;
+  expect(Math.round(draggedBox.x - beforeBox.x)).toBe(-120);
+  expect(Math.round(draggedBox.y - beforeBox.y)).toBe(-36);
+
   await dialog.getByRole("button", { name: "忘记所有端口", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => Boolean((window as any).__hostRowForgetCtl.finishForget))).toBe(true);
+  await expect(dialog.getByRole("status").filter({ hasText: "正在清除 192.0.2.10 的主机指纹记录。" })).toBeVisible();
+  await expect(dialog.locator('[role="status"], [role="alert"]')).toHaveCount(1);
+  const inFlightBox = (await dialog.boundingBox())!;
+  expect(Math.round(inFlightBox.x)).toBe(Math.round(draggedBox.x));
+  expect(Math.round(inFlightBox.y)).toBe(Math.round(draggedBox.y));
+
+  await page.evaluate(() => {
+    const ctl = (window as any).__hostRowForgetCtl;
+    ctl.holdForget = false;
+    ctl.finishForget();
+  });
   await expect(dialog.getByRole("status").filter({ hasText: "192.0.2.10 · 已清除 2 条主机指纹记录。" })).toBeVisible();
+  await expect(dialog.locator('[role="status"], [role="alert"]')).toHaveCount(1);
+  const afterBox = (await dialog.boundingBox())!;
+  expect(Math.round(afterBox.x)).toBe(Math.round(draggedBox.x));
+  expect(Math.round(afterBox.y)).toBe(Math.round(draggedBox.y));
+
   await dialog.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect(hostRowConnect(page.getByRole("article", { name: "Dmit-US-LA-EB" }))).toBeFocused();

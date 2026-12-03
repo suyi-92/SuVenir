@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 
 type Point = { x: number; y: number };
+type Size = { width: number; height: number };
 type Bounds = { left: number; right: number; top: number; bottom: number };
 const interactive = 'button,a[href],input,textarea,select,label,[contenteditable]:not([contenteditable="false"]),[tabindex],[role="button"]';
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
@@ -8,6 +9,7 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
 export function useDialogDrag(open: boolean, enabled: boolean) {
   const [panel, bind] = useState<HTMLDivElement | null>(null);
   const offset = useRef<Point>({ x: 0, y: 0 });
+  const size = useRef<Size>({ width: 0, height: 0 });
   const operation = useRef<{ stop: () => void } | null>(null);
   const latest = useRef({ open, enabled });
   latest.current = { open, enabled };
@@ -49,32 +51,57 @@ export function useDialogDrag(open: boolean, enabled: boolean) {
 
   useLayoutEffect(() => {
     stop();
-    if (!panel) return;
+    if (!panel) {
+      size.current = { width: 0, height: 0 };
+      return;
+    }
     if (!enabled) {
       offset.current = { x: 0, y: 0 };
+      size.current = { width: 0, height: 0 };
       panel.style.removeProperty('--sk-dialog-drag-x');
       panel.style.removeProperty('--sk-dialog-drag-y');
       return;
     }
-    if (!open) return;
+    if (!open) {
+      size.current = { width: 0, height: 0 };
+      return;
+    }
+    size.current = { width: panel.offsetWidth, height: panel.offsetHeight };
     move({ x: 0, y: 0 }, bounds());
     const win = panel.ownerDocument.defaultView;
     if (!win) return;
-    const resize = () => {
+    const onPanelResize = () => {
+      const width = panel.offsetWidth;
+      const height = panel.offsetHeight;
+      const prev = size.current;
+      size.current = { width, height };
+      if (prev.width > 0 && prev.height > 0 && (width !== prev.width || height !== prev.height)) {
+        stop();
+        move(
+          {
+            x: offset.current.x + (width - prev.width) / 2,
+            y: offset.current.y + (height - prev.height) / 2,
+          },
+          bounds(),
+        );
+      }
+    };
+    const onViewportResize = () => {
       stop();
+      size.current = { width: panel.offsetWidth, height: panel.offsetHeight };
       move(offset.current, bounds());
     };
-    const observer = new ResizeObserver(resize);
+    const observer = new ResizeObserver(onPanelResize);
     observer.observe(panel);
-    win.addEventListener('resize', resize);
-    win.visualViewport?.addEventListener('resize', resize);
-    win.visualViewport?.addEventListener('scroll', resize);
+    win.addEventListener('resize', onViewportResize);
+    win.visualViewport?.addEventListener('resize', onViewportResize);
+    win.visualViewport?.addEventListener('scroll', onViewportResize);
     return () => {
       stop();
       observer.disconnect();
-      win.removeEventListener('resize', resize);
-      win.visualViewport?.removeEventListener('resize', resize);
-      win.visualViewport?.removeEventListener('scroll', resize);
+      win.removeEventListener('resize', onViewportResize);
+      win.visualViewport?.removeEventListener('resize', onViewportResize);
+      win.visualViewport?.removeEventListener('scroll', onViewportResize);
     };
   }, [panel, open, enabled, stop, move, bounds]);
 
@@ -138,6 +165,7 @@ export function useDialogDrag(open: boolean, enabled: boolean) {
     if (control && event.currentTarget.contains(control)) return;
     event.preventDefault();
     stop();
+    if (panel) size.current = { width: panel.offsetWidth, height: panel.offsetHeight };
     move({ x: 0, y: 0 }, bounds());
   };
 

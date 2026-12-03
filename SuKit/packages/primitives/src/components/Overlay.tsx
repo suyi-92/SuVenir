@@ -88,6 +88,7 @@ export function Dialog({
   });
   const focus = useModalFocus(owned.open, contentRef, owned.active);
   const drag = useDialogDrag(owned.open, shown.draggable && !shown.frameless && shown.placement === 'center');
+  const bindDrag = drag.bind;
   const bodyScroll = useScrollArea<HTMLDivElement>();
   const composingRef = React.useRef<EventTarget | null>(null);
   const isComposing = React.useCallback(
@@ -108,18 +109,19 @@ export function Dialog({
     isComposing,
     activationKey,
   );
+  const bindActivation = activation.bind;
   const popoverBackdropRef = React.useRef<Event | null>(null);
 
   const bindContent = React.useCallback(
     (node: HTMLDivElement | null) => {
       contentRef.current = node;
-      drag.bind(node);
+      bindDrag(node);
       bindOwner(node);
       bindPortal(node);
-      activation.bind();
+      bindActivation();
       if (!node) release();
     },
-    [drag, bindOwner, bindPortal, activation, release],
+    [bindDrag, bindOwner, bindPortal, bindActivation, release],
   );
 
   const normalizedSize = shown.size === 'default' ? 'md' : shown.size === 'wide' ? 'lg' : shown.size;
@@ -410,13 +412,15 @@ export function Popover({
     [bindOwner, bindPortal],
   );
 
+  const bindTrigger = React.useCallback((node: HTMLElement | null) => {
+    triggerRef.current = node;
+    registerPopoverTrigger(contentRef.current, node);
+  }, []);
+
   const triggerNode = (
     <RadixPopover.Trigger
       asChild
-      ref={(node) => {
-        triggerRef.current = node;
-        registerPopoverTrigger(contentRef.current, node);
-      }}
+      ref={bindTrigger}
       onPointerDown={() => {
         openedByPointerRef.current = true;
       }}

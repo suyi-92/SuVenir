@@ -380,6 +380,11 @@
   }
 
   /* ===== CommandPalette ===== */
+  .sk-cmdk-dialog {
+    top: min(14vh, 112px);
+    transform: translateX(-50%);
+  }
+
   .sk-cmdk {
     display: flex;
     flex-direction: column;
