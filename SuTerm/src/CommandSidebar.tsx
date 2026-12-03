@@ -683,7 +683,11 @@ function CommandRow({
         <span className="host-row-content">
           <span className="host-row-name">{command.name}</span>
         </span>
-      </Button> : <span className="host-row-name command-sidebar-label">{command.name}</span>}
+      </Button> : <span className="command-sidebar-label">
+        <span className="host-row-content">
+          <span className="host-row-name">{command.name}</span>
+        </span>
+      </span>}
     </div>
     <SuTermTooltip content={pinLabel}>
       <Button size="sm" variant="ghost" data-icon-only data-command-action="pin" aria-label={pinLabel} aria-pressed={command.pinned}

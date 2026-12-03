@@ -198,7 +198,11 @@
   opacity: 1;
 }
 
-.command-sidebar-label,
+.command-sidebar .command-sidebar-row .host-row-action {
+  display: flex;
+  align-items: center;
+}
+
 .command-sidebar .command-sidebar-row .host-row-name {
   display: block;
   font-size: 12.5px;
@@ -212,7 +216,16 @@
 }
 
 .command-sidebar-label {
-  padding-inline: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--sk-h-sm);
+  padding: 0 4px;
+  border: 1px solid transparent;
+  line-height: 1.25;
+  container-type: inline-size;
 }
 
 .command-sidebar .command-sidebar-row .host-row-action button {

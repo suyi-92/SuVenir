@@ -290,12 +290,26 @@ test("the command sidebar merges and collapses groups, edits offline, and contro
   await page.getByRole("dialog", { name: "命令", exact: true }).getByRole("button", { name: "关闭命令窗口", exact: true }).click();
   await expect(names("管理命令")).toBeFocused();
 
+  const readSidebarTextGeometry = () => sidebar.evaluate(panel => {
+    const scroller = panel.querySelector<HTMLElement>(".connection-browser-list")!;
+    scroller.scrollTop = 0;
+    return Array.from(
+      panel.querySelectorAll<HTMLElement>(".command-group-heading .connection-group-label > span, .command-sidebar-row .host-row-name"),
+      el => {
+        const rect = el.getBoundingClientRect();
+        return { text: el.textContent, x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+      },
+    );
+  });
   await names("排序命令").click();
   await page.getByRole("menuitemradio", { name: "名称（降序）", exact: true }).click();
   await expect.poll(() => page.evaluate(() => localStorage.getItem("suterm.command-sort.v1"))).toBe("name-desc");
+  const idleGeometry = await readSidebarTextGeometry();
+  expect(idleGeometry.length).toBeGreaterThan(3);
   await page.getByRole("navigation", { name: "活动栏", exact: true }).getByRole("button", { name: "主机", exact: true }).click();
   await connectSharedHost(page);
   await openCommandSidebar(page);
+  expect(await readSidebarTextGeometry()).toEqual(idleGeometry);
   const quick = page.getByRole("button", { name: "快捷指令", exact: true });
   const menu = page.getByRole("menu", { name: "快捷指令", exact: true });
   await quick.click();
@@ -314,6 +328,10 @@ test("the command sidebar merges and collapses groups, edits offline, and contro
   await quick.click();
   await expect(menu.getByRole("menuitem")).toHaveText(["指令 10"]);
   await page.keyboard.press("Escape");
+  const connectedGeometry = await readSidebarTextGeometry();
+  await page.locator(".session-tab-close button").first().click();
+  await expect(page.locator(".session-tab")).toHaveCount(0);
+  expect(await readSidebarTextGeometry()).toEqual(connectedGeometry);
   await page.reload();
   await expect(sidebar).toBeVisible();
   await expect(names("置顶「指令 1」")).toBeVisible();
