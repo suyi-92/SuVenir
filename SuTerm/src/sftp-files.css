@@ -24,6 +24,11 @@
 .sftp-help { display: grid; gap: 10px; min-width: 0; }
 .sftp-directory { max-height: 34vh; overflow: auto; min-width: 0; }
 .sftp-directory-controls { width: 100%; min-width: 0; min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+/* Avoid animating thousands of controls while replacing a directory page. */
+.sftp-directory-controls.ui-reduced-motion,
+.sftp-directory-controls.ui-reduced-motion *,
+.sftp-directory-controls.ui-reduced-motion *::before,
+.sftp-directory-controls.ui-reduced-motion *::after { transition: none; animation: none; }
 .sftp-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12px; }
 .sftp-table col:nth-child(1) { width: 44px; }
 .sftp-table col:nth-child(3) { width: 64px; }
@@ -129,7 +134,7 @@
   min-width: 0;
   min-height: 22px;
 }
-.tool-sidebar-heading-actions > .sftp-status-slot { justify-content: flex-end; min-width: 5rem; }
+.tool-sidebar-heading-actions > .sftp-status-slot { justify-content: flex-end; min-width: 5rem; min-height: var(--sk-h-sm); }
 @container (max-width: 282px) {
   .sftp-native-toolbar {
     grid-template-columns: minmax(0, 1fr) var(--sftp-main-action-width) var(--sk-h-sm);

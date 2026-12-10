@@ -124,7 +124,7 @@ test("queued prompts keep their job identity and reset response and visibility",
   });
   await expect(authentication).toContainText(host.name);
   const response = authentication.getByLabel("认证响应", { exact: true });
-  await expect(authentication).toBeFocused();
+  await expect(response).toBeFocused();
   await response.fill("密码-😀");
   await authentication
     .getByRole("button", { name: "显示输入", exact: true })

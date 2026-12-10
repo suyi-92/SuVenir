@@ -244,6 +244,9 @@ for (const entry of ["terminal toolbar", "broadcast controls"] as const) {
       await groupName.fill("键盘广播");
       await expect(groupName).toBeFocused();
       await page.keyboard.press("Shift+Tab");
+      await expect(terminal.getByRole("tabpanel", { name: "广播输入", exact: true })).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(terminal.getByRole("tab", { name: "广播输入", exact: true })).toBeFocused();
       await page.keyboard.press("Shift+Tab");
       await expect(terminal.getByRole("button", { name: stopLabel })).toBeFocused();
       await page.keyboard.press("Enter");

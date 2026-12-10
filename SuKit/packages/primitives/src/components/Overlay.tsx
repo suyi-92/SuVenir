@@ -499,6 +499,8 @@ export function Popover({
                 </div>
               ) : null}
               <div className="sk-popover-body">{children}</div>
+              {title && <IconButton className="sk-popover-close" icon={<X size={14} />} size="sm"
+                label={typeof title === 'string' ? `关闭${title}` : '关闭弹出窗口'} onClick={() => owned.changeOpen(false)} />}
             </PresentationScopeContext.Provider>
           </RadixPopover.Content>
         </RadixPopover.Portal>
@@ -509,7 +511,7 @@ export function Popover({
 
 interface TooltipCoordinatorValue {
   activeId: string | null;
-  claim: (id: string, customDelayMs?: number) => void;
+  claim: (id: string, customDelayMs?: number, anchor?: HTMLElement) => void;
   release: (id: string) => void;
   dismissAll: () => void;
 }
@@ -530,6 +532,7 @@ export function TooltipProvider({
   const [activeId, setActiveId] = React.useState<string | null>(null);
   const activeIdRef = React.useRef<string | null>(null);
   const pendingIdRef = React.useRef<string | null>(null);
+  const activeAnchorRef = React.useRef<HTMLElement | null>(null);
   const timerRef = React.useRef<number | null>(null);
   const warmUntilRef = React.useRef<number>(0);
 
@@ -555,7 +558,8 @@ export function TooltipProvider({
   }, [clearPendingTimer, setActiveSync]);
 
   const claim = React.useCallback(
-    (id: string, customDelayMs?: number) => {
+    (id: string, customDelayMs?: number, anchor?: HTMLElement) => {
+      activeAnchorRef.current = anchor ?? null;
       clearPendingTimer();
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const isWarm = activeIdRef.current !== null || now < warmUntilRef.current;
@@ -596,26 +600,29 @@ export function TooltipProvider({
   React.useEffect(() => {
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
     const onDismiss = () => dismissAll();
+    const onScroll = () => { if (!activeAnchorRef.current?.matches(':hover')) dismissAll(); };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || isImeComposingEvent(e)) return;
+      if (isImeComposingEvent(e)) return;
+      if (e.key !== 'Escape') { dismissAll(); return; }
+      const openTransient = document.querySelector('[data-sk-menu-content][data-state="open"], [data-sk-popover-content][data-state="open"], .sk-select-content[data-state="open"]');
       const openTooltip =
         activeIdRef.current !== null &&
         document.querySelector('.sk-tooltip[data-state="instant-open"], .sk-tooltip[data-state="delayed-open"]');
       dismissAll();
-      if (openTooltip) {
+      if (openTooltip && !openTransient) {
         e.preventDefault();
       }
     };
     const docEl = document.documentElement;
     window.addEventListener('blur', onDismiss);
-    window.addEventListener('scroll', onDismiss, true);
+    window.addEventListener('scroll', onScroll, true);
     document.addEventListener('pointerdown', onDismiss, true);
     document.addEventListener('keydown', onKeyDown, true);
     docEl.addEventListener('mouseleave', onDismiss);
     return () => {
       clearPendingTimer();
       window.removeEventListener('blur', onDismiss);
-      window.removeEventListener('scroll', onDismiss, true);
+      window.removeEventListener('scroll', onScroll, true);
       document.removeEventListener('pointerdown', onDismiss, true);
       document.removeEventListener('keydown', onKeyDown, true);
       docEl.removeEventListener('mouseleave', onDismiss);
@@ -719,7 +726,7 @@ export function Tooltip({
         asChild
         onPointerEnter={(event) => {
           if (unavailable || event.pointerType === 'touch') return;
-          if (coordinator) coordinator.claim(tooltipId, delayDuration);
+          if (coordinator) coordinator.claim(tooltipId, delayDuration, event.currentTarget);
           else setFallbackOpen(true);
         }}
         onPointerLeave={() => {
@@ -740,7 +747,7 @@ export function Tooltip({
             return;
           }
           if (!unavailable) {
-            if (coordinator) coordinator.claim(tooltipId, 0);
+            if (coordinator) coordinator.claim(tooltipId, 0, event.currentTarget);
             else setFallbackOpen(true);
           }
         }}

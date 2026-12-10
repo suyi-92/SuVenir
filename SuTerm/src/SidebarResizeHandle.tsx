@@ -41,7 +41,9 @@ export function SidebarResizeHandle({ panelId, onResizingChange }: { panelId: st
     const panel = document.getElementById(panelId);
     if (!element?.parentElement || !panel) return;
     const rail = element.parentElement.querySelector(".activity-bar");
-    const max = Math.max(minimum, Math.min(maximum, element.parentElement.clientWidth - (rail?.getBoundingClientRect().width ?? 44) - element.offsetWidth - mainReserve));
+    const style = getComputedStyle(element);
+    const occupiedWidth = element.offsetWidth + (parseFloat(style.marginLeft) || 0) + (parseFloat(style.marginRight) || 0);
+    const max = Math.max(minimum, Math.min(maximum, element.parentElement.clientWidth - (rail?.getBoundingClientRect().width ?? 44) - occupiedWidth - mainReserve));
     element.parentElement.style.setProperty("--sidebar-limit", max + "px");
     const value = Math.round(panel.getBoundingClientRect().width);
     setRange(old => old.value === value && old.max === max ? old : { value, max });

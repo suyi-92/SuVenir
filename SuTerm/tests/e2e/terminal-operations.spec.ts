@@ -1202,6 +1202,9 @@ test("pending multiline paste belongs to its captured connection and cannot leak
   await pane.locator("textarea").press("Control+Shift+r");
   await expect.poll(() => activeBackendId(page)).not.toBe(backendId);
   const replacement = await activeBackendId(page);
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
+  await expect.poll(() => pane.evaluate(element =>
+    (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!].options.disableStdin)).toBe(false);
   await pane.locator("textarea").press("x");
   await expect.poll(() => writes(page, replacement)).toBe("x");
   expect(await writes(page, backendId)).toBe("");

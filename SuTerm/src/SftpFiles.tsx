@@ -289,7 +289,7 @@ export const SftpFiles = memo(function SftpFiles({ open, onOpenChange, hosts, ma
       setDropResult({ job, message });
     });
   }, fail);
-  useEffect(()=>{onModalChange?.(!interactionBlocked&&(confirmation!==null||recoveryAction!==null||treeRecoveryAction!==null||copyChoice!==null||maintenance.modal));},[confirmation,recoveryAction,treeRecoveryAction,copyChoice,maintenance.modal,onModalChange,interactionBlocked]);
+  useEffect(()=>{onModalChange?.(!interactionBlocked&&(confirmation!==null||historyConfirmation!==null||recoveryAction!==null||treeRecoveryAction!==null||copyChoice!==null||maintenance.modal));},[confirmation,historyConfirmation,recoveryAction,treeRecoveryAction,copyChoice,maintenance.modal,onModalChange,interactionBlocked]);
   useEffect(() => {
     if (!interactionBlocked) return;
     // A main-window modal revokes idle child confirmations. An operation already

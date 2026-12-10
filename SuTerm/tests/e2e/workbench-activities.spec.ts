@@ -154,8 +154,8 @@ test("duplicate rows show their distinguishing detail below the full name at bot
       };
     }));
     expect(measurements.every(row => row.fullName && row.detailFits)).toBe(true);
-    expect(measurements.filter(row => !row.qualified).map(row => row.height)).toEqual([32]);
-    expect(measurements.filter(row => row.qualified).every(row => row.height > 32)).toBe(true);
+    expect(measurements.filter(row => !row.qualified).map(row => row.height)).toEqual([36]);
+    expect(measurements.filter(row => row.qualified).every(row => row.height > 36)).toBe(true);
   }
 });
 

@@ -102,7 +102,9 @@ for (const theme of ["dark", "light"]) {
 
       const groupFilter = panel.getByRole("button", { name: "筛选主机", exact: true });
       await groupFilter.click();
-      await expect(page.getByText("2 台本机 · 0 台 config", { exact: true })).toBeVisible();
+      const filters = page.getByRole("dialog", { name: "筛选主机", exact: true });
+      await expect(filters.getByRole("radiogroup", { name: "主机范围" }).getByRole("radio", { name: "全部", exact: true })).toBeChecked();
+      await expect(filters.getByText(/台本机.*台 config/u)).toHaveCount(0);
       await page.getByRole("combobox", { name: "主机分组", exact: true }).click();
       await page.getByRole("option", { name: "开发环境", exact: true }).click();
       await expect(groupFilter).toHaveAttribute("aria-pressed", "true");
@@ -565,7 +567,9 @@ test("long mixed-shell tabs move into and out of the overflow menu as space chan
   await expect(last).toHaveAttribute("aria-pressed", "true");
 
   await overflow.press("ArrowDown");
+  await expect(menu.getByRole("menuitem").first()).toBeFocused();
   await page.keyboard.press("ArrowDown");
+  await expect(menu.getByRole("menuitem").nth(1)).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(windowsPowerShell).toBeFocused();
   await page.keyboard.press("Enter");

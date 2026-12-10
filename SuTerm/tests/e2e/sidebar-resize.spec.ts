@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { activeBackendId, installSshMock, outputSsh, sshCalls } from "./ssh-fixture";
 
-test("the shared resize handle remembers each sidebar's width and leaves room for the terminal", async ({ page }) => {
+test("the shared resize handle shares its saved width across sidebars and leaves room for the terminal", async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto("/");
   const edge = page.getByRole("separator", { name: "调整侧栏宽度" });
@@ -10,6 +10,11 @@ test("the shared resize handle remembers each sidebar's width and leaves room fo
   const openSidebar = (name: string) => rail.getByRole("button", { name, exact: true }).click();
   await expect(edge).toHaveAttribute("aria-controls", "connection-panel");
   const initial = await width();
+  await page.setViewportSize({ width: 920, height: 620 });
+  const defaultNarrowWidth = Math.round((await page.locator("#connection-panel").boundingBox())!.width);
+  await expect.poll(width).toBe(defaultNarrowWidth);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await expect.poll(width).toBe(initial);
   const rect = (await edge.boundingBox())!;
   await page.mouse.move(rect.x + 2, rect.y + 120);
   await page.mouse.down();
@@ -18,8 +23,7 @@ test("the shared resize handle remembers each sidebar's width and leaves room fo
   await expect.poll(width).toBe(initial + 180);
   await openSidebar("文件");
   await expect(edge).toHaveAttribute("aria-controls", "sftp-panel");
-  await expect.poll(width).not.toBe(initial + 180);
-  const filesWidth = await width();
+  await expect.poll(width).toBe(initial + 180);
   await openSidebar("常用指令");
   await expect(edge).toHaveAttribute("aria-controls", "commands-panel");
   await edge.press("Home");
@@ -27,17 +31,17 @@ test("the shared resize handle remembers each sidebar's width and leaves room fo
   await expect.poll(width).toBe(196);
   await openSidebar("文件");
   await expect(edge).toHaveAttribute("aria-controls", "sftp-panel");
-  await expect.poll(width).toBe(filesWidth);
+  await expect.poll(width).toBe(196);
   await openSidebar("常用指令");
   await expect(edge).toHaveAttribute("aria-controls", "commands-panel");
   await expect.poll(width).toBe(196);
   await openSidebar("主机");
   await expect(edge).toHaveAttribute("aria-controls", "connection-panel");
-  await expect.poll(width).toBe(initial + 180);
+  await expect.poll(width).toBe(196);
   await page.reload();
-  await expect.poll(width).toBe(initial + 180);
+  await expect.poll(width).toBe(196);
   await edge.press("ArrowRight");
-  await expect.poll(width).toBe(initial + 196);
+  await expect.poll(width).toBe(212);
   const beforeCancel = await width();
   const moved = (await edge.boundingBox())!;
   await page.mouse.move(moved.x + 2, moved.y + 120);
@@ -51,7 +55,8 @@ test("the shared resize handle remembers each sidebar's width and leaves room fo
   await expect.poll(() => page.locator(".workspace-content").evaluate(el => el.clientWidth)).toBeGreaterThanOrEqual(320);
   await edge.dblclick({ force: true });
   await expect(edge).toHaveAttribute("aria-controls", "connection-panel");
-  await expect.poll(width).toBe(180);
+  await expect.poll(width).toBe(defaultNarrowWidth);
+  expect(await page.evaluate(() => localStorage.getItem("suterm.sidebar-width.v1"))).toBe("default");
   await expect(page.getByRole("region", { name: "主机首页" })).toBeVisible();
 });
 

@@ -12,7 +12,7 @@ import {
 } from '../internal/menu-focus.ts';
 import { useOwnedOpen, useOwnedPortal } from '../internal/presentation-scope.tsx';
 import { useScrollArea } from '../internal/scroll-area.ts';
-import { cx } from '../internal/utils.ts';
+import { cx, isImeComposingEvent } from '../internal/utils.ts';
 import type { ActionKind, ButtonProps } from './Button.tsx';
 import { Tooltip } from './Overlay.tsx';
 
@@ -208,6 +208,13 @@ export function DropdownMenu({
                 setPointerFocus(false);
               }
             }}
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape' || event.defaultPrevented || isImeComposingEvent(event.nativeEvent)) return;
+              event.preventDefault();
+              event.stopPropagation();
+              escapedRef.current = true;
+              owned.changeOpen(false);
+            }}
             onEscapeKeyDown={() => {
               escapedRef.current = true;
             }}
@@ -381,6 +388,12 @@ export function ContextMenu({ trigger, children, label, items, disabled = false,
           <RadixContextMenu.Content
             ref={bindContent}
             aria-label={label}
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape' || event.defaultPrevented || isImeComposingEvent(event.nativeEvent)) return;
+              event.preventDefault();
+              event.stopPropagation();
+              owned.changeOpen(false);
+            }}
             data-sk-menu-content=""
             data-sk-primitive="context-menu"
             collisionPadding={12}

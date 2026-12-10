@@ -367,6 +367,7 @@ test("temporary split opens SFTP on its own host and saves once without replacin
     call.args.targets?.includes(host.address) && call.args.targets.includes("saved-sftp"));
   expect(comparisons).toHaveLength(1);
 
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("suterm.workspace.v1")!).recentHostIds)).toEqual([saved[0].id]);
   await page.reload();
   await expect(panes(page)).toHaveCount(0);
   await page.getByRole("button", { name: /继续连接 已保存的临时节点/ }).click();

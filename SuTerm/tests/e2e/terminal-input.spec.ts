@@ -104,10 +104,20 @@ async function openTerminal(
   );
   await expect(pane.locator("textarea")).toBeVisible();
   await activeBackendId(page);
-  if (autoConnect)
+  if (autoConnect) {
     await expect(
       page.locator('.session-tab-trigger[aria-pressed="true"]'),
     ).toHaveAttribute("aria-description", /^已连接/u);
+    // Exact wrap/scrollback fixtures require the initial viewport fit to commit.
+    await page.evaluate(() => document.fonts.ready);
+    await expect.poll(() => pane.evaluate(element => {
+      const id = element.getAttribute("data-session-id")!;
+      const runtime = (window as TestWindow).__testRuntimes[id] as any;
+      const size = runtime.fitAddon.proposeDimensions();
+      const terminal = (window as TestWindow).__testTerminals[id];
+      return size?.cols === terminal.cols && size.rows === terminal.rows;
+    })).toBe(true);
+  }
   return pane;
 }
 

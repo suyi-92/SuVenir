@@ -182,6 +182,7 @@
 
   /* Popover */
   .sk-popover-content {
+    position: relative;
     z-index: var(--sk-z-popover);
     width: 340px;
     max-width: calc(100vw - 24px);
@@ -205,9 +206,11 @@
   }
 
   .sk-popover-header {
-    padding: 13px 15px 10px;
+    padding: 13px 50px 10px 15px;
     border-bottom: 1px solid var(--sk-border-subtle);
   }
+
+  .sk-popover-close { position: absolute; top: 8px; right: 10px; }
 
   .sk-popover-title {
     font-size: var(--sk-text-sm);
@@ -228,6 +231,9 @@
 
   /* DropdownMenu & ContextMenu */
   .sk-menu-content {
+    max-height: var(--radix-popper-available-height, calc(100vh - 24px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
     z-index: var(--sk-z-popover);
     min-width: 184px;
     padding: 5px;

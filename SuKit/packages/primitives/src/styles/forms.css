@@ -420,6 +420,7 @@
 
   /* Checkbox & Radio */
   .sk-check-row {
+    position: relative;
     display: inline-flex;
     align-items: flex-start;
     gap: 9px;

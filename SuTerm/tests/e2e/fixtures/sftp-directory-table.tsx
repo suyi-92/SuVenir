@@ -36,6 +36,7 @@ function Fixture() {
   const [reference, setReference] = useState(false);
   useLayoutEffect(() => {
     control.entries = entries;
+    control.callbackGeneration = callbackGeneration;
     if (control.pendingMeasurement) {
       const pending = control.pendingMeasurement;
       control.pendingMeasurement = null;

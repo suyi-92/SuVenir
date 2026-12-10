@@ -192,6 +192,8 @@ export function ThemeProvider({
       if (changingFrameRef.current !== undefined) cancelAnimationFrame(changingFrameRef.current);
       root.dataset.themeChanging = 'true';
       const clearFlag = () => {
+        if (changingTimerRef.current !== undefined) clearTimeout(changingTimerRef.current);
+        if (changingFrameRef.current !== undefined) cancelAnimationFrame(changingFrameRef.current);
         delete root.dataset.themeChanging;
         changingTimerRef.current = undefined;
         changingFrameRef.current = undefined;
@@ -240,9 +242,6 @@ export function ThemeProvider({
       const reduced =
         typeof window !== 'undefined' &&
         window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-      if (doc && !reduced) {
-        doc.documentElement.dataset.themeChanging = 'true';
-      }
       if (enableViewTransition && doc?.startViewTransition && !reduced) {
         doc.startViewTransition(mutate);
       } else {

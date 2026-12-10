@@ -217,8 +217,14 @@ test("edited or deleted current host invalidates a previously selected recovery 
 
 test("failed checkpoint pause remains running and active directory batches disable pause", async ({ page }) => {
   await seed(page); await connect(page);
-  await page.evaluate(() => { (window as any).__recoveryTest.failPause = true; });
+  await page.evaluate(() => {
+    const state = (window as any).__recoveryTest;
+    state.failPause = true;
+    state.tasks = [{ id: "running-file", name: "running.bin", path: "/remote/running.bin", direction: "upload", state: "transferring",
+      bytes: 512, total: 1024, speed: 0, message: "", residual: null, phaseProgress: null }];
+  });
   await fileTransfers(page);
+  await expect(files(page)).toContainText("普通文件队列运行中");
   await files(page).getByRole("button", { name: "暂停普通文件队列", exact: true }).click();
   await expect(files(page)).toContainText("合成暂停失败，检查点保存未成功");
   await expect(files(page)).toContainText("普通文件队列运行中");

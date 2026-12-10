@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 async function openFixture(page: Page) {
   await page.route("**/sftp-directory-table-fixture", async route => {
@@ -139,6 +139,13 @@ test("directory motion follows the 999/1000 threshold while sibling and theme tr
   const rows = group.locator("tbody tr");
   const checkbox = rows.first().getByRole("checkbox");
   const sibling = page.getByRole("button", { name: "更新进度", exact: true });
+  // Compare with the current shared controls while preserving the table-only cutoff.
+  await page.evaluate(() => (window as any).__sftpDirectoryTable.reference(true));
+  const reference = page.getByTestId("direct-disabled-controls");
+  const duration = (control: Locator) => control.evaluate(element => getComputedStyle(element).transitionDuration);
+  const defaultCheckbox = await duration(reference.getByRole("checkbox"));
+  const defaultButton = await duration(reference.getByRole("button"));
+  expect(defaultCheckbox.split(",").every(value => parseFloat(value) > 0)).toBe(true);
   for (const theme of ["light", "dark"] as const) {
     await page.evaluate(theme => (window as any).__sftpDirectoryTable.theme(theme), theme);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
@@ -148,11 +155,11 @@ test("directory motion follows the 999/1000 threshold while sibling and theme tr
       await expect(rows).toHaveCount(count);
       if (count >= 1000) await expect(group).toHaveClass(/\bui-reduced-motion\b/);
       else await expect(group).not.toHaveClass(/\bui-reduced-motion\b/);
-      await expect(checkbox).toHaveCSS("transition-duration", count >= 1000 ? "0s" : "0.12s, 0.12s, 0.12s");
-      await expect(sibling).toHaveCSS("transition-duration", "0.12s, 0.12s, 0.12s, 0.12s");
-      await page.evaluate(() => document.documentElement.setAttribute("data-theme-changing", ""));
-      await expect(checkbox).toHaveCSS("transition-duration", count >= 1000 ? "0s" : "0.2s, 0.2s, 0.2s, 0.2s, 0.13s");
-      await expect(sibling).toHaveCSS("transition-duration", "0.2s, 0.2s, 0.2s, 0.2s, 0.13s");
+      await expect(checkbox).toHaveCSS("transition-duration", count >= 1000 ? "0s" : defaultCheckbox);
+      await expect(sibling).toHaveCSS("transition-duration", defaultButton);
+      await page.evaluate(() => document.documentElement.setAttribute("data-theme-changing", "true"));
+      await expect(checkbox).toHaveCSS("transition-duration", "0s");
+      await expect(sibling).toHaveCSS("transition-duration", "0s");
       await page.evaluate(() => document.documentElement.removeAttribute("data-theme-changing"));
     }
   }
@@ -160,7 +167,7 @@ test("directory motion follows the 999/1000 threshold while sibling and theme tr
   await expect(checkbox).toHaveCSS("transition-duration", "0s");
   await expect(sibling).toHaveCSS("transition-duration", "0s");
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  await expect(checkbox).toHaveCSS("transition-duration", "0.12s, 0.12s, 0.12s");
+  await expect(checkbox).toHaveCSS("transition-duration", defaultCheckbox);
 });
 
 test("large-directory reduced motion preserves the live controls, keyboard, mouse and inherited disabled behavior", async ({ page }) => {
@@ -241,6 +248,7 @@ test("unchanged row data uses the latest callbacks and keeps keyboard selection 
   const folder = page.getByRole("button", { name: "folder/", exact: true });
   const file = page.getByRole("checkbox", { name: "选择 report.dat", exact: true });
   await page.evaluate(() => (window as any).__sftpDirectoryTable.callbacks(2));
+  await expect.poll(() => page.evaluate(() => (window as any).__sftpDirectoryTable.callbackGeneration)).toBe(2);
   await folder.focus();
   await folder.press("Enter");
   await file.focus();
@@ -255,6 +263,7 @@ test("unchanged row data uses the latest callbacks and keeps keyboard selection 
     control.callbacks(3);
     control.selected(["report.dat", "report.dat"]);
   });
+  await expect.poll(() => page.evaluate(() => (window as any).__sftpDirectoryTable.callbackGeneration)).toBe(3);
   await file.press("Space");
   await expect(file).not.toBeChecked();
   expect(await page.evaluate(() => (window as any).__sftpDirectoryTable.events.at(-1))).toEqual({
@@ -401,13 +410,14 @@ test("the existing six-column styles preserve escaping, long-name wrapping and t
       longNameHeight: lastName.getBoundingClientRect().height,
       tableFits: document.querySelector(".sftp-table")!.getBoundingClientRect().width <= region.clientWidth + 1,
       borderStyle: frame.borderTopStyle, borderWidth: frame.borderTopWidth,
-      borderRadius: frame.borderRadius, themeRadius: frame.getPropertyValue("--ui-radius-md").trim() };
+      borderRadius: frame.borderRadius, themeRadius: frame.getPropertyValue("--sk-radius-lg").trim() };
   });
   expect(layout.regionScrollable).toBe(true);
   expect(layout.longNameHeight).toBeGreaterThan(50);
   expect(layout.tableFits).toBe(true);
   expect(layout.borderStyle).toBe("solid");
   expect(layout.borderWidth).toBe("1px");
+  expect(layout.themeRadius).not.toBe("");
   expect(layout.borderRadius).toBe(layout.themeRadius);
   await expect(page.getByRole("checkbox", { name: "选择 link\\n中文", exact: true })).toBeVisible();
 });

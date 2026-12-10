@@ -14,8 +14,8 @@ const host: Host = {
 const otherHost: Host = {
   ...host, id: "personalization-other", name: "Other personalization host", address: "192.0.2.152", group: "计算节点",
 };
-const backgroundColors = { light: "rgb(255, 255, 255)", dark: "rgb(23, 25, 29)" };
-const cursorColors = { light: "rgb(54, 95, 157)", dark: "rgb(145, 180, 250)" };
+const backgroundColors = { light: "rgb(246, 243, 236)", dark: "rgb(24, 23, 21)" };
+const cursorColors = { light: "rgb(201, 100, 66)", dark: "rgb(224, 125, 89)" };
 type ThemeWindow = Window & {
   __personalizationTerminals: Record<string, Terminal>;
   __personalizationBefore: Record<string, { terminal: Terminal; node: Element }>;
@@ -98,7 +98,7 @@ async function expectCommandPanelTheme(panel: Locator, _scheme: TerminalColorSch
   await expect(panel.locator(".sk-dialog-header h2")).toHaveCSS("color", colors.text);
   const command = panel.getByRole("button", { name: "查看目录", exact: true });
   await expect(command).toBeEnabled();
-  await expect(command).toHaveCSS("color", colors.secondary);
+  await expect(command).toHaveCSS("color", colors.text);
 }
 
 async function fontSizes(page: Page) {
@@ -317,7 +317,7 @@ for (const theme of ["dark", "light"] as const) {
       await expect(home).toBeVisible();
       await expect(panel.getByRole("article")).toHaveCount(40);
       const recent = home.getByRole("list", { name: "最近连接" }).getByRole("button");
-      await expect(recent).toHaveCount(4);
+      await expect(recent).toHaveCount(6);
       await expect(recent.first()).toHaveAccessibleName(/^继续连接 Home node 01/u);
       await expect(home.getByRole("button", { name: "终端恢复" })).toHaveCount(0);
       await expect(page.locator(".workspace-topbar, .terminal-emulator")).toHaveCount(0);
@@ -326,13 +326,13 @@ for (const theme of ["dark", "light"] as const) {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.getByRole("button", { name: "主机", exact: true }).click();
       await expect(panel).toBeHidden();
-      await expect(recent).toHaveCount(4);
+      await expect(recent).toHaveCount(6);
       await browse.press("Enter");
       const search = panel.getByRole("searchbox", { name: "搜索主机" });
       await expect(search).toBeFocused();
       await search.fill(config.alias);
       await expect(panel.getByRole("article")).toHaveCount(1);
-      await expect(recent).toHaveCount(4);
+      await expect(recent).toHaveCount(6);
       expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
       await panel.getByRole("button", { name: `打开 ${config.alias} 终端`, exact: true }).press("Enter");
       await expect(page.locator('.session-pane[data-primary="true"] textarea.xterm-helper-textarea')).toBeFocused();

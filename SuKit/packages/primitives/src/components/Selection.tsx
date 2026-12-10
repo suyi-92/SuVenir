@@ -66,6 +66,7 @@ export function Checkbox({
           {checked === 'indeterminate' ? <Minus size={12} strokeWidth={2.4} /> : <Check size={12} strokeWidth={2.4} />}
         </RadixCheckbox.Indicator>
       </RadixCheckbox.Root>
+      {hideLabel && label ? <label id={labelId} htmlFor={boxId} className="sk-sr-only">{label}</label> : null}
       {!hideLabel && (label || description) ? (
         <span className="sk-check-copy">
           {label ? (

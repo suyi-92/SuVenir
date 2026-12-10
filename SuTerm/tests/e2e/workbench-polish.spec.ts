@@ -26,7 +26,7 @@ async function seed(page: Page, theme: string) {
     const open = "terminal.open(element);";
     expect(source).toContain(open);
     await route.fulfill({ response, body: source.replace(open,
-      `${open}\n(globalThis.__polishTerminals ??= {})[element.dataset.sessionId] = terminal;`) });
+      `${open}\n(globalThis.__polishTerminals ??= {})[element.dataset.sessionId] = terminal; (globalThis.__polishRuntimes ??= {})[element.dataset.sessionId] = this;`) });
   });
   await page.addInitScript(({ hosts, theme }) => {
     localStorage.setItem("suterm.hosts.v1", JSON.stringify(hosts));
@@ -456,6 +456,11 @@ for (const theme of ["dark", "light"] as const) {
     await expect(firstGrip).toHaveCSS("opacity", "0");
     await expect(firstGrip).toHaveCSS("pointer-events", "none");
     await expect(second.locator(".pane-drag-handle")).toHaveCSS("opacity", "0");
+    await expect.poll(() => first.evaluate(element => {
+      const id = element.getAttribute("data-pane-id") ?? element.querySelector(".terminal-emulator")!.getAttribute("data-session-id")!;
+      const runtime = (window as any).__polishRuntimes[id];
+      return runtime.fitAddon.proposeDimensions()?.cols === runtime.terminal.cols;
+    })).toBe(true);
     const beforeHover = await paneLayout(first);
     await first.locator(".pane-heading").hover({ position: { x: 12, y: 16 } });
     await expect(firstGrip).toHaveCSS("opacity", "1");
