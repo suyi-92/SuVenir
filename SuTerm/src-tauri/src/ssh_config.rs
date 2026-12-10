@@ -2,6 +2,10 @@ use serde::Serialize;
 
 #[path = "ssh_config_edit.rs"]
 pub(super) mod edit;
+#[path = "ssh_config_route.rs"]
+pub(crate) mod route;
+#[path = "ssh_config_validate.rs"]
+pub(super) mod validate;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -17,6 +21,8 @@ const MAX_HOSTS: usize = 2048;
 #[serde(rename_all = "camelCase")]
 pub(super) struct ConfigHost {
     pub alias: String,
+    pub route: route::ConnectionRoute,
+    pub referenced_by: Vec<String>,
     pub address: String,
     pub port: u16,
     pub user: String,
@@ -49,7 +55,6 @@ struct Declaration {
     path: PathBuf,
     line: usize,
     single: bool,
-    managed_override: bool,
     personal: bool,
 }
 
@@ -69,6 +74,7 @@ pub(crate) struct ConfigDiscovery {
     #[serde(skip)]
     declarations: Vec<(String, Declaration)>,
     #[serde(skip)]
+    #[cfg(test)]
     matching_directives: std::collections::HashMap<String, (String, Vec<String>)>,
 }
 
@@ -199,6 +205,7 @@ impl ConfigReader<'_> {
                 self.warn("部分配置行缺少参数，请检查 SSH config。连接时由 OpenSSH 校验配置。");
                 continue;
             }
+            let raw_arguments = arguments;
             let local_proxy = keyword == "proxycommand" && edit::is_local_proxy_command(arguments);
             let arguments = match split_arguments(arguments) {
                 Ok(arguments) if !arguments.is_empty() => arguments,
@@ -233,9 +240,6 @@ impl ConfigReader<'_> {
                                     line: line_number,
                                     personal: self.personal,
                                     single: arguments.len() == 1,
-                                    managed_override: line
-                                        .trim_end()
-                                        .ends_with(" # SuTerm host override"),
                                 },
                             ));
                         } else if explicit_alias(alias) {
@@ -311,6 +315,9 @@ impl ConfigReader<'_> {
                         }
                     }
                     directives.push(Directive::Include(included));
+                }
+                "proxycommand" => {
+                    directives.push(Directive::Value { keyword, value: route::command_value(raw_arguments).to_owned(), local_proxy });
                 }
                 "hostname" | "user" | "identityfile" => {
                     directives.push(Directive::Value {
@@ -664,6 +671,7 @@ fn include_paths(
 
 #[derive(Default)]
 struct HostValues {
+    route: Option<route::ConnectionRoute>,
     uses_original_name: bool,
     address: Option<String>,
     user: Option<String>,
@@ -740,15 +748,20 @@ fn evaluate(
                     .fingerprint
                     .update((value.len() as u64).to_le_bytes());
                 values.fingerprint.update(value.as_bytes());
-                // ProxyCommand and ProxyJump share first-value precedence, even for "none".
-                if keyword == "proxycommand" || keyword == "proxyjump" {
-                    values.first_proxy_is_local.get_or_insert(*local_proxy);
+                // These options share first-value precedence, including an explicit "none".
+                if (keyword == "proxycommand" || keyword == "proxyjump") && values.first_proxy_is_local.is_none() {
+                    values.first_proxy_is_local = Some(*local_proxy);
+                    values.route = Some(if value.eq_ignore_ascii_case("none") { route::ConnectionRoute::Direct }
+                        else if keyword == "proxyjump" {
+                            let chain: Vec<String> = value.split(',').map(str::to_owned).collect();
+                            values.jumps = chain.clone();
+                            route::ConnectionRoute::Jump { chain }
+                        } else {
+                            values.jumps.push(String::new());
+                            route::ConnectionRoute::Proxy { command: value.clone() }
+                        });
                 }
                 match keyword.as_str() {
-                    "proxycommand" if !value.eq_ignore_ascii_case("none") => {
-                        values.jumps.push(String::new())
-                    }
-                    "proxyjump" => values.jumps.extend(value.split(',').map(str::to_owned)),
                     "hostname" => {
                         values.address.get_or_insert_with(|| value.clone());
                     }
@@ -925,8 +938,9 @@ fn read_candidate(
             .collect();
         let block = match declarations.as_slice() {
             [first, ..]
-                if first.managed_override
+                if declarations.len() > 1
                     && first.single
+                    && declarations[1..].iter().all(|other| !other.single || other.path != first.path)
                     && first.personal
                     && writable
                     && fs::canonicalize(&path).unwrap_or_else(|_| path.clone()) == first.path
@@ -960,8 +974,10 @@ fn read_candidate(
             (format!("{:x}", values.fingerprint.finalize()), values.jumps),
         );
         hosts.push(ConfigHost {
+            route: values.route.unwrap_or_default(),
+            referenced_by: Vec::new(),
             can_override: writable && block.is_none(),
-            is_override: block.as_ref().is_some_and(|b| b.managed_override),
+            is_override: block.is_some() && declarations.len() > 1,
             editable: block.is_some(),
             block,
             source_paths,
@@ -977,6 +993,29 @@ fn read_candidate(
             user,
             identity_file,
         });
+    }
+    fn collect_references(file: &ConfigFile, mut labels: Vec<String>, refs: &mut std::collections::BTreeMap<String, Vec<String>>) {
+        for directive in &file.directives {
+            match directive {
+                Directive::Host(patterns) => labels = patterns.clone(),
+                Directive::Include(children) => for child in children { collect_references(child, labels.clone(), refs); },
+                Directive::Value { keyword, value, .. } if keyword == "proxyjump" && !value.eq_ignore_ascii_case("none") => {
+                    for hop in value.split(',') {
+                        refs.entry(route::jump_alias(hop)).or_default().extend(labels.iter().cloned());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut references = std::collections::BTreeMap::new();
+    for file in &files { collect_references(file, vec!["全局规则".into()], &mut references); }
+    for host in &hosts {
+        for hop in host.route.dependencies() { references.entry(hop).or_default().push(host.alias.clone()); }
+    }
+    for host in &mut hosts {
+        host.referenced_by = references.remove(&host.alias.to_ascii_lowercase()).unwrap_or_default();
+        host.referenced_by.sort(); host.referenced_by.dedup();
     }
     let target_revisions = extra
         .iter()
@@ -1013,6 +1052,7 @@ fn read_candidate(
         target_revisions,
         original_name_targets,
         declarations: reader.declarations,
+        #[cfg(test)]
         matching_directives: dependencies,
     }
 }
@@ -1059,6 +1099,7 @@ pub(super) fn discover_targets(home: Option<&Path>, targets: &[String]) -> Confi
         target_revisions: Default::default(),
         original_name_targets: Vec::new(),
         declarations: Vec::new(),
+        #[cfg(test)]
         matching_directives: Default::default(),
         message,
         complete: false,

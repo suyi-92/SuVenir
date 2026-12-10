@@ -16,7 +16,9 @@ use tauri::ipc::Channel;
 use tauri::State;
 
 #[path = "ssh_config.rs"]
-mod config;
+pub(crate) mod config;
+#[path = "ssh_egress_check.rs"]
+pub(crate) mod egress;
 pub(crate) use config::selected_file as selected_config_file;
 #[cfg(windows)]
 #[path = "ssh_config_editor.rs"]
@@ -682,8 +684,10 @@ pub async fn ssh_config_snapshot(targets: Option<Vec<String>>) -> Result<config:
 }
 
 #[tauri::command]
-pub async fn ssh_config_write(edit: config::edit::Mutation) -> Result<config::ConfigDiscovery, String> {
-    tauri::async_runtime::spawn_blocking(move || config::edit::apply(edit)).await.map_err(|e|e.to_string())?
+pub async fn ssh_config_write(app: tauri::AppHandle, edit: config::edit::Mutation) -> Result<config::ConfigDiscovery, String> {
+    use tauri::Manager;
+    let backup_dir=app.path().app_data_dir().map_err(|e|e.to_string())?.join("ssh-config-backups");
+    tauri::async_runtime::spawn_blocking(move || config::edit::apply(edit, backup_dir)).await.map_err(|e|e.to_string())?
 }
 
 #[tauri::command]
@@ -780,6 +784,8 @@ pub struct SshHost {
     pub(crate) ssh_route: Option<SshRoute>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub(crate) use_local_proxy: bool,
+    #[serde(default,skip_serializing_if="is_false")]
+    pub(crate) batch_probe: bool,
     pub(crate) user: String,
     #[serde(default)]
     auth: Option<String>,
@@ -893,6 +899,10 @@ pub(crate) fn connection_arguments(
     .into_iter()
     .map(Into::into)
     .collect();
+    if host.batch_probe {
+        arguments[1]="StrictHostKeyChecking=yes".into();
+        arguments.extend(["-o","BatchMode=yes","-o","UpdateHostKeys=no","-o","PermitLocalCommand=no","-o","ClearAllForwardings=yes","-o","ForkAfterAuthentication=no"].map(std::ffi::OsString::from));
+    }
     if host.direct_route() {
         // A configured multiplexing socket may have connected through a proxy.
         arguments.extend(
@@ -2000,6 +2010,7 @@ mod tests {
             use_config_user: None,
             ssh_route: None,
             use_local_proxy: false,
+            batch_probe: false,
             user: "test".into(),
             auth: None,
             key_path: None,
@@ -2060,6 +2071,15 @@ mod tests {
         assert!(args.contains(&"ServerAliveInterval=15".to_owned()));
         assert!(args.contains(&"ServerAliveCountMax=6".to_owned()));
         assert!(args.contains(&"TCPKeepAlive=yes".to_owned()));
+    }
+
+    #[test]
+    fn builtin_batch_probe_disables_forwarding_and_local_commands() {
+        let mut input=host();input.batch_probe=true;
+        let args=connection_arguments(&input,None).unwrap();
+        for value in ["ClearAllForwardings=yes","PermitLocalCommand=no","BatchMode=yes","StrictHostKeyChecking=yes","UpdateHostKeys=no","ForkAfterAuthentication=no"] {
+            assert!(args.iter().any(|arg|arg==value),"Missing {value}");
+        }
     }
 
     #[test]
@@ -2893,3 +2913,7 @@ mod tests {
     }
 
 }
+
+#[cfg(all(test,windows))]
+#[path="ssh_jump_native.rs"]
+mod jump_native;

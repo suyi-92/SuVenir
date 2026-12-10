@@ -13,7 +13,7 @@ const encoder = new TextEncoder();
 const additionalData = encoder.encode(`${format}:v${version}:PBKDF2-SHA256-${iterations}:AES-256-GCM`);
 
 const hostFields = ["id", "name", "address", "port", "user", "group", "tags", "note", "auth", "keyPath", "useLocalProxy", "sshRoute",
-  "sshAlias", "configLinked", "configTarget", "useConfigUser", "useConfigPort"] as const satisfies readonly (keyof Host)[];
+  "isJumpHost", "jumpDisabled", "routeManaged", "sshAlias", "configLinked", "configTarget", "useConfigUser", "useConfigPort"] as const satisfies readonly (keyof Host)[];
 const allowedHostFields = new Set<string>(hostFields);
 
 function portableHost(host: Host): Host {

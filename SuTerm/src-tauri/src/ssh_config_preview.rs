@@ -449,7 +449,7 @@ mod tests {
             use_config_port: None,
             use_config_user: None,
             ssh_route: Some(super::super::SshRoute::Direct),
-            use_local_proxy: false,
+            use_local_proxy: false, batch_probe: false,
             user: "synthetic".into(),
             auth: Some("dedicated".into()),
             key_path: Some(key.to_string_lossy().into_owned()),

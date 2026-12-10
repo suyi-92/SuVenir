@@ -1,3 +1,4 @@
+import type { ConnectionRoute } from "./ssh-routing.ts";
 export type SshRoute = 'config' | 'direct' | 'local';
 
 export interface SshRoutePreference {
@@ -22,6 +23,10 @@ export function sshRouteKey(host: SshRoutePreference): 'direct' | boolean {
 }
 
 export interface Host extends SshRoutePreference {
+  routeManaged?: true;
+  isJumpHost?: boolean;
+  jumpDisabled?: boolean;
+  configRoute?: ConnectionRoute;
   id: string;
   name: string;
   address: string;
@@ -45,6 +50,8 @@ export interface Host extends SshRoutePreference {
 }
 
 export interface SshConfigHost {
+  route?: ConnectionRoute;
+  referencedBy?: string[];
   alias: string;
   address: string;
   port: number;
@@ -148,6 +155,8 @@ export function isHost(value: unknown): value is Host {
     && Number.isInteger(host.port) && Number(host.port) > 0 && Number(host.port) <= 65535
     && (host.auth === undefined || host.auth === 'default' || host.auth === 'common' || host.auth === 'dedicated')
     && (host.sshRoute === undefined || host.sshRoute === 'direct')
+    && ['isJumpHost','jumpDisabled'].every(key => host[key] === undefined || typeof host[key] === 'boolean')
+    && (host.routeManaged === undefined || host.routeManaged === true)
     && (host.useLocalProxy === undefined || typeof host.useLocalProxy === 'boolean')
     && (host.configTarget === undefined || typeof host.configTarget === 'string' && host.configTarget === host.address
       && !host.sshAlias && !host.configLinked && !/^[!-]|[\s\u0000-\u001f\u007f*?\\/@]/u.test(host.configTarget))
@@ -161,7 +170,8 @@ export function isHost(value: unknown): value is Host {
     && (host.auth !== 'dedicated' || typeof host.keyPath === 'string' && host.keyPath.trim().length > 0);
 }
 
-export function mergeConfigHosts(saved: readonly Host[], config: readonly SshConfigHost[], revisions?: Readonly<Record<string,string>>): Host[] {
+export function mergeConfigHosts(records: readonly Host[], config: readonly SshConfigHost[], revisions?: Readonly<Record<string,string>>): Host[] {
+  const saved = records;
   const byAlias = new Map(config.map(host => [host.alias, host]));
   const savedIds = new Set(saved.map(host => host.id));
   const savedAliases = new Set(saved.flatMap(host => !host.removed && host.sshAlias ? [host.sshAlias] : []));
@@ -174,7 +184,7 @@ export function mergeConfigHosts(saved: readonly Host[], config: readonly SshCon
     }
     const current = host.sshAlias && (host.auth ?? 'default') === 'default'
       ? byAlias.get(host.sshAlias) : undefined;
-    return current ? { ...host, address: current.address, port: current.port, user: current.user,
+    return current ? { ...host, ...(host.routeManaged ? {sshRoute: undefined, useLocalProxy: false} : {}), configRoute: current.route, address: current.address, port: current.port, user: current.user,
       ...(current.targetRevision ? { targetRevision: current.targetRevision } : {}) } : revisions?.[host.sshAlias ?? host.address] && (host.auth ?? "default") === "default" ? {...host,targetRevision:revisions[host.sshAlias ?? host.address]} : host;
   });
   const canonical = new Set(config.map(host => `ssh-config:${host.alias}`));
@@ -188,6 +198,7 @@ export function mergeConfigHosts(saved: readonly Host[], config: readonly SshCon
     return {
       id,
       ...(host.targetRevision ? {targetRevision: host.targetRevision} : {}),
+      configRoute: host.route,
       name: host.alias,
       address: host.address,
       port: host.port,

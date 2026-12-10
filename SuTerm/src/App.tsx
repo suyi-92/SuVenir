@@ -1,3 +1,7 @@
+import { sshRouteEditorView } from "./SshRouteEditor";
+import { sshConfigSyncView } from "./SshConfigSync";
+import { SshEgressCheck, type SshEgressReport } from "./SshEgressCheck";
+import { affectedAliases, mergeConfigFields, jumpAlias, localProxyCommand, routeError, type ConnectionRoute } from "./ssh-routing";
 import terminalThirdPartyNotices from "./terminal-third-party-notices.txt?raw";
 import { NativeClipboardCopy, downloadText } from "./native-view-protocol";
 import { ApplicationLifecycle } from "./ApplicationLifecycle";
@@ -33,6 +37,7 @@ import {
 } from "@sukit/primitives";
 import {
   Server,
+  Search,
   Terminal,
 } from "lucide-react";
 import { TerminalPane } from "./TerminalPane";
@@ -147,8 +152,10 @@ interface HostDraft {
   auth: "default" | "common" | "dedicated";
   keyPath: string;
   route: SshRoute;
+  configRoute: ConnectionRoute;
+  isJumpHost?: boolean;
+  jumpDisabled?: boolean;
   sshAlias?: string;
-  writeConfigProxy?: boolean;
 }
 
 interface SshConfigWritePreview {
@@ -170,13 +177,16 @@ const blankHost: HostDraft = {
   auth: "default",
   keyPath: "",
   route: "config",
+  configRoute: {mode: "direct"},
 };
 
 function draftForHost(host: Host, keyPath: string): HostDraft {
   const { sshRoute: _sshRoute, useLocalProxy: _useLocalProxy, ...fields } = host;
   return { ...fields, group: host.group === ungroupedHostGroup ? "" : host.group,
     tagsInput: host.tags?.join("，") ?? "", port: String(host.port),
-    auth: host.auth ?? "default", keyPath, route: sshRoute(host) };
+    auth: host.auth ?? "default", keyPath, route: sshRoute(host),
+    configRoute: !host.routeManaged && sshRoute(host)==="local" ? {mode:"proxy",command:localProxyCommand}
+      : !host.routeManaged && sshRoute(host)==="direct" ? {mode:"direct"} : host.configRoute ?? {mode:"direct"} };
 }
 
 const commonKeyStorageKey = "suterm.ssh.common-key.v1";
@@ -278,10 +288,11 @@ function Workbench() {
   const requestSerial = useRef(0);
   const [toolRequests,setToolRequests]=useState<Partial<Record<ToolKind,ToolRequest>>>({});
   const [fileConfirmationOpen,setFileConfirmationOpen]=useState(false);
-  const modalToolBlocked = nativeWindows.toolsBlocked || (!nativeWindows.desktop && (sharedAuthentication.length > 0 || hasToolPrompt));
+  const authenticationBlocked = nativeWindows.toolsBlocked || (!nativeWindows.desktop && (sharedAuthentication.length > 0 || hasToolPrompt));
+  const modalToolBlocked = authenticationBlocked || (!nativeWindows.desktop && fileConfirmationOpen);
   const nativeWorkbenchBlocked = nativeWindows.desktop && nativeWindows.mainBlocked;
   const workbenchControlsDisabled = modalToolBlocked && !nativeWorkbenchBlocked;
-  const sftpToolBlocked = modalToolBlocked || nativeWindows.isBlocked("sftp") || sharedAuthentication.length > 0 || allToolJobs.some(job => job.owner === "sftp" && job.prompts.length > 0);
+  const sftpToolBlocked = authenticationBlocked || nativeWindows.isBlocked("sftp") || sharedAuthentication.length > 0 || allToolJobs.some(job => job.owner === "sftp" && job.prompts.length > 0);
   const monitorToolBlocked = modalToolBlocked || nativeWindows.isBlocked("monitor") || sharedAuthentication.length > 0 || allToolJobs.some(job => job.owner === "monitor" && job.prompts.length > 0);
   const forwardToolBlocked = modalToolBlocked || nativeWindows.isBlocked("forward") || sharedAuthentication.length > 0 || allToolJobs.some(job => job.owner === "forward" && job.prompts.length > 0);
   const checkToolBlocked = modalToolBlocked || nativeWindows.isBlocked("check") || sharedAuthentication.length > 0 || allToolJobs.some(job => job.owner === "check" && job.prompts.length > 0);
@@ -447,9 +458,14 @@ function Workbench() {
   const forgetIntentRef = useRef(0);
   const [removingHost, setRemovingHost] = useState(false);
   const [writeConfig, setWriteConfig] = useState(false);
+  const openingDraft=useRef<HostDraft>(blankHost);
   const [configBase, setConfigBase] = useState<{ revision?: string; host?: SshConfigHost }>({});
   const [creatingOverride,setCreatingOverride] = useState(false);
   const [overrideDiff,setOverrideDiff] = useState<SshConfigWritePreview | null>(null);
+  const [syncDiffPreview,setSyncDiffPreview] = useState<SshConfigWritePreview | null>(null);
+  const syncPreviewGeneration = useRef(0);
+  const [egress, setEgress] = useState<{busy: boolean; error: string; report: SshEgressReport | null}>({busy:false,error:"",report:null});
+  const egressGeneration = useRef(0);
   const [identityIndex, setIdentityIndex] = useState<number | null>(null);
   const [writtenHost, setWrittenHost] = useState<Host | null>(null);
   const [fileRemoved, setFileRemoved] = useState(false);
@@ -465,6 +481,7 @@ function Workbench() {
   const hostDialogRef = useRef<DialogHandle>(null);
   const hostDialogEntry = useRef<HTMLElement | null>(null);
   const [draft, setDraft] = useState<HostDraft>(blankHost);
+  useEffect(() => { syncPreviewGeneration.current++; setSyncDiffPreview(null); }, [draft, identityIndex, configBase.revision, removingHost, creatingOverride, hostDialog]);
   const [savingTemporary, setSavingTemporary] = useState<Host | null>(null);
   const [keepOriginalConfig, setKeepOriginalConfig] = useState(false);
   const saveTargetGeneration = useRef(0);
@@ -478,6 +495,11 @@ function Workbench() {
   });
   const [connectionError, setConnectionError] = useState("");
   const [sshEnvironment, setSshEnvironment] = useState<SshEnvironment | null>(null);
+  useEffect(() => {
+    egressGeneration.current++;
+    setEgress({busy:false,error:"",report:null});
+    return () => { egressGeneration.current++; };
+  }, [draft, identityIndex, configBase.revision, sshEnvironment?.configRevision, removingHost, creatingOverride, hostDialog]);
   const [sshScanning, setSshScanning] = useState(false);
   const [sshError, setSshError] = useState("");
   const [configReady, setConfigReady] = useState(false);
@@ -1876,10 +1898,12 @@ function Workbench() {
   }
 
   const sourceHost = configBase.host;
+  const egressDirty = !sourceHost || creatingOverride || (draft.sshAlias || draft.name).trim() !== sourceHost.alias
+    || JSON.stringify(draft.configRoute) !== JSON.stringify(sourceHost.route ?? {mode:"direct"})
+    || draft.address.trim() !== sourceHost.address || Number(draft.port) !== sourceHost.port || draft.user.trim() !== sourceHost.user
+    || draft.keyPath.trim() !== (identityIndex === null ? "" : sourceHost.localIdentities?.[identityIndex]?.trim() ?? "");
   const sourcePaths = sourceHost?.sourcePaths?.length ? [...new Set(sourceHost.sourcePaths)] : sshEnvironment?.configPath ? [sshEnvironment.configPath] : [];
   const configLocked = writeConfig && !!sourceHost && !sourceHost.editable && !creatingOverride;
-  const localConfigProxy = !creatingOverride && sourceHost?.localProxyConfigured === true;
-  const configProxyChanged = draft.writeConfigProxy !== undefined && draft.writeConfigProxy !== localConfigProxy;
   const externalChange = writeConfig && !writtenHost && !fileRemoved && configBase.revision !== sshEnvironment?.configRevision;
   const latestSource = configHosts.find(item => item.alias === sourceHost?.alias);
   const hostFieldsDisabled = saving || !!writtenHost || !!overrideDiff;
@@ -1921,8 +1945,10 @@ function Workbench() {
     setConfigBase({revision: sshEnvironment?.configRevision, host: source});
     setWriteConfig(config);
     setIdentityIndex(keys.length ? 0 : null);
-    setDraft(latest ? draftForHost(latest, config ? keys[0] ?? "" : latest.keyPath ?? "")
-      : config ? { ...blankHost, user: "", port: "" } : { ...blankHost });
+    const fallbackKey=latest?.auth==="common" ? localStorage.getItem(commonKeyStorageKey) ?? "" : latest?.keyPath ?? "";
+    const initial=latest ? draftForHost(latest,config ? keys[0] ?? "" : fallbackKey)
+      : config ? {...blankHost,user:"",port:""} : {...blankHost};
+    setDraft(initial);openingDraft.current=initial;
     setCreatingOverride(false); setOverrideDiff(null);
     pendingOwner.current="";
     setRemovingHost(action === "remove");
@@ -1975,24 +2001,28 @@ function Workbench() {
       setSshEnvironment(current => current && configEnvironment(current,config));
       draftSource.current={base:pending.base,sourceRaw:pending.hadStorage ? "present" : null};
       pendingOwner.current=pending.id;
-      setDraft(draftForHost(host, host.keyPath ?? ""));
+      setDraft(draftForHost({...host,configRoute:config.hosts.find(h=>h.alias===host.sshAlias)?.route}, host.keyPath ?? ""));
       setWriteConfig(true); setWrittenHost(host);setRemovingHost(pending.remove);setFileRemoved(pending.remove);
       setCreatingOverride(false);setOverrideDiff(null);setConfigBase({revision:config.revision,host:config.hosts.find(h=>h.alias===host.sshAlias)});
       setFormError("已核对磁盘候选。本次重试仅补全本机备注和关联。");setSaveConflict(false);setHostDialog(true);setHostDialogIntent(n => n + 1);
     } catch(error) {setConnectionError(String(error));}
   }
 
-  async function writeSshConfig(remove: boolean, host:Host) {
+  function configEdit(remove: boolean) {
     const alias = (draft.sshAlias || draft.name).trim();
     const originalKey = identityIndex === null ? "" : sourceHost?.localIdentities?.[identityIndex]?.trim() ?? "";
-    const edit = {
+    return {
       targets:configTargets(),createOverride:creatingOverride,approvedDiff:overrideDiff?.digest ?? null,
       expectedRevision: configBase.revision, originalAlias: sourceHost?.alias ?? null, remove, alias,
       address: draft.address.trim() || alias, port: inheritPort ? 22 : Number(draft.port), user: draft.user.trim(),
       inheritUser, inheritPort,
       identityIndex, identity: draft.keyPath.trim() === originalKey ? null : draft.keyPath.trim(),
-      writeConfigProxy: configProxyChanged ? draft.writeConfigProxy : undefined,
+      route: draft.configRoute,
     };
+  }
+
+  async function writeSshConfig(remove: boolean, host:Host) {
+    const edit=configEdit(remove);
     const plan = overrideDiff ?? await invoke<SshConfigWritePreview>("ssh_config_prepare",{edit});
     if (creatingOverride && !overrideDiff) {setOverrideDiff(plan);return false;}
     const savedHost = plan.target ? { ...host, ...plan.target } : host;
@@ -2008,6 +2038,29 @@ function Workbench() {
     setSshScanning(false);
     setSshEnvironment(current => current && configEnvironment(current,config));
     return savedHost;
+  }
+
+  async function checkSshEgress() {
+    if (!hostDialog || !sourceHost || !configBase.revision || egressDirty || egress.busy || saving || writtenHost || externalChange || !isDesktop()) return;
+    const generation = ++egressGeneration.current;
+    setEgress({busy:true,error:"",report:null});
+    try {
+      const report = await invoke<SshEgressReport>("ssh_egress_check", {alias:sourceHost.alias,expectedRevision:configBase.revision});
+      if (generation === egressGeneration.current) setEgress({busy:false,error:"",report});
+    } catch(error) {
+      if (generation === egressGeneration.current) setEgress({busy:false,error:String(error),report:null});
+    }
+  }
+
+  async function previewConfigEdit() {
+    const generation = ++syncPreviewGeneration.current;
+    setFormError(""); setSaveConflict(false); setSyncDiffPreview(null);
+    try {
+      const plan = await invoke<SshConfigWritePreview>("ssh_config_prepare", {edit:configEdit(removingHost)});
+      if (generation === syncPreviewGeneration.current) setSyncDiffPreview(plan);
+    } catch(error) {
+      if (generation === syncPreviewGeneration.current) setFormError(String(error));
+    }
   }
 
   async function saveHost(event: FormEvent) {
@@ -2037,7 +2090,8 @@ function Workbench() {
     let host: Host = writtenHost ?? {
       id: draft.id || crypto.randomUUID(), name: draft.name.trim() || alias, address: originalConfigTarget ?? address, port, user: draft.user.trim(),
       group, ...(tags.length ? { tags } : {}), note:draft.note.trim(), auth:writeConfig ? "default" : draft.auth,
-      ...(draft.route === "config" ? { useLocalProxy: false } : sshRoutePreference(draft.route)),
+      ...(writeConfig ? {routeManaged:true as const,useLocalProxy:false} : draft.route === "config" ? {useLocalProxy:false} : sshRoutePreference(draft.route)),
+      ...(draft.isJumpHost ? {isJumpHost:true,jumpDisabled:!!draft.jumpDisabled} : {}),
       keyPath:!writeConfig && draft.auth === "dedicated" ? draft.keyPath.trim() : undefined,
       sshAlias:writeConfig ? alias : draft.auth === "default" ? draft.sshAlias : undefined,
       ...(writeConfig ? {configLinked:true} : {}),
@@ -2050,6 +2104,7 @@ function Workbench() {
     savingRef.current = true;
     setSaving(true);
     let fileDone = !!writtenHost || fileRemoved;
+    let affectedSession = false;
     try {
       if (savingTemporary && writeConfig && !fileDone && alias !== savingTemporary.address) {
         // The existing static reader fingerprints every matching directive and jump.
@@ -2067,11 +2122,25 @@ function Workbench() {
           return;
         }
       }
+      const referenced = sourceHost?.referencedBy ?? [];
+      const leavingPool = !!draftSource.current.base?.isJumpHost && !draft.isJumpHost;
+      if (referenced.length && (removingHost || draft.jumpDisabled || leavingPool || sourceHost?.alias !== alias)) throw new Error(`此跳板仍被 ${referenced.join("、")} 引用，请先调整绑定。`);
       const initialIdentity = identityIndex === null ? "" : sourceHost?.localIdentities?.[identityIndex]?.trim() ?? "";
       const configFieldsChanged = removingHost || creatingOverride || !sourceHost || alias !== sourceHost.alias
         || address !== sourceHost.address.trim() || port !== sourceHost.port || host.user !== sourceHost.user.trim()
-        || draft.keyPath.trim() !== initialIdentity || configProxyChanged;
+        || draft.keyPath.trim() !== initialIdentity
+        || JSON.stringify(draft.configRoute)!==JSON.stringify(sourceHost?.route ?? {mode:"direct"});
+      if(writeConfig && !fileDone && configFieldsChanged && configLocked && !removingHost)throw new Error("此 Host 来源不可直接修改，请先创建单主机覆盖并预览差异。");
       if (writeConfig && !fileDone && configFieldsChanged && (!configLocked || removingHost)) {
+        const routes=new Map(configHosts.map(h=>[h.alias,h.route ?? {mode:"direct"} as ConnectionRoute]));
+        if (!removingHost) {
+          const error=routeError(draft.configRoute,alias,routes);if(error)throw new Error(error);
+          if (draft.configRoute.mode==="jump" && draft.configRoute.chain.some(hop=>hosts.some(h=>h.sshAlias?.toLowerCase()===jumpAlias(hop)&&h.jumpDisabled))) throw new Error("跳板链包含已停用主机。");
+        }
+        const affected=affectedAliases(sourceHost?.alias ?? alias,routes);
+        const hostBusy=(h:Host)=>h.id===draft.id || affected.has((h.sshAlias ?? h.configTarget ?? h.address).toLowerCase());
+        affectedSession=sessionManager.getSnapshot().some(v=>v.source!=="local-powershell"&&(v.status==="connecting"||isSessionActive(v.status))&&hostBusy(v.host))
+          || toolManager.getSnapshot().some(v=>v.status!=="finished"&&hostBusy(v.host));
         if (externalChange) throw new Error("SSH 配置已在外部更改，当前草稿已保留。");
         const savedHost = await writeSshConfig(removingHost, host);
         if (!savedHost) return;
@@ -2113,13 +2182,13 @@ function Workbench() {
         if (promoted) recordRecent(host.id);
       }
       setHostDialog(false);
-      toast(removingHost ? "主机已移除" : "连接配置已保存", {tone:"positive"});
+      toast(fileDone && affectedSession ? "配置已同步，对新建立的连接生效" : removingHost ? "主机已移除" : "连接配置已保存", {tone:"positive"});
     } catch (error) {
-      setFormError(String(error)); setSaveConflict(true);
+      setFormError(String(error)); setSaveConflict(String(error).includes("外部"));
     } finally { savingRef.current = false; setSaving(false); }
   }
 
-  async function reloadDraft() {
+  async function reloadDraft(mode: "reload" | "merge" | "overwrite" = "reload") {
     if (savingRef.current) return;
     const snapshot = readHostStorage();
     setHostStorage(snapshot);
@@ -2132,12 +2201,16 @@ function Workbench() {
       if (isDesktop()) { environment = await getSshEnvironment(); setSshEnvironment(environment); }
       const current = mergeConfigHosts(snapshot.hosts, environment?.hosts ?? [],environment?.configTargetRevisions).find(host => host.id === draft.id);
       if (draft.id && !current) { setFormError("原记录已被移除。草稿已保留。"); return; }
-      const source = environment?.hosts.find(item => item.alias === current?.sshAlias);
+      const source = environment?.hosts.find(item => item.alias === (current?.sshAlias ?? sourceHost?.alias));
+      const latestDraft=current ? draftForHost(current,source?.localIdentities?.[0] ?? current.keyPath ?? "") : {...openingDraft.current};
+      const merged=mergeConfigFields(openingDraft.current,draft,latestDraft,["address","port","user","sshAlias","keyPath","configRoute"],mode==="overwrite");
+      if(mode!=="reload" && merged.conflicts.length) {setFormError(`相同字段已被双方修改：${merged.conflicts.join("、")}。请核对后选择覆盖本次字段或重新载入。`);setSaveConflict(true);return;}
+      if(mode!=="reload" && draft.keyPath!==openingDraft.current.keyPath && JSON.stringify(source?.localIdentities)!==JSON.stringify(sourceHost?.localIdentities)) throw new Error("密钥列表已在外部变化，请重新载入并选择要编辑的密钥。");
       draftSource.current = {base:snapshot.hosts.find(item => item.id === draft.id) ?? null, sourceRaw:snapshot.raw};
       setCreatingOverride(false); setOverrideDiff(null);
       setConfigBase({revision:environment?.configRevision,host:source});
       setIdentityIndex(source?.localIdentities?.length ? 0 : null);
-      if (current) setDraft(draftForHost(current, source?.localIdentities?.[0] ?? current.keyPath ?? ""));
+      setDraft(mode==="reload" ? latestDraft : merged.value);openingDraft.current=latestDraft;
       setFormError(""); setSaveConflict(false);
     } catch(error) { setFormError(String(error)); }
   }
@@ -2842,12 +2915,15 @@ function Workbench() {
       </a>
       <WorkbenchTitlebar dragEnabled={!terminalMenuOpen && !modalToolBlocked && !nativeWorkbenchBlocked}>
         <div className="workbench-command-entry">
-          <Button ref={commandTrigger} icon="search" variant="ghost" size="sm" fullWidth
+          <Button ref={commandTrigger} variant="ghost" size="sm" fullWidth
             aria-label="工作台命令" aria-haspopup="dialog" aria-expanded={terminalMenuOpen}
             aria-controls={terminalMenuOpen ? "workbench-command-dialog" : undefined} aria-keyshortcuts="Alt+F10"
             disabled={workbenchControlsDisabled} onClick={event => openTerminalCommands(event.currentTarget)}>
-            <span className="workbench-command-label">工作台命令</span>
-            <kbd className="workbench-command-kbd" aria-hidden="true">Alt+F10</kbd>
+            <span className="workbench-command-content">
+              <Search size={14} aria-hidden="true" />
+              <span className="workbench-command-label">工作台命令</span>
+              <kbd className="workbench-command-kbd" aria-hidden="true">Alt+F10</kbd>
+            </span>
           </Button>
           {commandPicker}
         </div>
@@ -3009,6 +3085,7 @@ function Workbench() {
           )}
           {pendingHost && !hostDialog && <Notice tone="warning" title="SSH 配置保存待核对">
             <p>{pendingHost.host.sshAlias} · {pendingHost.file}</p>
+
             <Button size="sm" onClick={()=>void restorePendingHost(pendingHost)}>继续补全本机关联</Button>
             <Button size="sm" variant="secondary" onClick={()=> {
               // Discard only the pending local metadata. The SSH file has its own revision.
@@ -3466,6 +3543,8 @@ function Workbench() {
             <p>{formError || "SSH 配置已在外部更改，草稿已保留。"}</p>
             {(saveConflict || externalChange) && <>
               {latestSource && <p>磁盘中的当前值 · {latestSource.alias} · {latestSource.user}@{latestSource.address}:{latestSource.port} · {(latestSource.localIdentities ?? []).join("，")}</p>}
+              {!writtenHost && !fileRemoved && <><Button type="button" size="sm" disabled={saving} onClick={()=>void reloadDraft("merge")}>重新载入合并</Button>
+              <Button type="button" size="sm" disabled={saving} onClick={()=>void reloadDraft("overwrite")}>覆盖本次字段</Button></>}
               <Button type="button" size="sm" disabled={saving} onClick={() => void reloadDraft()}>{writtenHost || fileRemoved ? "核对最新本机记录" : "载入最新配置"}</Button>
             </>}
           </Notice>}
@@ -3526,21 +3605,34 @@ function Workbench() {
               <TextField label="标签" placeholder="用逗号分隔" value={draft.tagsInput} maxLength={396}
                 onChange={event => setDraft({...draft,tagsInput:event.target.value})} />
             </div>
-            <div className="host-editor-proxy">
+            {writeConfig ? sshRouteEditorView({route:draft.configRoute, alias:(draft.sshAlias||draft.name).trim(), configHosts, hosts,
+              disabled:hostFieldsDisabled||configLocked, poolDisabled:hostFieldsDisabled, isJumpHost:!!draft.isJumpHost, jumpDisabled:!!draft.jumpDisabled, references:sourceHost?.referencedBy ?? [],
+              onChange:configRoute=>{setDraft(current=>({...current,configRoute}));setOverrideDiff(null);},
+              onPoolChange:(isJumpHost,jumpDisabled)=>setDraft(current=>({...current,isJumpHost,jumpDisabled}))})
+              :             <div className="host-editor-proxy">
               <SelectField label="SSH 路由" value={draft.route} disabled={hostFieldsDisabled}
                 options={[{ value: "config", label: "沿用 SSH 配置" }, { value: "direct", label: "直连" }, { value: "local", label: "强制使用本地 7890" }]}
                 onValueChange={route => setDraft(current => ({ ...current, route: route as SshRoute }))} />
               <p className="ssh-hint">直连和本地 SOCKS5 将覆盖 SSH 配置中的代理和跳板。</p>
-              {writeConfig && !configLocked && <Checkbox label="将本地 7890 代理写入 SSH 配置"
-                checked={draft.writeConfigProxy ?? localConfigProxy}
-                onCheckedChange={checked => setDraft(current => ({ ...current, writeConfigProxy: checked === true }))} />}
-            </div>
+            </div> }
+
           </fieldset>}
           {configLocked && <p className="ssh-hint">{sourceHost?.editReason || "此配置由共享规则决定，请在来源文件中修改。"}</p>}
           {removingHost && sourceHost?.isOverride && <p className="ssh-hint">移除此覆盖块后，原共享规则继续生效。</p>}
           {removingHost && writeConfig && sourcePaths.length > 0 && <ul className="host-editor-sources">
             {sourcePaths.map(source => <li key={source}><code>{source}</code></li>)}
           </ul>}
+          {writeConfig && <div className="host-editor-actions ssh-sync-actions">
+            <Button type="button" size="sm" variant="secondary" disabled={saving||!!writtenHost||!!fileRemoved} onClick={()=>void previewConfigEdit()}>预览同步 Diff</Button>
+            {!removingHost && sourceHost && SshEgressCheck({...egress,
+              disabled:!isDesktop() || saving || !!writtenHost || externalChange || !configBase.revision,
+              dirty:egressDirty,onCheck:()=>void checkSshEgress()})}
+            {syncDiffPreview && <section className="host-editor-diff ssh-sync-preview" aria-label="同步 Diff 预览">
+              <div className="ssh-sync-preview-heading"><span className="ssh-hint">{syncDiffPreview.path}</span>
+                <Button type="button" size="sm" variant="ghost" onClick={()=>setSyncDiffPreview(null)}>收起预览</Button></div>
+              <pre>{syncDiffPreview.diff || "配置内容未变化"}</pre>
+            </section>}
+          </div>}
           {!removingHost ? <div className="host-editor-actions">
             <Button type="button" size="sm" variant="secondary" ref={hostConfigPreviewButton} disabled={hostEditorBlocked || (newConfigHost && !(draft.sshAlias || draft.name).trim())}
               onClick={() => {
@@ -3569,7 +3661,7 @@ function Workbench() {
                 if (!key) { setFormError("请先设置通用私钥路径，再写入 SSH 配置。"); return; }
               }
               setWriteConfig(true); setConfigBase({revision:sshEnvironment?.configRevision}); setIdentityIndex(null);
-              setDraft({...draft,sshAlias:draft.sshAlias ?? draft.name,auth:"default",keyPath:key});
+              setDraft({...draft,sshAlias:draft.sshAlias ?? draft.name,auth:"default",keyPath:key.replaceAll("%","%%")});
             }}>写入 SSH 配置</Button>}
           </div> : configInfoAvailable && <div className="host-editor-support">
             <Button type="button" size="sm" variant="ghost" icon="chevron" aria-haspopup="dialog"
@@ -3650,7 +3742,10 @@ function Workbench() {
           <div className="setting-actions"><ActionButton action="save" loading={terminalSaving} label="保存终端设置" type="submit" /></div>
           </fieldset>
         </form></div>
-          <div><form id="ssh-settings-form" className="host-form" onSubmit={saveSshSettings}>
+          <div>{sshConfigSyncView({
+            hosts,configHosts,onEdit:host=>{setTerminalSettingsOpen(false);openHost(host);},
+            onCreate:()=>{setTerminalSettingsOpen(false);openHost();setDraft(current=>({...current,isJumpHost:true}));}})}
+          <form id="ssh-settings-form" className="host-form" onSubmit={saveSshSettings}>
           <fieldset className="host-form-fields" disabled={sshSaving}>
           {(settingsError || sshError) && <Notice tone="danger">{settingsError || sshError}</Notice>}
           <div className="ssh-environment">

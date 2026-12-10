@@ -1,6 +1,5 @@
 use super::*;
 use serde::Deserialize;
-use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::io::Write;
 use std::ops::Range;
@@ -111,6 +110,8 @@ pub(crate) struct Mutation {
     identity_index: Option<usize>,
     identity: Option<String>,
     write_config_proxy: Option<bool>,
+    #[serde(default)]
+    route: Option<route::ConnectionRoute>,
 }
 
 #[derive(Serialize)]
@@ -139,12 +140,49 @@ pub(super) fn display_path(path: &Path) -> String {
     source.strip_prefix(r"\\?\").unwrap_or(&source).into()
 }
 
-fn difference(
-    path: &Path,
-    original: &str,
-    candidate: &str,
-    effective: Option<&ConfigHost>,
-) -> OverridePreview {
+// Hirschberg LCS keeps memory linear while producing a minimal line edit script.
+fn common_lines<'a>(a: &[&'a str], b: &[&'a str], output: &mut Vec<&'a str>) {
+    fn lengths(a: &[&str], b: &[&str]) -> Vec<usize> {
+        let mut row = vec![0; b.len() + 1];
+        for line in a {
+            let mut diagonal = 0;
+            for (i, other) in b.iter().enumerate() {
+                let previous = row[i + 1];
+                row[i + 1] = if line == other {
+                    diagonal + 1
+                } else {
+                    row[i].max(previous)
+                };
+                diagonal = previous;
+            }
+        }
+        row
+    }
+    if a.is_empty() || b.is_empty() {
+        return;
+    }
+    if a.len() == 1 {
+        if b.contains(&a[0]) {
+            output.push(a[0]);
+        }
+        return;
+    }
+    let middle = a.len() / 2;
+    let left = lengths(&a[..middle], b);
+    let right = lengths(
+        &a[middle..].iter().rev().copied().collect::<Vec<_>>(),
+        &b.iter().rev().copied().collect::<Vec<_>>(),
+    );
+    let split = (0..=b.len())
+        .max_by_key(|&i| left[i] + right[b.len() - i])
+        .unwrap();
+    drop(left);
+    drop(right);
+    common_lines(&a[..middle], &b[..split], output);
+    common_lines(&a[middle..], &b[split..], output);
+}
+
+fn line_diff(original: &str, candidate: &str) -> String {
     let before: Vec<_> = original.lines().collect();
     let after: Vec<_> = candidate.lines().collect();
     let prefix = before
@@ -158,26 +196,68 @@ fn difference(
         .zip(after[prefix..].iter().rev())
         .take_while(|(a, b)| a == b)
         .count();
-    let mut lines = vec![format!(
-        "@@ -{},{} +{},{} @@",
-        prefix + 1,
-        before.len() - prefix - suffix,
-        prefix + 1,
-        after.len() - prefix - suffix
-    )];
-    lines.extend(
-        before[prefix..before.len() - suffix]
-            .iter()
-            .map(|line| format!("-{line}")),
-    );
-    lines.extend(
-        after[prefix..after.len() - suffix]
-            .iter()
-            .map(|line| format!("+{line}")),
-    );
+    let a = &before[prefix..before.len() - suffix];
+    let b = &after[prefix..after.len() - suffix];
+    let mut common = Vec::new();
+    common_lines(a, b, &mut common);
+    let mut ops: Vec<(char, &str)> = before[..prefix].iter().map(|&s| (' ', s)).collect();
+    let (mut i, mut j) = (0, 0);
+    for line in common {
+        while a[i] != line {
+            ops.push(('-', a[i]));
+            i += 1;
+        }
+        while b[j] != line {
+            ops.push(('+', b[j]));
+            j += 1;
+        }
+        ops.push((' ', line));
+        i += 1;
+        j += 1;
+    }
+    ops.extend(a[i..].iter().map(|&s| ('-', s)));
+    ops.extend(b[j..].iter().map(|&s| ('+', s)));
+    ops.extend(before[before.len() - suffix..].iter().map(|&s| (' ', s)));
+    let mut hunks: Vec<Range<usize>> = Vec::new();
+    for (index, _) in ops.iter().enumerate().filter(|(_, op)| op.0 != ' ') {
+        let range = index.saturating_sub(3)..(index + 4).min(ops.len());
+        if let Some(previous) = hunks.last_mut().filter(|h| h.end >= range.start) {
+            previous.end = range.end;
+        } else {
+            hunks.push(range);
+        }
+    }
+    let mut lines = Vec::new();
+    for range in hunks {
+        let old_start = ops[..range.start].iter().filter(|op| op.0 != '+').count();
+        let new_start = ops[..range.start].iter().filter(|op| op.0 != '-').count();
+        let old_count = ops[range.clone()].iter().filter(|op| op.0 != '+').count();
+        let new_count = ops[range.clone()].iter().filter(|op| op.0 != '-').count();
+        lines.push(format!(
+            "@@ -{},{} +{},{} @@",
+            old_start + usize::from(old_count > 0),
+            old_count,
+            new_start + usize::from(new_count > 0),
+            new_count
+        ));
+        lines.extend(
+            ops[range]
+                .iter()
+                .map(|(kind, line)| format!("{kind}{line}")),
+        );
+    }
+    lines.join("\n")
+}
+
+fn difference(
+    path: &Path,
+    original: &str,
+    candidate: &str,
+    effective: Option<&ConfigHost>,
+) -> OverridePreview {
     OverridePreview {
         path: display_path(path),
-        diff: lines.join("\n"),
+        diff: line_diff(original, candidate),
         digest: format!("{:x}", Sha256::digest(candidate.as_bytes())),
         target: effective.map(|host| PreviewTarget {
             user: host.user.clone(),
@@ -276,6 +356,46 @@ fn update_config_proxy(lines: &mut [String], enabled: bool) -> Result<bool, Stri
     Ok(enabled)
 }
 
+fn clear_route_directive(line: &mut String) {
+    let mut quote = None;
+    let mut escaped = false;
+    let mut comment = None;
+    for (i, c) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if c == '\\' {
+            escaped = true;
+            continue;
+        }
+        if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() && matches!(c, '\'' | '"') {
+            quote = Some(c);
+        } else if quote.is_none()
+            && c == '#'
+            && (i == 0 || line.as_bytes()[i - 1].is_ascii_whitespace())
+        {
+            comment = Some(i);
+            break;
+        }
+    }
+    if let Some(at) = comment {
+        let indent = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+        *line = format!("{indent}{}", &line[at..]);
+    } else {
+        line.clear();
+    }
+}
+fn route_line(route: &route::ConnectionRoute, direct_guard: bool) -> Option<String> {
+    Some(match route {
+        route::ConnectionRoute::Direct => return direct_guard.then(|| "ProxyCommand none".into()),
+        route::ConnectionRoute::Proxy { command } => format!("ProxyCommand {}", command.trim()),
+        route::ConnectionRoute::Jump { chain } => format!("ProxyJump {}", chain.join(",")),
+    })
+}
+
 fn remove_host_block(lines: &mut [String], first: usize, end: usize) {
     let mut at = first;
     while at < end {
@@ -317,6 +437,15 @@ fn remove_host_block(lines: &mut [String], first: usize, end: usize) {
 }
 
 fn render(original: &str, old: Option<&ConfigHost>, edit: &Mutation) -> Result<String, String> {
+    render_routed(original, old, edit, false)
+}
+
+fn render_routed(
+    original: &str,
+    old: Option<&ConfigHost>,
+    edit: &Mutation,
+    direct_guard: bool,
+) -> Result<String, String> {
     let body = original.trim_start_matches('\u{feff}');
     let bom = &original[..original.len() - body.len()];
     let newline = if body.contains("\r\n") || body.is_empty() && cfg!(windows) {
@@ -378,7 +507,16 @@ fn render(original: &str, old: Option<&ConfigHost>, edit: &Mutation) -> Result<S
                     insert.push_str(&format!("{indent}{key} {}{newline}", quote(value)));
                 }
             }
-            let add_proxy = match edit.write_config_proxy {
+            if edit.route.is_some() {
+                for line in &mut lines[first + 1..end] {
+                    if field(line)
+                        .is_some_and(|(key, _)| key == "proxyjump" || key == "proxycommand")
+                    {
+                        clear_route_directive(line);
+                    }
+                }
+            }
+            let add_proxy = match edit.write_config_proxy.filter(|_| edit.route.is_none()) {
                 Some(enabled) => update_config_proxy(&mut lines[first + 1..end], enabled)?,
                 None => false,
             };
@@ -418,6 +556,29 @@ fn render(original: &str, old: Option<&ConfigHost>, edit: &Mutation) -> Result<S
                 lines.insert(first + 1, insert);
                 end += 1;
             }
+            if let Some(route) = edit
+                .route
+                .as_ref()
+                .and_then(|route| route_line(route, direct_guard))
+            {
+                let last = (first..end)
+                    .rev()
+                    .find(|&i| field(&lines[i]).is_some())
+                    .unwrap_or(first);
+                let at = (first + 1..end)
+                    .find(|&i| field(&lines[i]).is_some_and(|(key, _)| key == "include"))
+                    .unwrap_or(last + 1);
+                let lead = if lines[..at]
+                    .iter()
+                    .rfind(|line| !line.is_empty())
+                    .is_some_and(|line| line.ends_with('\n'))
+                {
+                    ""
+                } else {
+                    newline
+                };
+                lines.insert(at, format!("{lead}{indent}{route}{newline}"));
+            }
             if add_proxy {
                 let last = (first + 1..end)
                     .rev()
@@ -437,7 +598,13 @@ fn render(original: &str, old: Option<&ConfigHost>, edit: &Mutation) -> Result<S
     } else {
         let mut at = lines
             .iter()
-            .position(|line| header(line))
+            .position(|line| {
+                field(line).is_some_and(|(key, range)| {
+                    edit.create_override && (key == "host" || key == "match")
+                        || key == "match"
+                        || key == "host" && line[range].contains(['*', '?'])
+                })
+            })
             .unwrap_or(lines.len());
         if at < lines.len() {
             while at > 0 && standalone_comment(&lines[at - 1]) {
@@ -448,13 +615,8 @@ fn render(original: &str, old: Option<&ConfigHost>, edit: &Mutation) -> Result<S
         if at > 0 && !lines[at - 1].ends_with('\n') {
             block.push_str(newline);
         }
-        let marker = if edit.create_override {
-            " # SuTerm host override"
-        } else {
-            ""
-        };
         block.push_str(&format!(
-            "Host {}{marker}{newline}    HostName {}{newline}",
+            "Host {}{newline}    HostName {}{newline}",
             quote(&edit.alias),
             quote(&edit.address)
         ));
@@ -464,7 +626,13 @@ fn render(original: &str, old: Option<&ConfigHost>, edit: &Mutation) -> Result<S
         if !edit.inherit_user {
             block.push_str(&format!("    User {}{newline}", quote(&edit.user)));
         }
-        if edit.write_config_proxy == Some(true) {
+        if let Some(route) = edit
+            .route
+            .as_ref()
+            .and_then(|route| route_line(route, direct_guard))
+        {
+            block.push_str(&format!("    {route}{newline}"));
+        } else if edit.route.is_none() && edit.write_config_proxy == Some(true) {
             block.push_str(&format!("    ProxyCommand {LOCAL_PROXY_COMMAND}{newline}"));
         }
         if let Some(key) = edit.identity.as_ref().filter(|v| !v.is_empty()) {
@@ -475,7 +643,9 @@ fn render(original: &str, old: Option<&ConfigHost>, edit: &Mutation) -> Result<S
         }
         lines.insert(at, block);
     }
-    if old.is_some() && (edit.remove || edit.write_config_proxy.is_some()) && !body.ends_with('\n')
+    if old.is_some()
+        && (edit.remove || edit.write_config_proxy.is_some() || edit.route.is_some())
+        && !body.ends_with('\n')
     {
         if let Some(last) = lines.iter_mut().rfind(|line| !line.is_empty()) {
             let content = last
@@ -487,130 +657,6 @@ fn render(original: &str, old: Option<&ConfigHost>, edit: &Mutation) -> Result<S
         }
     }
     Ok(format!("{bom}{}", lines.concat()))
-}
-
-fn natural_alias_order(left: &str, right: &str) -> Ordering {
-    fn digit_run(alias: &[u8]) -> (&[u8], &[u8]) {
-        let (digits, rest) =
-            alias.split_at(alias.iter().take_while(|b| b.is_ascii_digit()).count());
-        let significant = digits.iter().take_while(|&&b| b == b'0').count();
-        (&digits[significant..], rest)
-    }
-
-    let (mut left, mut right) = (left.as_bytes(), right.as_bytes());
-    while let (Some((&a, rest_left)), Some((&b, rest_right))) =
-        (left.split_first(), right.split_first())
-    {
-        let order = if a.is_ascii_digit() && b.is_ascii_digit() {
-            let (a, rest_left) = digit_run(left);
-            let (b, rest_right) = digit_run(right);
-            (left, right) = (rest_left, rest_right);
-            a.len().cmp(&b.len()).then_with(|| a.cmp(b))
-        } else {
-            (left, right) = (rest_left, rest_right);
-            a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase())
-        };
-        if order != Ordering::Equal {
-            return order;
-        }
-    }
-    left.len().cmp(&right.len())
-}
-
-fn sort_host_section(text: &str, config: &ConfigDiscovery, host: &ConfigHost) -> Option<String> {
-    let target = host.block.as_ref()?;
-    let mut counts = HashMap::new();
-    for (alias, _) in &config.declarations {
-        *counts.entry(alias.to_ascii_lowercase()).or_insert(0) += 1;
-    }
-    let eligible: HashMap<_, _> = config
-        .declarations
-        .iter()
-        .filter(|(alias, block)| {
-            block.path == target.path
-                && block.single
-                && !block.managed_override
-                && safe_name(alias)
-                && counts[&alias.to_ascii_lowercase()] == 1
-        })
-        .map(|(alias, block)| (block.line, alias.as_str()))
-        .collect();
-    if !eligible.contains_key(&target.line) {
-        return None;
-    }
-
-    let body = text.trim_start_matches('\u{feff}');
-    let lines: Vec<_> = body
-        .split_inclusive('\n')
-        .scan(text.len() - body.len(), |offset, line| {
-            let start = *offset;
-            *offset += line.len();
-            Some((start, line))
-        })
-        .collect();
-    let mut boundaries = lines
-        .iter()
-        .enumerate()
-        .filter_map(|(i, (_, line))| {
-            field(line)
-                .is_some_and(|(key, _)| matches!(key.as_str(), "host" | "match"))
-                .then_some(i)
-        })
-        .peekable();
-    let mut section = Vec::new();
-    let mut contains_target = false;
-    while let Some(first) = boundaries.next() {
-        let next = boundaries.peek().copied().unwrap_or(lines.len());
-        let last = (first + 1..next)
-            .rev()
-            .find(|&i| !lines[i].1.trim().is_empty() && !lines[i].1.starts_with('#'))
-            .unwrap_or(first);
-        let alias = eligible.get(&first).filter(|_| {
-            (first == 0 || !standalone_comment(lines[first - 1].1))
-                && !lines[first + 1..last + 1].iter().any(|(_, line)| {
-                    standalone_comment(line) || field(line).is_some_and(|(key, _)| key == "include")
-                })
-        });
-        if let Some(&alias) = alias {
-            let start = lines[first].0;
-            let end = lines[last].0 + lines[last].1.trim_end_matches(['\r', '\n']).len();
-            section.push((alias, start..end));
-            contains_target |= first == target.line;
-            if !lines[last + 1..next]
-                .iter()
-                .any(|(_, line)| standalone_comment(line))
-            {
-                continue;
-            }
-        }
-        if contains_target {
-            break;
-        }
-        section.clear();
-    }
-    if !contains_target || section.len() < 2 {
-        return None;
-    }
-    let mut sorted: Vec<_> = section.iter().collect();
-    sorted.sort_by(|(left, _), (right, _)| natural_alias_order(left, right));
-    if sorted
-        .iter()
-        .zip(&section)
-        .all(|(sorted, original)| *sorted == original)
-    {
-        return None;
-    }
-
-    // Keep the separators and the EOF newline in their original slots.
-    let mut result = String::with_capacity(text.len());
-    let mut offset = 0;
-    for ((_, slot), (_, block)) in section.iter().zip(sorted) {
-        result.push_str(&text[offset..slot.start]);
-        result.push_str(&text[block.clone()]);
-        offset = slot.end;
-    }
-    result.push_str(&text[offset..]);
-    Some(result)
 }
 
 #[cfg(windows)]
@@ -644,7 +690,9 @@ pub(in crate::ssh) fn replace_existing(
         ReplaceFileW(
             wide(path).as_ptr(),
             wide(&name).as_ptr(),
-            backup.as_ref().map_or(std::ptr::null(), |path| path.as_ptr()),
+            backup
+                .as_ref()
+                .map_or(std::ptr::null(), |path| path.as_ptr()),
             0,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
@@ -662,7 +710,9 @@ fn replace(file: tempfile::NamedTempFile, path: &Path, exists: bool) -> std::io:
     if exists {
         replace_existing(file, path, None)
     } else {
-        file.persist_noclobber(path).map(|_| ()).map_err(|e| e.error)
+        file.persist_noclobber(path)
+            .map(|_| ())
+            .map_err(|e| e.error)
     }
 }
 
@@ -699,7 +749,15 @@ fn change(
     edit: &Mutation,
     preview_only: Option<&mut Option<OverridePreview>>,
 ) -> Result<ConfigDiscovery, String> {
-    change_file(home, user, system, edit, preview_only, None)
+    change_file(
+        home,
+        user,
+        system,
+        edit,
+        preview_only,
+        None,
+        Some(&home.join("app-data/ssh-config-backups")),
+    )
 }
 
 fn change_file(
@@ -709,6 +767,7 @@ fn change_file(
     edit: &Mutation,
     preview_only: Option<&mut Option<OverridePreview>>,
     root: Option<&Path>,
+    backup_dir: Option<&Path>,
 ) -> Result<ConfigDiscovery, String> {
     let scan = || read_candidate(home, user, system, None, root, &edit.targets);
     let before = scan();
@@ -771,6 +830,20 @@ fn change_file(
             return Err("SSH 别名已经存在，请指定另一个别名。".into());
         }
     }
+    if let Some(route) = &edit.route {
+        route.validate()?;
+    }
+    if let Some(old) = old {
+        if (edit.remove || old.alias != edit.alias)
+            && !old.referenced_by.is_empty()
+        {
+            return Err(format!(
+                "跳板 {} 仍被 {} 引用，请先调整这些主机或规则。",
+                old.alias,
+                old.referenced_by.join("、")
+            ));
+        }
+    }
     let path = old
         .and_then(|host| host.block.as_ref())
         .map(|block| block.path.clone())
@@ -808,7 +881,7 @@ fn change_file(
         Ok(text)
     };
     let original = read()?;
-    let candidate = render(
+    let mut candidate = render(
         &original,
         if edit.create_override { None } else { old },
         edit,
@@ -823,31 +896,30 @@ fn change_file(
             &edit.targets,
         )
     };
-    let preview = (candidate != original).then(|| read_preview(&candidate));
+    let mut preview = (candidate != original).then(|| read_preview(&candidate));
+    if !edit.remove
+        && matches!(edit.route, Some(route::ConnectionRoute::Direct))
+        && preview
+            .as_ref()
+            .unwrap_or(&before)
+            .hosts
+            .iter()
+            .find(|h| h.alias == edit.alias)
+            .is_some_and(|h| h.route != route::ConnectionRoute::Direct)
+    {
+        candidate = render_routed(
+            &original,
+            if edit.create_override { None } else { old },
+            edit,
+            true,
+        )?;
+        preview = Some(read_preview(&candidate));
+    }
     let proposed = preview.as_ref().unwrap_or(&before);
     if !proposed.writable {
         return Err(format!("候选配置无法静态验证。{}", proposed.message));
     }
     let target = |config: &ConfigDiscovery| config.hosts.iter().position(|h| h.alias == edit.alias);
-    let sorted = if edit.remove
-        || edit.create_override
-        || edit.write_config_proxy.is_some() && old.is_some_and(|host| host.alias == edit.alias)
-    {
-        None
-    } else {
-        target(proposed).and_then(|i| sort_host_section(&candidate, proposed, &proposed.hosts[i]))
-    };
-    let (candidate, preview) = if let Some(sorted) = sorted {
-        let checked = read_preview(&sorted);
-        // Target revisions may use the whole file digest when a proxy dependency is unknown.
-        if checked.writable && checked.matching_directives == proposed.matching_directives {
-            (sorted, Some(checked))
-        } else {
-            (candidate, preview)
-        }
-    } else {
-        (candidate, preview)
-    };
     let preview = preview.as_ref().unwrap_or(&before);
     if before
         .hosts
@@ -861,6 +933,21 @@ fn change_file(
         })
     {
         return Err("候选配置改变了其他主机的声明，请打开来源文件核对。".into());
+    }
+    let routes: std::collections::BTreeMap<_, _> = preview
+        .hosts
+        .iter()
+        .map(|h| (h.alias.to_ascii_lowercase(), h.route.clone()))
+        .collect();
+    route::validate_graph(&routes)?;
+    if let Some(route::ConnectionRoute::Jump { chain }) = &edit.route {
+        for hop in chain {
+            if !routes.contains_key(&route::jump_alias(hop)) {
+                return Err(format!(
+                    "跳板 {hop} 没有对应的 Host 声明，请先创建或重新载入。"
+                ));
+            }
+        }
     }
     let effective = if edit.remove {
         None
@@ -876,7 +963,17 @@ fn change_file(
                 "较早的 Host、Include 或 Match 规则决定了有效值。请打开来源配置文件核对。".into(),
             );
         }
-        if edit.write_config_proxy == Some(true) && !effective.local_proxy_effective {
+        if edit
+            .route
+            .as_ref()
+            .is_some_and(|route| route != &effective.route)
+        {
+            return Err("较早的 Host、Include 或 Match 决定了不同路由，请核对来源文件。".into());
+        }
+        if edit.write_config_proxy == Some(true)
+            && edit.route.is_none()
+            && !effective.local_proxy_effective
+        {
             return Err("较早的 Host、Include 或 Match 规则已设置 ProxyCommand 或 ProxyJump，请先核对来源文件。".into());
         }
         Some(effective)
@@ -894,6 +991,17 @@ fn change_file(
             return Err("请先预览并确认实际配置差异。".into());
         }
     }
+    let backups = backup_dir.ok_or("未指定 SSH 配置备份目录")?;
+    super::validate::candidate(
+        home,
+        if root.is_none() { system } else { None },
+        &before,
+        &path,
+        &candidate,
+        preview,
+        &edit.alias,
+        &backups.with_file_name("ssh-config-validation"),
+    )?;
     let parent = path.parent().ok_or("缺少配置目录")?;
     if !parent.is_dir() {
         #[allow(unused_mut)]
@@ -920,14 +1028,54 @@ fn change_file(
             )
             .map_err(|e| e.to_string())?;
     }
+    super::validate::protect(file.path())?;
     file.write_all(candidate.as_bytes())
         .and_then(|_| file.as_file().sync_all())
         .map_err(|e| format!("临时配置写入失败：{e}"))?;
     if read()? != original || scan().revision != before.revision {
         return Err(CHANGED.into());
     }
+    if exists {
+        backup_original(&path, original.as_bytes(), backups)?;
+    }
     replace(file, &path, exists).map_err(|e| format!("SSH 配置原子替换失败：{e}"))?;
+    rotate_backups(backups);
     Ok(scan())
+}
+
+fn backup_original(path: &Path, bytes: &[u8], directory: &Path) -> Result<PathBuf, String> {
+    fs::create_dir_all(directory).map_err(|e| format!("无法创建配置备份目录：{e}"))?;
+    super::validate::protect(directory)?;
+    let stamp = chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S%.9fZ");
+    let source = format!("{:x}", Sha256::digest(display_path(path).as_bytes()));
+    let backup = directory.join(format!("config-{stamp}-{}.bak", &source[..12]));
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&backup)
+        .map_err(|e| format!("无法备份 SSH 配置，未写入：{e}"))?;
+    super::validate::protect(&backup)?;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|e| format!("SSH 配置备份失败，未写入：{e}"))?;
+    Ok(backup)
+}
+fn rotate_backups(directory: &Path) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    let mut owned: Vec<_> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            (name.starts_with("config-") && name.ends_with(".bak") && e.file_type().ok()?.is_file())
+                .then_some((name, e.path()))
+        })
+        .collect();
+    owned.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, backup) in owned.into_iter().skip(10) {
+        let _ = fs::remove_file(backup);
+    }
 }
 
 pub(crate) fn preview(edit: Mutation) -> Result<OverridePreview, String> {
@@ -941,11 +1089,12 @@ pub(crate) fn preview(edit: Mutation) -> Result<OverridePreview, String> {
         &edit,
         Some(&mut output),
         selected_file()?.as_deref(),
+        None,
     )?;
     output.ok_or_else(|| "没有配置差异。".into())
 }
 
-pub(crate) fn apply(edit: Mutation) -> Result<ConfigDiscovery, String> {
+pub(crate) fn apply(edit: Mutation, backup_dir: PathBuf) -> Result<ConfigDiscovery, String> {
     static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = WRITER.lock().map_err(|_| "SSH 配置保存锁不可用")?;
     let home = super::super::home_directory().ok_or("无法确定 SSH 用户目录")?;
@@ -978,6 +1127,7 @@ pub(crate) fn apply(edit: Mutation) -> Result<ConfigDiscovery, String> {
         &edit,
         None,
         selected.as_deref(),
+        Some(&backup_dir),
     )
 }
 

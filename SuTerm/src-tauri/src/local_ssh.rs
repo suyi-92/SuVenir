@@ -199,7 +199,7 @@ mod tests {
             }
             let host = SshHost {
                 id: None, connection_generation: None, address: "127.0.0.1".into(), port,
-                use_config_port: None, use_config_user: None, ssh_route: None, use_local_proxy: false, user: "fixture-user".into(),
+                use_config_port: None, use_config_user: None, ssh_route: None, use_local_proxy: false, batch_probe: false, user: "fixture-user".into(),
                 auth: None, key_path: None, ssh_alias: Some(alias.into()),
             };
             let revision = checked_config_revision(&host, None).unwrap();

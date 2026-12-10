@@ -1,0 +1,14 @@
+.ssh-routing-editor, .ssh-jump-pool, [data-setting-item="ssh-sync"] { display: grid; gap: 10px; min-width: 0; }
+.ssh-jump-pool { border-top: 1px solid var(--sk-border); padding-top: 14px; margin-top: 4px; }
+.ssh-jump-chain { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 0; }
+.ssh-jump-chain:empty { display: none; }
+.ssh-jump-chain > li { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding-left: 10px; background: var(--sk-bg-surface); border: 1px solid var(--sk-border); border-radius: var(--sk-radius-md); }
+.ssh-jump-chain > li > span { overflow-wrap: anywhere; }
+.ssh-sync-actions { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: start; justify-content: start; }
+.ssh-egress-check { display: contents; }
+.ssh-egress-details { grid-column: 1 / -1; grid-row: 3; display: grid; gap: 8px; min-width: 0; }
+.ssh-egress-details code { overflow-wrap: anywhere; }
+.ssh-sync-preview { grid-column: 1 / -1; grid-row: 2; min-width: 0; width: 100%; padding: 12px; border: 1px solid var(--sk-border); border-radius: var(--sk-radius-md); }
+.ssh-sync-preview-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; overflow-wrap: anywhere; }
+
+.ssh-sync-actions > button, .ssh-egress-check > button { justify-self: start; }

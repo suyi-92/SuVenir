@@ -17,25 +17,18 @@ test("SSH settings opens the detected config root through the editor command", a
   }]);
 });
 
-test("the fixed 7890 proxy is an explicit SSH config preference separate from the app route", async ({ page }) => {
-  await installSshMock(page, true, [configHost]);
-  await page.goto("/");
-  const editor = page.getByRole("dialog", { name: "编辑主机", exact: true });
-  const proxy = editor.getByRole("checkbox", { name: "将本地 7890 代理写入 SSH 配置", exact: true });
-  for (const enabled of [true, false]) {
-    await chooseHostRowAction(page, configHost.alias, "编辑主机");
-    expect(await proxy.getAttribute("data-state")).toBe(enabled ? "unchecked" : "checked");
-    await proxy.click();
-    await editor.getByRole("button", { name: "保存连接", exact: true }).click();
-    await expect(editor).toBeHidden();
-    expect((await sshCalls(page, "ssh_config_write")).at(-1)?.args.edit).toMatchObject({
-      alias: configHost.alias, writeConfigProxy: enabled,
-    });
+test("proxy and direct choices persist in OpenSSH without application-only route overrides", async ({page})=>{
+  await installSshMock(page,true,[{...configHost,route:{mode:"direct"}}]);await page.goto("/");
+  const editor=page.getByRole("dialog",{name:"编辑主机",exact:true});
+  for(const mode of ["proxy","direct"]){
+    await chooseHostRowAction(page,configHost.alias,"编辑主机");
+    await editor.getByRole("combobox",{name:"连接路由",exact:true}).click();
+    await page.getByRole("option",{name:mode==="proxy"?"代理（ProxyCommand）":"直连（Direct）",exact:true}).click();
+    await editor.getByRole("button",{name:"保存连接",exact:true}).click();await expect(editor).toBeHidden();
+    expect((await sshCalls(page,"ssh_config_write")).at(-1)?.args.edit.route.mode).toBe(mode);
   }
-  await page.getByRole("button", { name: `打开 ${configHost.alias} 终端`, exact: true }).click();
-  await expect.poll(async () => (await sshCalls(page, "ssh_connect"))[0]?.args.host).toMatchObject({
-    sshAlias: configHost.alias, useLocalProxy: false,
-  });
+  await page.getByRole("button",{name:`打开 ${configHost.alias} 终端`,exact:true}).click();
+  await expect.poll(async()=>(await sshCalls(page,"ssh_connect"))[0]?.args.host).toMatchObject({sshAlias:configHost.alias,useLocalProxy:false,routeManaged:true});
 });
 
 test("custom groups can organize discovered SSH aliases without rewriting OpenSSH", async ({page}) => {
@@ -49,7 +42,7 @@ test("custom groups can organize discovered SSH aliases without rewriting OpenSS
   await expect(newGroup).toHaveValue("");
   await newGroup.click();
   await expect(newGroup).toBeFocused();
-  await expect(newGroup).toHaveAttribute("placeholder", "");
+  await expect(newGroup).toHaveAttribute("placeholder", "输入或选择分组");
   const suggestions = page.getByRole("listbox", { name: "分组候选", exact: true });
   await expect(suggestions).toBeVisible();
   await expect(suggestions.getByRole("option")).toHaveCount(1);
@@ -92,101 +85,30 @@ test("custom groups can organize discovered SSH aliases without rewriting OpenSS
   expect(await sshCalls(page, "ssh_config_write")).toHaveLength(0);
 });
 
-test("the discovered alias saves a local proxy preference without editing OpenSSH", async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await installSshMock(page, true, [configHost]);
-  await page.goto("/");
-  await chooseHostRowAction(page, configHost.alias, "编辑主机");
-  const editor = page.getByRole("dialog", { name: "编辑主机", exact: true });
-  const proxy = editor.getByRole("combobox", { name: "SSH 路由", exact: true });
-  const sources = editor.getByRole("button", { name: "SSH 配置来源", exact: true });
-  const draftNote = editor.getByRole("textbox", { name: "备注", exact: true });
-  await draftNote.fill("保留的编辑草稿");
-  await expect(proxy).toContainText("沿用 SSH 配置");
-  await expect(editor).toContainText("直连和本地 SOCKS5 将覆盖 SSH 配置中的代理和跳板");
-  await expect(sources).toHaveAttribute("aria-haspopup", "dialog");
-  const editorPanel = page.locator(".sk-dialog-content").filter({ has: page.getByRole("heading", { name: "编辑主机", includeHidden: true }) });
-  const editorGeometry = () => editorPanel.evaluate(panel => [panel, panel.querySelector(".host-editor-proxy"),
-    panel.querySelector(".host-editor-actions"), panel.querySelector(".sk-dialog-footer")].map(element => element!.getBoundingClientRect().toJSON()));
-  const geometry = await editorGeometry();
-  await sources.press("Enter");
-  const sourceDialog = page.getByRole("dialog", { name: "SSH 配置来源", exact: true });
-  await expect(sourceDialog).toContainText("C:\\fixture-user\\.ssh\\config");
-  expect(await editorGeometry()).toEqual(geometry);
-  await sourceDialog.getByRole("button", { name: "打开配置文件", exact: true }).click();
-  expect(await sshCalls(page, "ssh_config_open_source")).toEqual([{ command: "ssh_config_open_source", args: { alias: configHost.alias, source: "C:\\fixture-user\\.ssh\\config" } }]);
-  await page.keyboard.press("Escape");
-  await expect(sourceDialog).toBeHidden();
-  await expect(sources).toBeFocused();
-  await expect(draftNote).toHaveValue("保留的编辑草稿");
-  expect(await editorGeometry()).toEqual(geometry);
-  await proxy.focus();
-  await page.keyboard.press("Space");
-  await page.getByRole("option", { name: "强制使用本地 7890", exact: true }).click();
-  await expect(proxy).toContainText("强制使用本地 7890");
-  await editor.getByRole("button", { name: "保存连接", exact: true }).click();
-  await expect(editor).toBeHidden();
-  expect(await sshCalls(page, "ssh_config_prepare")).toHaveLength(0);
-  expect(await sshCalls(page, "ssh_config_write")).toHaveLength(0);
-
-  await page.reload();
-  await chooseHostRowAction(page, configHost.alias, "编辑主机");
-  await expect(proxy).toContainText("强制使用本地 7890");
-  await editor.getByRole("button", { name: "取消", exact: true }).click();
-  await page.getByRole("button", { name: `打开 ${configHost.alias} 终端`, exact: true }).click();
-  await expect.poll(async () => (await sshCalls(page, "ssh_connect"))[0]?.args.host).toMatchObject({
-    sshAlias: configHost.alias, useLocalProxy: true,
-  });
+test("proxy editing preserves the source dialog draft and persists the actual config route",async({page})=>{
+  await installSshMock(page,true,[configHost]);await page.goto("/");await chooseHostRowAction(page,configHost.alias,"编辑主机");
+  const editor=page.getByRole("dialog",{name:"编辑主机",exact:true});
+  await editor.getByRole("textbox",{name:"备注",exact:true}).fill("保留的编辑草稿");
+  await editor.getByRole("button",{name:"SSH 配置来源",exact:true}).click();
+  const sources=page.getByRole("dialog",{name:"SSH 配置来源",exact:true});await expect(sources).toBeVisible();await page.keyboard.press("Escape");await expect(sources).toBeHidden();
+  await expect(editor.getByRole("textbox",{name:"备注",exact:true})).toHaveValue("保留的编辑草稿");
+  await editor.getByRole("combobox",{name:"连接路由",exact:true}).click();await page.getByRole("option",{name:"代理（ProxyCommand）",exact:true}).click();
+  await editor.getByRole("button",{name:"保存连接",exact:true}).click();await expect(editor).toBeHidden();
+  expect((await sshCalls(page,"ssh_config_write")).at(-1)?.args.edit.route).toMatchObject({mode:"proxy",command:'"C:/Program Files/Git/mingw64/bin/connect.exe" -S 127.0.0.1:7890 %h %p'});
+  await page.reload();await chooseHostRowAction(page,configHost.alias,"编辑主机");await expect(editor.getByRole("combobox",{name:"连接路由",exact:true})).toContainText("代理");
 });
 
-test("direct routing is previewed, saved and copied with the original alias", async ({ page }) => {
-  await installSshMock(page, true, [configHost]);
-  await page.goto("/");
-  await page.evaluate(() => {
-    const runtime = (window as any).__TAURI_INTERNALS__;
-    const previous = runtime.invoke;
-    runtime.invoke = async (command: string, args: any) => {
-      if (command === "ssh_config_preview_current") return true;
-      if (command === "ssh_resolve_config") {
-        (window as any).__routePreviewHost = args.host;
-        const { address, port, user } = args.host;
-        return { requestId: args.requestId, input: args.host.sshAlias, arguments: [], source: "managed-openssh-effective-config",
-          clientVersion: "OpenSSH fixture", resolvedAt: Date.now(), values: {
-            hostname: [address], port: [String(port)], user: [user], identityfile: ["mesh-key"],
-          }, overrides: { proxycommand: "none", proxyjump: "none" }, sources: [], warnings: [] };
-      }
-      return previous(command, args);
-    };
-  });
-  await chooseHostRowAction(page, configHost.alias, "编辑主机");
-  const editor = page.getByRole("dialog", { name: "编辑主机", exact: true });
-  const route = editor.getByRole("combobox", { name: "SSH 路由", exact: true });
-  await route.click();
-  await page.getByRole("option", { name: "直连", exact: true }).click();
-  await editor.getByRole("button", { name: "SSH 有效配置", exact: true }).click();
-  const preview = page.getByRole("dialog", { name: "SSH 有效配置", exact: true });
-  await preview.getByRole("button", { name: "执行配置解析", exact: true }).click();
-  await expect(preview.getByRole("region", { name: "SSH 连接路径", exact: true }).getByRole("listitem"))
-    .toHaveText(["本机", `${configHost.user}@${configHost.address}:${configHost.port}`]);
-  expect(await page.evaluate(() => (window as any).__routePreviewHost)).toMatchObject({ sshAlias: configHost.alias, sshRoute: "direct" });
-  await preview.getByRole("button", { name: "关闭", exact: true }).click();
-  await editor.getByRole("button", { name: "保存连接", exact: true }).click();
-  await expect(editor).toBeHidden();
-  expect(await sshCalls(page, "ssh_config_write")).toHaveLength(0);
-
-  await page.reload();
-  await chooseHostRowAction(page, configHost.alias, "编辑主机");
-  await expect(route).toHaveText("直连");
-  await editor.getByRole("button", { name: "取消", exact: true }).click();
-  await page.getByRole("button", { name: `打开 ${configHost.alias} 终端`, exact: true }).click();
-  await expect.poll(async () => (await sshCalls(page, "ssh_connect"))[0]?.args.host)
-    .toMatchObject({ sshAlias: configHost.alias, sshRoute: "direct" });
-  expect((await sshCalls(page, "ssh_connect"))[0]?.args.host).not.toHaveProperty("useLocalProxy");
-  await chooseTerminalAction(page, "连接信息");
-  const details = page.getByRole("dialog", { name: "连接信息", exact: true });
-  await expect(details.locator(".connection-command code")).toContainText(
-    `-o ProxyCommand=none -o ProxyJump=none -o ControlPath=none -- '${configHost.alias}'`,
-  );
+test("direct routing removes jump configuration and connects with the same standard alias",async({page})=>{
+  const jump={...configHost,alias:"jump-us",route:{mode:"direct" as const}};
+  await installSshMock(page,true,[{...configHost,route:{mode:"jump",chain:["jump-us"]}},jump]);await page.goto("/");
+  await chooseHostRowAction(page,configHost.alias,"编辑主机");const editor=page.getByRole("dialog",{name:"编辑主机",exact:true});
+  await editor.getByRole("combobox",{name:"连接路由",exact:true}).click();await page.getByRole("option",{name:"直连（Direct）",exact:true}).click();
+  await editor.getByRole("button",{name:"预览同步 Diff",exact:true}).click();await expect(editor).toContainText("fixture candidate");
+  await editor.getByRole("button",{name:"保存连接",exact:true}).click();await expect(editor).toBeHidden();
+  expect((await sshCalls(page,"ssh_config_write")).at(-1)?.args.edit.route).toEqual({mode:"direct"});
+  await page.getByRole("button",{name:`打开 ${configHost.alias} 终端`,exact:true}).click();
+  await expect.poll(async()=>(await sshCalls(page,"ssh_connect"))[0]?.args.host).toMatchObject({sshAlias:configHost.alias,useLocalProxy:false});
+  expect((await sshCalls(page,"ssh_connect"))[0]?.args.host.sshRoute).toBeUndefined();
 });
 
 test("new config hosts inherit untouched defaults and save explicit field overrides", async ({ page }) => {
@@ -214,7 +136,7 @@ test("new config hosts inherit untouched defaults and save explicit field overri
       await preview.getByRole("button", { name: "关闭", exact: true }).click();
       await expect(user).toHaveValue("specific-user");
     }
-    await expect(form.getByRole("combobox", { name: "SSH 路由", exact: true })).toContainText("沿用 SSH 配置");
+    await expect(form.getByRole("combobox", { name: "连接路由", exact: true })).toContainText("直连");
     await form.getByRole("button", { name: "保存连接", exact: true }).click();
     await expect(form).toBeHidden();
   }

@@ -3500,6 +3500,7 @@ dependencies = [
  "bytes",
  "cap-fs-ext",
  "cap-std",
+ "chrono",
  "hmac",
  "openssh-sftp-client-lowlevel",
  "openssh-sftp-protocol",

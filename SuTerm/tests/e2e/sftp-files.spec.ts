@@ -1339,7 +1339,7 @@ for (const theme of ["dark", "light"]) test(`full-height SFTP leaves the global 
   await expect(globalEntry).toBeEnabled();
   await emitSsh(page, id, { type: "prompt", id: "full-height-auth", text: "Password" });
   const auth = page.getByRole("dialog", { name: "工具 SSH 认证", exact: true });
-  await expect(auth).toBeFocused(); await expect(globalEntry).toBeDisabled();
+  await expect(auth.getByLabel("认证响应", { exact: true })).toBeFocused(); await expect(globalEntry).toBeDisabled();
   await expect.poll(hit).toEqual({ entry: false, overlay: true });
   await page.keyboard.press("Tab"); expect(await focusInside()).toBe(true);
   await auth.getByLabel("认证响应").fill("synthetic-response");
@@ -1370,7 +1370,7 @@ for (const theme of ["dark", "light"]) test("compact tree and file properties at
   expect(await fileRow(page, "目录").getAttribute("title")).toBeNull();
   expect(await sidebar.locator("[data-sftp-root]").getAttribute("title")).toBeNull();
   await sidebar.getByRole("button", { name: "文件设置", exact: true }).click();
-  await expect(page.getByRole("menu", { name: "文件设置" })).toHaveCSS("animation-name", "ui-overlay-in");
+  await expect(page.getByRole("menu", { name: "文件设置" })).toHaveCSS("animation-name", "sk-pop-in");
   await page.keyboard.press("Escape");
   const before = await geometry();
   await fileRow(page,name).click(); await fileAction(page,"属性");

@@ -48,6 +48,19 @@ const protocolBundle = await build({
 await writeFile(modulePath, protocolBundle.outputFiles[0].text);
 const protocol = await import(pathToFileURL(modulePath).href);
 const { createViewEncoder, NativeAuthentication, encodeNativeEventArgs, decodeNativeEventArgs } = protocol;
+
+test("jump routing and sync views serialize as registered primitives with narrow native capabilities", async () => {
+  const bundled = await build({stdin:{contents:`export {sshRouteEditorView} from ${JSON.stringify(join(project,"src/SshRouteEditor.tsx"))}; export {sshConfigSyncView} from ${JSON.stringify(join(project,"src/SshConfigSync.tsx"))};`,resolveDir:project,loader:"ts"},
+    bundle:true,platform:"node",format:"esm",write:false,plugins:[sukitPlugin],external:["react","react/*"],loader:{".css":"empty"}});
+  const file=join(output,"routing-views.mjs");await writeFile(file,bundled.outputFiles[0].text);
+  const views=await import(pathToFileURL(file).href);const encoder=createViewEncoder();let selected="";
+  const tree=views.sshRouteEditorView({route:{mode:"direct"},alias:"vps",configHosts:[{alias:"jump-us",address:"test",port:22,user:"user",route:{mode:"direct"}}],hosts:[],isJumpHost:false,jumpDisabled:false,references:[],disabled:false,
+    onChange:(value:{mode:string})=>{selected=value.mode;},onPoolChange:()=>{}});
+  const view=encoder.encodeView({tree});const encoded=JSON.stringify(view.tree);assert.match(encoded,/连接路由/u);assert.doesNotMatch(encoded,/SshRouteEditor/u);
+  const find=(value:any):any=>value?.type==="SelectField"&&value.props?.label==="连接路由"?value:Array.isArray(value)?value.map(find).find(Boolean):value&&typeof value==="object"?Object.values(value).map(find).find(Boolean):null;
+  const handler=find(view.tree).props.onValueChange.id;encoder.handlers.get(handler)("jump");assert.equal(selected,"jump");assert.throws(()=>encoder.handlers.get(handler)({mode:"jump"}));
+  assert.doesNotThrow(()=>encoder.encodeView({tree:views.sshConfigSyncView({hosts:[],configHosts:[],onEdit:()=>{},onCreate:()=>{}})}));
+});
 const ids = (value: unknown): string[] => {
   if (!value || typeof value !== "object") return [];
   if (Array.isArray(value)) return value.flatMap(ids);
@@ -2154,4 +2167,31 @@ test("real React windows start at their named surface and preserve deliberate fo
     assert.deepEqual(errors, []);
     await writeFile(join(output, "react-focus-result.json"), JSON.stringify({ scope: "Isolated Chromium with real React rendering, protocol and NativeWindowBridge; transport fixture, not native IPC or OS IME. Background hasFocus=false is an explicit guard contract, not OS activation evidence.", typed: first, selected, authPanelFocused, authLocalClears, busyEscapeProtected: true, lateAckRespectedActionFocus, mkdirPanelFocused, detailsFocused, backgroundHasFocusGuardContract: true, detailsKeyboardOperations: 2, closeFocusReopens, errors }, null, 2));
   } finally { await browser.close(); }
+});
+
+
+test("egress display flattens to primitives and routes only an owner callback", async () => {
+  const sharedProtocol = {name:"egress-owner-protocol",setup(b:import("esbuild").PluginBuild) {
+    b.onResolve({filter:/native-view-protocol$/}, () => ({path:pathToFileURL(modulePath).href,external:true}));
+  }};
+  const display = await build({entryPoints:[join(project,"src/SshEgressCheck.tsx")],bundle:true,platform:"node",format:"esm",write:false,
+    plugins:[sukitPlugin,sharedProtocol],external:["react","react/*"],loader:{".css":"empty"}});
+  const file = join(output,"egress-display.mjs"); await writeFile(file,display.outputFiles[0].text);
+  const {SshEgressCheck} = await import(pathToFileURL(file).href);
+  assert.equal(protocol.nativeViewComponents.SshEgressCheck, undefined);
+  let checks = 0;
+  const encoder = createViewEncoder();
+  const props = {busy:false,error:"",report:null,disabled:false,dirty:false,onCheck:()=>{checks++;}};
+  const view = encoder.encodeView({tree:SshEgressCheck(props)});
+  const find = (node:any):any => node?.type === "Button" && node.props?.children === "核验双端出口 IP" ? node
+    : Array.isArray(node) ? node.map(find).find(Boolean) : node && typeof node === "object" ? Object.values(node).map(find).find(Boolean) : null;
+  const id = find(view.tree).props.onClick.id;
+  encoder.handlers.get(id)(); assert.equal(checks,1);
+  assert.throws(()=>encoder.handlers.get(id)("untrusted payload"));
+  assert.doesNotMatch(JSON.stringify(view.tree), /SshEgressCheck/);
+  const report = {builtin:{ip:"203.0.113.9",elapsedMs:1,error:null},system:{ip:"203.0.113.9",elapsedMs:2,error:null},matches:true,command:"ufw allow from 203.0.113.9/32 to any port 22 proto tcp"};
+  assert.match(JSON.stringify(encoder.encodeView({tree:SshEgressCheck({...props,report})}).tree), /100% 一致/);
+  const busy = encoder.encodeView({tree:SshEgressCheck({...props,busy:true})});
+  assert.equal(find(busy.tree).props.onClick, null);
+  assert.equal(encoder.handlers.has(id), false);
 });

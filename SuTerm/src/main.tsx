@@ -5,6 +5,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import "@sukit/primitives/styles.css";
 import "./app.css";
+import "./ssh-routing.css";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing root element");

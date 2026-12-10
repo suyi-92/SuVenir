@@ -228,6 +228,7 @@ struct Transport {
     security_context_generation: AtomicU64,
     cached_security_context: Mutex<Option<(u64, String)>>,
     local_proxy: Option<crate::ssh_local_proxy::ProxyCommand>,
+    batch_probe: bool,
     direct_route: bool,
     runtime_bundle: Arc<ssh::engine::PinnedRuntimeBundle>,
 }
@@ -316,6 +317,7 @@ impl Transport {
         }).map_err(|_| "SSH 认证提示状态不可用".into())
     }
     fn password_prompt(&self, attempt: u32, text: String) -> Result<(), String> {
+        if self.batch_probe {return Err("只读核验需要已准备好的非交互认证".into());}
         let mut prompt = self.wait_prompt_slot()?;
         if !self.alive.load(Ordering::Acquire) { return Ok(()); }
         let mut auth = self.password_auth.lock().map_err(|_| "SSH 密码认证状态不可用")?;
@@ -835,7 +837,7 @@ fn spawn_transport(host: &SshHost, identity: Option<&std::path::Path>, connectio
     let transport = Arc::new(Transport {
         id: epoch[..24].into(), epoch, capability, source_capability, source_state: Mutex::new(SourceState::default()), target, endpoint,
         process: Mutex::new(Some(process)), pid, controller: Mutex::new(Controller { writer: Some(controller.reader().map_err(|e| e.to_string())?), sequence: 0 }),
-        users: Mutex::new(HashMap::new()), prompt: Mutex::new(None), prompt_ready: Condvar::new(), password_auth: Mutex::new(PasswordAuth::default()), alive: AtomicBool::new(true), closing: AtomicBool::new(false), connected: AtomicBool::new(false), authenticated: AtomicBool::new(false), suspect_since: Mutex::new(None), next_channel: AtomicU32::new(1), diagnostics: Mutex::new(Vec::new()), effective_config: Mutex::new(Default::default()), proxy_configs: Mutex::new(Vec::new()), security_context_generation: AtomicU64::new(0), cached_security_context: Mutex::new(None), security_sources: Mutex::new(Vec::new()), scoped_revision, local_proxy, direct_route: host.direct_route(), runtime_bundle,
+        users: Mutex::new(HashMap::new()), prompt: Mutex::new(None), prompt_ready: Condvar::new(), password_auth: Mutex::new(PasswordAuth::default()), alive: AtomicBool::new(true), closing: AtomicBool::new(false), connected: AtomicBool::new(false), authenticated: AtomicBool::new(false), suspect_since: Mutex::new(None), next_channel: AtomicU32::new(1), diagnostics: Mutex::new(Vec::new()), effective_config: Mutex::new(Default::default()), proxy_configs: Mutex::new(Vec::new()), security_context_generation: AtomicU64::new(0), cached_security_context: Mutex::new(None), security_sources: Mutex::new(Vec::new()), scoped_revision, local_proxy, batch_probe:host.batch_probe, direct_route: host.direct_route(), runtime_bundle,
     });
     let mut startup = TransportStartup(Some(transport.clone()));
     fn append_diagnostic(diagnostics: &Mutex<Vec<u8>>, error: &str) {
@@ -1060,6 +1062,9 @@ fn serve_prompt(mut stream: TcpStream, transport: &Arc<Transport>, token: &str) 
     if BufReader::new(&mut stream).take(65536).read_line(&mut text).is_err() || !text.ends_with('\n') { return; }
     let Ok(request) = serde_json::from_str::<AskpassRequest>(&text) else { return; };
     if request.token != token || request.prompt.len() > 32768 { return; }
+    if transport.batch_probe {
+        let _=serde_json::to_writer(&mut stream,&AskpassResponse{response:"no"});let _=stream.write_all(b"\n");return;
+    }
     let Ok(id) = crate::tool_jobs::process::capability() else { return; };
     let Ok(mut prompt) = transport.wait_prompt_slot() else { return; };
     if !transport.alive.load(Ordering::Acquire) { return; }

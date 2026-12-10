@@ -217,6 +217,7 @@ pub fn run() {
             ssh::ssh_config_snapshot,
             ssh::ssh_config_write,
             ssh::ssh_config_prepare,
+            ssh::egress::ssh_egress_check,
             ssh::ssh_config_open_source,
             ssh::known_hosts::ssh_known_hosts_preview,
             ssh::known_hosts::ssh_known_hosts_forget,

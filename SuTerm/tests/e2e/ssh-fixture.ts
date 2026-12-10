@@ -93,7 +93,8 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
               const next = {...previous,alias:edit.alias,address:edit.address,
                 port:edit.inheritPort ? controls.configDefaults.port : edit.port,
                 user:edit.inheritUser ? controls.configDefaults.user : edit.user,
-                localProxyConfigured:edit.writeConfigProxy ?? previous?.localProxyConfigured,
+                route:edit.route ?? previous?.route,
+                localProxyConfigured:edit.route ? edit.route.mode === "proxy" : edit.writeConfigProxy ?? previous?.localProxyConfigured,
                 localIdentities:keys,identityFile:keys[0] ?? controls.configDefaults.identityFile};
               if (index >= 0) controls.configHosts[index] = next; else controls.configHosts.push(next);
             }
@@ -101,7 +102,7 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
               const candidate=configSnapshot();
               const target = candidate.hosts.find(host => host.alias === edit.alias);
               controls.configHosts=original;
-              return {path:fixturePath,diff:"fixture candidate",digest:candidate.revision,
+              return {path:fixturePath,diff:`fixture candidate\n+Host ${edit.alias}\n+    HostName ${edit.address}\n${edit.route?.mode === "jump" ? "+    ProxyJump "+edit.route.chain.join(",") : edit.route?.mode === "proxy" ? "+    ProxyCommand "+edit.route.command : ""}`,digest:candidate.revision,
                 target: !edit.remove && target ? { user: target.user, port: target.port } : undefined};
             }
             sessionStorage.setItem(fixtureKey, JSON.stringify(controls.configHosts));

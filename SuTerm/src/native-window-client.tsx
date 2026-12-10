@@ -19,6 +19,8 @@ import "./tool-connection-check.css";
 import "./shell-commands.css";
 import "./extension-catalog.css";
 import "./scrollbars.css";
+// main.tsx loads primitive styles and app.css before this lazy client.
+import "./ssh-routing.css";
 
 export interface NativeWindowSession { ownerEpoch: number; clientEpoch: number; windowId: string }
 export interface NativeWindowView {

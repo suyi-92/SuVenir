@@ -75,6 +75,7 @@ function sameHost(left: Host, right: Host): boolean {
     && leftTags.length === rightTags.length && leftTags.every((tag, index) => tag === rightTags[index])
     && (left.auth ?? "default") === (right.auth ?? "default")
     && (left.keyPath ?? "") === (right.keyPath ?? "")
+    && left.isJumpHost === right.isJumpHost && left.jumpDisabled === right.jumpDisabled && left.routeManaged === right.routeManaged
     && sshRoute(left) === sshRoute(right)
     && Boolean(left.removed) === Boolean(right.removed)
     && Boolean(left.configLinked) === Boolean(right.configLinked)

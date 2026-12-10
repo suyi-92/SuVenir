@@ -52,6 +52,7 @@ async function installNativeModalFixture(page: Page) {
     }
     runtime.__nativeModalTest = {
       hasView: (kind: string) => views.has(kind),
+      hostFrame: () => views.get("host"),
       hostFormAutocomplete() {
         const form = views.get("host")?.view.tree;
         return form?.type === "form" && form.props.id === "host-form" ? form.props.autoComplete : null;
@@ -80,6 +81,50 @@ async function installNativeModalFixture(page: Page) {
     };
   });
 }
+
+test("overflowing native host form has only the body scrollbar, with no root document overflow", async ({page, context}) => {
+  await installSshMock(page, true, [{alias:"native-layout", address:"192.0.2.10", port:22, user:"root"}]);
+  await installNativeModalFixture(page); await page.goto("/");
+  await page.getByRole("button", {name:"编辑 native-layout", exact:true}).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__nativeModalTest.hasView("host"))).toBe(true);
+  const frame = await page.evaluate(() => (window as any).__nativeModalTest.hostFrame());
+  const child = await context.newPage();
+  await child.setViewportSize({width:640, height:460});
+  await child.route("**/native-host-fixture", route => route.fulfill({contentType:"text/html", body:'<!doctype html><html><head></head><body><div id="root"></div></body></html>'}));
+  await child.goto("/native-host-fixture");
+  await child.evaluate(async view => {
+    const refreshPath="/@react-refresh";
+    const refresh=await import(refreshPath); refresh.default.injectIntoGlobalHook(window);
+    (window as any).$RefreshReg$=()=>{}; (window as any).$RefreshSig$=()=> (type: unknown)=>type;
+    (window as any).__vite_plugin_react_preamble_installed__=true;
+    const modulePath="/tests/e2e/native-host-harness.tsx";
+    const {mountNativeHost}=await import(modulePath); mountNativeHost(view);
+  }, frame.view);
+  await expect(child.locator(".native-window-body #host-form")).toBeVisible();
+  await expect(child.locator(".native-window-client")).toHaveCSS("position", "relative");
+  await expect(child.locator(".native-window-body")).toHaveCSS("position", "relative");
+  expect(await child.locator(".native-window-body").evaluate(e => e.scrollHeight > e.clientHeight)).toBe(true);
+  expect(await child.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight)).toBe(true);
+  await child.locator(".native-window-body").evaluate(e => {e.scrollTop=e.scrollHeight;});
+  expect(await child.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight && window.scrollY===0)).toBe(true);
+  expect(await page.evaluate(() => (window as any).__nativeModalTest.press("host", "预览同步 Diff"))).toBeNull();
+  await expect.poll(() => page.evaluate(() => JSON.stringify((window as any).__nativeModalTest.hostFrame()).includes("同步 Diff 预览"))).toBe(true);
+  const previewFrame=await page.evaluate(() => (window as any).__nativeModalTest.hostFrame());
+  await child.evaluate(async view => {
+    const modulePath="/tests/e2e/native-host-harness.tsx";
+    const {mountNativeHost}=await import(modulePath);mountNativeHost(view);
+  }, previewFrame.view);
+  const preview=child.getByRole("region",{name:"同步 Diff 预览",exact:true});await expect(preview).toBeVisible();
+  await expect(child.getByRole("textbox",{name:"主机地址",exact:true})).toBeEnabled();
+  await expect(child.getByRole("combobox",{name:"连接路由",exact:true})).toBeEnabled();
+  await preview.scrollIntoViewIfNeeded();
+  const buttonBox=(await child.getByRole("button",{name:"预览同步 Diff",exact:true}).boundingBox())!,previewBox=(await preview.boundingBox())!;
+  expect(previewBox.y-buttonBox.y-buttonBox.height).toBeGreaterThanOrEqual(0);
+  expect(previewBox.y-buttonBox.y-buttonBox.height).toBeLessThan(24);
+  expect(await child.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight)).toBe(true);
+  await child.screenshot({path:".local/jump-hosts/native-editor-refactor.png", animations:"disabled"});
+  await child.close();
+});
 
 test("backup opens on the main page only after the native settings window hides", async ({ page }) => {
   await installSshMock(page);

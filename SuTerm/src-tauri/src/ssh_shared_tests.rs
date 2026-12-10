@@ -105,7 +105,7 @@ fn security_context_cache_matches_uncached_digest_and_invalidates_on_every_mutat
         proxy_configs: Mutex::default(),
         security_context_generation: AtomicU64::new(0),
         cached_security_context: Mutex::new(None),
-        local_proxy: None,
+        local_proxy: None, batch_probe:false,
         direct_route: false,
         runtime_bundle,
     };
@@ -243,7 +243,7 @@ fn expire_suspect_transport_rechecks_live_suspect_state_before_stopping() {
         proxy_configs: Mutex::default(),
         security_context_generation: AtomicU64::new(0),
         cached_security_context: Mutex::new(None),
-        local_proxy: None,
+        local_proxy: None, batch_probe:false,
         direct_route: false,
         runtime_bundle,
     });
