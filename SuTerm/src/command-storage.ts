@@ -485,7 +485,12 @@ export class CommandRepositoryStore {
     this.notify();
     return true;
   }
-  reload() { this.snapshot = readCommandStorage(this.access); this.notify(); }
+  reload() {
+    this.snapshot = readCommandStorage(this.access);
+    this.sortOrder = this.readSortOrder();
+    this.previewBeforeFill = this.readPreviewBeforeFill();
+    this.notify();
+  }
   async save(commands: SavedCommand[], sourceRaw: string | null, nextSortOrder?: CommandSortOrder) {
     const result = await saveCommands(commands, sourceRaw, this.access);
     if (result.ok) {

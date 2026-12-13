@@ -130,7 +130,7 @@ struct PreviewTarget {
     port: u16,
 }
 
-pub(super) fn display_path(path: &Path) -> String {
+pub(crate) fn display_path(path: &Path) -> String {
     let source = path.to_string_lossy();
     #[cfg(windows)]
     let source = source.replace('/', r"\");
@@ -706,7 +706,7 @@ pub(in crate::ssh) fn replace_existing(
 }
 
 #[cfg(windows)]
-fn replace(file: tempfile::NamedTempFile, path: &Path, exists: bool) -> std::io::Result<()> {
+pub(crate) fn replace(file: tempfile::NamedTempFile, path: &Path, exists: bool) -> std::io::Result<()> {
     if exists {
         replace_existing(file, path, None)
     } else {
@@ -717,7 +717,7 @@ fn replace(file: tempfile::NamedTempFile, path: &Path, exists: bool) -> std::io:
 }
 
 #[cfg(not(windows))]
-pub(in crate::ssh) fn replace(
+pub(crate) fn replace(
     file: tempfile::NamedTempFile,
     path: &Path,
     exists: bool,

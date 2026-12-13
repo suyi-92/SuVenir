@@ -215,6 +215,22 @@ export class TerminalWorkflow {
     await this.persist(rules);
   }
   async removeRule(id: string) { this.ruleSecrets.delete(id); await this.persist(this.snapshot.rules.filter(rule => rule.id !== id)); }
+  reload() {
+    let rules: TriggerRule[] = [], storageError = "";
+    try {
+      const raw = localStorage.getItem(rulesKey);
+      if (raw !== null) {
+        if (raw.length > 1024 * 1024) throw new Error("触发规则存档超过1MiB");
+        const document = JSON.parse(raw);
+        if (document.version !== 1 || !Array.isArray(document.rules) || document.rules.length > 100) throw new Error("触发规则存档格式无效");
+        document.rules.forEach(validateTriggerRule);
+        rules = document.rules;
+      }
+    } catch (error) { storageError = `触发规则存档无法读取，原文已保留。${String(error)}`; }
+    this.ruleSecrets.clear();
+    this.update({ rules, storageError });
+    this.resetMatchBaseline();
+  }
   private async persist(rules: TriggerRule[]) {
     if (!navigator.locks) throw new Error("当前环境无法取得触发规则保存锁。");
     await navigator.locks.request(rulesKey, () => {

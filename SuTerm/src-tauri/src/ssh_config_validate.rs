@@ -6,12 +6,12 @@ use std::time::{Duration, Instant};
 
 // Windows files inherit the user directory's default ACL. Unix remains private.
 #[cfg(windows)]
-pub(super) fn protect(_path: &Path) -> Result<(), String> {
+pub(crate) fn protect(_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
 #[cfg(not(windows))]
-pub(super) fn protect(path: &Path) -> Result<(), String> {
+pub(crate) fn protect(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(
         path,

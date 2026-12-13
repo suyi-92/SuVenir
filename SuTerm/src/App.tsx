@@ -27,6 +27,7 @@ import {
   SettingRow,
   TextArea,
   TextField,
+  THEME_PRESETS,
   ThemePicker,
   ThemeProvider,
   ToastProvider,
@@ -34,6 +35,7 @@ import {
   useTheme,
   useToast,
   type DialogHandle,
+  type ThemePreset,
 } from "@sukit/primitives";
 import {
   Server,
@@ -48,7 +50,9 @@ import { TerminalWorkflow } from "./terminal-workflow";
 import { useTerminalWorkflowView, type WorkflowPage } from "./TerminalWorkflow";
 import { TerminalActionMenu } from "./TerminalActionMenu";
 import { CommandInput, stripClipboardFence, editablePasteLimit } from "./CommandInput";
-import { TerminalRecordingManager } from "./terminal-recording";
+import { nativeRecordingBackend, TerminalRecordingManager } from "./terminal-recording";
+import type { BackupTabPage } from "./ConfigBackup";
+import type { AppRestoreResult } from "./full-backup";
 import { SettingsCenter } from "./SettingsCenter";
 import { useSavedSshPasswordsView } from "./SavedSshPasswords";
 import { isTerminalEnhancementConnectionCurrent,
@@ -442,6 +446,7 @@ function Workbench() {
   const [hostDialog, setHostDialog] = useState(false);
   const [hostDialogIntent, setHostDialogIntent] = useState(0);
   const [configBackupEntry, setConfigBackupEntry] = useState<HTMLElement | null>(null);
+  const [configBackupPage, setConfigBackupPage] = useState<BackupTabPage>("export");
   const [configBackupIntent, setConfigBackupIntent] = useState(0);
   const [remoteDesktop, setRemoteDesktop] = useState<{ host: string; intent: number } | null>(null);
   const [extensionCatalogOpen, setExtensionCatalogOpen] = useState(false);
@@ -633,11 +638,56 @@ function Workbench() {
     setTerminalSettingsOpen(false);
     return true;
   }
-  async function openBackupFromSettings() {
+  async function openBackupFromSettings(initialPage: BackupTabPage = "export") {
     const closed = nativeWindows.desktop ? await nativeWindows.close("terminal-settings") : closeSettings();
     if (closed && !nativeWindows.isBlocked("terminal-settings")) {
+      setConfigBackupPage(initialPage);
       setConfigBackupEntry(settingsTrigger.current);
       setConfigBackupIntent(n => n + 1);
+    }
+  }
+  async function getFullBackupRecordingSettings() {
+    if (!desktop) return undefined;
+    try {
+      const policy = await nativeRecordingBackend.settings();
+      return policy.status === "ready" ? policy.settings : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  async function handleFullBackupRestored(result: AppRestoreResult) {
+    setHostStorage(result.hostStorage);
+    const ws = result.workspaceStorage;
+    if (ws.status === "ready") {
+      const preserveFonts = ws.document.terminalSettings.fontSize === terminalSettings.fontSize;
+      setTerminalSettings(ws.document.terminalSettings);
+      setRecentHostIds(ws.document.recentHostIds);
+      sessionManager.applySettings(ws.document.terminalSettings, preserveFonts);
+      workspaceStorage.reset(ws);
+    }
+    if (result.appliedSidebar !== undefined) {
+      setSidebar(result.appliedSidebar);
+    }
+    if (result.appliedTheme) {
+      const presetValid = THEME_PRESETS.some(item => item.id === result.appliedTheme?.preset);
+      if (presetValid) setThemePreset(result.appliedTheme.preset as ThemePreset);
+      setTheme(result.appliedTheme.mode);
+    }
+    commandRepository.reload();
+    terminalWorkflow.reload();
+    sessionManager.history.reload();
+    if (desktop && result.recordingSettingsToApply) {
+      try {
+        const currentPolicy = await nativeRecordingBackend.settings();
+        await nativeRecordingBackend.saveSettings(result.recordingSettingsToApply, currentPolicy.raw);
+      } catch {
+        // Keep the rest of the restore completed even if recording store is currently locked.
+      }
+      await recordingManager.refreshPolicy();
+    }
+    window.dispatchEvent(new StorageEvent("storage", { key: null }));
+    if (desktop) {
+      await scanSshEnvironment();
     }
   }
   function closeConfigBackup() {
@@ -2892,6 +2942,13 @@ function Workbench() {
       onSelect: () => { setConfigPreviewHost(active?.source === "saved-ssh" ? active.host : null); setConfigPreviewOrigin("check"); setConfigPreviewOpen(true); setConfigPreviewIntent(n => n + 1); } },
     { id: "workbench-backup", label: "连接备份与迁移", onSelect: () => {
       const entry = document.activeElement;
+      setConfigBackupPage("export");
+      setConfigBackupEntry(entry instanceof HTMLElement && entry !== document.body ? entry : commandTrigger.current);
+      setConfigBackupIntent(n => n + 1);
+    } },
+    { id: "workbench-full-backup", label: "全量备份与恢复", keywords: "完全备份 整机迁移 新电脑 SSH config known_hosts", onSelect: () => {
+      const entry = document.activeElement;
+      setConfigBackupPage("full-export");
       setConfigBackupEntry(entry instanceof HTMLElement && entry !== document.body ? entry : commandTrigger.current);
       setConfigBackupIntent(n => n + 1);
     } },
@@ -3290,7 +3347,16 @@ function Workbench() {
         </div>
       </div>
       <Suspense fallback={null}>
-        {configBackupEntry && <ConfigBackup open activationKey={configBackupIntent} onOpenChange={open => { if (!open) closeConfigBackup(); }} onRestored={setHostStorage} />}
+        {configBackupEntry && <ConfigBackup
+          open
+          initialPage={configBackupPage}
+          activationKey={configBackupIntent}
+          onOpenChange={open => { if (!open) closeConfigBackup(); }}
+          onRestored={setHostStorage}
+          beforeFullRestore={async () => { await workspaceStorage.flush(); }}
+          getRecordingSettings={getFullBackupRecordingSettings}
+          onFullRestored={handleFullBackupRestored}
+        />}
         {remoteDesktop && <RemoteDesktop initialHost={remoteDesktop.host} activationKey={remoteDesktop.intent} onClose={() => setRemoteDesktop(null)} />}
         {extensionCatalogOpen && <ExtensionCatalog repository={commandRepository} activationKey={extensionCatalogIntent} onClose={() => setExtensionCatalogOpen(false)}
           onOpenCommands={() => { setExtensionCatalogOpen(false); openCommandLibrary(); }} />}
@@ -3788,7 +3854,10 @@ function Workbench() {
           {savedSshPasswordsView}
           <div className="setting-actions settings-ssh-actions">
             <span data-setting-item="connection-backup" tabIndex={-1}>
-              <Button variant="secondary" aria-haspopup="dialog" onClick={openBackupFromSettings} disabled={settingsBusy}>连接备份与迁移</Button>
+              <Button variant="secondary" aria-haspopup="dialog" onClick={() => void openBackupFromSettings("export")} disabled={settingsBusy}>连接备份与迁移</Button>
+            </span>
+            <span data-setting-item="full-backup" tabIndex={-1}>
+              <Button variant="secondary" aria-haspopup="dialog" onClick={() => void openBackupFromSettings("full-export")} disabled={settingsBusy}>全量备份与恢复</Button>
             </span>
           </div>
           </div>

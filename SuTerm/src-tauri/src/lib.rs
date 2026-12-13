@@ -2,6 +2,7 @@ mod port_forward;
 mod ssh;
 mod startup;
 mod config_webdav;
+mod full_backup;
 mod sftp_protocol;
 mod sftp_files;
 mod sftp_drop;
@@ -177,6 +178,11 @@ pub fn run() {
             startup::workbench_titlebar_bounds,
             config_webdav::config_webdav_fetch,
             config_webdav::config_webdav_publish,
+            full_backup::full_backup_collect_ssh,
+            full_backup::full_backup_preview_ssh,
+            full_backup::full_backup_apply_ssh,
+            full_backup::full_backup_save_file,
+            full_backup::full_backup_pick_file,
             terminal_clipboard::terminal_read_clipboard,
             terminal_clipboard::terminal_write_clipboard,
             terminal_links::open_terminal_link,

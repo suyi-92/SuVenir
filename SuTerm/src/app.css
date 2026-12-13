@@ -167,6 +167,59 @@ body:has(.workbench) {
 .config-backup-tabs [role="tabpanel"] {
   min-height: 224px;
 }
+.full-backup-scope,
+.full-backup-section {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--sk-border-subtle);
+  border-radius: var(--sk-radius-md);
+  background: var(--sk-bg-subtle);
+}
+.full-backup-section-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sk-fg);
+}
+.full-backup-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 12.5px;
+  color: var(--sk-fg-secondary);
+}
+.full-backup-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--sk-fg-secondary);
+}
+.full-backup-file-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  list-style: none;
+  margin-left: -18px;
+}
+.full-backup-file-path {
+  font-family: var(--sk-font-mono);
+  font-size: 12px;
+  color: var(--sk-fg);
+}
+.full-backup-file-detail {
+  font-size: 12px;
+  color: var(--sk-fg-muted);
+}
+.full-backup-preview {
+  max-height: 62vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
 .help-license-details {
   margin-block: 12px;
   border: 1px solid var(--sk-border);

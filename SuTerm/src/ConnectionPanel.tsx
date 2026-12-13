@@ -178,6 +178,13 @@ export const ConnectionPanel = memo(function ConnectionPanel({
 }: ConnectionPanelProps) {
   const [groupOpen, setGroupOpen] = useState(false);
   const [sortOrder, setSortOrder] = useState(readHostSortOrder);
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === null || event.key === hostSortPreferenceKey) setSortOrder(readHostSortOrder());
+    };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
   const [submittedQuery, setSubmittedQuery] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(noCollapsedGroups);
   const [filteredCollapse, setFilteredCollapse] = useState<{ key: string; collapsed: ReadonlySet<string> }>();

@@ -1,20 +1,20 @@
 use serde::Serialize;
 
 #[path = "ssh_config_edit.rs"]
-pub(super) mod edit;
+pub(crate) mod edit;
 #[path = "ssh_config_route.rs"]
 pub(crate) mod route;
 #[path = "ssh_config_validate.rs"]
-pub(super) mod validate;
+pub(crate) mod validate;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-const MAX_CONFIG_BYTES: usize = 2 * 1024 * 1024;
-const MAX_CONFIG_FILES: usize = 128;
-const MAX_INCLUDE_DEPTH: usize = 16;
+pub(crate) const MAX_CONFIG_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_CONFIG_FILES: usize = 128;
+pub(crate) const MAX_INCLUDE_DEPTH: usize = 16;
 const MAX_HOSTS: usize = 2048;
 
 #[derive(Serialize)]
@@ -360,7 +360,7 @@ impl ConfigReader<'_> {
     }
 }
 
-fn explicit_alias(alias: &str) -> bool {
+pub(crate) fn explicit_alias(alias: &str) -> bool {
     !alias.is_empty()
         && !alias.starts_with(['-', '!'])
         && !alias.contains(['*', '?', '/', '\\', '@'])
@@ -369,7 +369,7 @@ fn explicit_alias(alias: &str) -> bool {
             .any(|character| character.is_control() || character.is_whitespace())
 }
 
-fn split_keyword(line: &str) -> Result<(String, &str), ()> {
+pub(crate) fn split_keyword(line: &str) -> Result<(String, &str), ()> {
     let Some(separator) = line.find([' ', '\t', '\r', '\n', '=', '"']) else {
         return Ok((line.to_ascii_lowercase(), ""));
     };
@@ -392,7 +392,7 @@ fn split_keyword(line: &str) -> Result<(String, &str), ()> {
     Ok((line[..separator].to_ascii_lowercase(), arguments))
 }
 
-fn split_arguments(text: &str) -> Result<Vec<String>, ()> {
+pub(crate) fn split_arguments(text: &str) -> Result<Vec<String>, ()> {
     let mut arguments = Vec::new();
     let mut current = String::new();
     let mut argument_started = false;
@@ -555,7 +555,7 @@ fn bracket_atom(pattern: &[char], start: usize, value: char) -> Option<usize> {
     (value == '[').then_some(start + 1)
 }
 
-fn include_paths(
+pub(crate) fn include_paths(
     pattern: &str,
     home: &Path,
     ssh_directory: &Path,
@@ -1057,7 +1057,7 @@ fn read_candidate(
     }
 }
 
-pub(super) fn discover(home: Option<&Path>) -> ConfigDiscovery {
+pub(crate) fn discover(home: Option<&Path>) -> ConfigDiscovery {
     discover_targets(home, &[])
 }
 
@@ -1122,7 +1122,7 @@ pub(super) fn discover_targets(home: Option<&Path>, targets: &[String]) -> Confi
     )
 }
 
-fn user_and_system() -> (String, Option<PathBuf>) {
+pub(crate) fn user_and_system() -> (String, Option<PathBuf>) {
     let default_user = std::env::var("USERNAME")
         .ok()
         .filter(|name| !name.trim().is_empty())
