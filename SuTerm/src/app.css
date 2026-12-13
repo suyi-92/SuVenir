@@ -160,65 +160,212 @@ body:has(.workbench) {
   gap: 8px;
   margin-top: 12px;
 }
+.setting-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.config-backup-preview {
+  height: min(540px, calc(100dvh - 48px));
+}
+.config-backup-footer {
+  width: 100%;
+  justify-content: space-between;
+}
+.config-backup-footer,
+.config-backup-footer .setting-actions {
+  gap: 10px;
+}
+.config-backup-confirm {
+  margin-inline-start: auto;
+}
 .config-backup-tabs {
-  display: grid;
+  height: 100%;
+  min-height: 18rem;
+  font-size: var(--sk-text-sm);
+  overflow-wrap: anywhere;
+}
+.config-backup-feedback {
+  margin-block-start: var(--sk-space-3);
+  overflow: auto;
+}
+.config-backup-panel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding-inline-end: var(--sk-space-3);
+}
+.config-backup-tabs .host-form {
+  min-width: 0;
   gap: 12px;
 }
-.config-backup-tabs [role="tabpanel"] {
-  min-height: 224px;
+.config-backup-tabs input[type="file"]::file-selector-button {
+  margin-inline-end: 8px;
+  border: 0;
+  border-radius: var(--sk-radius-xs);
+  background: var(--sk-bg-subtle);
+  color: var(--sk-fg);
+  font: inherit;
+  cursor: pointer;
+}
+.config-backup-tabs input[type="file"]::file-selector-button:hover {
+  background: var(--sk-bg-hover);
 }
 .full-backup-scope,
 .full-backup-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border: 1px solid var(--sk-border-subtle);
-  border-radius: var(--sk-radius-md);
-  background: var(--sk-bg-subtle);
+  border-radius: var(--sk-radius-lg);
+  background: color-mix(in srgb, var(--sk-bg-subtle) 42%, var(--sk-bg-surface));
+  line-height: 1.55;
+  color: var(--sk-fg-secondary);
 }
+.full-backup-scope p,
+.full-backup-section p,
 .full-backup-section-title {
   margin: 0;
-  font-size: 13px;
+}
+.full-backup-section-title {
+  font-size: var(--sk-text-sm);
   font-weight: 600;
   color: var(--sk-fg);
+}
+.full-backup-scope code,
+.full-backup-list code {
+  padding: 1px 4px;
+  border: 1px solid var(--sk-border-subtle);
+  border-radius: var(--sk-radius-xs);
+  background: var(--sk-bg-inset);
+  color: var(--sk-fg-secondary);
+  font: var(--sk-text-xs)/1.5 var(--sk-font-mono);
+  overflow-wrap: anywhere;
 }
 .full-backup-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 16px;
-  font-size: 12.5px;
+  gap: 6px 18px;
+  margin: 0;
+  padding: 2px 0 10px;
+  border-bottom: 1px solid var(--sk-border-subtle);
+  font-size: var(--sk-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+.full-backup-meta > div {
+  display: flex;
+  min-width: 0;
+  gap: 6px;
+  align-items: baseline;
+}
+.full-backup-meta > div:first-child { flex: 1 1 160px; }
+.full-backup-meta dt { flex: none; color: var(--sk-fg-muted); }
+.full-backup-meta dd {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sk-fg);
+}
+.full-backup-modes,
+.webdav-preview,
+.webdav-credentials {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.webdav-card {
+  display: flex;
+  flex-direction: column;
+}
+.webdav-card .setting-actions {
+  margin-block-start: auto;
+  padding-block-start: 4px;
+}
+.full-backup-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  font-size: var(--sk-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+.full-backup-stats > div {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-content: start;
+  align-items: baseline;
+  column-gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--sk-border-subtle);
+  border-radius: var(--sk-radius-sm);
+  background: var(--sk-bg-surface);
+}
+.full-backup-stats dd { margin: 0; }
+.full-backup-stats dd + dd {
+  grid-column: 1 / -1;
   color: var(--sk-fg-secondary);
 }
+.full-backup-stats strong {
+  font-size: var(--sk-text-lg);
+  color: var(--sk-accent-fg);
+}
+.full-backup-stats [data-empty] { color: var(--sk-fg-muted); background: transparent; }
+.full-backup-stats [data-empty] strong { color: inherit; font-weight: 500; }
+.full-backup-preferences {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  justify-content: space-between;
+  font-size: var(--sk-text-xs);
+}
+.full-backup-preferences strong { color: var(--sk-fg); }
 .full-backup-list {
   margin: 0;
   padding-left: 18px;
   display: grid;
-  gap: 4px;
-  font-size: 12.5px;
-  line-height: 1.5;
+  gap: 6px;
+  font-size: var(--sk-text-xs);
+  line-height: 1.65;
   color: var(--sk-fg-secondary);
 }
-.full-backup-file-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
+.full-backup-list strong { color: var(--sk-fg); }
+.full-backup-file-list,
+.backup-host-list {
+  margin: 0;
+  padding: 0;
   list-style: none;
-  margin-left: -18px;
+  font-size: var(--sk-text-xs);
 }
+.full-backup-file-row,
+.backup-host-list li {
+  padding-block: 7px;
+  overflow-wrap: anywhere;
+}
+.full-backup-file-row + .full-backup-file-row,
+.backup-host-list li + li { border-top: 1px solid var(--sk-border-subtle); }
+.full-backup-file-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) minmax(0, 1.3fr);
+  align-items: center;
+  column-gap: 10px;
+}
+.full-backup-file-row > :first-child { justify-self: start; }
 .full-backup-file-path {
   font-family: var(--sk-font-mono);
-  font-size: 12px;
   color: var(--sk-fg);
 }
 .full-backup-file-detail {
-  font-size: 12px;
-  color: var(--sk-fg-muted);
+  text-align: right;
+  color: var(--sk-fg-secondary);
 }
-.full-backup-preview {
-  max-height: 62vh;
-  overflow-y: auto;
-  padding-right: 2px;
+@media (max-width: 640px) {
+  .full-backup-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .full-backup-modes, .webdav-preview, .webdav-credentials { grid-template-columns: minmax(0, 1fr); }
 }
 .help-license-details {
   margin-block: 12px;
@@ -1384,7 +1531,7 @@ body:has(.workbench) {
 .host-details dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
 .host-editor-support-content { display: grid; gap: 14px; }
 .host-editor-support-content .ssh-hint { margin: 6px 0 10px; color: var(--sk-fg-muted); font-size: 12px; }
-.host-editor-support-content .setting-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.host-editor-support-content .setting-actions { margin-top: 10px; }
 
 /* An explicitly visited sidebar remains usable beside a modeless browser window. */
 .workbench-body:has(.activity-bar [aria-controls="connection-panel"]:focus) .connection-browser,

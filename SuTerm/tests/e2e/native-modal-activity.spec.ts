@@ -135,7 +135,7 @@ test("backup opens on the main page only after the native settings window hides"
   await settings.click();
   await expect.poll(() => page.evaluate(() => (window as any).__nativeModalTest.hasView("terminal-settings"))).toBe(true);
   await page.evaluate(() => (window as any).__nativeModalTest.pauseSettingsHide());
-  const selecting = page.evaluate(() => (window as any).__nativeModalTest.press("terminal-settings", "连接备份与迁移"));
+  const selecting = page.evaluate(() => (window as any).__nativeModalTest.press("terminal-settings", "导出主机资料"));
   await expect.poll(() => page.evaluate(() => (window as any).__nativeModalTest.hides)).toEqual(["terminal-settings"]);
   await expect(backup).toHaveCount(0);
   await page.evaluate(() => (window as any).__nativeModalTest.releaseSettingsHide());

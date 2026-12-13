@@ -2,7 +2,7 @@ import { Children, useLayoutEffect, useRef, useState, type ReactNode } from "rea
 import { Button, TextField } from "@sukit/primitives";
 import "./settings-center.css";
 
-const categories = ["终端外观", "SSH 与主机", "终端增强", "终端录制"] as const;
+const categories = ["终端外观", "SSH 与主机", "备份与迁移", "终端增强", "终端录制"] as const;
 const catalog = [
   ["终端外观", "界面风格", "风格 主题 纸墨 纯白 水银 青瓷 玻璃", "preset"],
   ["终端外观", "界面主题", "应用 外观 深色 浅色", "theme"],
@@ -13,8 +13,8 @@ const catalog = [
   ["SSH 与主机", "跳板机池", "跳板 ProxyJump ProxyCommand 同步 出口", "ssh-sync"],
   ["SSH 与主机", "通用私钥路径", "通用密钥 认证 OpenSSH", "keypath"],
   ["SSH 与主机", "已保存的 SSH 密码", "记住密码 凭据 认证", "ssh-passwords"],
-  ["SSH 与主机", "连接备份与迁移", "导入 导出 恢复 CSV PuTTY WebDAV 同步", "connection-backup"],
-  ["SSH 与主机", "全量备份与恢复", "完全备份 整机迁移 新电脑 SSH config known_hosts 指令 转发 主题 外观", "full-backup"],
+  ["备份与迁移", "全量备份与恢复", "导出全量备份 恢复全量备份 完全备份 整机迁移 整机还原 安全合并 新电脑 OpenSSH config known_hosts 指令 转发 主题 外观", "full-backup"],
+  ["备份与迁移", "连接备份与迁移", "仅主机资料备份与迁移 导入 导出主机资料 恢复主机资料 CSV PuTTY WebDAV 同步", "connection-backup"],
   ["终端增强", "终端增强", "Shell 集成 执行历史 命令历史 SFTP 目录跟随 鼠标 粘贴", "terminal-enhancement"],
   ["终端录制", "单条录制限额", "容量 MiB", "file-cap"],
   ["终端录制", "全局录制限额", "容量 MiB", "total-cap"],
@@ -42,6 +42,9 @@ export function SettingsCenter({ children, value, disabled }: { children?: React
     if (!match) return;
     setCategory(match[0]); setSearchJump({ id: match[3] }); setQuery(""); setSelected(0);
   }
+  useLayoutEffect(() => {
+    panel.current?.scrollTo(0, 0);
+  }, [category]);
   useLayoutEffect(() => {
     if (!searchJump) return;
     const row = panel.current?.querySelector<HTMLElement>(`[data-setting-item="${searchJump.id}"]`);

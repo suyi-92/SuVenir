@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Badge, Button, Collapsible, Dialog, Notice, RadioGroup, Tabs, TextField } from "@sukit/primitives";
 import {
@@ -19,7 +19,16 @@ import { downloadText } from "./native-view-protocol";
 import type { RecordingSettings } from "./terminal-recording-model";
 import { WebDavHostSync } from "./WebDavHostSync";
 
-export type BackupTabPage = "export" | "import" | "full-export" | "full-import" | "migrate" | "webdav";
+const backupTabs = [
+  { value: "full-export", label: "全量备份", submit: "加密并导出全量备份" },
+  { value: "full-import", label: "全量恢复", submit: "解密并预览全量备份" },
+  { value: "export", label: "仅主机导出", submit: "加密并下载" },
+  { value: "import", label: "仅主机恢复", submit: "解密并预览" },
+  { value: "migrate", label: "迁移连接", submit: "读取并预览" },
+  { value: "webdav", label: "WebDAV 同步", submit: "读取并比较" },
+] as const;
+
+export type BackupTabPage = typeof backupTabs[number]["value"];
 
 interface Props {
   open: boolean;
@@ -51,12 +60,12 @@ const emptySshBundle: SshBackupBundle = {
   warnings: [],
 };
 
-const fileActionLabel: Record<string, { label: string; tone: "neutral" | "accent" | "positive" | "warning" }> = {
-  create: { label: "新建", tone: "positive" },
-  overwrite: { label: "覆盖", tone: "warning" },
-  merge: { label: "合并", tone: "accent" },
-  unchanged: { label: "无变化", tone: "neutral" },
-  skip: { label: "跳过冲突", tone: "warning" },
+const fileActionLabel: Record<string, { label: string; tone: "neutral" | "accent" | "positive" | "warning"; detail: string }> = {
+  create: { label: "新建", tone: "positive", detail: "写入新文件" },
+  overwrite: { label: "覆盖", tone: "warning", detail: "替换原文件" },
+  merge: { label: "合并", tone: "accent", detail: "合并文件内容" },
+  unchanged: { label: "无变化", tone: "neutral", detail: "内容一致" },
+  skip: { label: "跳过冲突", tone: "warning", detail: "保留本机文件" },
 };
 
 const externalRefKindLabel: Record<string, string> = {
@@ -88,6 +97,37 @@ function formatBackupTime(iso: string): string {
   return Number.isNaN(date.getTime()) ? iso : date.toLocaleString("zh-CN");
 }
 
+function AppRestoreSummary({ preview }: { preview: AppRestorePreview }) {
+  const { hosts, commands, portForwards, terminalTriggers, hostEncodings, sftpBookmarks } = preview;
+  const replace = preview.mode === "replace";
+  const stats = [
+    { label: "主机资料", count: hosts.added.length, unit: "台", skipped: hosts.skipped.length,
+      detail: hosts.replacedExisting ? `将替换本机 ${hosts.replacedExisting} 台` : "" },
+    { label: "常用指令", count: commands.added, unit: "条", skipped: commands.skipped },
+    { label: "端口转发", count: portForwards.added, unit: "条", skipped: portForwards.skipped,
+      detail: portForwards.autoStartCount ? `含 ${portForwards.autoStartCount} 条自动启动规则` : "" },
+    { label: "输出触发规则", count: terminalTriggers.added, unit: "条", skipped: terminalTriggers.skipped },
+    { label: "主机默认编码", count: hostEncodings.applied, unit: "项", skipped: hostEncodings.skipped },
+    { label: "SFTP 书签", count: sftpBookmarks.addedBookmarks, unit: "个", skipped: sftpBookmarks.skippedBookmarks },
+  ];
+  return <>
+    <dl className="full-backup-stats">
+      {stats.map(({ label, count, unit, skipped, detail }) => (
+        <div key={label} data-empty={count === 0 || undefined}>
+          <dt>{label}</dt>
+          <dd>{replace ? "恢复" : "新增"} <strong>{count}</strong> {unit}</dd>
+          {skipped > 0 && <dd>跳过 {skipped} {unit}</dd>}
+          {detail && <dd>{detail}</dd>}
+        </div>
+      ))}
+    </dl>
+    <p className="full-backup-preferences">
+      全局偏好（主题、终端外观、侧栏、排序和录制策略）
+      <strong>{preview.preferencesWillOverwrite ? "按备份完整覆盖" : "保留本机偏好，仅补全未设置项"}</strong>
+    </p>
+  </>;
+}
+
 export function ConfigBackup({
   open,
   initialPage = "export",
@@ -104,23 +144,29 @@ export function ConfigBackup({
   const [feedback, setFeedback] = useState<{ ok: boolean; message: string; details?: string[] } | null>(null);
   const [prepared, setPrepared] = useState<Prepared | null>(null);
   const [fullPrepared, setFullPrepared] = useState<FullPrepared | null>(null);
+  const formId = useId();
+  const panel = useRef<HTMLDivElement>(null);
+  const [webDavPreviewing, setWebDavPreviewing] = useState(false);
+  const previewing = Boolean(prepared || fullPrepared || webDavPreviewing);
 
-  useEffect(() => {
-    if (!open) return;
-    setPage(initialPage);
+  useLayoutEffect(() => {
+    if (panel.current) panel.current.scrollTop = 0;
+  }, [page, previewing]);
+
+  function showPage(next: BackupTabPage) {
+    setPage(next);
     setFeedback(null);
     setPrepared(null);
     setFullPrepared(null);
+    setWebDavPreviewing(false);
+  }
+
+  useEffect(() => {
+    if (open) showPage(initialPage);
   }, [open, initialPage, activationKey]);
 
   function changeOpen(next: boolean) {
     if (inFlight.current) return;
-    if (!next) {
-      setPage(initialPage);
-      setFeedback(null);
-      setPrepared(null);
-      setFullPrepared(null);
-    }
     onOpenChange(next);
   }
 
@@ -317,102 +363,76 @@ export function ConfigBackup({
   }
 
   const preview = prepared && <div className="host-form repair-preview">
-    <p>文件 {prepared.fileName}</p>
-    <p>可新增 {prepared.preview.additions.length} 台，跳过 {prepared.preview.conflicts.length} 台。</p>
+    <dl className="full-backup-meta">
+      <div><dt>文件</dt><dd title={prepared.fileName}>{prepared.fileName}</dd></div>
+    </dl>
+    <p className="full-backup-section-title">可新增 {prepared.preview.additions.length} 台，跳过 {prepared.preview.conflicts.length} 台。</p>
     {!!prepared.invalidProfiles && <Notice tone="warning">{prepared.invalidProfiles} 条资料缺少有效的 SSH 主机、账户或端口，或采用了其他协议。</Notice>}
     {prepared.preview.additions.some(host => host.sshAlias || host.configTarget) &&
       <Notice tone="info">使用 SSH 别名的主机仍需本机 .ssh/config 提供对应连接配置。</Notice>}
-    {(prepared.preview.additions.length > 0 || prepared.preview.conflicts.length > 0) && <ul style={{ maxHeight: "15rem", overflowY: "auto" }}>
+    {(prepared.preview.additions.length > 0 || prepared.preview.conflicts.length > 0) && <ul className="backup-host-list">
       {prepared.preview.additions.map(host => <li key={host.id}>{host.name} · {host.user}@{host.address} · {host.port}</li>)}
       {prepared.preview.conflicts.map(({ host, reason }) => <li key={host.id}>
         跳过 {host.name} · {host.user}@{host.address} · {host.port} · {reason === "id" ? "主机 ID 已使用" : "已有相同连接配置"}
       </li>)}
     </ul>}
-    <div className="setting-actions">
-      <Button variant="secondary" disabled={busy} onClick={() => { setFeedback(null); setPrepared(null); }}>返回</Button>
-      <Button variant="secondary" disabled={busy} onClick={refreshPreview}>重新核对</Button>
-      <Button variant="primary" loading={busy} disabled={!prepared.preview.additions.length} onClick={restore}>确认新增主机</Button>
-    </div>
   </div>;
 
-  const missingExternals = fullPrepared?.sshPreview?.externalChecks.filter(item => item.checkable && !item.exists) ?? [];
+  const externalChecks = fullPrepared?.sshPreview?.externalChecks ?? [];
+  const missingExternals = externalChecks.filter(item => item.checkable && !item.exists);
+  const otherExternals = externalChecks.filter(item => !item.checkable || item.exists);
   const totalRemapped = fullPrepared
     ? fullPrepared.appPreview.remappedKeyPaths + (fullPrepared.sshPreview?.remappedPathCount ?? 0)
     : 0;
 
-  const fullPreviewView = fullPrepared && <div className="host-form repair-preview full-backup-preview">
-    <div className="full-backup-meta">
-      <span><strong>文件</strong> {fullPrepared.fileName}</span>
-      <span><strong>导出时间</strong> {formatBackupTime(fullPrepared.payload.createdAt)}</span>
-      <span><strong>版本</strong> SuTerm {fullPrepared.payload.appVersion}</span>
-    </div>
+  const fullPreviewView = fullPrepared && <div className="host-form repair-preview">
+    <dl className="full-backup-meta">
+      <div><dt>文件</dt><dd title={fullPrepared.fileName}>{fullPrepared.fileName}</dd></div>
+      <div><dt>导出时间</dt><dd>{formatBackupTime(fullPrepared.payload.createdAt)}</dd></div>
+      <div><dt>版本</dt><dd>SuTerm {fullPrepared.payload.appVersion}</dd></div>
+    </dl>
 
     <div className="full-backup-section">
       <p className="full-backup-section-title">恢复模式</p>
       <RadioGroup
+        className="full-backup-modes"
+        orientation="horizontal"
         aria-label="选择全量备份恢复模式"
         value={fullPrepared.mode}
         onValueChange={switchFullRestoreMode}
         options={[
           {
             value: "replace",
-            label: "整机还原（覆盖模式，推荐用于新电脑）",
-            description: "完整复现全部设置、保留主机 ID 与转发/指令/书签关联，并还原 .ssh/config 与 known_hosts。覆盖前自动备份目标机原配置。",
+            label: "整机还原 · 适合新电脑",
+            description: "覆盖配置，保留备份中的主机 ID 和关联。桌面端写入前会备份原文件。",
             disabled: busy,
           },
           {
             value: "merge",
-            label: "安全合并（增量模式，推荐用于已有环境）",
-            description: "保留本机已有主机、规则、全局偏好与 .ssh/config 已有别名，仅增量添加新增项并去重合并 known_hosts。",
+            label: "安全合并 · 适合已有环境",
+            description: "保留本机主机、规则、偏好和 SSH 别名，只添加新资料并合并不重复的指纹。",
             disabled: busy,
           },
         ]}
       />
     </div>
 
-    <div className="full-backup-section">
-      <p className="full-backup-section-title">应用配置预览</p>
-      <ul className="full-backup-list">
-        <li>
-          主机资料：
-          {fullPrepared.mode === "replace"
-            ? `恢复 ${fullPrepared.appPreview.hosts.added.length} 台${fullPrepared.appPreview.hosts.replacedExisting ? `（将替换当前 ${fullPrepared.appPreview.hosts.replacedExisting} 台）` : ""}`
-            : `新增 ${fullPrepared.appPreview.hosts.added.length} 台，跳过 ${fullPrepared.appPreview.hosts.skipped.length} 台冲突`}
-        </li>
-        <li>
-          常用指令：{fullPrepared.mode === "replace" ? "恢复" : "新增"} {fullPrepared.appPreview.commands.added} 条
-          {fullPrepared.appPreview.commands.skipped > 0 ? `，跳过 ${fullPrepared.appPreview.commands.skipped} 条` : ""}
-        </li>
-        <li>
-          端口转发：{fullPrepared.mode === "replace" ? "恢复" : "新增"} {fullPrepared.appPreview.portForwards.added} 条
-          {fullPrepared.appPreview.portForwards.skipped > 0 ? `，跳过 ${fullPrepared.appPreview.portForwards.skipped} 条` : ""}
-          {fullPrepared.appPreview.portForwards.autoStartCount > 0 ? `（含 ${fullPrepared.appPreview.portForwards.autoStartCount} 条自动启动规则）` : ""}
-        </li>
-        <li>
-          输出触发规则：{fullPrepared.mode === "replace" ? "恢复" : "新增"} {fullPrepared.appPreview.terminalTriggers.added} 条
-          {fullPrepared.appPreview.terminalTriggers.skipped > 0 ? `，跳过 ${fullPrepared.appPreview.terminalTriggers.skipped} 条` : ""}
-        </li>
-        <li>
-          主机默认编码与 SFTP 书签：编码 {fullPrepared.appPreview.hostEncodings.applied} 项、书签 {fullPrepared.appPreview.sftpBookmarks.addedBookmarks} 个
-        </li>
-        <li>
-          界面主题、终端外观、侧栏/排序偏好与录制策略：
-          {fullPrepared.appPreview.preferencesWillOverwrite ? "按备份完整复现" : "保留当前电脑已有偏好，仅补全未设置项"}
-        </li>
-      </ul>
+    <section className="full-backup-section" aria-label="应用配置预览">
+      <h3 className="full-backup-section-title">应用配置预览</h3>
+      <AppRestoreSummary preview={fullPrepared.appPreview} />
       {totalRemapped > 0 && (
         <Notice tone="info">检测到跨用户目录迁移，已自动重映射 {totalRemapped} 处旧用户主目录路径到当前电脑。</Notice>
       )}
-    </div>
+    </section>
 
     {fullPrepared.payload.ssh && (
       <div className="full-backup-section">
         <p className="full-backup-section-title">OpenSSH 配置与 known_hosts</p>
         {fullPrepared.sshPreview ? (
           fullPrepared.sshPreview.files.length > 0 ? (
-            <ul className="full-backup-list">
+            <ul className="full-backup-file-list" aria-label="OpenSSH 文件">
               {fullPrepared.sshPreview.files.map(file => {
-                const badge = fileActionLabel[file.action] ?? { label: file.action, tone: "neutral" as const };
+                const badge = fileActionLabel[file.action] ?? { label: file.action, tone: "neutral", detail: file.action };
                 return (
                   <li key={`${file.kind}:${file.relativePath}`} className="full-backup-file-row">
                     <Badge tone={badge.tone}>{badge.label}</Badge>
@@ -424,11 +444,11 @@ export function ConfigBackup({
                           file.skippedHosts.length ? `跳过 ${file.skippedHosts.length} 个已有别名` : "",
                           file.skippedWildcards ? `保留目标机 ${file.skippedWildcards} 个通配/Match 规则` : "",
                           file.remappedPaths ? `重映射 ${file.remappedPaths} 处路径` : "",
-                        ].filter(Boolean).join(" · ") || "内容一致"
+                        ].filter(Boolean).join(" · ") || badge.detail
                         : [
                           file.addedKnownHosts ? `+${file.addedKnownHosts} 条指纹` : "",
                           file.skippedKnownHosts ? `已存在 ${file.skippedKnownHosts} 条` : "",
-                        ].filter(Boolean).join(" · ") || "内容一致"}
+                        ].filter(Boolean).join(" · ") || badge.detail}
                     </span>
                   </li>
                 );
@@ -453,7 +473,7 @@ export function ConfigBackup({
         <ul className="full-backup-list">
           {missingExternals.slice(0, 12).map((item, idx) => (
             <li key={`${item.kind}:${item.remappedPath}:${idx}`}>
-              [{externalRefKindLabel[item.kind] ?? item.kind}] {item.remappedPath}（来源：{item.source}）
+              [{externalRefKindLabel[item.kind] ?? item.kind}] <code>{item.remappedPath}</code>（来源：{item.source}）
             </li>
           ))}
           {missingExternals.length > 12 && <li>其余 {missingExternals.length - 12} 项请在恢复后核对。</li>}
@@ -461,122 +481,149 @@ export function ConfigBackup({
       </Notice>
     )}
 
-    {fullPrepared.sshPreview && fullPrepared.sshPreview.externalChecks.length > 0 && missingExternals.length === 0 && (
-      <Collapsible title={`外部引用核对（${fullPrepared.sshPreview.externalChecks.length} 项均已就绪或为动态路径）`}>
-        <ul className="full-backup-list">
-          {fullPrepared.sshPreview.externalChecks.map((item, idx) => (
-            <li key={`${item.kind}:${item.remappedPath}:${idx}`}>
-              [{externalRefKindLabel[item.kind] ?? item.kind}] {item.remappedPath}（{item.checkable ? "已找到" : "动态路径"}）
-            </li>
-          ))}
-        </ul>
-      </Collapsible>
+    {otherExternals.length > 0 && (
+      <div className="full-backup-section">
+        <Collapsible title="外部引用核对" meta={`${otherExternals.length} 项已就绪或为动态路径`}>
+          <ul className="full-backup-list">
+            {otherExternals.map((item, idx) => (
+              <li key={`${item.kind}:${item.remappedPath}:${idx}`}>
+                [{externalRefKindLabel[item.kind] ?? item.kind}] <code>{item.remappedPath}</code>（{item.checkable ? "已找到" : "动态路径"}）
+              </li>
+            ))}
+          </ul>
+        </Collapsible>
+      </div>
     )}
 
     {fullPrepared.mode === "replace" && (
       <Notice tone="info">执行整机还原前，桌面端会自动把当前电脑的 SuTerm 配置与原 SSH 文件备份到 AppData 的 full-backup-rollback 目录。</Notice>
     )}
-
-    <div className="setting-actions">
-      <Button variant="secondary" disabled={busy} onClick={() => { setFeedback(null); setFullPrepared(null); }}>返回</Button>
-      <Button variant="secondary" disabled={busy} onClick={refreshFullPreview}>重新核对</Button>
-      <Button variant="primary" loading={busy} onClick={applyFullRestore}>
-        {fullPrepared.mode === "replace" ? "确认执行整机还原" : "确认执行安全合并"}
-      </Button>
-    </div>
   </div>;
 
-  const isFullTab = page === "full-export" || page === "full-import";
+  const content: Record<BackupTabPage, ReactNode> = {
+    "full-export": (
+      <form id={formId} className="host-form" autoComplete="off" onSubmit={exportFullBackup}>
+        <div className="full-backup-scope">
+          <p className="full-backup-section-title">全量加密备份 <code>.suterm-full-backup</code></p>
+          <ul className="full-backup-list">
+            <li><strong>全部应用配置</strong>　主机资料与关联、常用指令、端口转发、触发规则、编码、SFTP 书签、主题、终端外观、录制策略、侧栏和排序偏好、最近主机及历史开关。</li>
+            <li><strong>OpenSSH 文件</strong>　桌面端同时备份 <code>.ssh/config</code>、个人 <code>Include</code> 文件、<code>known_hosts</code> 和 <code>known_hosts2</code>。</li>
+            <li><strong>不含私钥和密码</strong>　恢复时会核对私钥路径和外部程序。</li>
+          </ul>
+        </div>
+        <TextField label="全量备份口令" name="passphrase" type="password" autoComplete="off" required
+          placeholder={`至少 ${fullBackupPassphraseMinimum} 个字符，恢复时需要此口令`}
+          minLength={fullBackupPassphraseMinimum} maxLength={fullBackupPassphraseMaximum} disabled={busy} />
+        <TextField label="确认全量备份口令" name="repeat" type="password" autoComplete="off" required
+          minLength={fullBackupPassphraseMinimum} maxLength={fullBackupPassphraseMaximum} disabled={busy} />
+      </form>
+    ),
+    "full-import": fullPreviewView ?? (
+      <form id={formId} className="host-form" autoComplete="off" onSubmit={previewFullBackup}>
+        <div className="full-backup-scope">
+          <p className="full-backup-section-title">恢复应用配置与 OpenSSH 文件</p>
+          <p>选择 <code>.suterm-full-backup</code> 文件，解密后可切换整机还原和安全合并，核对差异后再确认写入。</p>
+          {!isTauri() && <p>浏览器仅恢复应用配置。还原 OpenSSH 文件请使用桌面端。</p>}
+        </div>
+        <TextField label="全量备份文件" name="backupFile" type="file" accept=".suterm-full-backup,.json,application/json" required disabled={busy} />
+        <TextField label="全量备份口令" name="passphrase" type="password" autoComplete="off" required
+          maxLength={fullBackupPassphraseMaximum} disabled={busy} />
+      </form>
+    ),
+    export: (
+      <form id={formId} className="host-form" autoComplete="off" onSubmit={exportBackup}>
+        <div className="full-backup-scope">
+          <p className="full-backup-section-title">加密导出主机资料</p>
+          <p>包含本机主机资料、登录方式和私钥路径引用。应用偏好、OpenSSH 文件、私钥和密码均不导出。</p>
+        </div>
+        <TextField label="备份口令" name="passphrase" type="password" autoComplete="off" required
+          placeholder={`至少 ${backupPassphraseMinimum} 个字符，恢复时需要此口令`}
+          minLength={backupPassphraseMinimum} maxLength={backupPassphraseMaximum} disabled={busy} />
+        <TextField label="确认备份口令" name="repeat" type="password" autoComplete="off" required
+          minLength={backupPassphraseMinimum} maxLength={backupPassphraseMaximum} disabled={busy} />
+      </form>
+    ),
+    import: preview ?? (
+      <form id={formId} className="host-form" autoComplete="off" onSubmit={previewBackup}>
+        <div className="full-backup-scope">
+          <p className="full-backup-section-title">从加密备份恢复主机资料</p>
+          <p>选择主机备份 <code>.json</code> 文件。确认后只新增主机并分配新标识，跳过已有资料，保留本机设置。</p>
+        </div>
+        <TextField label="加密备份文件" name="backupFile" type="file" accept=".json,application/json" required disabled={busy} />
+        <TextField label="备份口令" name="passphrase" type="password" autoComplete="off" required
+          maxLength={backupPassphraseMaximum} disabled={busy} />
+      </form>
+    ),
+    migrate: preview ?? (
+      <form id={formId} className="host-form" onSubmit={previewMigration}>
+        <div className="full-backup-scope">
+          <p className="full-backup-section-title">从 PuTTY 或 CSV 迁移连接</p>
+          <p>选择 PuTTY 导出的 <code>.reg</code> 文件或 UTF-8 CSV，预览后确认新增主机。</p>
+          <p>CSV 必填列为 <code>name</code>、<code>address</code>、<code>user</code>，可选 <code>port</code> 和 <code>group</code>。</p>
+        </div>
+        <TextField label="连接迁移文件" name="backupFile" type="file" accept=".reg,.csv,text/csv" required disabled={busy} />
+      </form>
+    ),
+    webdav: <WebDavHostSync key={activationKey} formId={formId} busy={busy} run={run} onRestored={onRestored}
+      onPreviewChange={setWebDavPreviewing} report={message => setFeedback(message ? { ok: true, message } : null)} />,
+  };
+
+  const tab = backupTabs.find(item => item.value === page)!;
+  const footer = <div className="config-backup-footer setting-actions" role="group" aria-label="备份与迁移操作">
+    {(prepared || fullPrepared) && <div className="setting-actions">
+      <Button disabled={busy} onClick={() => showPage(page)}>返回</Button>
+      <Button icon="refresh" disabled={busy} onClick={fullPrepared ? refreshFullPreview : refreshPreview}>重新核对</Button>
+    </div>}
+    {webDavPreviewing && <Button icon="refresh" type="reset" form={formId} disabled={busy}>重新选择或读取</Button>}
+    <div className="setting-actions config-backup-confirm">
+      <Button disabled={busy} onClick={() => changeOpen(false)}>关闭</Button>
+      {fullPrepared ? (
+        <Button variant="primary" loading={busy} onClick={applyFullRestore}>
+          {fullPrepared.mode === "replace" ? "确认执行整机还原" : "确认执行安全合并"}
+        </Button>
+      ) : prepared ? (
+        <Button variant="primary" loading={busy} disabled={!prepared.preview.additions.length} onClick={restore}>确认新增主机</Button>
+      ) : !webDavPreviewing && (page !== "webdav" || isTauri()) && (
+        <Button type="submit" form={formId} variant="primary" loading={busy}>{tab.submit}</Button>
+      )}
+    </div>
+  </div>;
 
   return <Dialog
     open={open}
     activationKey={activationKey}
     modal={false}
     draggable
-    size={isFullTab ? "wide" : undefined}
+    className={previewing ? "config-backup-preview" : undefined}
+    size="wide"
     onOpenChange={changeOpen}
     title="连接备份与迁移"
     dismissOnOutsidePointer={false}
-    footer={<Button variant="secondary" disabled={busy} onClick={() => changeOpen(false)}>关闭</Button>}
+    footer={footer}
   >
-    {open && <div className="config-backup-tabs">
-      <Tabs label="连接备份与迁移操作" value={page} onValueChange={next => {
-        if (!next || inFlight.current) return;
-        setPage(next as BackupTabPage);
-        setFeedback(null);
-        setPrepared(null);
-        setFullPrepared(null);
-      }} items={[
-        { value: "export", label: "导出备份", disabled: busy && page !== "export", content:
-          <form className="host-form" autoComplete="off" onSubmit={exportBackup}>
-            <p className="ssh-hint">加密保存本机主机资料、登录方式和私钥路径引用。恢复时需要本次口令。</p>
-            <TextField label="备份口令" name="passphrase" type="password" autoComplete="off" required
-              minLength={backupPassphraseMinimum} maxLength={backupPassphraseMaximum} disabled={busy} />
-            <TextField label="确认备份口令" name="repeat" type="password" autoComplete="off" required
-              minLength={backupPassphraseMinimum} maxLength={backupPassphraseMaximum} disabled={busy} />
-            <div className="setting-actions"><Button type="submit" variant="primary" loading={busy}>加密并下载</Button></div>
-          </form>,
-        },
-        { value: "import", label: "恢复备份", disabled: busy && page !== "import", content: preview ??
-          <form className="host-form" autoComplete="off" onSubmit={previewBackup}>
-            <p className="ssh-hint">预览后确认新增主机；已存在的资料会跳过。导入主机使用新的本机标识。</p>
-            <TextField label="加密备份文件" name="backupFile" type="file" accept=".json,application/json" required disabled={busy} />
-            <TextField label="备份口令" name="passphrase" type="password" autoComplete="off" required
-              maxLength={backupPassphraseMaximum} disabled={busy} />
-            <div className="setting-actions"><Button type="submit" variant="primary" loading={busy}>解密并预览</Button></div>
-          </form>,
-        },
-        { value: "full-export", label: "全量备份", disabled: busy && page !== "full-export", content:
-          <form className="host-form" autoComplete="off" onSubmit={exportFullBackup}>
-            <div className="full-backup-scope">
-              <p className="full-backup-section-title">新电脑完整复现范围（单个加密文件 .suterm-full-backup）</p>
-              <ul className="full-backup-list">
-                <li><strong>全部应用配置</strong>：主机资料（保留原 ID 与关联）、常用指令及排序、端口转发、输出触发规则、单主机编码、SFTP 书签、界面主题、终端外观、录制策略、侧栏与排序偏好、最近主机与持久历史开关。</li>
-                <li><strong>OpenSSH 配置与指纹</strong>：当前用户的 <code>.ssh/config</code>（含个人 <code>Include</code> 子文件）及 <code>known_hosts</code> / <code>known_hosts2</code>。</li>
-                <li><strong>安全边界</strong>：不打包 SSH 私钥文件与 Windows 已保存密码；到新电脑导入时会自动核对缺失的私钥路径与外部程序。</li>
-              </ul>
-            </div>
-            <TextField label="全量备份口令" name="passphrase" type="password" autoComplete="off" required
-              minLength={fullBackupPassphraseMinimum} maxLength={fullBackupPassphraseMaximum} disabled={busy} />
-            <TextField label="确认全量备份口令" name="repeat" type="password" autoComplete="off" required
-              minLength={fullBackupPassphraseMinimum} maxLength={fullBackupPassphraseMaximum} disabled={busy} />
-            <div className="setting-actions">
-              <Button type="submit" variant="primary" loading={busy}>加密并导出全量备份</Button>
-            </div>
-          </form>,
-        },
-        { value: "full-import", label: "全量恢复", disabled: busy && page !== "full-import", content: fullPreviewView ??
-          <form className="host-form" autoComplete="off" onSubmit={previewFullBackup}>
-            <p className="ssh-hint">选择 .suterm-full-backup 全量加密文件，解密后可自由切换「整机还原」或「安全合并」并核对差异，确认后才会写入。</p>
-            <TextField label="全量备份文件" name="backupFile" type="file" accept=".suterm-full-backup,.json,application/json" required disabled={busy} />
-            <TextField label="全量备份口令" name="passphrase" type="password" autoComplete="off" required
-              maxLength={fullBackupPassphraseMaximum} disabled={busy} />
-            <div className="setting-actions">
-              <Button type="submit" variant="primary" loading={busy}>解密并预览全量备份</Button>
-            </div>
-          </form>,
-        },
-        { value: "migrate", label: "迁移连接", disabled: busy && page !== "migrate", content: preview ??
-          <form className="host-form" onSubmit={previewMigration}>
-            <p className="ssh-hint">支持 PuTTY 会话导出（.reg）和 UTF-8 CSV。CSV 需要 name、address、user 三列，可选 port 和 group。</p>
-            <TextField label="连接迁移文件" name="backupFile" type="file" accept=".reg,.csv,text/csv" required disabled={busy} />
-            <div className="setting-actions"><Button type="submit" variant="primary" loading={busy}>读取并预览</Button></div>
-          </form>,
-        },
-        { value: "webdav", label: "WebDAV 同步", disabled: busy && page !== "webdav", content:
-          <WebDavHostSync busy={busy} run={run} report={message => setFeedback({ ok: true, message })} onRestored={onRestored} />,
-        },
-      ]} />
+    {open && <Tabs className="config-backup-tabs" value={page} onValueChange={next => {
+      if (next && !inFlight.current) showPage(next as BackupTabPage);
+    }}>
+      <Tabs.List aria-label="连接备份与迁移操作">
+        {backupTabs.map(item => <Tabs.Trigger key={item.value} value={item.value} disabled={busy && page !== item.value}>
+          {item.label}
+        </Tabs.Trigger>)}
+      </Tabs.List>
       {feedback && (
-        <Notice tone={feedback.ok ? "positive" : "danger"} announce>
+        <Notice className="config-backup-feedback" tone={feedback.ok ? "positive" : "danger"} announce>
           <div>{feedback.message}</div>
-          {feedback.details && feedback.details.length > 0 && (
+          {!!feedback.details?.length && (
             <ul className="full-backup-list">
               {feedback.details.map((line, index) => <li key={index}>{line}</li>)}
             </ul>
           )}
         </Notice>
       )}
-    </div>}
+      {backupTabs.map(item => (
+        <Tabs.Content className="config-backup-panel" key={item.value} value={item.value} ref={page === item.value ? panel : undefined}>
+          {page === item.value && content[page]}
+        </Tabs.Content>
+      ))}
+    </Tabs>}
   </Dialog>;
 }

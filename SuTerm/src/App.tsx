@@ -3852,14 +3852,26 @@ function Workbench() {
           </fieldset>
         </form>
           {savedSshPasswordsView}
-          <div className="setting-actions settings-ssh-actions">
-            <span data-setting-item="connection-backup" tabIndex={-1}>
-              <Button variant="secondary" aria-haspopup="dialog" onClick={() => void openBackupFromSettings("export")} disabled={settingsBusy}>连接备份与迁移</Button>
-            </span>
-            <span data-setting-item="full-backup" tabIndex={-1}>
-              <Button variant="secondary" aria-haspopup="dialog" onClick={() => void openBackupFromSettings("full-export")} disabled={settingsBusy}>全量备份与恢复</Button>
-            </span>
           </div>
+          <div className="settings-backup">
+            <section data-setting-item="full-backup">
+              <h3>全量备份与恢复 <Badge tone="accent">推荐</Badge></h3>
+              <p>换电脑或重装系统时，桌面端可备份全部应用配置、OpenSSH 配置和 <code>known_hosts</code>，不含私钥和密码。</p>
+              <div className="setting-actions">
+                <Button variant="primary" icon="download" aria-haspopup="dialog" onClick={() => void openBackupFromSettings("full-export")} disabled={settingsBusy}>导出全量备份</Button>
+                <Button icon="folder" aria-haspopup="dialog" onClick={() => void openBackupFromSettings("full-import")} disabled={settingsBusy}>恢复全量备份</Button>
+              </div>
+            </section>
+            <section data-setting-item="connection-backup">
+              <h3>仅主机资料备份与迁移</h3>
+              <p>只迁移主机资料、登录方式和私钥路径，保留本机偏好。</p>
+              <div className="setting-actions">
+                <Button icon="download" aria-haspopup="dialog" onClick={() => void openBackupFromSettings("export")} disabled={settingsBusy}>导出主机资料</Button>
+                <Button icon="folder" aria-haspopup="dialog" onClick={() => void openBackupFromSettings("import")} disabled={settingsBusy}>恢复主机资料</Button>
+                <Button icon="file" aria-haspopup="dialog" onClick={() => void openBackupFromSettings("migrate")} disabled={settingsBusy}>从 PuTTY / CSV 迁移</Button>
+                <Button icon="refresh" aria-haspopup="dialog" onClick={() => void openBackupFromSettings("webdav")} disabled={settingsBusy}>WebDAV 主机同步</Button>
+              </div>
+            </section>
           </div>
           {enhancements.view}
           <div><p className="settings-scope">应用到全部录制</p>{recordingPolicy.view}</div>

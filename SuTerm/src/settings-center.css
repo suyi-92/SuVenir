@@ -16,8 +16,21 @@
 .settings-content h3 { font-size:13.5px; font-weight:600; margin:18px 0 8px; color:var(--sk-fg-secondary); }
 .settings-dialog-footer { display:flex; align-items:center; justify-content:space-between; width:100%; gap:12px; }
 .settings-content [data-setting-item] { display:grid; gap:4px; min-width:0; margin:6px 0; }
-.settings-content .setting-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:16px; }
-.settings-content .settings-ssh-actions > [data-setting-item] { margin:0; }
+.settings-content .setting-actions { margin-top:16px; }
+.settings-backup { display:grid; gap:12px; }
+.settings-backup [data-setting-item] {
+  gap:10px;
+  margin:0;
+  padding:14px 16px;
+  border:1px solid var(--sk-border-subtle);
+  border-radius:var(--sk-radius-lg);
+  background:var(--sk-bg-surface);
+}
+.settings-backup h3 { display:flex; align-items:center; gap:8px; margin:0; color:var(--sk-fg); font-size:var(--sk-text-md); }
+.settings-backup p { margin:0; color:var(--sk-fg-secondary); line-height:1.6; }
+.settings-backup code { font:var(--sk-text-xs) var(--sk-font-mono); }
+.settings-backup .setting-actions { gap:10px; margin-top:2px; }
+.settings-backup .setting-actions > button { flex:1 1 calc(50% - 5px); }
 .saved-ssh-passwords { margin:0; padding:0; border:1px solid var(--sk-border); border-radius:var(--sk-radius-lg); background:var(--app-card); list-style:none; overflow:hidden; }
 .saved-ssh-passwords > li { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 10px 6px 14px; }
 .saved-ssh-passwords > li + li { border-top:1px solid var(--sk-border-subtle); }

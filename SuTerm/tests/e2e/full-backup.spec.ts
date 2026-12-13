@@ -4,14 +4,14 @@ import { chooseApplicationAction, installSshMock } from "./ssh-fixture";
 
 const passphrase = "full-e2e-backup-passphrase-2026";
 
-async function openFullBackupFromSettings(page: Page) {
-  await chooseApplicationAction(page, "SSH 设置");
+async function openFullBackupFromSettings(page: Page, restore = false) {
+  await chooseApplicationAction(page, "备份与迁移");
   const settings = page.getByRole("dialog", { name: "应用设置", exact: true });
-  await settings.getByRole("button", { name: "全量备份与恢复", exact: true }).click();
+  await settings.getByRole("button", { name: restore ? "恢复全量备份" : "导出全量备份", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "连接备份与迁移", exact: true });
   await expect(settings).toHaveCount(0);
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole("tab", { name: "全量备份", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(dialog.getByRole("tab", { selected: true })).toHaveText(restore ? "全量恢复" : "全量备份");
   return dialog;
 }
 
@@ -84,8 +84,7 @@ test("exports full encrypted backup and restores all settings via replace and me
   await page.evaluate(() => localStorage.clear());
   await page.reload();
 
-  dialog = await openFullBackupFromSettings(page);
-  await dialog.getByRole("tab", { name: "全量恢复", exact: true }).click();
+  dialog = await openFullBackupFromSettings(page, true);
   await dialog.getByLabel("全量备份文件", { exact: true }).setInputFiles({
     name: download.suggestedFilename(),
     mimeType: "application/json",
@@ -94,9 +93,11 @@ test("exports full encrypted backup and restores all settings via replace and me
   await dialog.getByLabel("全量备份口令", { exact: true }).fill(passphrase);
   await dialog.getByRole("button", { name: "解密并预览全量备份", exact: true }).click();
 
-  await expect(dialog.getByText(/主机资料：恢复 1 台/u)).toBeVisible();
-  await expect(dialog.getByText(/常用指令：恢复 1 条/u)).toBeVisible();
-  await expect(dialog.getByText(/端口转发：恢复 1 条/u)).toBeVisible();
+  const stats = dialog.getByRole("region", { name: "应用配置预览" });
+  await expect(stats).toContainText(/主机资料\s*恢复 1 台/u);
+  await expect(stats).toContainText(/常用指令\s*恢复 1 条/u);
+  await expect(stats).toContainText(/端口转发\s*恢复 1 条/u);
+  await expect(dialog.getByText("按备份完整覆盖")).toBeVisible();
 
   await dialog.getByRole("button", { name: "确认执行整机还原", exact: true }).click();
   await expect(dialog.getByText("整机还原已完成，所有设置已生效。", { exact: true })).toBeVisible();
@@ -118,6 +119,7 @@ test("exports full encrypted backup and restores all settings via replace and me
   expect(state.legacyMode).toBe("light");
 
   // Re-import in merge mode against an already populated environment -> skips existing host without losing local theme
+  await page.setViewportSize({ width: 920, height: 620 });
   await page.evaluate(() => {
     localStorage.setItem("suterm-theme-v2", JSON.stringify({ preset: "pure", mode: "dark" }));
     localStorage.setItem("mono-theme", "dark");
@@ -130,7 +132,8 @@ test("exports full encrypted backup and restores all settings via replace and me
   await dialog.getByLabel("全量备份口令", { exact: true }).fill(passphrase);
   await dialog.getByRole("button", { name: "解密并预览全量备份", exact: true }).click();
   await dialog.getByRole("radio", { name: /安全合并/u }).click();
-  await expect(dialog.getByText(/新增 0 台，跳过 1 台冲突/u)).toBeVisible();
+  await expect(stats).toContainText(/主机资料\s*新增 0 台\s*跳过 1 台/u);
+  await expect(stats.getByText(/保留本机偏好/u)).toBeVisible();
   await dialog.getByRole("button", { name: "确认执行安全合并", exact: true }).click();
   await expect(dialog.getByText("安全合并已完成，所有设置已生效。", { exact: true })).toBeVisible();
   const themeAfterMerge = await page.evaluate(() => JSON.parse(localStorage.getItem("suterm-theme-v2") || "{}"));
@@ -149,6 +152,7 @@ test("desktop full backup invokes Rust SSH collect, preview with missing-key che
     };
     const origInvoke = globals.__TAURI_INTERNALS__.invoke;
     globals.__fullBackupCalls = [];
+    let previewAttempts = 0;
     globals.__TAURI_INTERNALS__.invoke = async (command, args) => {
       if (command === "full_backup_collect_ssh") {
         globals.__fullBackupCalls.push(command);
@@ -178,6 +182,7 @@ test("desktop full backup invokes Rust SSH collect, preview with missing-key che
       }
       if (command === "full_backup_preview_ssh") {
         globals.__fullBackupCalls.push(command);
+        if (++previewAttempts === 2) throw new Error("核对失败，请重试。");
         const mode = args?.mode === "merge" ? "merge" : "replace";
         return {
           targetHomePath: "C:\\Users\\newuser",
@@ -215,7 +220,10 @@ test("desktop full backup invokes Rust SSH collect, preview with missing-key che
             source: "SSH config (config)",
             exists: false,
             checkable: true,
-          }],
+          }, ...(previewAttempts > 1 ? [
+            { kind: "proxy-program", path: "proxy.exe", remappedPath: "proxy.exe", source: "config", exists: true, checkable: true },
+            { kind: "external-include", path: "conf/*.inc", remappedPath: "conf/*.inc", source: "config", exists: false, checkable: false },
+          ] : [])],
           warnings: [],
           remappedPathCount: 1,
         };
@@ -258,7 +266,7 @@ test("desktop full backup invokes Rust SSH collect, preview with missing-key che
 
   await dialog.getByRole("tab", { name: "全量恢复", exact: true }).click();
   await dialog.getByLabel("全量备份文件", { exact: true }).setInputFiles({
-    name: "suterm-full.suterm-full-backup",
+    name: `suterm-full-${"很长的备份文件名".repeat(10)}.suterm-full-backup`,
     mimeType: "application/json",
     buffer: Buffer.from(savedText, "utf8"),
   });
@@ -267,7 +275,38 @@ test("desktop full backup invokes Rust SSH collect, preview with missing-key che
 
   await expect(dialog.getByText(/已自动重映射 1 处旧用户主目录路径/u)).toBeVisible();
   await expect(dialog.getByText(/新电脑尚缺少 1 项外部文件或程序/u)).toBeVisible();
-  await expect(dialog.getByText(/C:\\Users\\newuser\\\.ssh\\id_prod/u)).toBeVisible();
+  const files = dialog.getByRole("list", { name: "OpenSSH 文件" });
+  await expect(files.getByRole("listitem")).toHaveText([/覆盖.*config/u, /新建.*known_hosts/u]);
+  const panel = dialog.getByRole("tabpanel");
+  await expect(panel).not.toBeFocused();
+  const footer = dialog.getByRole("group", { name: "备份与迁移操作" });
+  await expect(footer.getByRole("button")).toHaveText(["返回", "重新核对", "关闭", "确认执行整机还原"]);
+  const before = await footer.boundingBox();
+  const missing = dialog.getByText("C:\\Users\\newuser\\.ssh\\id_prod", { exact: true });
+  const references = dialog.getByRole("button", { name: /外部引用核对/u });
+  await expect(references).toHaveCount(0);
+  await missing.scrollIntoViewIfNeeded();
+  await expect(missing).toBeInViewport();
+  expect(await panel.evaluate(node => node.scrollTop > 0 && node.scrollWidth <= node.clientWidth)).toBe(true);
+  expect(await footer.boundingBox()).toEqual(before);
+  expect(await footer.getByRole("button").evaluateAll(nodes => {
+    const buttons = nodes.map(button => button.getBoundingClientRect());
+    return buttons.slice(1).every((button, index) => button.left - buttons[index].right >= 8);
+  })).toBe(true);
+
+  const retry = footer.getByRole("button", { name: "重新核对" });
+  await retry.click();
+  await expect(dialog.getByRole("alert")).toHaveText("核对失败，请重试。");
+  await expect(dialog.getByRole("alert")).toBeInViewport();
+  await expect(missing).toBeInViewport();
+  await retry.click();
+  await references.click();
+  await expect(references).toHaveAttribute("aria-expanded", "true");
+  await expect(dialog.getByText("proxy.exe", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("conf/*.inc", { exact: true })).toBeVisible();
+  await expect(missing).toHaveCount(1);
+  await expect(panel).not.toBeFocused();
+  await expect(footer).toBeInViewport({ ratio: 1 });
 
   await dialog.getByRole("button", { name: "确认执行整机还原", exact: true }).click();
   await expect(dialog.getByText("整机还原已完成，所有设置已生效。", { exact: true })).toBeVisible();
@@ -277,6 +316,8 @@ test("desktop full backup invokes Rust SSH collect, preview with missing-key che
   expect(calls).toEqual([
     "full_backup_collect_ssh",
     "full_backup_save_file",
+    "full_backup_preview_ssh",
+    "full_backup_preview_ssh",
     "full_backup_preview_ssh",
     "full_backup_apply_ssh",
   ]);

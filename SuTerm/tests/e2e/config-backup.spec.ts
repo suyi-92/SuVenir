@@ -8,10 +8,10 @@ const host = { id: "backup-example", name: "备份测试主机", address: "192.0
 const storageKey = "suterm.hosts.v1";
 const passphrase = "local fixture passphrase";
 
-async function openBackup(page: Page) {
-  await chooseApplicationAction(page, "SSH 设置");
+async function openBackup(page: Page, action = "导出主机资料") {
+  await chooseApplicationAction(page, "备份与迁移");
   const settings = page.getByRole("dialog", { name: "应用设置", exact: true });
-  await settings.getByRole("button", { name: "连接备份与迁移", exact: true }).click();
+  await settings.getByRole("button", { name: action, exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "连接备份与迁移", exact: true });
   await expect(settings).toHaveCount(0);
   await expect(dialog).toBeVisible();
@@ -24,32 +24,59 @@ test("finds backup in settings search and returns keyboard focus to the settings
   await settingsButton.press("Enter");
   const settings = page.getByRole("dialog", { name: "应用设置", exact: true });
   const search = settings.getByRole("textbox", { name: "搜索设置", exact: true });
-  await search.fill("备份");
-  await search.press("Enter");
-  const action = settings.getByRole("button", { name: "连接备份与迁移", exact: true });
-  await expect(action).toBeFocused();
+  for (const [query, action] of [
+    ["连接备份与迁移", "导出主机资料"],
+    ["全量备份与恢复", "导出全量备份"],
+    ["备份", "导出全量备份"],
+  ]) {
+    await search.fill(query);
+    await search.press("Enter");
+    await expect(settings.getByRole("button", { name: action, exact: true })).toBeFocused();
+  }
   await page.keyboard.press("Enter");
   const backup = page.getByRole("dialog", { name: "连接备份与迁移", exact: true });
   await expect(settings).toHaveCount(0);
   await expect(backup).toBeFocused();
+  await expect(backup.getByRole("tab", { selected: true })).toHaveText("全量备份");
   await page.keyboard.press("Escape");
   await expect(backup).toHaveCount(0);
   await expect(settingsButton).toBeFocused();
 });
 
-test("opens backup from the workbench command palette and returns focus to it", async ({ page }) => {
+test("opens both backup scopes from Alt+F10 and returns focus to the launcher", async ({ page }) => {
   await page.goto("/");
   const trigger = page.getByRole("button", { name: "工作台命令", exact: true });
-  await trigger.press("Enter");
-  const picker = page.getByRole("dialog", { name: "工作台命令", exact: true });
-  await picker.getByRole("combobox").fill("连接备份");
-  await page.keyboard.press("Enter");
-  const backup = page.getByRole("dialog", { name: "连接备份与迁移", exact: true });
-  await expect(picker).toHaveCount(0);
-  await expect(backup).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(backup).toHaveCount(0);
-  await expect(trigger).toBeFocused();
+  for (const [query, tab] of [["连接备份与迁移", "仅主机导出"], ["全量备份与恢复", "全量备份"]]) {
+    await trigger.press("Alt+F10");
+    const picker = page.getByRole("dialog", { name: "工作台命令", exact: true });
+    await picker.getByRole("combobox").fill(query);
+    await page.keyboard.press("Enter");
+    const backup = page.getByRole("dialog", { name: "连接备份与迁移", exact: true });
+    await expect(picker).toHaveCount(0);
+    await expect(backup).toBeFocused();
+    await expect(backup.getByRole("tab", { selected: true })).toHaveText(tab);
+    await page.keyboard.press("Escape");
+    await expect(backup).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  }
+});
+
+test("keeps all six tabs fully visible without changing width at minimum window size", async ({ page }) => {
+  await page.setViewportSize({ width: 920, height: 620 });
+  await page.goto("/");
+  const dialog = await openBackup(page);
+  const tabs = dialog.getByRole("tab");
+  await expect(tabs).toHaveText(["全量备份", "全量恢复", "仅主机导出", "仅主机恢复", "迁移连接", "WebDAV 同步"]);
+  const width = () => dialog.evaluate(node => getComputedStyle(node).width);
+  const initialWidth = await width();
+  for (const tab of await tabs.all()) {
+    await expect(tab).toBeInViewport({ ratio: 1 });
+    await tab.click();
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    expect(await width()).toBe(initialWidth);
+    expect(await dialog.getByRole("tablist").evaluate(list => list.scrollWidth <= list.clientWidth)).toBe(true);
+    expect(await tabs.evaluateAll(items => items.every(tab => tab.scrollWidth <= tab.clientWidth))).toBe(true);
+  }
 });
 
 test("encrypts a portable file and adds restored hosts only after approval", async ({ page }) => {
@@ -68,8 +95,8 @@ test("encrypts a portable file and adds restored hosts only after approval", asy
 
   await page.evaluate(key => localStorage.removeItem(key), storageKey);
   await page.reload();
-  dialog = await openBackup(page);
-  await dialog.getByRole("tab", { name: "恢复备份", exact: true }).click();
+  dialog = await openBackup(page, "恢复主机资料");
+  await expect(dialog.getByRole("tab", { selected: true })).toHaveText("仅主机恢复");
   await dialog.getByLabel("加密备份文件", { exact: true }).setInputFiles({
     name: download.suggestedFilename(), mimeType: "application/json", buffer: encrypted,
   });
@@ -90,8 +117,8 @@ test("encrypts a portable file and adds restored hosts only after approval", asy
 
 test("migrates allowlisted PuTTY connection fields after preview approval", async ({ page }) => {
   await page.goto("/");
-  const dialog = await openBackup(page);
-  await dialog.getByRole("tab", { name: "迁移连接", exact: true }).click();
+  const dialog = await openBackup(page, "从 PuTTY / CSV 迁移");
+  await expect(dialog.getByRole("tab", { selected: true })).toHaveText("迁移连接");
   const file = ["Windows Registry Editor Version 5.00", "",
     "[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\Test%20session]",
     '"HostName"="putty.example.test"', '"UserName"="alice"', '"PortNumber"=dword:000008ae',
@@ -140,8 +167,8 @@ test("WebDAV compares an encrypted remote file and publishes additions with the 
       return invoke(command, args);
     };
   }, ciphertext);
-  const dialog = await openBackup(page);
-  await dialog.getByRole("tab", { name: "WebDAV 同步", exact: true }).click();
+  const dialog = await openBackup(page, "WebDAV 主机同步");
+  await expect(dialog.getByRole("tab", { selected: true })).toHaveText("WebDAV 同步");
   await dialog.getByLabel("WebDAV 备份文件网址", { exact: true }).fill("https://dav.example.test/backup.json");
   await dialog.getByLabel("WebDAV 用户名（可选）", { exact: true }).fill("fixture-user");
   await dialog.getByLabel("WebDAV 口令（可选）", { exact: true }).fill("fixture-webdav-password");
@@ -152,9 +179,13 @@ test("WebDAV compares an encrypted remote file and publishes additions with the 
   const cloudCalls = () => page.evaluate(() => (window as any).__webdavCalls);
   expect((await cloudCalls()).map((record: { command: string }) => record.command)).toEqual(["config_webdav_fetch"]);
 
-  await dialog.getByRole("button", { name: "确认导入本机", exact: true }).click();
+  const footer = dialog.getByRole("group", { name: "备份与迁移操作" });
+  await expect(footer.getByRole("button")).toHaveText(["重新选择或读取", "关闭"]);
+  const pull = dialog.getByRole("region", { name: "导入本机" });
+  const push = dialog.getByRole("region", { name: "发布至 WebDAV" });
+  await pull.getByRole("button", { name: "确认导入本机" }).click();
   await expect(dialog.getByText("已从 WebDAV 导入 1 台主机。", { exact: true })).toBeVisible();
-  await dialog.getByRole("button", { name: "确认发布至 WebDAV", exact: true }).click();
+  await push.getByRole("button", { name: "确认发布至 WebDAV" }).click();
   await expect(dialog.getByText("已向 WebDAV 发布 1 台新增主机。", { exact: true })).toBeVisible();
   const records = await cloudCalls();
   expect(records).toHaveLength(2);
@@ -166,4 +197,8 @@ test("WebDAV compares an encrypted remote file and publishes additions with the 
   expect(local).not.toContain(passphrase);
   expect(local).not.toContain("fixture-webdav-password");
   expect(JSON.parse(local!).map((entry: { address: string }) => entry.address)).toEqual([host.address, cloudOnly.address]);
+  await footer.getByRole("button", { name: "重新选择或读取" }).click();
+  await expect(dialog.getByLabel("WebDAV 备份文件网址")).toHaveValue("");
+  await expect(footer.getByRole("button", { name: "读取并比较" })).toBeVisible();
+  await expect(push).toHaveCount(0);
 });

@@ -20,9 +20,11 @@ type SyncPreview = {
 };
 
 interface Props {
+  formId: string;
   busy: boolean;
+  onPreviewChange(previewing: boolean): void;
   run(action: () => Promise<void>): Promise<void>;
-  report(message: string): void;
+  report(message?: string): void;
   onRestored(snapshot: HostStorageSnapshot): void;
 }
 
@@ -40,12 +42,12 @@ function message(reason: unknown): string {
 
 function HostList({ hosts }: { hosts: readonly Host[] }) {
   if (!hosts.length) return null;
-  return <ul style={{ maxHeight: "9rem", overflowY: "auto" }}>
+  return <ul className="backup-host-list">
     {hosts.map(host => <li key={host.id}>{host.name} · {host.user}@{host.address} · {host.port}</li>)}
   </ul>;
 }
 
-export function WebDavHostSync({ busy, run, report, onRestored }: Props) {
+export function WebDavHostSync({ formId, busy, run, report, onRestored, onPreviewChange }: Props) {
   const [preview, setPreview] = useState<SyncPreview | null>(null);
   const publishingEndpoint = useRef<Endpoint | null>(null);
 
@@ -85,6 +87,7 @@ export function WebDavHostSync({ busy, run, report, onRestored }: Props) {
           }
         } catch (reason) { pushMessage = message(reason); }
         setPreview({ url, missing: remote.kind === "missing", pull, push, pushMessage, remoteConflicts });
+        onPreviewChange(true);
       } catch (reason) { throw new Error(message(reason)); }
     });
   }
@@ -118,35 +121,50 @@ export function WebDavHostSync({ busy, run, report, onRestored }: Props) {
     });
   }
 
-  if (preview) return <div className="host-form repair-preview">
-    <p>{preview.url}</p>
-    <p>{preview.missing ? "此网址尚未保存备份。" : "已解密读取远端主机资料。"}</p>
-    <div>
-      <p>导入本机 {preview.pull.additions.length} 台，跳过 {preview.pull.conflicts.length} 台。</p>
-      <HostList hosts={preview.pull.additions} />
-      <Button type="button" disabled={busy || !preview.pull.additions.length} onClick={importLocal}>确认导入本机</Button>
+  if (preview) return <form id={formId} className="host-form repair-preview" onReset={() => {
+    publishingEndpoint.current = null;
+    setPreview(null);
+    onPreviewChange(false);
+    report();
+  }}>
+    <dl className="full-backup-meta">
+      <div><dt>WebDAV</dt><dd title={preview.url}>{preview.url}</dd></div>
+    </dl>
+    <p className="ssh-hint">{preview.missing ? "此网址尚未保存备份。" : "已解密读取远端主机资料。"}</p>
+    <div className="webdav-preview">
+      <section className="full-backup-section webdav-card" aria-label="导入本机">
+        <h3 className="full-backup-section-title">导入本机</h3>
+        <p>导入本机 {preview.pull.additions.length} 台，跳过 {preview.pull.conflicts.length} 台。</p>
+        <HostList hosts={preview.pull.additions} />
+        <div className="setting-actions">
+          <Button disabled={busy || !preview.pull.additions.length} onClick={importLocal}>确认导入本机</Button>
+        </div>
+      </section>
+      <section className="full-backup-section webdav-card" aria-label="发布至 WebDAV">
+        <h3 className="full-backup-section-title">发布至 WebDAV</h3>
+        <p>发布至 WebDAV {preview.push?.additions.length ?? 0} 台，保留远端已有资料。</p>
+        {!!preview.remoteConflicts && <p>{preview.remoteConflicts} 条本机资料与远端冲突。</p>}
+        {preview.pushMessage && <Notice tone="info">{preview.pushMessage}</Notice>}
+        <HostList hosts={preview.push?.additions ?? []} />
+        <div className="setting-actions">
+          <Button disabled={busy || !preview.push} onClick={publishRemote}>确认发布至 WebDAV</Button>
+        </div>
+      </section>
     </div>
-    <div>
-      <p>发布至 WebDAV {preview.push?.additions.length ?? 0} 台，保留远端已有资料。</p>
-      {!!preview.remoteConflicts && <p>{preview.remoteConflicts} 条本机资料与远端冲突。</p>}
-      {preview.pushMessage && <Notice tone="info">{preview.pushMessage}</Notice>}
-      <HostList hosts={preview.push?.additions ?? []} />
-      <Button type="button" disabled={busy || !preview.push} onClick={publishRemote}>确认发布至 WebDAV</Button>
-    </div>
-    <div className="setting-actions"><Button variant="secondary" disabled={busy} onClick={() => {
-      publishingEndpoint.current = null;
-      setPreview(null);
-    }}>重新选择或读取</Button></div>
-  </div>;
+  </form>;
 
-  return <form className="host-form" autoComplete="off" onSubmit={readPreview}>
-    <p className="ssh-hint">使用自己的 WebDAV 服务保存加密主机备份。填写文件的 HTTPS 网址，读取后再确认导入或发布。</p>
+  return <form id={formId} className="host-form" autoComplete="off" onSubmit={readPreview}>
+    <div className="full-backup-scope">
+      <p className="full-backup-section-title">同步加密主机资料</p>
+      <p>填写 WebDAV 文件的 HTTPS 网址，读取并比较后再确认导入或发布。</p>
+    </div>
     <TextField label="WebDAV 备份文件网址" name="url" type="url" placeholder="https://dav.example.net/suterm-hosts.json"
       autoComplete="off" maxLength={2048} required disabled={busy} />
-    <TextField label="WebDAV 用户名（可选）" name="username" autoComplete="off" maxLength={128} disabled={busy} />
-    <TextField label="WebDAV 口令（可选）" name="password" type="password" autoComplete="off" maxLength={1024} disabled={busy} />
+    <div className="webdav-credentials">
+      <TextField label="WebDAV 用户名（可选）" name="username" autoComplete="off" maxLength={128} disabled={busy} />
+      <TextField label="WebDAV 口令（可选）" name="password" type="password" autoComplete="off" maxLength={1024} disabled={busy} />
+    </div>
     <TextField label="加密备份口令" name="passphrase" type="password" autoComplete="off" minLength={backupPassphraseMinimum}
-      maxLength={backupPassphraseMaximum} required disabled={busy} />
-    <div className="setting-actions"><Button type="submit" loading={busy}>读取并比较</Button></div>
+      placeholder={`至少 ${backupPassphraseMinimum} 个字符`} maxLength={backupPassphraseMaximum} required disabled={busy} />
   </form>;
 }

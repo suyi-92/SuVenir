@@ -246,7 +246,7 @@ export async function chooseApplicationAction(page: Page, name: string) {
     await center.getByRole("button", { name, exact: true }).click();
     return;
   }
-  const section = name === "SSH 设置" ? "SSH 与主机" : "终端外观";
+  const section = name === "SSH 设置" ? "SSH 与主机" : name === "备份与迁移" ? name : "终端外观";
   await center.getByRole("navigation", { name: "设置分类" }).getByRole("button", { name: section, exact: true }).click();
 }
 
