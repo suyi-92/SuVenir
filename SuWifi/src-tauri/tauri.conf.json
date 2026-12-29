@@ -1,0 +1,36 @@
+{
+  "productName": "SuWifi",
+  "version": "0.1.0",
+  "mainBinaryName": "suwifi",
+  "identifier": "com.suvenir.suwifi",
+  "build": {
+    "beforeDevCommand": "npm run dev -- --mode desktop",
+    "devUrl": "http://127.0.0.1:5210",
+    "frontendDist": "../dist/desktop"
+  },
+  "app": {
+    "windows": [{
+      "label": "main",
+      "title": "SuWifi",
+      "width": 1680,
+      "height": 1120,
+      "minWidth": 920,
+      "minHeight": 640,
+      "visible": false,
+      "decorations": true,
+      "resizable": true,
+      "dragDropEnabled": false,
+      "center": true
+    }],
+    "security": {
+      "capabilities": ["main"],
+      "dangerousDisableAssetCspModification": ["style-src"],
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'",
+      "devCsp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost http://127.0.0.1:5210 ws://127.0.0.1:5210; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico", "icons/icon.png"]
+  }
+}

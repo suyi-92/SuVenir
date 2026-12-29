@@ -1,0 +1,17 @@
+# SuWifi 开发约定
+
+继承 [SuVenir 总根约定](../AGENTS.md)。仅在 `main` 工作。
+
+- 界面从 SuKit 包根及 `lucide-react` 导入组件与图标，在 `suwifi` 层使用公共令牌。保留原生标题栏。
+- `src/runtime/contracts.ts` 定义前端合同。更改配置字段或判据时同步更新 `crates/suwifi-core` 和 [共享向量](tests/fixtures/domain-vectors.json)。Rust 负责最终校验。
+- 仅桌面端依赖 Tauri。服务、Win32 适配与核心的依赖树均须保持无 GUI。无线元数据只保留准入与身份事实，禁止请求或保存密钥。
+- 测试放在 `tests/`，使用合成值和隔离的无头浏览器。临时材料放在 `.local/`。禁止用开发机的无线、服务、注册表或真实用户配置进行验收。
+- 在总根运行 `npm run suwifi:verify` 和 `node SuKit/scripts/check-ui-boundaries.mjs --project SuWifi`。页面变更另跑 `npm run suwifi:test:e2e` 与 `npm run suwifi:test:preview`。
+
+## 原生集成与交付
+
+- IPC 变更同步核对 `src/runtime/tauri.ts`、`src-tauri/src/commands.rs`、`src-tauri/build.rs`、`src-tauri/src/lib.rs` 和 `src-tauri/capabilities/main.json`。只授权本地主窗口。保留类型化请求与错误，禁止前端提交任意路径、命令行、服务名或直接切网操作。
+- 只读请求按任务类型、网卡、代次和序号淘汰迟到结果。阻塞调用放在后台执行。窗口关闭时取消读取，已授权的部署器自行完成事务或回滚。
+- 配置检查保留缺失、零字节与读取失败的区别。以磁盘配置核对代次和状态阈值。提权后再次核验准入与目录安全，未确认停机时禁止覆盖运行文件。
+- 使用 `npm run suwifi:desktop:build` 联编并核对版本、PE 和配套文件。服务依赖守卫必须通过。不要提交 `target/`、`dist/`、`src-tauri/staged/` 和自动生成的权限文件。
+- 参照 [构建](docs/BUILD.md) 和 [验收](docs/ACCEPTANCE.md) 运行全套门禁。真实部署、前台原生窗口、服务启停、无线切换及联网另需授权的隔离测试环境。交付报告区分编译、无头预览与原生实测。

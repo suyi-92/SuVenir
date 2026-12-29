@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = [
+    "src-tauri",
+    "crates/suwifi-core",
+    "crates/suwifi-win32",
+    "crates/suwifi-service",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+base64 = "=0.21.7"
+uuid = { version = "=1.29.3", features = ["v4"] }
+windows-sys = "=0.61.2"
+suwifi-core = { path = "crates/suwifi-core" }
+suwifi-win32 = { path = "crates/suwifi-win32" }
+tauri = "=2.12.4"
+tauri-build = "=2.7.3"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+tokio = { version = "=1.54.1", features = ["rt", "sync", "time", "macros", "io-util"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

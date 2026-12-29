@@ -14,7 +14,8 @@
     "SuDex/packages/ui",
     "SuDex/apps/desktop",
     "SuTerm",
-    "SuMemo"
+    "SuMemo",
+    "SuWifi"
   ],
   "scripts": {
     "sukit:playground": "npm run dev -w @sukit/playground",
@@ -33,7 +34,19 @@
     "sumemo:build": "npm run build -w sumemo",
     "sumemo:typecheck": "tsc --noEmit -p SuMemo/tsconfig.json",
     "sumemo:test": "node --experimental-strip-types --test SuMemo/tests/*.test.ts",
-    "ui:boundaries": "node SuKit/scripts/check-ui-boundaries.mjs"
+    "ui:boundaries": "node SuKit/scripts/check-ui-boundaries.mjs",
+    "suwifi:dev": "npm run dev -w suwifi",
+    "suwifi:preview": "npm run preview -w suwifi",
+    "suwifi:typecheck": "tsc --noEmit -p SuWifi/tsconfig.json",
+    "suwifi:build": "npm run build -w suwifi",
+    "suwifi:test": "npm run test -w suwifi",
+    "suwifi:test:e2e": "npm run test:e2e -w suwifi",
+    "suwifi:test:preview": "npm run test:preview -w suwifi",
+    "suwifi:test:native": "npm run test:native -w suwifi",
+    "suwifi:verify": "npm run verify -w suwifi",
+    "suwifi:desktop:dev": "npm run desktop:dev -w suwifi",
+    "suwifi:desktop:build": "npm run desktop:build -w suwifi",
+    "suwifi:desktop:bundle": "npm run desktop:bundle -w suwifi"
   },
   "devDependencies": {
     "@playwright/test": "1.55.1",

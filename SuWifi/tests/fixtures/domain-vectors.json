@@ -1,0 +1,90 @@
+{
+  "defaults": {
+    "adapter": "", "bySignal": false, "interval": 8, "failures": 3, "joinSeconds": 16, "roundDelay": 15,
+    "preset": "China", "family": "Any", "targets": [], "profiles": []
+  },
+  "timing": {"interval": [3, 120], "failures": [2, 10], "joinSeconds": [8, 90], "roundDelay": [5, 300]},
+  "settings": {
+    "adapter": "00000000-0000-0000-0000-000000000001",
+    "bySignal": true, "interval": 22, "failures": 4, "joinSeconds": 27, "roundDelay": 45,
+    "preset": "Custom", "family": "IPv4Only",
+    "targets": [
+      {"protocol": "Https", "host": "example.test", "port": 443, "expectedStatus": 0, "path": "/generate_204?x=1&y=\"2\""},
+      {"protocol": "Tls", "host": "192.0.2.1", "port": 8443, "expectedStatus": 0, "explicitScope": "Internet", "sniHost": "example.test"},
+      {"protocol": "Tcp", "host": "local.test", "port": 80, "expectedStatus": 0}
+    ],
+    "profiles": [
+      {"name": "样例😀 & <A>", "ssidHex": "4142", "authTag": "WPA2PSK/AES", "allowOpen": false},
+      {"name": "Fixture-B", "allowOpen": true}
+    ]
+  },
+  "submission": "<SuWifi create=\"true\" adapter=\"00000000-0000-0000-0000-000000000001\" bySignal=\"true\" interval=\"22\" failures=\"4\" joinSeconds=\"27\" roundDelay=\"45\" preset=\"Custom\" family=\"IPv4Only\">\r\n  <target protocol=\"Https\" host=\"example.test\" port=\"443\" path=\"/generate_204?x=1&amp;y=&quot;2&quot;\" />\r\n  <target protocol=\"Tls\" host=\"192.0.2.1\" port=\"8443\" scope=\"Internet\" sni=\"example.test\" />\r\n  <target protocol=\"Tcp\" host=\"local.test\" port=\"80\" />\r\n  <profile ssid=\"4142\" auth=\"WPA2PSK/AES\">样例😀 &amp; &lt;A&gt;</profile>\r\n  <profile allowOpen=\"true\">Fixture-B</profile>\r\n</SuWifi>",
+  "bytes": 577,
+  "executable": "夹具😀.exe",
+  "length": 834,
+  "http": [
+    ["/generate_204?x=1", 0, 200, false],
+    ["/generate_204", 0, 204, true],
+    ["/generate_204", 0, 200, false],
+    ["/generate_204?x=1", 0, 204, true],
+    ["/generate_204x", 0, 200, true],
+    ["/", 0, 299, true],
+    ["/", 0, 302, false],
+    ["/generate_204", 302, 302, true],
+    ["/", 302, 204, false]
+  ],
+  "domains": [
+    ["例子.测试.", "xn--fsqu00a.xn--0zwm56d"],
+    ["A.Test.", "a.test"],
+    ["a..test", null],
+    ["_test", null],
+    ["foo-.test", null],
+    ["-foo.test", null],
+    ["bad name", null],
+    ["a.test/path", null],
+    ["https://a.test", null],
+    ["192.0.2.1", null],
+    ["::1", null],
+    ["0x7f000001", null],
+    ["example.test..", null]
+  ],
+  "addresses": [
+    ["192.0.2.1", true, true],
+    ["2001:db8::1", true, true],
+    ["::ffff:192.0.2.1", false, false],
+    ["::", false, false],
+    ["::1", false, false],
+    ["ff02::1", false, false],
+    ["fe80::1", false, false],
+    ["0.0.0.0", false, false],
+    ["127.0.0.1", false, false],
+    ["169.254.0.1", false, false],
+    ["224.0.0.1", false, false],
+    ["198.18.0.1", true, false],
+    ["198.19.0.1", true, false]
+  ],
+  "metadata": [
+    [0, "available"], [5, "locked"], [2, "missing"], [1168, "missing"], [13, "unreadable"], [170, "unreadable"]
+  ],
+  "enterprise": [
+    ["machine", "", "MACHINE", true],
+    ["machineOrUser", "<EAPConfig><EapMethod><Type>13</Type></EapMethod></EAPConfig>", "MACHINEORUSER", true],
+    ["machineOrUser", "<EAPConfig><Eap><Type>13</Type></Eap></EAPConfig>", "MACHINEORUSER", true],
+    ["machineOrUser", "<EAPConfig><Unrelated><Type>13</Type></Unrelated></EAPConfig>", "UNVERIFIED", false],
+    ["machineOrUser", "<EapMethod><Type>13</Type></EapMethod>", "UNVERIFIED", false],
+    ["machineOrUser", "<EAPConfig><Type>25</Type></EAPConfig>", "UNVERIFIED", false],
+    ["user", "<EAPConfig><Type>13</Type></EAPConfig>", "USER", false]
+  ],
+  "slots": [[0, 0, 128], [127, 0, 1], [128, 0, 0], [127, 1, 0]],
+  "stale": [[15, 180000, false], [15, 180001, true], [300, 360000, false], [300, 360001, true]],
+  "age": [
+    [true, "a", 100, 150, 0, 50],
+    [true, "a", 100, 10, 20, 70],
+    [true, "b", 100, 900, 30, 0],
+    [true, "b", 200, 990, 32, 0],
+    [false, "b", 200, 995, 40, 0],
+    [true, "b", 200, 300, 41, 100],
+    [true, "", 200, 400, 42, 0],
+    [true, "b", 200, 100, 43, 0]
+  ]
+}

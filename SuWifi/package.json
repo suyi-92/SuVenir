@@ -1,0 +1,45 @@
+{
+  "name": "suwifi",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && vite build",
+    "build:desktop-ui": "npm run typecheck && vite build --mode desktop",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "test:e2e": "playwright test",
+    "test:preview": "npm run build && npm run build:desktop-ui && playwright test --config tests/preview/playwright.config.ts",
+    "test:native": "cargo test --workspace --locked",
+    "ui:check": "node ../SuKit/scripts/check-ui-boundaries.mjs --project .",
+    "verify": "npm run ui:check && npm run test && npm run build && node scripts/check-service-deps.mjs && npm run test:native",
+    "desktop:dev": "tauri dev",
+    "desktop:build": "node scripts/build-desktop.mjs",
+    "desktop:bundle": "node scripts/build-desktop.mjs --bundle"
+  },
+  "dependencies": {
+    "@sukit/primitives": "*",
+    "@sukit/tokens": "*",
+    "@sukit/workbench": "*",
+    "@tauri-apps/api": "2.12.4",
+    "lucide-react": "1.70.0",
+    "react": "19.1.1",
+    "react-dom": "19.1.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.55.1",
+    "@tauri-apps/cli": "2.12.4",
+    "@types/node": "22.15.30",
+    "@types/react": "19.1.10",
+    "@types/react-dom": "19.1.9",
+    "@vitejs/plugin-react": "5.0.4",
+    "esbuild": "0.28.2",
+    "typescript": "5.8.3",
+    "vite": "7.3.8"
+  }
+}

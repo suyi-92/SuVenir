@@ -1,0 +1,86 @@
+@layer sukit.tokens, sukit.reset, sukit.primitives, sukit.workbench, suwifi;
+@import './layout.css';
+@import './profiles.css';
+@import './dialogs.css';
+
+@layer suwifi {
+  body {
+    margin: 0;
+    background: var(--sk-bg-canvas);
+    color: var(--sk-fg);
+    font: var(--sk-text-md)/1.5 var(--sk-font-sans);
+  }
+
+  .wifi-shell { display: grid; place-content: center; gap: 16px; height: 100dvh; }
+  .suwifi { font-variant-numeric: tabular-nums; }
+  .suwifi :is(h1, h2, p, dl, dt, dd) { margin: 0; }
+  .suwifi h1 { font-size: var(--sk-text-2xl); letter-spacing: -0.6px; }
+  .suwifi h2 {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: var(--sk-text-lg);
+    font-weight: 600;
+    line-height: 24px;
+  }
+  .suwifi h2 svg { color: var(--sk-accent-fg); stroke-width: 1.65; }
+  .suwifi svg { flex: none; }
+  .panel {
+    min-width: 0;
+    background: var(--sk-bg-surface);
+    border: 1px solid var(--sk-border);
+    border-radius: var(--sk-radius-xl);
+    box-shadow: var(--sk-shadow-xs);
+  }
+  .healthy { color: var(--sk-positive); }
+  .problem { color: var(--sk-danger); }
+
+  .app-header, .operation-bar, .brand, .header-tools, .card-heading {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .app-header, .card-heading, .operation-bar { justify-content: space-between; }
+  .app-header {
+    padding: 12px clamp(16px, 2.2vw, 40px);
+    border-bottom: 1px solid var(--sk-border);
+    background: var(--sk-chrome-bg);
+    backdrop-filter: var(--sk-chrome-blur);
+  }
+  .brand-icon {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border-radius: var(--sk-radius-lg);
+    color: var(--sk-fg-on-accent);
+    background: var(--sk-accent);
+  }
+  .brand > span:last-child {
+    padding-left: 12px;
+    border-left: 1px solid var(--sk-border-strong);
+    font-size: var(--sk-text-sm);
+    color: var(--sk-fg-secondary);
+  }
+  .header-tools { gap: 4px; }
+  .operation-bar {
+    width: 100%;
+    padding: 12px max(4px, 2.2vw - 12px);
+    font-size: var(--sk-text-sm);
+    color: var(--sk-fg-secondary);
+  }
+  .workspace-notice {
+    flex: none;
+    margin: 0 clamp(16px, 2.2vw, 40px) 14px;
+    padding-block: 8px;
+  }
+  @media (min-width: 1200px) and (max-height: 900px) {
+    .app-header, .operation-bar { padding-block: 8px; }
+    .workspace-notice { margin-bottom: 10px; padding-block: 6px; }
+  }
+  @media (max-width: 680px) {
+    .app-header, .operation-bar { flex-wrap: wrap; gap: 6px; }
+    .operation-bar > span { display: none; }
+    .header-tools { flex-wrap: wrap; }
+  }
+}

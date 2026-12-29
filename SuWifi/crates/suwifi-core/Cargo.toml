@@ -1,0 +1,32 @@
+[package]
+name = "suwifi-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+tokio.workspace = true
+tokio-util = "=0.7.20"
+futures-util = "=0.3.34"
+getrandom = "=0.4.3"
+quick-xml = "=0.42.0"
+idna = "=1.1.0"
+uuid.workspace = true
+base64.workspace = true
+chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+serde_json.workspace = true
+
+[[test]]
+name = "engine"
+path = "../../tests/native/engine.rs"
+
+[[test]]
+name = "probe"
+path = "../../tests/native/probe.rs"
+
+[[test]]
+name = "setup"
+path = "../../tests/native/setup.rs"

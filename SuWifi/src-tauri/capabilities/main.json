@@ -1,0 +1,11 @@
+{
+  "identifier": "main",
+  "description": "SuWifi 本地主窗口",
+  "windows": ["main"],
+  "permissions": [
+    "allow-read-config", "allow-list-adapters", "allow-list-profiles", "allow-read-link",
+    "allow-scan-signals", "allow-probe-target", "allow-read-status", "allow-read-diagnostics",
+    "allow-validate-apply", "allow-apply-settings", "allow-remove-service",
+    "allow-read-ui-preferences", "allow-save-ui-preferences", "allow-cancel-job"
+  ]
+}
