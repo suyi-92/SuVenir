@@ -1,7 +1,10 @@
 import {useEffect, useState} from 'react';
 import {ConfirmDialog} from '@sukit/primitives';
+import {remainingSlots} from '../domain/settings';
 import type {Controller} from '../state/controller';
 import type {WindowState} from '../state/model';
+import {currentDraft} from '../state/selectors';
+import {AddWifiDialog} from './AddWifiDialog';
 import {AdvancedDialog} from './AdvancedDialog';
 import {DeploymentFlow} from './DeploymentFlow';
 import {DiagnosticsDialog} from './DiagnosticsDialog';
@@ -27,6 +30,23 @@ export function WindowDialogs({state, actions}: {state: WindowState; actions: Co
     confirmDisabled={state.busy || state.refreshing || state.deploying || state.inheritedDeploying || state.reconciling || state.closingWindow || Boolean(state.readTimeout)}
     onOpenChange={open => !open && actions.closeDialog()}
     onConfirm={() => actions.confirm(dialog)} />;
+  if (dialog.kind === 'addWifi') {
+    const draft = currentDraft(state);
+    const whitelistFull = Boolean(
+      draft && remainingSlots(draft.rows.filter(r => r.checked).length, draft.reservedMissing.length) <= 0,
+    );
+    return (
+      <AddWifiDialog
+        network={dialog.network}
+        error={dialog.error}
+        busy={state.addingWifi || state.busy || state.deploying || state.inheritedDeploying || state.reconciling || state.closingWindow}
+        radioOff={state.link?.radio === 'off'}
+        whitelistFull={whitelistFull}
+        readTimeout={state.readTimeout ?? undefined}
+        actions={actions}
+      />
+    );
+  }
   if (dialog.kind === 'advanced') return <AdvancedDialog settings={dialog.settings} actions={actions}
     locked={state.busy || state.deploying || state.inheritedDeploying || state.reconciling || state.closingWindow}
     readOnly={Boolean(state.readTimeout)}

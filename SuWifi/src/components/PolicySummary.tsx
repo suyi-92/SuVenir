@@ -9,7 +9,7 @@ export function PolicySummary({settings, onEdit, disabled}: {settings?: Settings
   return (
     <section className="panel observation policy-summary">
       <div className="card-heading">
-        <h2><SlidersHorizontal size={17} />当前草稿策略</h2>
+        <h2><SlidersHorizontal size={17} />断网检测策略</h2>
         <Button size="sm" variant="ghost" icon={<Pencil size={14} />} onClick={onEdit} disabled={disabled}>编辑</Button>
       </div>
       {settings ? <>

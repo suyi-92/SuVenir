@@ -159,6 +159,7 @@ impl KeeperRuntime for Fake {
         (self.on_scan)(self);
         Ok(ScanResult {
             quality: self.signals.clone(),
+            nearby: Vec::new(),
             state: ScanState::Fresh,
         })
     }

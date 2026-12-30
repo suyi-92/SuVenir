@@ -1,6 +1,6 @@
 import type {
   AdapterInfo, AppError, ApplyRequest, Candidate, CloseAction, ConfigBaseline, DiagnosticsRequest, DiagnosticsSnapshot,
-  Health, LinkSnapshot, ProfileInfo, RemoveRequest, ScanResult, ServiceSnapshot, Settings,
+  Health, LinkSnapshot, NearbyNetwork, ProfileInfo, RemoveRequest, ScanResult, ServiceSnapshot, Settings,
 } from '../runtime/contracts.ts';
 import type {Confirmation} from '../domain/deployment.ts';
 
@@ -32,6 +32,7 @@ export interface AdapterDraft {
   lastProfiles: ProfileInfo[];
   order: string[];
   rows: ProfileRow[];
+  hasScanned: boolean;
   scanInvalidated: boolean;
   reservedMissing: string[];
   confirmedMissing: string[];
@@ -42,6 +43,7 @@ export interface AdapterDraft {
 
 export type WindowDialog =
   | {kind: 'connect'; rowId: string; adapterGuid: string; name: string; ssid: string; ssidHex: string; authTag: string}
+  | {kind: 'addWifi'; adapterGuid: string; network: NearbyNetwork; error?: string}
   | {kind: 'advanced'; settings: Settings}
   | {kind: 'apply'; request: ApplyRequest; steps: Confirmation[]; total: number}
   | {kind: 'remove'; request: RemoveRequest}
@@ -71,6 +73,7 @@ export interface WindowState {
   closeIntent: 'idle' | 'deferred' | 'confirm';
   inTray: boolean;
   connecting: string | null;
+  addingWifi: boolean;
   saved: Readonly<Settings> | null;
   unverifiedApplied: Readonly<Settings> | null;
   baseline: ConfigBaseline;

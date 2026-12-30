@@ -2,12 +2,41 @@ import type {AdapterInfo, Candidate, CloseAction, ConfigBaseline, ConfigSnapshot
 import {checkBaseline, rememberIdentity} from '../domain/deployment.ts';
 import {allowed, identityChanged, lockHint, lockReason, visibleProfile} from '../domain/profiles.ts';
 import {cloneForAdapter, cloneSettings, defaultSettings, MAX_PROFILES, normalize, samePolicy, sameSettings} from '../domain/settings.ts';
-import {profileKey, type AdapterDraft, type ProfileRow, type WindowState} from './model.ts';
-import {canClearMissing, canRestoreMissing, currentDraft, draftDirty, ready} from './selectors.ts';
+import {profileKey, type AdapterDraft, type ProfileRow, type WindowDialog, type WindowState} from './model.ts';
+import {canClearMissing, canRestoreMissing, currentDraft, draftDirty, linkMatchesProfile, ready} from './selectors.ts';
+
+function sameEditableDialog(a: WindowDialog | null, b: WindowDialog | null): boolean {
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === 'advanced' && b.kind === 'advanced') return a.settings.adapter === b.settings.adapter;
+  if (a.kind === 'addWifi' && b.kind === 'addWifi') {
+    return a.adapterGuid === b.adapterGuid && normalize(a.network.ssidHex) === normalize(b.network.ssidHex);
+  }
+  return false;
+}
+
+export function compareRowsBySignal(
+  a: ProfileRow,
+  b: ProfileRow,
+  link: LinkSnapshot | null,
+  dir: 'desc' | 'asc' = 'desc',
+): number {
+  const qa = a.live ?? a.scanned;
+  const qb = b.live ?? b.scanned;
+  const ca = linkMatchesProfile(link, a.profile);
+  const cb = linkMatchesProfile(link, b.profile);
+  const group = (q: number | null, current: boolean) => (q !== null ? 0 : current ? 1 : 2);
+  const ga = group(qa, ca);
+  const gb = group(qb, cb);
+  if (ga !== gb) return ga - gb;
+  if (qa !== null && qb !== null && qa !== qb) {
+    return dir === 'desc' ? qb - qa : qa - qb;
+  }
+  return Number(cb) - Number(ca);
+}
 
 export function initialState(closeAction: CloseAction = 'tray'): WindowState {
   return {
-    closeAction, closeIntent: 'idle', inTray: false, connecting: null,
+    closeAction, closeIntent: 'idle', inTray: false, connecting: null, addingWifi: false,
     saved: null, unverifiedApplied: null, baseline: {kind: 'missing'}, selectedAdapter: null, displayedAdapter: null,
     drafts: new Map(), explicitlyUnchecked: new Set(), pendingOpen: new Set(),
     dirty: false, externalChange: false, readFailed: false, configCorrupted: false, busy: false, busyKind: null,
@@ -38,6 +67,8 @@ type Action =
   | {type: 'scan'; scan: ScanResult; observation: number}
   | {type: 'advanced'; settings: Settings}
   | {type: 'bySignal'; checked: boolean}
+  | {type: 'sortOrderBySignal'}
+  | {type: 'profileAdded'; profile: ProfileInfo; quality: number | null; whitelist: boolean}
   | {type: 'focus' | 'toggle'; rowId: string}
   | {type: 'move'; rowId: string; index: number};
 
@@ -62,6 +93,7 @@ function newDraft(s: WindowState, guid: string, saved = s.saved): AdapterDraft {
   const order = settings.profiles.map(p => p.name);
   return {settings, edited: false, initialOrder: order, order, rows: previous?.rows ?? [],
     baselineProfiles: structuredClone(settings.profiles), lastProfiles: previous?.lastProfiles ?? [],
+    hasScanned: false,
     scanInvalidated: !!s.scanInvalidatedByAdapter[guid],
     reservedMissing: [], clearedMissing: [], confirmedMissing: [], changedIdentities: new Set(), activeRow: previous?.activeRow ?? null};
 }
@@ -238,7 +270,8 @@ function mergeProfiles(s: WindowState, draft: AdapterDraft,
   const activeRow = rows.find(r => r.rowId === draft.activeRow)?.rowId ?? null;
   const confirmedMissing = reservedMissing.filter(name => !observed.has(name) || observed.get(name)?.availability === 'missing');
   return {...draft, settings, baselineProfiles, lastProfiles: profiles, changedIdentities,
-    order, initialOrder, rows, reservedMissing, confirmedMissing, activeRow};
+    order, initialOrder, rows, hasScanned: preserveObservations && draft.hasScanned,
+    reservedMissing, confirmedMissing, activeRow};
 }
 
 function invalidateProbe(s: WindowState) {
@@ -261,7 +294,8 @@ export function reducer(s: WindowState, action: Action): WindowState {
   switch (action.type) {
     case 'patch': {
       const {patch} = action;
-      return {...s, ...patch, ...(patch.dialog !== undefined && patch.dialog !== s.dialog && {dialogDirty: false})};
+      const resetDialogDirty = patch.dialog !== undefined && !sameEditableDialog(s.dialog, patch.dialog);
+      return {...s, ...patch, ...(resetDialogDirty && {dialogDirty: false})};
     }
     case 'applied': return applied(s, action);
     case 'refresh': return refresh(s, action);
@@ -326,7 +360,8 @@ export function reducer(s: WindowState, action: Action): WindowState {
         linkObserved: sameActiveAdapter ? s.linkObserved : false,
         lastLinkMode: sameActiveAdapter ? s.lastLinkMode : 'none' as const,
         lastNetwork: sameActiveAdapter ? s.lastNetwork : null,
-        linkError: null, scan: keep ? s.scan : null, probing: false, connecting: null,
+        linkError: null, scan: keep ? s.scan : null, probing: false, connecting: null, addingWifi: false,
+        ...(s.dialog?.kind === 'addWifi' && guid !== s.selectedAdapter && {dialog: null, dialogDirty: false}),
         hint: guid === s.selectedAdapter ? s.hint : null,
         ...((offline || guid !== s.selectedAdapter) && {...invalidateProbe(s), lastOfflineObservation: 0}),
         ...(guid !== s.selectedAdapter && {adapterError: null, adapterListError: false})};
@@ -471,7 +506,7 @@ export function reducer(s: WindowState, action: Action): WindowState {
       linkCurrent: true,
       linkObserved: uncertain ? s.linkObserved : true,
       linkError: null, hint, scan: radioOff ? null : s.scan, scanInvalidatedByAdapter, scanInvalidatedAtByAdapter, unverifiedSignalProfiles, staleSignalSsids, verifiedSignalSsids},
-      {...draft, rows: next, scanInvalidated: radioOff || draft.scanInvalidated});
+      {...draft, rows: next, hasScanned: !radioOff && draft.hasScanned, scanInvalidated: radioOff || draft.scanInvalidated});
   }
   if (action.type === 'scan') {
     const {scan, observation} = action;
@@ -517,10 +552,79 @@ export function reducer(s: WindowState, action: Action): WindowState {
       }
       return {...r, scanned, scanStale, signalSsid};
     });
+    const confirmedScan = (scan.state === 'fresh' || scan.state === 'cached')
+      && (Array.isArray(scan.nearby) || Object.keys(scan.quality).length > 0);
     return update({...s, scan, scanInvalidatedByAdapter, scanInvalidatedAtByAdapter, unverifiedSignalProfiles, staleSignalSsids, verifiedSignalSsids},
-      {...draft, rows: next, scanInvalidated: draft.scanInvalidated && !fresh});
+      {...draft, rows: next, hasScanned: (draft.hasScanned || confirmedScan) && !(draft.scanInvalidated && !fresh), scanInvalidated: draft.scanInvalidated && !fresh});
+  }
+  if (action.type === 'profileAdded') {
+    const {profile, quality, whitelist} = action;
+    const adapter = settings.adapter;
+    const key = signalKey(adapter, profile.name);
+    const ssid = canonicalSsidKey(profile.ssid, profile.ssidHex);
+    const observedProfileIdentities = {...s.observedProfileIdentities, [key]: profileFingerprint(profile)};
+    const verifiedSignalSsids = {...s.verifiedSignalSsids, [key]: ssid};
+    const nextProfiles = [...draft.lastProfiles.filter(p => p.name !== profile.name), profile];
+    let merged = mergeProfiles({...s, observedProfileIdentities, verifiedSignalSsids}, draft, nextProfiles, true);
+    const newRowId = profileKey(adapter, profile.name);
+    merged = {
+      ...merged,
+      activeRow: newRowId,
+      rows: merged.rows.map(r => r.rowId === newRowId && quality !== null ? {...r, scanned: quality} : r),
+    };
+    const nextScan = s.scan && s.scan.adapterGuid === adapter
+      ? {
+          ...s.scan,
+          ...(quality !== null ? {quality: {...s.scan.quality, [profile.name]: quality}} : {}),
+          ...(s.scan.nearby ? {nearby: s.scan.nearby.filter(n => normalize(n.ssidHex) !== normalize(profile.ssidHex) && n.ssid !== profile.name)} : {}),
+        }
+      : s.scan;
+    let edited = false;
+    const explicitlyUnchecked = new Set(s.explicitlyUnchecked);
+    const pendingOpen = new Set(s.pendingOpen);
+    if (whitelist && allowed(profile)) {
+      const usedSlots = merged.rows.filter(r => r.checked).length + merged.reservedMissing.length;
+      if (usedSlots < MAX_PROFILES && !merged.rows.find(r => r.rowId === newRowId)?.checked) {
+        explicitlyUnchecked.delete(newRowId);
+        pendingOpen.delete(newRowId);
+        merged = {
+          ...merged,
+          rows: merged.rows.map(r => r.rowId === newRowId ? {...r, checked: true, pendingOpen: false} : r),
+          settings: {
+            ...merged.settings,
+            profiles: [...merged.settings.profiles.filter(p => p.name !== profile.name), {
+              name: profile.name,
+              ssidHex: profile.ssidHex,
+              authTag: profile.authTag,
+              allowOpen: profile.open,
+            }],
+          },
+        };
+        edited = true;
+      }
+    }
+    return update(
+      {...s, observedProfileIdentities, verifiedSignalSsids, explicitlyUnchecked, pendingOpen, scan: nextScan},
+      merged,
+      edited,
+    );
   }
   if (!ready(s)) return s;
+  if (action.type === 'sortOrderBySignal') {
+    const movableCount = rows.filter(r => allowed(r.profile)).length;
+    if (movableCount <= 1) return s;
+    const movableRows = rows.slice(0, movableCount);
+    const sortedMovable = movableRows
+      .map((r, idx) => ({r, idx}))
+      .sort((a, b) => compareRowsBySignal(a.r, b.r, s.link, 'desc') || a.idx - b.idx)
+      .map(item => item.r);
+    if (sortedMovable.every((r, idx) => r.rowId === movableRows[idx].rowId)) return s;
+    const nextRows = [...sortedMovable, ...rows.slice(movableCount)];
+    const movableNames = new Set(sortedMovable.map(r => r.profile.name));
+    let i = 0;
+    const order = draft.order.map(name => movableNames.has(name) ? sortedMovable[i++].profile.name : name);
+    return update(s, {...draft, order, rows: nextRows}, true);
+  }
   if (action.type === 'clearMissing') {
     if (!canClearMissing(s)) return s;
     const missing = new Set(draft.confirmedMissing);

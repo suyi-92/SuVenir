@@ -4,8 +4,10 @@ use crate::{
     handles::{NotificationGuard, WlanHandle},
 };
 use std::{
-    collections::HashMap,
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
     ffi::c_void,
+    fmt::Write,
     ptr::null,
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
@@ -15,7 +17,7 @@ use std::{
 };
 use suwifi_core::{
     clock::CancelToken,
-    plan::{ScanResult, ScanState},
+    plan::{NearbyNetwork, NearbySecurity, ScanResult, ScanState},
 };
 use uuid::Uuid;
 use windows_sys::Win32::NetworkManagement::WiFi::{
@@ -51,10 +53,11 @@ impl ScanCache {
             return Some(ScanResult {
                 state: ScanState::Cooldown,
                 quality: HashMap::new(),
+                nearby: Vec::new(),
             });
         };
         let mut result = result.clone();
-        if matches!(result.state, ScanState::Fresh | ScanState::UnconfirmedCache) {
+        if result.state == ScanState::Fresh {
             result.state = ScanState::Cached;
         }
         Some(result)
@@ -75,6 +78,28 @@ impl ScanCache {
     ) {
         if self.generation == generation {
             self.store(id, requested, result);
+        }
+    }
+
+    pub fn promote_saved(&mut self, id: Uuid, profile_name: &str, ssid_hex: &str) {
+        self.generation = self.generation.wrapping_add(1);
+        if let Some((_, cached)) = self.cached.get_mut(&id) {
+            let mut best = None::<u8>;
+            cached.nearby.retain(|n| {
+                if n.ssid_hex.eq_ignore_ascii_case(ssid_hex) {
+                    best = Some(best.map_or(n.quality, |q| q.max(n.quality)));
+                    false
+                } else {
+                    true
+                }
+            });
+            if let Some(q) = best {
+                cached
+                    .quality
+                    .entry(profile_name.to_owned())
+                    .and_modify(|cur| *cur = (*cur).max(q))
+                    .or_insert(q);
+            }
         }
     }
 }
@@ -210,6 +235,154 @@ pub(crate) fn quality(rows: &[WLAN_AVAILABLE_NETWORK]) -> HashMap<String, u8> {
     values
 }
 
+fn ssid_hex_of(row: &WLAN_AVAILABLE_NETWORK) -> Option<(String, String)> {
+    let len = row.dot11Ssid.uSSIDLength as usize;
+    if len == 0 || len > row.dot11Ssid.ucSSID.len() {
+        return None;
+    }
+    let bytes = &row.dot11Ssid.ucSSID[..len];
+    if bytes.iter().all(|&b| b == 0) {
+        return None;
+    }
+    let ssid = String::from_utf8_lossy(bytes).into_owned();
+    if ssid.trim().is_empty() || ssid.chars().any(|c| c < ' ') {
+        return None;
+    }
+    let mut hex = String::with_capacity(len * 2);
+    for b in bytes {
+        let _ = write!(hex, "{b:02X}");
+    }
+    Some((ssid, hex))
+}
+
+fn classify_nearby_security(
+    auth: i32,
+    cipher: i32,
+    security_enabled: bool,
+) -> (&'static str, &'static str, NearbySecurity, u8) {
+    let psk_cipher = match cipher {
+        2 => Some("TKIP"),
+        4 | 8 | 9 | 10 => Some("AES"),
+        _ => None,
+    };
+    match auth {
+        1 if !security_enabled || cipher == 0 => ("OPEN", "NONE", NearbySecurity::Open, 2),
+        10 => ("OWE", "AES", NearbySecurity::EnhancedOpen, 4),
+        9 => ("WPA3SAE", "AES", NearbySecurity::Personal, 7),
+        7 => match psk_cipher {
+            Some(c) => ("WPA2PSK", c, NearbySecurity::Personal, 6),
+            None => ("UNSUPPORTED", "UNSUPPORTED", NearbySecurity::Unsupported, 0),
+        },
+        4 => match psk_cipher {
+            Some(c) => ("WPAPSK", c, NearbySecurity::Personal, 5),
+            None => ("UNSUPPORTED", "UNSUPPORTED", NearbySecurity::Unsupported, 0),
+        },
+        8 | 11 => ("WPA3ENT", "AES", NearbySecurity::Enterprise, 3),
+        3 | 6 => ("WPA2ENT", "AES", NearbySecurity::Enterprise, 3),
+        _ => ("UNSUPPORTED", "UNSUPPORTED", NearbySecurity::Unsupported, 0),
+    }
+}
+
+pub(crate) fn nearby_networks(rows: &[WLAN_AVAILABLE_NETWORK]) -> Vec<NearbyNetwork> {
+    let mut saved_ssids = HashSet::new();
+    for row in rows {
+        let has_profile =
+            (row.dwFlags & 2 != 0) || wide(&row.strProfileName).is_some_and(|n| !n.is_empty());
+        if has_profile {
+            if let Some((_, hex)) = ssid_hex_of(row) {
+                saved_ssids.insert(hex);
+            }
+        }
+    }
+    struct Aggregated {
+        rank: u8,
+        item: NearbyNetwork,
+    }
+    let mut grouped: HashMap<String, Aggregated> = HashMap::new();
+    for row in rows {
+        if row.dot11BssType != 0 && row.dot11BssType != 1 {
+            continue;
+        }
+        if (row.dwFlags & 2 != 0) || wide(&row.strProfileName).is_some_and(|n| !n.is_empty()) {
+            continue;
+        }
+        let Some((ssid, ssid_hex)) = ssid_hex_of(row) else {
+            continue;
+        };
+        if saved_ssids.contains(&ssid_hex) {
+            continue;
+        }
+        let (auth, cipher, security, rank) = classify_nearby_security(
+            row.dot11DefaultAuthAlgorithm,
+            row.dot11DefaultCipherAlgorithm,
+            row.bSecurityEnabled != 0,
+        );
+        let quality = row.wlanSignalQuality.min(100) as u8;
+        let connectable = row.bNetworkConnectable != 0;
+        let cand_usable = connectable && security != NearbySecurity::Unsupported;
+        match grouped.get_mut(&ssid_hex) {
+            Some(agg) => {
+                let cur_usable =
+                    agg.item.connectable && agg.item.security != NearbySecurity::Unsupported;
+                // Enterprise rank (3) > Open rank (2): an Enterprise SSID is never downgraded to Open;
+                // among connectable candidates, higher security rank wins without cross-stitching connectable flags.
+                let prefer_enterprise_over_open = (security == NearbySecurity::Enterprise
+                    && agg.item.security == NearbySecurity::Open)
+                    || (agg.item.security == NearbySecurity::Enterprise
+                        && security == NearbySecurity::Open);
+                let replace = if prefer_enterprise_over_open {
+                    security == NearbySecurity::Enterprise
+                        && (agg.item.security == NearbySecurity::Open || quality > agg.item.quality)
+                } else {
+                    (cand_usable, rank, quality) > (cur_usable, agg.rank, agg.item.quality)
+                };
+                if agg.item.security == security && agg.item.connectable == connectable {
+                    agg.item.quality = agg.item.quality.max(quality);
+                }
+                if replace {
+                    let merged_quality =
+                        if agg.item.security == security && agg.item.connectable == connectable {
+                            agg.item.quality.max(quality)
+                        } else {
+                            quality
+                        };
+                    agg.rank = rank;
+                    agg.item.auth = auth.into();
+                    agg.item.cipher = cipher.into();
+                    agg.item.security = security;
+                    agg.item.connectable = connectable;
+                    agg.item.quality = merged_quality;
+                }
+            }
+            None => {
+                grouped.insert(
+                    ssid_hex.clone(),
+                    Aggregated {
+                        rank,
+                        item: NearbyNetwork {
+                            ssid,
+                            ssid_hex,
+                            auth: auth.into(),
+                            cipher: cipher.into(),
+                            security,
+                            quality,
+                            connectable,
+                        },
+                    },
+                );
+            }
+        }
+    }
+    let mut items: Vec<NearbyNetwork> = grouped.into_values().map(|agg| agg.item).collect();
+    items.sort_by(|a, b| {
+        Reverse(a.connectable)
+            .cmp(&Reverse(b.connectable))
+            .then_with(|| Reverse(a.quality).cmp(&Reverse(b.quality)))
+            .then_with(|| a.ssid.cmp(&b.ssid))
+    });
+    items
+}
+
 impl WlanClient {
     pub fn scan(&mut self, id: Uuid, gui: bool, cancel: &CancelToken) -> NativeResult<ScanResult> {
         active(cancel)?;
@@ -229,15 +402,20 @@ impl WlanClient {
                 return Ok(ScanResult {
                     state,
                     quality: HashMap::new(),
+                    nearby: Vec::new(),
                 });
             }
             match handle.buffer(|out| unsafe {
                 (handle.api.networks)(handle.raw, &guid(id), 0, null(), out)
             }) {
-                Ok(buf) => Ok(ScanResult {
-                    state,
-                    quality: quality(unsafe { buf.rows()? }),
-                }),
+                Ok(buf) => {
+                    let rows = unsafe { buf.rows()? };
+                    Ok(ScanResult {
+                        state,
+                        quality: quality(rows),
+                        nearby: nearby_networks(rows),
+                    })
+                }
                 Err(code) if classify(code) == NativeError::InvalidHandle => Err(code),
                 Err(code) => Ok(ScanResult {
                     state: if code == 5 {
@@ -246,6 +424,7 @@ impl WlanClient {
                         ScanState::Failed
                     },
                     quality: HashMap::new(),
+                    nearby: Vec::new(),
                 }),
             }
         })?;

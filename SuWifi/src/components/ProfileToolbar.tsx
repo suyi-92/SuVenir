@@ -1,5 +1,5 @@
 import {Button, Toggle} from '@sukit/primitives';
-import {ArrowDown, ArrowUp, ArrowUpToLine, ListOrdered} from 'lucide-react';
+import {ArrowDown, ArrowDownWideNarrow, ArrowUp, ArrowUpToLine, ListOrdered} from 'lucide-react';
 import type {AdapterDraft} from '../state/model';
 
 interface Props {
@@ -8,11 +8,35 @@ interface Props {
   active: number;
   movable: number;
   changeLabel?: string;
+  inRangeCount?: number;
+  outOfRangeCount?: number;
+  nearbyCount?: number;
+  onJumpNearby?: () => void;
+  canSortBySignal?: boolean;
+  viewSortLabel?: string;
+  onResetViewSort?: () => void;
   move: (index: number) => void;
   bySignal: (checked: boolean) => void;
+  sortOrderBySignal: () => void;
 }
 
-export function ProfileToolbar({draft, disabled, active, movable, changeLabel, move, bySignal}: Props) {
+export function ProfileToolbar({
+  draft,
+  disabled,
+  active,
+  movable,
+  changeLabel,
+  inRangeCount,
+  outOfRangeCount,
+  nearbyCount,
+  onJumpNearby,
+  canSortBySignal = false,
+  viewSortLabel,
+  onResetViewSort,
+  move,
+  bySignal,
+  sortOrderBySignal,
+}: Props) {
   const count = draft?.rows.filter(r => r.checked).length ?? 0;
   const total = draft?.rows.length ?? 0;
   const row = active >= 0 && active < movable ? draft?.rows[active] : undefined;
@@ -22,8 +46,37 @@ export function ProfileToolbar({draft, disabled, active, movable, changeLabel, m
   return (
     <div className="profile-toolbar">
       <div className="list-heading">
-        <h2><ListOrdered size={18} />轮询白名单</h2>
+        <h2><ListOrdered size={18} />已保存的 Wi-Fi</h2>
+        {inRangeCount !== undefined && outOfRangeCount !== undefined && total > 0 && (
+          <span className="presence-summary" title="绿点代表当前在信号范围内可直接连接；未搜到的已保存网络仍可预先勾选守护">
+            <i className="presence-dot" data-state="online" aria-hidden="true" />
+            在场 <b>{inRangeCount}</b>
+            {outOfRangeCount > 0 && <> · 未搜到 {outOfRangeCount}</>}
+          </span>
+        )}
+        {nearbyCount !== undefined && nearbyCount > 0 && onJumpNearby && (
+          <button
+            type="button"
+            className="nearby-jump-pill"
+            title="展开并定位到下方周围搜到的未保存无线网络"
+            onClick={onJumpNearby}
+          >
+            附近未保存 · {nearbyCount} ↓
+          </button>
+        )}
+        <Button size="sm" variant="ghost" className="sort-by-signal-btn"
+          disabled={disabled || !canSortBySignal}
+          icon={<ArrowDownWideNarrow size={14} />}
+          title="将所有可守护的已保存 Wi-Fi 一键按信号从强到弱重排（未搜到的自动沉底）"
+          onClick={sortOrderBySignal}>
+          按信号排顺序
+        </Button>
         {changeLabel && <span className="change-label">{changeLabel}</span>}
+        {viewSortLabel && onResetViewSort && (
+          <button type="button" className="view-sort-pill" onClick={onResetViewSort} title="点击切回守护优先级顺序">
+            视图：{viewSortLabel} ×
+          </button>
+        )}
         <span className="selected-count">已选 <b>{count}</b> / 可选 {movable}{total > movable && ' · 共 ' + total}</span>
         {reserved > 0 && <span className="reserved">保留 {reserved} 个名额</span>}
       </div>

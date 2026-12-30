@@ -23,14 +23,14 @@ export function ServiceOverview({state}: {state: WindowState}) {
   return (
     <section className="panel overview" aria-label="服务状态">
       <dl className="service-facts">
-        <Fact icon={ShieldCheck} label="服务注册" value={!s ? pending : s.installed ? '已注册' : '尚未启用'}
+        <Fact icon={ShieldCheck} label="开机守护" value={!s ? pending : s.installed ? '已注册' : '未启用'}
           tone={s?.installed ? 'ok' : warning} />
-        <Fact icon={Activity} label="运行状态" value={!s ? pending : !s.installed ? '未运行' :
-          (s.running ? '运行中' : '未运行') + (s.automatic ? ' · 开机自启' : ' · 手动启动')}
+        <Fact icon={Activity} label="后台运行" value={!s ? pending : !s.installed ? '待启用' :
+          (s.running ? '运行中' : '已停止') + (s.automatic ? ' · 开机自启' : ' · 手动启动')}
           tone={s?.running ? 'ok' : s?.installed ? 'warn' : warning} />
-        <Fact icon={ShieldUser} label="服务账户" value={s ? accountLabel(s) : pending}
+        <Fact icon={ShieldUser} label="后台权限" value={!s ? pending : !s.installed ? '启用时校验' : accountLabel(s)}
           tone={s?.stale || s?.validation === 'review' ? 'warn' : s?.validation === 'passed' ? 'ok' : warning} />
-        <Fact icon={Globe} label="目标探测" value={s ? targetLabel(s) : pending}
+        <Fact icon={Globe} label="网络巡检" value={!s ? pending : !s.installed ? '待启用' : targetLabel(s)}
           tone={s?.stale || s?.target === 'recovering' ? 'warn' : s?.target === 'reachable' ? 'ok' :
             s?.target === 'unreachable' ? 'bad' : warning} />
       </dl>
@@ -40,7 +40,7 @@ export function ServiceOverview({state}: {state: WindowState}) {
         <span>{state.serviceError ? '服务状态暂不可读' : !s ? '正在读取服务状态' :
           s.stale ? '状态长时间未更新，以下仅为上次上报记录：' + s.detail :
           s.running ? [s.stateText, s.detail].filter(Boolean).join(' · ') || '等待首次状态上报' : s.installed ? '服务已注册，当前未运行。' :
-          '启用后，服务将在网络故障时按白名单自动恢复连接。'}</span>
+          '勾选常用 Wi-Fi 并启用后，断网或重启未登录时将按顺序自动重连。'}</span>
       </div>
       {switching && <div className="adapter-warning">已部署网卡 · {adapterName(state.saved!.adapter)}
         <span>当前编辑 · {adapterName(state.selectedAdapter!)}</span></div>}

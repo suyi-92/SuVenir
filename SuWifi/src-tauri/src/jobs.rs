@@ -15,6 +15,7 @@ pub enum Job {
     Profiles,
     Link,
     Connect,
+    AddProfile,
     Probe,
     Scan,
     Status,

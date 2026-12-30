@@ -16,8 +16,8 @@ use std::{
 use suwifi_core::{
     clock::{ensure_active, CancelToken},
     error::CoreError,
-    identity::Profile,
-    plan::{ScanResult, ScanState},
+    identity::{Profile, SecretText},
+    plan::{NearbyNetwork, ScanResult, ScanState},
     probe::{schedule::Winner, Health, ProbeMode},
     settings::{
         AddressFamilyPolicy, ProbePreset, ProbeProtocol, ProbeScope, ProbeTarget, Settings,
@@ -32,6 +32,7 @@ use suwifi_win32::{
     wlan::{
         adapters::Adapter,
         association::{PassiveLink, PassiveLinkState},
+        profiles::NewWifiProfile,
         scan::ScanCache,
         WlanClient,
     },
@@ -128,6 +129,7 @@ pub struct ScanSnapshot {
     adapter_guid: String,
     state: ScanState,
     quality: HashMap<String, u8>,
+    nearby: Vec<NearbyNetwork>,
     notice: &'static str,
 }
 impl ScanSnapshot {
@@ -143,6 +145,7 @@ impl ScanSnapshot {
             adapter_guid,
             state: result.state,
             quality: result.quality,
+            nearby: result.nearby,
             notice,
         }
     }
@@ -368,6 +371,81 @@ fn observe_connection(
             });
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AddProfileRequest {
+    ticket: Ticket,
+    ssid_hex: String,
+    auth: String,
+    cipher: String,
+    #[serde(default)]
+    passphrase: SecretText,
+    #[serde(default)]
+    allow_open: bool,
+    #[serde(default)]
+    auto_connect: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddProfileResult {
+    adapter_guid: String,
+    profile: Profile,
+    user_only: bool,
+    detail: String,
+}
+
+#[tauri::command]
+pub async fn add_wifi_profile(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    req: AddProfileRequest,
+) -> Result<AddProfileResult> {
+    authorize(window.label())?;
+    let id = req.ticket.adapter()?;
+    let cache = state.scans.clone();
+    let AddProfileRequest {
+        ticket,
+        ssid_hex,
+        auth,
+        cipher,
+        passphrase,
+        allow_open,
+        auto_connect,
+    } = req;
+    state
+        .request(Job::AddProfile, ticket, move |cancel| {
+            let mut client = WlanClient::default();
+            let spec = NewWifiProfile {
+                ssid_hex,
+                auth,
+                cipher,
+                allow_open,
+                auto_connect,
+            };
+            let added = client.add_profile(id, &spec, passphrase, cancel)?;
+            if let Ok(mut guard) = cache.lock() {
+                guard.promote_saved(id, &added.profile.name, &added.profile.ssid_hex);
+            }
+            let scope_note = if added.user_only {
+                "（已按当前用户权限保存，可手动连接；开机前后台守护需所有用户配置）"
+            } else {
+                ""
+            };
+            let detail = format!(
+                "已将「{}」加入已保存的 Wi-Fi{scope_note}。",
+                added.profile.name
+            );
+            Ok(AddProfileResult {
+                adapter_guid: id.to_string(),
+                profile: added.profile,
+                user_only: added.user_only,
+                detail,
+            })
+        })
+        .await
 }
 
 #[tauri::command]

@@ -4634,3 +4634,57 @@ test('已加载空白配置列表的在线网卡在刷新遭遇配置列表超�
     else Object.assign(globalThis, {document: prevDoc});
   }
 });
+
+test('一键按信号重排守护顺序，添加附近新网络支持仅保存与保存并连接并保护半输入密码关窗', async () => {
+  const w = await windowFor('installed');
+  const firstBefore = currentDraft(w.state)!.rows[0].rowId;
+  w.actions.move(firstBefore, 2);
+  assert.equal(currentDraft(w.state)!.rows[2].rowId, firstBefore);
+
+  // F-04: even when current connected profile has a weaker live signal (12%) than other rows (74%, 68%),
+  // sortOrderBySignal ranks strictly by real signal strength rather than boosting current by +1000:
+  const origLink = w.runtime.readLink;
+  w.runtime.readLink = async t => ({...(await origLink(t)), quality: 12});
+  await w.actions.refresh();
+  await flush();
+  w.actions.sortOrderBySignal();
+  assert.notEqual(currentDraft(w.state)!.rows[0].profile.name, 'Office-5G-Lab');
+  assert.ok((currentDraft(w.state)!.rows[0].scanned ?? 0) > 12);
+
+  // F-07: failed submitAddWifi must NOT clear dialogDirty / protectClose:
+  const nearbyList = w.state.scan?.nearby ?? [];
+  const target = nearbyList.find(n => n.ssid === 'Nearby-5G-Pro')!;
+  assert.ok(target);
+  w.actions.openAddWifi(target);
+  assert.equal(w.state.dialog?.kind, 'addWifi');
+  w.actions.setDialogDirty(true);
+  assert.equal(w.actions.protectClose, true);
+
+  await w.actions.submitAddWifi({passphrase: '123', allowOpen: false, connectNow: false, whitelist: true});
+  assert.equal(w.state.dialog?.kind, 'addWifi');
+  assert.equal(w.state.dialogDirty, true, 'failed addWifi submit must preserve dialogDirty');
+  assert.equal(w.actions.protectClose, true, 'failed addWifi submit must preserve close protection');
+  assert.match(w.state.dialog?.kind === 'addWifi' ? (w.state.dialog.error ?? '') : '', /8–63/);
+
+  // F-03: hiding to tray while addProfile is in flight must NOT discard the saved profile or guardian whitelist selection:
+  w.runtime.hideToTray = async () => {};
+  const submitPromise = w.actions.submitAddWifi({
+    passphrase: 'StrongPassword2026',
+    allowOpen: false,
+    connectNow: false,
+    whitelist: true,
+  });
+  w.actions.preventClose(false);
+  await w.clock.ticks(1);
+  await submitPromise;
+  await flush();
+
+  assert.equal(w.state.dialog, null);
+  assert.equal(w.state.dialogDirty, false);
+  const addedRow = currentDraft(w.state)!.rows.find(r => r.profile.name === 'Nearby-5G-Pro');
+  assert.ok(addedRow, 'saved profile must commit into draft even if window hid to tray');
+  assert.equal(addedRow.checked, true);
+  assert.equal(addedRow.scanned, target.quality);
+  assert.equal(w.state.scan?.nearby?.some(n => n.ssid === 'Nearby-5G-Pro'), false);
+  w.actions.dispose();
+});

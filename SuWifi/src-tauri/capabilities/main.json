@@ -8,7 +8,7 @@
     "core:window:allow-minimize", "core:window:allow-toggle-maximize",
     "core:window:allow-is-maximized", "core:window:allow-start-dragging",
     "allow-read-config", "allow-list-adapters", "allow-list-profiles", "allow-read-link",
-    "allow-connect-profile", "allow-scan-signals", "allow-probe-target", "allow-read-status", "allow-read-diagnostics",
+    "allow-connect-profile", "allow-add-wifi-profile", "allow-scan-signals", "allow-probe-target", "allow-read-status", "allow-read-diagnostics",
     "allow-sync-tray-state", "allow-hide-to-tray", "allow-close-window", "allow-read-lifecycle-state",
     "allow-validate-apply", "allow-apply-settings", "allow-remove-service",
     "allow-read-ui-preferences", "allow-save-ui-preferences", "allow-sync-window-frame", "allow-cancel-job"

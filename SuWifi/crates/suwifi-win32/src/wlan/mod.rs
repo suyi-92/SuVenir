@@ -3,7 +3,7 @@ pub mod association;
 mod connect;
 pub(crate) mod loader;
 mod metadata;
-mod profiles;
+pub mod profiles;
 mod radio;
 pub mod scan;
 

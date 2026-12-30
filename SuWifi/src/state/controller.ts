@@ -1,6 +1,6 @@
 import type {
-  AdapterInfo, AppError, ApplyRequest, CloseAction, ConfigSnapshot, DeploymentResult, DiagnosticsRequest, ServiceSnapshot, Settings,
-  SuWifiRuntime, Ticket, UiPreferences,
+  AdapterInfo, AppError, ApplyRequest, CloseAction, ConfigSnapshot, DeploymentResult, DiagnosticsRequest, NearbyNetwork,
+  ServiceSnapshot, Settings, SuWifiRuntime, Ticket, UiPreferences,
 } from '../runtime/contracts.ts';
 import {
   beginLocalDeployment,
@@ -23,7 +23,7 @@ import {validateProbe} from '../domain/probePolicy.ts';
 import {cachedScan, canonicalSsidKey, initialState, reducer, type RefreshReason} from './reducer.ts';
 import {RequestCoordinator} from './requestCoordinator.ts';
 import {canDeploy, canPollLink, canRemove, canScanAdapter, currentDraft, linkMatchesProfile, ready, selectedSettings} from './selectors.ts';
-import type {Hint, WindowDialog, WindowState} from './model.ts';
+import {profileKey, type Hint, type WindowDialog, type WindowState} from './model.ts';
 
 function errorOf(error: unknown): AppError {
   if (typeof error === 'object' && error && 'message' in error) {
@@ -109,7 +109,7 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
   let cancelDestroy: (() => void) | undefined;
 
   const USER_EDIT_ACTIONS = new Set<Parameters<typeof reducer>[1]['type']>([
-    'applied', 'advanced', 'bySignal', 'clearMissing', 'restoreMissing', 'focus', 'toggle', 'move',
+    'applied', 'advanced', 'bySignal', 'sortOrderBySignal', 'profileAdded', 'clearMissing', 'restoreMissing', 'focus', 'toggle', 'move',
   ]);
 
   function dispatch(action: Parameters<typeof reducer>[1]) {
@@ -195,7 +195,7 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
       return current;
     }
     const linkReady = scheduled ? canPollLink(state) : canPollLink({...state, reconciling: false});
-    if (!linkReady || state.connecting) return;
+    if (!linkReady || state.connecting || state.addingWifi) return;
     const seq = ++observation;
     const current = requests.run(job, timedRead(runtime.readLink), link => {
       reset();
@@ -387,7 +387,7 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
       || (!state.externalChange && (state.dialog?.kind === 'remove' || state.dialog?.kind === 'apply' || state.dialog?.kind === 'connect'))
     );
     const preservedDialog = preserveInheritedDialog ? state.dialog : null;
-    patch({refreshing: true, listGeneration: generation, probing: false, connecting: null,
+    patch({refreshing: true, listGeneration: generation, probing: false, connecting: null, addingWifi: false,
       ...(preserveInheritedDialog ? {} : {dialog: null}),
       hint: hint?.tone === 'warning' && (hint.deployment || hint.transactionWarning || (fromInherited && (hint.windowError || hint.localCancel))) ? hint : null});
     const result: {
@@ -731,7 +731,7 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
     }
     if (disposed || ctx.cancelled) return;
     if (state.inheritedDeploying) recheckNativeLifecycleNow();
-    if (state.deploying || state.inheritedDeploying || state.reconciling || state.busy
+    if (state.deploying || state.inheritedDeploying || state.reconciling || state.busy || state.addingWifi
       || (!confirmedDirty && (state.dirty || state.dialogDirty))) {
       if (ctx.fromDeferred && !ctx.forceExit && !(state.dirty || state.dialogDirty)) {
         patch({closeIntent: 'deferred'});
@@ -863,7 +863,7 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
       }
       return true;
     }
-    const activelyDeploying = state.deploying || state.inheritedDeploying || state.reconciling;
+    const activelyDeploying = state.deploying || state.inheritedDeploying || state.reconciling || state.addingWifi;
     const hideToTray = !forceExit && state.closeAction === 'tray' && runtime.hideToTray;
     if (state.closeIntent === 'confirm' && !(hideToTray && cancelDestroy)) {
       cancelDestroy?.();
@@ -874,7 +874,8 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
       cancelDestroy?.();
       deferredBusyRetries = 0;
       if (state.connecting) requests.cancel('connect');
-      patch({connecting: null, closeIntent: 'idle', dialog: state.dialogDirty ? state.dialog : null,
+      // F-03: never cancel an in-flight addProfile write on tray hide; let the ~20ms profile save commit into state.
+      patch({connecting: null, closeIntent: 'idle', dialog: (state.dialogDirty || state.addingWifi) ? state.dialog : null,
         hint: state.hint?.windowError ? null : state.hint});
       if (activeHideSeq === 0 || activeHideSeq !== visibilitySeq) {
         const hideSeq = ++visibilitySeq;
@@ -1116,14 +1117,14 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
     get dialogTrigger() {return dialogTrigger;},
     get closeTrigger() {return closeTrigger;},
     get protectClose() {
-      return !disposed && (state.deploying || state.inheritedDeploying || state.reconciling || state.dirty || state.dialogDirty);
+      return !disposed && (state.deploying || state.inheritedDeploying || state.reconciling || state.addingWifi || state.dirty || state.dialogDirty);
     },
     get supportsTray() {return !!runtime.hideToTray;},
     setCloseAction(action: CloseAction) {
       if (!state.closingWindow && action !== state.closeAction) patch({closeAction: action});
     },
     setDialogDirty(dialogDirty: boolean) {
-      if (state.dialog?.kind !== 'advanced') {
+      if (state.dialog?.kind !== 'advanced' && state.dialog?.kind !== 'addWifi') {
         pendingDialogDirty = undefined;
         return;
       }
@@ -1184,7 +1185,87 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
         patch({dialog: {kind: 'remove', request: {baseline: structuredClone(state.baseline)}}});
       }
     },
-    closeDialog: () => {if (!state.busy && !state.closingWindow) patch({dialog: null});},
+    closeDialog: () => {if (!state.busy && !state.addingWifi && !state.closingWindow) patch({dialog: null});},
+    openAddWifi(network: NearbyNetwork) {
+      if (!ready(state) || state.dialog || state.closingWindow || state.addingWifi || !state.selectedAdapter || !runtime.addWifiProfile) return;
+      patch({dialog: {kind: 'addWifi', adapterGuid: state.selectedAdapter, network}});
+    },
+    submitAddWifi(options: {passphrase: string; allowOpen: boolean; connectNow: boolean; whitelist: boolean}) {
+      const dialog = state.dialog;
+      if (dialog?.kind !== 'addWifi' || !runtime.addWifiProfile || state.addingWifi || state.busy || state.deploying
+        || state.inheritedDeploying || state.reconciling || state.closingWindow || state.readTimeout) return;
+      const {adapterGuid, network} = dialog;
+      if (adapterGuid !== state.selectedAdapter) {
+        patch({dialog: null});
+        return;
+      }
+      if (options.connectNow) {
+        requests.cancel('link');
+        requests.cancel('probe');
+      }
+      patch({
+        addingWifi: true,
+        dialog: {...dialog, error: undefined},
+        ...(options.connectNow ? {probing: false, probe: null, probeError: null, hint: null} : {}),
+      });
+      return requests.run('addProfile', timedRead(ticket => runtime.addWifiProfile!({
+        ticket,
+        ssidHex: network.ssidHex,
+        auth: network.auth,
+        cipher: network.cipher,
+        passphrase: options.passphrase,
+        allowOpen: options.allowOpen,
+        autoConnect: options.connectNow && network.security !== 'open',
+      }), 9000), result => {
+        if (result.adapterGuid !== state.selectedAdapter) return;
+        // F-08: cancel any pre-save in-flight scan so its stale payload cannot overwrite the promoted signal.
+        requests.cancel('scan');
+        dispatch({
+          type: 'profileAdded',
+          profile: result.profile,
+          quality: network.quality,
+          whitelist: options.whitelist,
+        });
+        const newRowId = profileKey(adapterGuid, result.profile.name);
+        const addedRow = currentDraft(state)?.rows.find(r => r.rowId === newRowId);
+        const whitelistSkipped = options.whitelist && !addedRow?.checked;
+        const skipReason = whitelistSkipped
+          ? (result.userOnly ? '（当前用户配置无法用于开机前守护）' : '（守护名额已满 128 项，未自动勾选守护）')
+          : '';
+        patch({
+          addingWifi: false,
+          dialog: null,
+          dialogDirty: false,
+          hint: {
+            tone: whitelistSkipped ? 'warning' : 'positive',
+            message: result.detail.replace(/。$/, '') + skipReason + '。',
+          },
+        });
+        if (options.connectNow && !state.inTray && state.link?.radio !== 'off') {
+          void connect(newRowId, result.profile.open ? {
+            kind: 'connect',
+            rowId: newRowId,
+            adapterGuid,
+            name: result.profile.name,
+            ssid: result.profile.ssid,
+            ssidHex: result.profile.ssidHex,
+            authTag: result.profile.authTag,
+          } : undefined);
+        }
+      }, error => {
+        const err = errorOf(error);
+        const current = state.dialog;
+        if (current?.kind === 'addWifi' && current.adapterGuid === adapterGuid && current.network.ssidHex === network.ssidHex) {
+          patch({addingWifi: false, dialog: {...current, error: err.message}});
+        } else {
+          patch({addingWifi: false, hint: {tone: 'warning', message: err.message}});
+        }
+      });
+    },
+    sortOrderBySignal: () => {
+      if (!ready(state)) return;
+      dispatch({type: 'sortOrderBySignal'});
+    },
     focus: (rowId: string) => dispatch({type: 'focus', rowId}),
     toggle: (rowId: string) => dispatch({type: 'toggle', rowId}),
     clearMissing: () => dispatch({type: 'clearMissing'}),

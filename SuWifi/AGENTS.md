@@ -4,7 +4,7 @@
 
 - 界面从 SuKit 包根及 `lucide-react` 导入组件与图标，在 `suwifi` 层使用公共令牌。桌面端采用无边框自绘标题栏（`decorations: false` + `@sukit/workbench` `WindowTitlebar`），与主界面共用单一 WebView2 合成树与全窗模态遮罩。
 - `src/runtime/contracts.ts` 定义前端合同。更改配置字段或判据时同步更新 `crates/suwifi-core` 和 [共享向量](tests/fixtures/domain-vectors.json)。Rust 负责最终校验。
-- 仅桌面端依赖 Tauri。服务、Win32 适配与核心的依赖树均须保持无 GUI。无线元数据只保留准入与身份事实，禁止请求或保存密钥。
+- 仅桌面端依赖 Tauri。服务、Win32 适配与核心的依赖树均须保持无 GUI。无线元数据只保留准入与身份事实，禁止读取或落盘保存无线密钥；桌面新增附近个人网络仅在内存一次性提交 `WlanSetProfile` 并即时清零内存缓冲。
 - 测试放在 `tests/`，使用合成值和隔离的无头浏览器。临时材料放在 `.local/`。禁止用开发机的无线、服务、注册表或真实用户配置进行验收。
 - 在总根运行 `npm run suwifi:verify` 和 `node SuKit/scripts/check-ui-boundaries.mjs --project SuWifi`。页面变更另跑 `npm run suwifi:test:e2e` 与 `npm run suwifi:test:preview`。
 

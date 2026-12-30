@@ -38,7 +38,40 @@
   .scope-summary { margin: 0; font-size: var(--sk-text-sm); color: var(--sk-fg-secondary); }
   .dialog-actions, .diagnostic-tools { display: flex; align-items: center; gap: 8px; }
   .dialog-actions > :first-child { margin-inline-end: auto; }
-  .log-drawer, .advanced-dialog { --sk-overlay-bg: var(--sk-bg-surface); }
+  .log-drawer, .advanced-dialog, .add-wifi-dialog { --sk-overlay-bg: var(--sk-bg-surface); }
+  .add-wifi-dialog { width: min(468px, calc(100vw - 24px)); }
+  .add-wifi-body, .add-wifi-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .add-wifi-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: var(--sk-radius-lg);
+    border: 1px solid var(--sk-border);
+    background: var(--sk-bg-inset);
+  }
+  .add-wifi-title { display: flex; align-items: center; gap: 11px; min-width: 0; }
+  .add-wifi-icon {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    flex: none;
+    border-radius: var(--sk-radius-md);
+    background: var(--sk-bg-surface);
+    border: 1px solid var(--sk-border-subtle);
+    color: var(--sk-fg-secondary);
+  }
+  .add-wifi-ssid { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .add-wifi-ssid strong { font-size: var(--sk-text-md); font-weight: 600; overflow-wrap: anywhere; }
+  .add-wifi-meta { display: block; margin-top: 2px; font-size: var(--sk-text-xs); color: var(--sk-fg-secondary); }
+  .add-wifi-signal { display: inline-flex; align-items: center; gap: 6px; font-size: var(--sk-text-sm); flex: none; }
+  .add-wifi-whitelist { display: flex; align-items: center; cursor: pointer; }
   .log-drawer {
     inset: 16px 16px 16px auto;
     max-height: calc(100dvh - 32px);

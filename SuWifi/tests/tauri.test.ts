@@ -21,12 +21,14 @@ test('全部桌面 IPC 方法使用固定命令和 req 包装', async t => {
   const frame = {theme: null, background: 0xeaeef6, foreground: 0x141625};
   const diagnostics = {source: 'previousEvents'} as const;
   const connect = {ticket: ticket('connect'), profileName: 'Lab', ssidHex: '4C6162', authTag: 'OPEN/NONE', allowOpen: true};
+  const addWifi = {ticket: ticket('addProfile'), ssidHex: '4C616232', auth: 'WPA2PSK', cipher: 'AES', passphrase: 'password123', allowOpen: false, autoConnect: true};
   await rt.readConfig();
   await rt.readConfig(ticket('config'));
   await rt.listAdapters(ticket('adapters'));
   await rt.listProfiles(ticket('profiles'));
   await rt.readLink(ticket('link'));
   await rt.connectProfile(connect);
+  await rt.addWifiProfile!(addWifi);
   await rt.scanSignals(ticket('scan'), true);
   await rt.probe(ticket('probe'), {...policy, targets: []});
   await rt.readStatus(ticket('status'));
@@ -47,7 +49,7 @@ test('全部桌面 IPC 方法使用固定命令和 req 包装', async t => {
   assert.deepEqual(calls, [
     ['read_config', {}], ['read_config', {req: ticket('config')}], ['list_adapters', {req: ticket('adapters')}],
     ['list_profiles', {req: ticket('profiles')}], ['read_link', {req: ticket('link')}],
-    ['connect_profile', {req: connect}],
+    ['connect_profile', {req: connect}], ['add_wifi_profile', {req: addWifi}],
     ['scan_signals', {req: {ticket: ticket('scan'), fresh: true}}],
     ['probe_target', {req: {ticket: ticket('probe'), policy}}],
     ['read_status', {req: ticket('status')}], ['read_diagnostics', {req: diagnostics}],

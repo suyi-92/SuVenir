@@ -26,7 +26,7 @@ SuWifi 是 Windows x64 单窗口 WLAN 守护工作台。管理窗口按网卡维
 
 | 目录 | 职责 |
 | --- | --- |
-| [src-tauri](src-tauri/src/lib.rs) | 同会话单实例、20 项本地主窗口命令（含 `connect_profile`、`sync_tray_state`、`hide_to_tray`、`close_window`、`read_lifecycle_state`）、无边框窗口几何守卫、任务取消、原生托盘、提权桥接 |
+| [src-tauri](src-tauri/src/lib.rs) | 同会话单实例、21 项本地主窗口命令（含 `connect_profile`、`add_wifi_profile`、`sync_tray_state`、`hide_to_tray`、`close_window`、`read_lifecycle_state`）、无边框窗口几何守卫、任务取消、原生托盘、提权桥接 |
 | [suwifi-core](crates/suwifi-core/src/lib.rs) | 规则校验、探测调度、恢复状态机、三态读盘与逆序回滚 |
 | [suwifi-win32](crates/suwifi-win32/src/lib.rs) | 动态 WLAN API、双栈绑卡传输、Schannel、文件 ACL、SCM 与电源事件 |
 | [suwifi-service](crates/suwifi-service/src/main.rs) | 无界面服务入口、部署器、服务工作线程与启动校验 |

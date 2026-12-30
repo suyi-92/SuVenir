@@ -53,7 +53,7 @@ export function ManualProbe({state, onProbe}: Props) {
             <span>{[result.time, result.elapsedMs + ' ms', health.detail].filter(Boolean).join(' · ')}</span>
           </> : <>
             <strong>{state.probing ? '正在验证目标…' : '尚未检测'}</strong>
-            <span>使用当前网卡与草稿策略，不切换网络。</span>
+            <span>使用当前网卡与检测策略测试连通性，不切换网络。</span>
           </>}
       </div>
     </section>

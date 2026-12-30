@@ -368,6 +368,7 @@ fn wlan_n32_cached_until_ten_seconds_per_guid_and_quality_clamped() {
         start,
         ScanResult {
             quality: values,
+            nearby: Vec::new(),
             state: ScanState::Fresh,
         },
     );
@@ -392,6 +393,7 @@ fn cancelled_refresh_retains_the_previous_scan_until_the_next_submission_window(
     let result = |quality| ScanResult {
         state: ScanState::Fresh,
         quality: HashMap::from([("A".into(), quality)]),
+        nearby: Vec::new(),
     };
     cache.store(ID, start, result(70));
     let cancelled = start + Duration::from_secs(10);
@@ -767,4 +769,179 @@ fn wlan_runtime_stopped_before_start_never_opens_device_or_probes() {
         "cancelled"
     );
     assert_eq!(worker.profiles(&stop).unwrap_err().kind, "cancelled");
+}
+
+#[test]
+fn nearby_networks_excludes_saved_ssids_merges_bands_and_promotes_cache() {
+    use super::scan::nearby_networks;
+    use suwifi_core::plan::NearbySecurity;
+
+    fn make_row(
+        profile: &str,
+        ssid: &[u8],
+        flags: u32,
+        auth: i32,
+        cipher: i32,
+        sec: i32,
+        quality: u32,
+    ) -> WLAN_AVAILABLE_NETWORK {
+        let mut row = WLAN_AVAILABLE_NETWORK::default();
+        for (dst, src) in row.strProfileName.iter_mut().zip(profile.encode_utf16()) {
+            *dst = src;
+        }
+        row.dot11Ssid.uSSIDLength = ssid.len() as u32;
+        row.dot11Ssid.ucSSID[..ssid.len()].copy_from_slice(ssid);
+        row.dwFlags = flags;
+        row.dot11BssType = 1;
+        row.bNetworkConnectable = 1;
+        row.bSecurityEnabled = sec;
+        row.dot11DefaultAuthAlgorithm = auth;
+        row.dot11DefaultCipherAlgorithm = cipher;
+        row.wlanSignalQuality = quality;
+        row
+    }
+
+    let rows = [
+        // Saved profile row + duplicate raw beacon row for same SSID must both be excluded from nearby:
+        make_row("Saved-5G", b"Saved-5G", 2, 7, 4, 1, 95),
+        make_row("", b"Saved-5G", 0, 7, 4, 1, 95),
+        // Multi-band unsaved network (2.4G WPA2 64% + 5G WPA3 91%) merges to max signal & WPA3SAE:
+        make_row("", b"Lab-Next", 0, 7, 4, 1, 64),
+        make_row("", b"Lab-Next", 0, 9, 4, 1, 91),
+        // Open guest network:
+        make_row("", b"Guest-Open", 0, 1, 0, 0, 78),
+        // 802.1X Enterprise network:
+        make_row("", b"eduroam", 0, 6, 4, 1, 84),
+        // Hidden empty SSID ignored:
+        make_row("", b"", 0, 7, 4, 1, 99),
+    ];
+
+    let list = nearby_networks(&rows);
+    assert_eq!(list.len(), 3);
+    assert_eq!(list[0].ssid, "Lab-Next");
+    assert_eq!(list[0].quality, 91);
+    assert_eq!(list[0].auth, "WPA3SAE");
+    assert_eq!(list[0].security, NearbySecurity::Personal);
+    assert_eq!(list[1].ssid, "eduroam");
+    assert_eq!(list[1].security, NearbySecurity::Enterprise);
+    assert_eq!(list[2].ssid, "Guest-Open");
+    assert_eq!(list[2].security, NearbySecurity::Open);
+
+    let mut cache = ScanCache::default();
+    let now = Instant::now();
+    assert!(cache.begin(ID, true, now).is_none());
+    cache.store(
+        ID,
+        now,
+        ScanResult {
+            state: ScanState::Fresh,
+            quality: HashMap::from([("Saved-5G".into(), 95)]),
+            nearby: list,
+        },
+    );
+    cache.promote_saved(ID, "Lab-Next", "4C61622D4E657874");
+    let promoted = cache
+        .begin(ID, false, now + Duration::from_secs(2))
+        .unwrap();
+    assert_eq!(promoted.quality.get("Lab-Next"), Some(&91));
+    assert_eq!(promoted.nearby.len(), 2);
+    assert!(promoted.nearby.iter().all(|n| n.ssid != "Lab-Next"));
+
+    // F-06: unconnectable WPA3 + connectable WPA2 selects connectable WPA2; Enterprise + Open preserves Enterprise:
+    let mut unconn_wpa3 = make_row("", b"Mixed-PSK", 0, 9, 4, 1, 95);
+    unconn_wpa3.bNetworkConnectable = 0;
+    let conn_wpa2 = make_row("", b"Mixed-PSK", 0, 7, 4, 1, 80);
+    let ent_ap = make_row("", b"Campus-Corp", 0, 6, 4, 1, 70);
+    let rogue_open = make_row("", b"Campus-Corp", 0, 1, 0, 0, 99);
+    let mixed_list = nearby_networks(&[unconn_wpa3, conn_wpa2, rogue_open, ent_ap]);
+    let psk_hit = mixed_list.iter().find(|n| n.ssid == "Mixed-PSK").unwrap();
+    assert_eq!(psk_hit.auth, "WPA2PSK");
+    assert!(psk_hit.connectable);
+    assert_eq!(psk_hit.quality, 80);
+    let corp_hit = mixed_list.iter().find(|n| n.ssid == "Campus-Corp").unwrap();
+    assert_eq!(corp_hit.security, NearbySecurity::Enterprise);
+}
+
+#[test]
+fn profile_xml_connection_modes_wpa3_ascii_and_realtek_connection_quality_fallback() {
+    use super::association::{sample_passive, PassiveLinkState::Connected};
+    use super::profiles::build_profile_xml;
+
+    // F-01 & F-02: save-only and open networks always emit <connectionMode>manual</connectionMode>;
+    // encrypted connect-now emits <connectionMode>auto</connectionMode>, and special XML chars are escaped:
+    let save_only = build_profile_xml(
+        "Lab&5G",
+        "4C6162263547",
+        "WPA2PSK",
+        "AES",
+        false,
+        false,
+        "P@ss<1>&\"'23",
+    )
+    .unwrap();
+    assert!(save_only
+        .as_str()
+        .contains("<connectionMode>manual</connectionMode>"));
+    assert!(save_only
+        .as_str()
+        .contains("<keyMaterial>P@ss&lt;1&gt;&amp;&quot;&apos;23</keyMaterial>"));
+
+    let connect_now = build_profile_xml(
+        "Lab5G",
+        "4C61623547",
+        "WPA3SAE",
+        "AES",
+        false,
+        true,
+        "ValidAscii2026!",
+    )
+    .unwrap();
+    assert!(connect_now
+        .as_str()
+        .contains("<connectionMode>auto</connectionMode>"));
+
+    let open_connect =
+        build_profile_xml("OpenNet", "4F70656E4E6574", "OPEN", "NONE", true, true, "").unwrap();
+    assert!(open_connect
+        .as_str()
+        .contains("<connectionMode>manual</connectionMode>"));
+
+    // F-12: WPA3SAE rejects non-ASCII characters:
+    assert_eq!(
+        build_profile_xml(
+            "Lab5G",
+            "4C61623547",
+            "WPA3SAE",
+            "AES",
+            false,
+            false,
+            "中文密码123456"
+        )
+        .err()
+        .unwrap()
+        .kind,
+        "invalidPassphrase"
+    );
+
+    // R-01: when opcode 19 returns empty (ERROR_NOT_SUPPORTED on Realtek Wi-Fi 6), fallback reads word 144 of 151-word WLAN_CONNECTION_ATTRIBUTES:
+    let link = sample_passive(
+        |op| match op {
+            4 => Ok(vec![1, 0, 1, 1]),
+            7 => {
+                let mut data = vec![0u32; 151];
+                data[0] = 1;
+                data[2] = u32::from(b'A');
+                data[130] = 1;
+                data[131] = u32::from(b'A');
+                data[144] = 96;
+                Ok(data)
+            }
+            19 => Ok(vec![]),
+            _ => panic!("unexpected opcode {op}"),
+        },
+        || Ok(Default::default()),
+    )
+    .unwrap();
+    assert_eq!(link.state, Connected);
+    assert_eq!(link.quality, Some(96));
 }

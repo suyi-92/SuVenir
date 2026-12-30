@@ -313,6 +313,7 @@ fn scan_releases_the_cache_while_another_adapter_is_in_flight() {
         Ok(ScanResult {
             state: ScanState::Fresh,
             quality: HashMap::new(),
+            nearby: Vec::new(),
         })
     };
     cached_scan(&cache, Uuid::from_u128(1), true, &cancel, || {
@@ -337,6 +338,7 @@ fn cancelled_scan_still_throttles_and_does_not_publish_its_result() {
         Ok(ScanResult {
             state: ScanState::Fresh,
             quality: HashMap::from([("late".into(), 99)]),
+            nearby: Vec::new(),
         })
     });
     assert_eq!(result.unwrap_err().kind, "cancelled");
@@ -357,6 +359,7 @@ fn reload_clears_cached_scan_payloads_and_blocks_stale_publications_while_keepin
         Ok(ScanResult {
             state: ScanState::Fresh,
             quality: HashMap::from([("Studio-Lab".into(), 74)]),
+            nearby: Vec::new(),
         })
     })
     .unwrap();
@@ -383,6 +386,7 @@ fn reload_clears_cached_scan_payloads_and_blocks_stale_publications_while_keepin
         ScanResult {
             state: ScanState::Fresh,
             quality: HashMap::from([("Studio-Lab".into(), 99)]),
+            nearby: Vec::new(),
         },
     );
     let still_cooldown = cached_scan(&state.scans, id, true, &CancelToken::new(), || {
@@ -456,6 +460,7 @@ fn scan_state_notices_and_link_snapshot_match_dto() {
             ID.into(),
             ScanResult {
                 quality: HashMap::new(),
+                nearby: Vec::new(),
                 state,
             },
         );

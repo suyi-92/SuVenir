@@ -1,6 +1,6 @@
 import type {
-  AppError, ApplyRequest, ConfigSnapshot, DiagnosticsRequest, LinkSnapshot, ScanResult,
-  SuWifiRuntime, Ticket, WindowControls,
+  AddProfileRequest, AddProfileResult, AppError, ApplyRequest, ConfigSnapshot, DiagnosticsRequest, LinkSnapshot,
+  NearbyNetwork, ProfileInfo, ScanResult, SuWifiRuntime, Ticket, WindowControls,
 } from './contracts.ts';
 import {adapters, fixtureConfig, fixtureProfiles, scenarios} from './fixtures/scenarios.ts';
 import {systemClock, type Clock} from './scheduler.ts';
@@ -15,6 +15,23 @@ const stamp = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace('T
 const id = (n: number) => n.toString(16).padStart(32, '0');
 const jobKey = (t: Ticket) => JSON.stringify([t.job, t.adapterGuid, t.generation, t.seq]);
 const asciiUpper = (value: string) => value.replace(/[a-z]/g, c => c.toUpperCase());
+const toHex = (value: string) => [...new TextEncoder().encode(value)].map(b => b.toString(16).padStart(2, '0').toUpperCase()).join('');
+const fromHex = (hex: string) => {
+  if (!hex || hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) return null;
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  try {
+    return new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+  } catch {
+    return null;
+  }
+};
+const mockNearbyPool: NearbyNetwork[] = [
+  {ssid: 'Nearby-5G-Pro', ssidHex: toHex('Nearby-5G-Pro'), auth: 'WPA2PSK', cipher: 'AES', security: 'personal', quality: 89, connectable: true},
+  {ssid: 'Studio-WPA3-Next', ssidHex: toHex('Studio-WPA3-Next'), auth: 'WPA3SAE', cipher: 'AES', security: 'personal', quality: 76, connectable: true},
+  {ssid: 'Campus-Open-Guest', ssidHex: toHex('Campus-Open-Guest'), auth: 'OPEN', cipher: 'NONE', security: 'open', quality: 68, connectable: true},
+  {ssid: 'Corp-8021X-EAP', ssidHex: toHex('Corp-8021X-EAP'), auth: 'WPA2ENT', cipher: 'AES', security: 'enterprise', quality: 62, connectable: true},
+];
 const executable = 'suwifi-service.exe';
 
 export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = systemClock): SuWifiRuntime {
@@ -39,6 +56,7 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
   const waits = new Map<string, () => void>();
   const history = new Map<string, string>();
   const connectedProfiles = new Map<string, string>();
+  const addedProfiles = new Map<string, ProfileInfo[]>();
   let events = installed ? stamp(modified) + '  服务启动  读取守护配置\n' : '';
   let disposed = false;
 
@@ -58,7 +76,9 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
   }
 
   function profiles(guid: string) {
-    return fixtureProfiles(scene, guid);
+    const base = fixtureProfiles(scene, guid);
+    const extra = addedProfiles.get(guid) ?? [];
+    return extra.length ? [...base, ...extra.map(p => ({...p}))] : base;
   }
 
   function link(guid: string, quality: number): LinkSnapshot {
@@ -166,18 +186,91 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
       connectedProfiles.set(adapterGuid, profileName);
       return {adapterGuid, profileName, connected: true, link: link(adapterGuid, 82), detail: '已切换至 ' + profileName};
     },
+    async addWifiProfile(req: AddProfileRequest): Promise<AddProfileResult> {
+      const adapterGuid = req.ticket.adapterGuid!;
+      if (!adapters.some(a => a.adapterGuid === adapterGuid)) {
+        throw {kind: 'invalidAdapter', message: '请选择有效的无线网卡。'} satisfies AppError;
+      }
+      const ssidHex = asciiUpper(req.ssidHex.trim());
+      const ssid = fromHex(ssidHex);
+      if (!ssid || !ssid.trim()) {
+        throw {kind: 'invalidSsid', field: 'ssidHex', message: '无线网络 SSID 标识无效。'} satisfies AppError;
+      }
+      const auth = asciiUpper(req.auth.trim());
+      const cipher = asciiUpper(req.cipher.trim());
+      const secret = req.passphrase ?? '';
+      if (auth === 'OPEN' && cipher === 'NONE') {
+        if (!req.allowOpen) throw {kind: 'openRisk', message: '开放网络无加密保护，请先确认旁听风险。'} satisfies AppError;
+        if (secret.length > 0) throw {kind: 'invalidPassphrase', field: 'passphrase', message: '开放网络无需输入无线密码。'} satisfies AppError;
+      } else if (auth === 'OWE' && cipher === 'AES') {
+        if (secret.length > 0) throw {kind: 'invalidPassphrase', field: 'passphrase', message: '增强开放网络（OWE）无需输入无线密码。'} satisfies AppError;
+      } else if ((auth === 'WPAPSK' || auth === 'WPA2PSK') && (cipher === 'AES' || cipher === 'TKIP')) {
+        const hexKey = secret.length === 64 && /^[0-9a-fA-F]+$/.test(secret);
+        const asciiKey = secret.length >= 8 && secret.length <= 63 && /^[\x20-\x7E]+$/.test(secret);
+        if (!hexKey && !asciiKey) {
+          throw {kind: 'invalidPassphrase', field: 'passphrase', message: '请输入 8–63 位无线密码（或 64 位十六进制密钥）。'} satisfies AppError;
+        }
+      } else if (auth === 'WPA3SAE' && cipher === 'AES') {
+        const asciiKey = secret.length >= 8 && secret.length <= 63 && /^[\x20-\x7E]+$/.test(secret);
+        if (!asciiKey) {
+          throw {kind: 'invalidPassphrase', field: 'passphrase', message: '请输入 8–63 位可打印 ASCII WPA3 无线密码。'} satisfies AppError;
+        }
+      } else {
+        throw {kind: 'unsupportedSecurity', message: '此网络需企业证书或系统网络设置完成首次配网。'} satisfies AppError;
+      }
+      const existing = profiles(adapterGuid);
+      if (existing.some(p => p.name === ssid || asciiUpper(p.ssidHex) === ssidHex)) {
+        throw {kind: 'alreadyExists', message: '该网络已在已保存的 Wi-Fi 列表中，请直接在上方连接。'} satisfies AppError;
+      }
+      await delay(req.ticket, 120);
+      const open = auth === 'OPEN' && cipher === 'NONE';
+      const profile: ProfileInfo = {
+        name: ssid,
+        ssid,
+        ssidHex,
+        auth,
+        authTag: `${auth}/${cipher}`,
+        userOnly: false,
+        canConnect: true,
+        hasKey: !open && auth !== 'OWE',
+        open,
+        machineAuth: false,
+        userAuth: false,
+        metadataError: 0,
+        availability: 'available',
+      };
+      addedProfiles.set(adapterGuid, [...(addedProfiles.get(adapterGuid) ?? []), profile]);
+      const cached = scans.get(adapterGuid);
+      if (cached) {
+        const hit = cached.result.nearby?.find(n => asciiUpper(n.ssidHex) === ssidHex);
+        if (hit) cached.result.quality[profile.name] = hit.quality;
+        cached.result.nearby = cached.result.nearby?.filter(n => asciiUpper(n.ssidHex) !== ssidHex);
+      }
+      return {
+        adapterGuid,
+        profile: structuredClone(profile),
+        userOnly: false,
+        detail: `已将「${profile.name}」加入已保存的 Wi-Fi。`,
+      };
+    },
     async scanSignals(ticket, fresh) {
       const guid = ticket.adapterGuid!;
-      if (scene === 'denied') return {adapterGuid: guid, quality: {}, state: 'denied', notice: '定位权限受限，无法扫描信号，按列表顺序轮询。'};
+      if (scene === 'denied') return {adapterGuid: guid, quality: {}, nearby: [], state: 'denied', notice: '定位权限受限，无法扫描信号，按列表顺序轮询。'};
       const cached = scans.get(guid);
       if (cached && (!fresh || clock.now() - cached.at < 10000)) {
         return {...structuredClone(cached.result), state: 'cached', notice: '使用最近 10 秒内的扫描结果。'};
       }
       const levels = [81, 74, 68, 57, 46, 35, 23];
       const delta = scanCount++ % 3;
-      const quality = Object.fromEntries(profiles(guid).filter(p => p.availability === 'available')
-        .map((p, i) => [p.name, levels[i % levels.length] + delta]));
-      const result: ScanResult = {adapterGuid: guid, quality, state: 'fresh', notice: ''};
+      const savedRows = profiles(guid);
+      const savedHex = new Set(savedRows.map(p => asciiUpper(p.ssidHex)));
+      const savedNames = new Set(savedRows.map(p => p.name));
+      const quality = Object.fromEntries(savedRows.filter(p => p.availability === 'available')
+        .map((p, i) => [p.name, Math.min(100, levels[i % levels.length] + delta)]));
+      const nearby = mockNearbyPool
+        .filter(n => !savedHex.has(asciiUpper(n.ssidHex)) && !savedNames.has(n.ssid))
+        .map(n => ({...n, quality: Math.min(100, n.quality + (delta === 2 ? -1 : delta))}));
+      const result: ScanResult = {adapterGuid: guid, quality, nearby, state: 'fresh', notice: ''};
       scans.set(guid, {at: clock.now(), result});
       if (scene === 'race') await delay(ticket, 380);
       return structuredClone(result);

@@ -70,6 +70,17 @@ pub(crate) fn current_ssid_bytes(data: &[u32]) -> Option<Vec<u8>> {
     )
 }
 
+pub(crate) fn connection_quality(data: &[u32]) -> Option<u8> {
+    // Full WLAN_CONNECTION_ATTRIBUTES is 604 bytes (151 u32 words); wlanAssociationAttributes.wlanSignalQuality sits at word 144.
+    if data.len() < 151 {
+        return None;
+    }
+    data.get(144)
+        .copied()
+        .filter(|&q| q <= 100)
+        .map(|q| q as u8)
+}
+
 #[cfg(test)]
 pub(crate) fn current_ssid(data: &[u32]) -> Option<String> {
     let bytes = current_ssid_bytes(data)?;
@@ -156,11 +167,12 @@ pub(super) fn sample_passive(
             }));
         };
         let addresses = read_addresses()?;
-        let quality = query(19)?.get(1).filter(|&&q| q <= 100).map(|&q| q as u8);
+        let ext_quality = query(19)?.get(1).filter(|&&q| q <= 100).map(|&q| q as u8);
         let after = query(7)?;
         let after_ssid = current_ssid_bytes(&after);
         if profile_name(&after).as_ref() == Some(&name) && current_ssid_bytes(&before) == after_ssid
         {
+            let quality = ext_quality.or_else(|| connection_quality(&after));
             let ssid_hex = after_ssid.as_deref().map(hex_upper);
             return Ok(PassiveLink {
                 state: Connected,
@@ -253,13 +265,16 @@ impl WlanClient {
                 if profile.is_none() {
                     return Ok(Association::default());
                 }
+                let after_conn = handle.query(id, 7)?;
+                let after_profile = profile_name(&after_conn);
                 let quality = handle
                     .query(id, 19)?
                     .get(1)
                     .filter(|&&q| q <= 100)
-                    .map(|&q| q as u8);
+                    .map(|&q| q as u8)
+                    .or_else(|| connection_quality(&after_conn));
                 active(cancel)?;
-                if profile == handle.profile_name(id)? {
+                if profile == after_profile {
                     return Ok(Association { profile, quality });
                 }
             }

@@ -607,3 +607,62 @@ test('只读诊断四标签展示纯文本、状态年龄、陈旧阈值和刷�
   await expect(button(page, '查看日志')).toBeFocused();
 });
 
+test('在场与无信号分层、表头排序与一键按信号重排、行内快捷调序及添加附近未保存网络', async ({page}) => {
+  await open(page, 'installed');
+  await expect(page.locator('.presence-summary')).toContainText('在场');
+
+  // 1. 信号在场行与无信号不在范围行视觉与状态标记显著区分：
+  const firstRow = page.locator('.profile-row').first();
+  await expect(firstRow).toHaveAttribute('data-in-range', 'true');
+  const lockedNoSignal = page.locator('.profile-row[data-locked="true"]').first();
+  await expect(lockedNoSignal).toHaveAttribute('data-in-range', 'false');
+  await expect(lockedNoSignal.locator('.signal')).toContainText('无信号');
+
+  // 2. 点击表头切换“名称 / 信号”浏览排序，不污染未保存草稿：
+  await page.locator('.profile-columns .col-sortable').nth(1).click();
+  await expect(page.locator('.view-sort-pill')).toContainText('视图：名称 A → Z');
+  await expect(page.locator('.change-label')).toHaveText('无未保存更改');
+  await page.locator('.view-sort-pill').click();
+  await expect(page.locator('.view-sort-pill')).toHaveCount(0);
+
+  // 3. 行内快捷上移/下移按钮直接调序（无需先点击行空白激活）：
+  await button(page, '下移 Office-5G-Lab').click();
+  await expect(page.locator('.profile-row').nth(1)).toContainText('Office-5G-Lab');
+  await expect(page.locator('.change-label')).toHaveText('未保存更改');
+  await button(page, '按信号排顺序').click();
+  await expect(page.locator('.profile-row').first()).toContainText('Office-5G-Lab');
+
+  // 4. 附近其他可用网络独立分区：与上方已保存列表严格区分（不含任何已保存网络），支持仅保存与保存并连接：
+  const nearby = page.locator('.nearby-section');
+  await expect(nearby).toBeVisible();
+  await expect(nearby.locator('.nearby-count-badge')).toHaveText('未保存 · 4');
+  await expect(nearby).not.toContainText('Office-5G-Lab');
+  await expect(nearby).toContainText('Corp-8021X-EAP');
+  await expect(nearby).toContainText('需系统配网');
+
+  await button(page, '添加 Nearby-5G-Pro').click();
+  const addDialog = page.getByRole('dialog', {name: '添加附近无线网络'});
+  await expect(addDialog).toBeVisible();
+  const passInput = addDialog.locator('input[name="wifiPassphrase"]');
+  await passInput.fill('short');
+  await button(page, '仅保存到列表').click();
+  await expect(addDialog).toContainText('8–63 位');
+
+  await passInput.fill('Passphrase2026!');
+  await button(page, '仅保存到列表').click();
+  await expect(addDialog).toHaveCount(0);
+  await expect(notice(page)).toContainText('已将「Nearby-5G-Pro」加入已保存的 Wi-Fi');
+  await expect(box(page, 'Nearby-5G-Pro')).toBeChecked();
+  await expect(nearby.locator('.nearby-count-badge')).toHaveText('未保存 · 3');
+  await expect(nearby).not.toContainText('Nearby-5G-Pro');
+
+  // 5. 添加附近开放网络：展示旁听风险警告并支持确认后立即连接：
+  await button(page, '添加 Campus-Open-Guest').click();
+  const openDialog = page.getByRole('dialog', {name: '添加附近无线网络'});
+  await expect(openDialog).toContainText('没有无线加密');
+  await button(page, '确认风险并连接').click();
+  await expect(openDialog).toHaveCount(0);
+  await expect(page.locator('.profile-row').filter({hasText: 'Campus-Open-Guest'})).toContainText('已连接');
+  await expect(nearby.locator('.nearby-count-badge')).toHaveText('未保存 · 2');
+});
+

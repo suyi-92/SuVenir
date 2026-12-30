@@ -3,6 +3,55 @@ use quick_xml::{events::Event, Reader};
 use serde::Serialize;
 use std::fmt::Write;
 
+#[derive(Default)]
+pub struct SecretText(String);
+
+impl SecretText {
+    pub fn new(value: String) -> Self {
+        Self(value)
+    }
+    pub fn with_capacity(cap: usize) -> Self {
+        Self(String::with_capacity(cap))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn push_str(&mut self, s: &str) {
+        self.0.push_str(s);
+    }
+    pub fn push_xml_escaped(&mut self, input: &str) {
+        for ch in input.chars() {
+            match ch {
+                '&' => self.0.push_str("&amp;"),
+                '<' => self.0.push_str("&lt;"),
+                '>' => self.0.push_str("&gt;"),
+                '"' => self.0.push_str("&quot;"),
+                '\'' => self.0.push_str("&apos;"),
+                _ => self.0.push(ch),
+            }
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SecretText {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        String::deserialize(deserializer).map(Self)
+    }
+}
+
+impl Drop for SecretText {
+    fn drop(&mut self) {
+        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        let cap = bytes.capacity();
+        bytes.resize(cap, 0);
+        bytes.fill(0);
+        std::hint::black_box(bytes.as_mut_slice());
+    }
+}
+
 pub fn normalize(value: Option<&str>) -> String {
     value.unwrap_or_default().trim().to_uppercase()
 }

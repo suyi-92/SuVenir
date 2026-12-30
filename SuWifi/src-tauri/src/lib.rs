@@ -34,6 +34,7 @@ pub fn run() {
             commands::list_profiles,
             commands::read_link,
             commands::connect_profile,
+            commands::add_wifi_profile,
             commands::scan_signals,
             commands::probe_target,
             commands::read_status,

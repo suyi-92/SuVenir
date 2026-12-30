@@ -104,11 +104,41 @@ export interface ConnectResult {
   link: LinkSnapshot;
 }
 
+export type NearbySecurity = 'personal' | 'open' | 'enhancedOpen' | 'enterprise' | 'unsupported';
+
+export interface NearbyNetwork {
+  ssid: string;
+  ssidHex: string;
+  auth: string;
+  cipher: string;
+  security: NearbySecurity;
+  quality: number;
+  connectable: boolean;
+}
+
+export interface AddProfileRequest {
+  ticket: Ticket;
+  ssidHex: string;
+  auth: string;
+  cipher: string;
+  passphrase?: string;
+  allowOpen?: boolean;
+  autoConnect?: boolean;
+}
+
+export interface AddProfileResult {
+  adapterGuid: string;
+  profile: ProfileInfo;
+  userOnly: boolean;
+  detail: string;
+}
+
 export type ScanState = 'fresh' | 'cached' | 'unconfirmedCache' | 'denied' | 'failed' | 'cooldown';
 export interface ScanResult {
   adapterGuid: string;
   state: ScanState;
   quality: Record<string, number>;
+  nearby?: NearbyNetwork[];
   notice: string;
 }
 
@@ -188,7 +218,7 @@ export interface WindowControls {
   startDragging(): Promise<void>;
   onMaximizedChanged(listener: (maximized: boolean) => void): Promise<() => void>;
 }
-export type Job = 'config' | 'adapters' | 'profiles' | 'link' | 'connect' | 'probe' | 'scan' | 'status';
+export type Job = 'config' | 'adapters' | 'profiles' | 'link' | 'connect' | 'addProfile' | 'probe' | 'scan' | 'status';
 export interface Ticket {
   job: Job;
   adapterGuid: string | null;
@@ -210,6 +240,7 @@ export interface SuWifiRuntime {
   listProfiles(ticket: Ticket): Promise<ProfileInfo[]>;
   readLink(ticket: Ticket): Promise<LinkSnapshot>;
   connectProfile(request: ConnectRequest): Promise<ConnectResult>;
+  addWifiProfile?(request: AddProfileRequest): Promise<AddProfileResult>;
   scanSignals(ticket: Ticket, fresh: boolean): Promise<ScanResult>;
   probe(ticket: Ticket, policy: ProbePolicy): Promise<Health>;
   readStatus(ticket: Ticket): Promise<ServiceSnapshot>;

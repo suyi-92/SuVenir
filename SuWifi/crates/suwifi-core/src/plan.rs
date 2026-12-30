@@ -16,9 +16,32 @@ pub enum ScanState {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NearbySecurity {
+    Personal,
+    Open,
+    EnhancedOpen,
+    Enterprise,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NearbyNetwork {
+    pub ssid: String,
+    pub ssid_hex: String,
+    pub auth: String,
+    pub cipher: String,
+    pub security: NearbySecurity,
+    pub quality: u8,
+    pub connectable: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ScanResult {
     pub quality: HashMap<String, u8>,
+    pub nearby: Vec<NearbyNetwork>,
     pub state: ScanState,
 }
 
