@@ -1,7 +1,7 @@
 import {Button} from '@sukit/primitives';
 import {Pencil, SlidersHorizontal} from 'lucide-react';
 import type {Settings} from '../runtime/contracts';
-import {presetTargets} from '../domain/probePolicy';
+import {hasInternet, presetTargets} from '../domain/probePolicy';
 
 export function PolicySummary({settings, onEdit, disabled}: {settings?: Settings; onEdit: () => void; disabled: boolean}) {
   const count = settings && (settings.preset === 'Custom' ? settings.targets.length : presetTargets(settings.preset).length);
@@ -13,7 +13,7 @@ export function PolicySummary({settings, onEdit, disabled}: {settings?: Settings
         <Button size="sm" variant="ghost" icon={<Pencil size={14} />} onClick={onEdit} disabled={disabled}>编辑</Button>
       </div>
       {settings ? <>
-        <p>{settings.preset === 'Custom' ? '自定义' : settings.preset} · {count} 个端点 · {family[settings.family]}</p>
+        <p>{settings.preset === 'Custom' ? '自定义' : settings.preset} · {count} 个端点 · {hasInternet(settings) ? '公网目标' : '仅局域网'} · {family[settings.family]}</p>
         <dl className="parameters">
           <div><dt>检测间隔</dt><dd>{settings.interval} 秒</dd></div>
           <div><dt>连续失败</dt><dd>{settings.failures} 次</dd></div>

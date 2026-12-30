@@ -1,5 +1,5 @@
 import type {
-  AdapterInfo, AppError, ApplyRequest, ConfigBaseline, DiagnosticsRequest, DiagnosticsSnapshot,
+  AdapterInfo, AppError, ApplyRequest, Candidate, CloseAction, ConfigBaseline, DiagnosticsRequest, DiagnosticsSnapshot,
   Health, LinkSnapshot, ProfileInfo, RemoveRequest, ScanResult, ServiceSnapshot, Settings,
 } from '../runtime/contracts.ts';
 import type {Confirmation} from '../domain/deployment.ts';
@@ -16,32 +16,48 @@ export interface ProfileRow {
   checked: boolean;
   identityChanged: boolean;
   pendingOpen: boolean;
+  signalSsid: string | null;
+  scanStale: boolean;
   live: number | null;
   scanned: number | null;
   liveAt: number;
+  staleAt: number;
 }
 
 export interface AdapterDraft {
+  edited: boolean;
+  initialOrder: string[];
   settings: Settings;
+  baselineProfiles: Candidate[];
+  lastProfiles: ProfileInfo[];
   order: string[];
   rows: ProfileRow[];
+  scanInvalidated: boolean;
   reservedMissing: string[];
   confirmedMissing: string[];
+  clearedMissing: string[];
   changedIdentities: Set<string>;
   activeRow: string | null;
 }
 
 export type WindowDialog =
+  | {kind: 'connect'; rowId: string; adapterGuid: string; name: string; ssid: string; ssidHex: string; authTag: string}
   | {kind: 'advanced'; settings: Settings}
-  | {kind: 'apply'; request: ApplyRequest; steps: Confirmation[]}
+  | {kind: 'apply'; request: ApplyRequest; steps: Confirmation[]; total: number}
   | {kind: 'remove'; request: RemoveRequest}
   | {kind: 'reload'}
   | {kind: 'failure'; error: AppError}
-  | {kind: 'diagnostics'; request: DiagnosticsRequest; result?: DiagnosticsSnapshot; error?: AppError};
+  | {kind: 'diagnostics'; request: DiagnosticsRequest; result?: DiagnosticsSnapshot; error?: AppError; refreshing?: boolean};
 
 export interface Hint {
   tone: 'info' | 'warning' | 'positive' | 'danger';
   message: string;
+  rowId?: string;
+  connection?: string;
+  windowError?: boolean;
+  localCancel?: boolean;
+  deployment?: 'apply' | 'remove';
+  transactionWarning?: string;
 }
 
 export interface ProbeResult {
@@ -51,7 +67,12 @@ export interface ProbeResult {
 }
 
 export interface WindowState {
+  closeAction: CloseAction;
+  closeIntent: 'idle' | 'deferred' | 'confirm';
+  inTray: boolean;
+  connecting: string | null;
   saved: Readonly<Settings> | null;
+  unverifiedApplied: Readonly<Settings> | null;
   baseline: ConfigBaseline;
   selectedAdapter: AdapterGuid | null;
   displayedAdapter: AdapterGuid | null;
@@ -63,13 +84,33 @@ export interface WindowState {
   readFailed: boolean;
   configCorrupted: boolean;
   busy: boolean;
+  deploying: boolean;
+  inheritedDeploying: boolean;
+  reconciling: boolean;
+  closingWindow: boolean;
+  busyKind: 'apply' | 'remove' | null;
   listGeneration: number;
   adapters: AdapterInfo[];
   refreshing: boolean;
   adapterError: string | null;
+  adapterListError: boolean;
+  readTimeout: string | null;
   link: LinkSnapshot | null;
+  linkCurrent: boolean;
+  linkObserved: boolean;
+  lastLinkMode: 'none' | 'connected' | 'disconnected' | 'radioOff';
+  lastNetwork: Pick<LinkSnapshot, 'profileName' | 'ssid'> | null;
   linkError: string | null;
   scan: ScanResult | null;
+  scanInvalidatedByAdapter: Record<string, true>;
+  scanInvalidatedAtByAdapter: Record<string, number>;
+  observedProfileIdentities: Record<string, string>;
+  unverifiedSignalProfiles: Record<string, true>;
+  staleSignalSsids: Record<string, {ssid: string | null; stale: boolean}>;
+  verifiedSignalSsids: Record<string, string | null>;
+  probeGeneration: number;
+  probeObservation: number;
+  lastOfflineObservation: number;
   probe: ProbeResult | null;
   probing: boolean;
   probeError: string | null;
@@ -77,4 +118,5 @@ export interface WindowState {
   serviceError: boolean;
   hint: Hint | null;
   dialog: WindowDialog | null;
+  dialogDirty: boolean;
 }

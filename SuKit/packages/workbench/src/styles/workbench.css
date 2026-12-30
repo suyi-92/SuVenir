@@ -197,6 +197,7 @@
     gap: 12px;
     border-top: 1px solid var(--sk-border);
     background: var(--sk-chrome-bg);
+    backdrop-filter: var(--sk-chrome-blur);
     font-size: var(--sk-text-2xs);
     color: var(--sk-fg-muted);
   }
@@ -531,10 +532,28 @@
   }
 
   :root:not([data-ui-input-modality="pointer"]) .sk-code-copy:focus-visible,
-  :root:not([data-ui-input-modality="pointer"]) .sk-cmdk-item:focus-visible,
-  :root:not([data-ui-input-modality="pointer"]) .sk-win-btn:focus-visible {
+  :root:not([data-ui-input-modality="pointer"]) .sk-cmdk-item:focus-visible {
     outline: none;
     box-shadow: var(--sk-ring-focus);
+  }
+
+  :root:not([data-ui-input-modality="pointer"]) .sk-win-btn:focus-visible {
+    outline: 2px solid var(--sk-accent-fg);
+    outline-offset: -2px;
+    box-shadow: none;
+  }
+
+  :root:not([data-ui-input-modality="pointer"]) .sk-win-btn-close:hover:focus-visible {
+    outline-color: currentColor;
+  }
+
+  @media (forced-colors: active) {
+    :root .sk-win-btn:focus-visible,
+    :root:not([data-ui-input-modality="pointer"]) .sk-win-btn:focus-visible,
+    :root:not([data-ui-input-modality="pointer"]) .sk-win-btn-close:hover:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
   }
 
   .sk-code-pre {

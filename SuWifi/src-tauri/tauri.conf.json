@@ -12,12 +12,13 @@
     "windows": [{
       "label": "main",
       "title": "SuWifi",
-      "width": 1680,
-      "height": 1120,
+      "width": 1280,
+      "height": 820,
       "minWidth": 920,
       "minHeight": 640,
       "visible": false,
-      "decorations": true,
+      "backgroundColor": "#ece6db",
+      "decorations": false,
       "resizable": true,
       "dragDropEnabled": false,
       "center": true

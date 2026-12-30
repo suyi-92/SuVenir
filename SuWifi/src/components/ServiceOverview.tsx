@@ -1,6 +1,7 @@
 import {Activity, Clock3, Globe, ShieldCheck, ShieldUser, type LucideIcon} from 'lucide-react';
-import {targetLabel} from '../domain/status';
+import {accountLabel, targetLabel} from '../domain/status';
 import type {WindowState} from '../state/model';
+import {formatAdapterName} from '../state/selectors';
 
 function Fact({icon: Icon, label, value, tone}: {
   icon: LucideIcon; label: string; value: string; tone?: 'ok' | 'warn' | 'bad';
@@ -15,9 +16,8 @@ function Fact({icon: Icon, label, value, tone}: {
 
 export function ServiceOverview({state}: {state: WindowState}) {
   const s = state.serviceError ? null : state.service;
-  const adapterName = (id: string) => state.adapters.find(a => a.adapterGuid === id)?.name ?? '已保存网卡';
+  const adapterName = (id: string) => formatAdapterName(state.adapters.find(a => a.adapterGuid === id));
   const switching = state.saved && state.selectedAdapter && state.saved.adapter !== state.selectedAdapter;
-  const validation = {unknown: '尚未校验', pending: '等待校验', passed: '校验通过', review: '待复核'};
   const pending = state.serviceError ? '暂不可读' : '读取中';
   const warning = state.serviceError ? 'warn' : undefined;
   return (
@@ -28,8 +28,8 @@ export function ServiceOverview({state}: {state: WindowState}) {
         <Fact icon={Activity} label="运行状态" value={!s ? pending : !s.installed ? '未运行' :
           (s.running ? '运行中' : '未运行') + (s.automatic ? ' · 开机自启' : ' · 手动启动')}
           tone={s?.running ? 'ok' : s?.installed ? 'warn' : warning} />
-        <Fact icon={ShieldUser} label="服务账户" value={s ? validation[s.validation] : pending}
-          tone={s?.validation === 'passed' ? 'ok' : s?.validation === 'review' ? 'warn' : warning} />
+        <Fact icon={ShieldUser} label="服务账户" value={s ? accountLabel(s) : pending}
+          tone={s?.stale || s?.validation === 'review' ? 'warn' : s?.validation === 'passed' ? 'ok' : warning} />
         <Fact icon={Globe} label="目标探测" value={s ? targetLabel(s) : pending}
           tone={s?.stale || s?.target === 'recovering' ? 'warn' : s?.target === 'reachable' ? 'ok' :
             s?.target === 'unreachable' ? 'bad' : warning} />
@@ -38,7 +38,7 @@ export function ServiceOverview({state}: {state: WindowState}) {
         <Clock3 size={14} />
         {s?.reportedAt && <time>最近上报 {s.reportedAt}</time>}
         <span>{state.serviceError ? '服务状态暂不可读' : !s ? '正在读取服务状态' :
-          s.stale ? '状态长时间未更新，最近一次上报仅供参考。' + s.detail :
+          s.stale ? '状态长时间未更新，以下仅为上次上报记录：' + s.detail :
           s.running ? [s.stateText, s.detail].filter(Boolean).join(' · ') || '等待首次状态上报' : s.installed ? '服务已注册，当前未运行。' :
           '启用后，服务将在网络故障时按白名单自动恢复连接。'}</span>
       </div>

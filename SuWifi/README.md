@@ -26,7 +26,7 @@ SuWifi 是 Windows x64 单窗口 WLAN 守护工作台。管理窗口按网卡维
 
 | 目录 | 职责 |
 | --- | --- |
-| [src-tauri](src-tauri/src/lib.rs) | 单窗口生命周期、14 项本地命令、只读任务取消、提权桥接 |
+| [src-tauri](src-tauri/src/lib.rs) | 同会话单实例、20 项本地主窗口命令（含 `connect_profile`、`sync_tray_state`、`hide_to_tray`、`close_window`、`read_lifecycle_state`）、无边框窗口几何守卫、任务取消、原生托盘、提权桥接 |
 | [suwifi-core](crates/suwifi-core/src/lib.rs) | 规则校验、探测调度、恢复状态机、三态读盘与逆序回滚 |
 | [suwifi-win32](crates/suwifi-win32/src/lib.rs) | 动态 WLAN API、双栈绑卡传输、Schannel、文件 ACL、SCM 与电源事件 |
 | [suwifi-service](crates/suwifi-service/src/main.rs) | 无界面服务入口、部署器、服务工作线程与启动校验 |
@@ -37,11 +37,15 @@ SuWifi 是 Windows x64 单窗口 WLAN 守护工作台。管理窗口按网卡维
 
 用方向键、Home、End 或翻页键定位行，空格勾选。拖动手柄、按 Alt + ↑ / ↓ 或 Alt + Home 调整顺序。锁定行可聚焦查看原因。强信号优先仅影响故障时的选择。
 
-跨卡草稿、请求失效与部署确认由 [窗口控制器](src/state/controller.ts) 管理。浏览器的安装、卸载、检测和日志均在内存中模拟，不访问无线设备或探测目标。
+跨卡草稿、请求失效与部署确认由 [窗口控制器](src/state/controller.ts) 管理。行内“连接”按当前用户权限切换到已保存的网络，不改变白名单、草稿或系统优先级。开放网络需单独确认风险。浏览器中的切网、安装、卸载、检测和日志均在内存中模拟，不访问无线设备或探测目标。
 
 高级参数支持 China、Global 和 Custom。自定义模式可编辑 1–8 个 TLS、HTTPS 或 TCP 端点。作用域随主机自动推导，手动点击当前选项也会固定选择。确定后写入当前网卡草稿，取消或关闭会放弃弹窗中的更改。
 
-“查看日志”提供状态摘要、当前事件、历史事件与部署诊断。部署失败时可直接查看对应事务。浏览器主题保存在 `suwifi-theme-v2`，桌面启动时优先从 `%LOCALAPPDATA%\SuWifi\ui.xml` 读取。
+“查看日志”默认打开状态摘要。当前事件、历史事件与部署诊断提供独立的日志阅读工具。部署失败时可直接查看对应事务。首次启动使用人文纸墨并跟随系统亮度。桌面优先读取 `%LOCALAPPDATA%\SuWifi\ui.xml`，读取异常时使用有效的浏览器缓存 `suwifi-theme-v2`。标题栏颜色与页眉同步，强制颜色模式下恢复系统配色。
+
+桌面点 × 默认隐藏到系统托盘并保留草稿。单击图标或同会话再次打开程序可唤醒窗口。“主题”与托盘右键菜单可切换为“直接退出”。退出界面前会保护各网卡草稿，后台服务独立运行。浏览器保留离开页面前的草稿提示。
+
+窗口按显示器工作区调整最小尺寸。窄屏的“检测网络”在网卡栏直接显示结果，点击“详情”可定位到列表下方的检测卡。运行 `node SuWifi/scripts/generate-icons.mjs` 可重新生成 256px PNG 和 16、20、24、32、48、64、256px 七档 ICO。
 
 ## 配置合同
 

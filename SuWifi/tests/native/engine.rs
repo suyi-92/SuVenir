@@ -176,6 +176,24 @@ impl KeeperRuntime for Fake {
 }
 
 #[test]
+fn denied_association_metadata_does_not_reset_probe_failures() {
+    let mut s = cfg("A");
+    s.failures = 3;
+    s.interval = 3;
+    let mut f = Fake::new(&s, 30);
+    // The Win32 adapter supplies no profile on ERROR_ACCESS_DENIED, but IP data is available.
+    f.link = |_| LinkState {
+        connected_profile: None,
+        has_valid_ip: true,
+        ..Default::default()
+    };
+    f.run(&s);
+    assert_eq!(f.plans.first(), Some(&26_000));
+    assert_eq!(f.requests(1), "A");
+    assert!(!f.event("等待设备或服务"));
+}
+
+#[test]
 fn plan_filters_before_scan_and_stably_ranks_zero_above_missing() {
     let mut s = cfg("ABCDE");
     let mut f = Fake::new(&s, 0);

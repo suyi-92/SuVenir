@@ -24,11 +24,20 @@ use windows_sys::Win32::NetworkManagement::WiFi::{
 
 #[derive(Default)]
 pub struct ScanCache {
+    generation: u64,
     last_requested: HashMap<Uuid, Instant>,
     cached: HashMap<Uuid, (Instant, ScanResult)>,
 }
 
 impl ScanCache {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn invalidate_for_reload(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.cached.clear();
+    }
     pub fn begin(&mut self, id: Uuid, fresh: bool, now: Instant) -> Option<ScanResult> {
         let limited = self
             .last_requested
@@ -40,7 +49,7 @@ impl ScanCache {
         }
         let Some((_, result)) = self.cached.get(&id) else {
             return Some(ScanResult {
-                state: ScanState::Failed,
+                state: ScanState::Cooldown,
                 quality: HashMap::new(),
             });
         };
@@ -54,6 +63,18 @@ impl ScanCache {
     pub fn store(&mut self, id: Uuid, requested: Instant, result: ScanResult) {
         if self.last_requested.get(&id) == Some(&requested) {
             self.cached.insert(id, (Instant::now(), result));
+        }
+    }
+
+    pub fn store_for_generation(
+        &mut self,
+        generation: u64,
+        id: Uuid,
+        requested: Instant,
+        result: ScanResult,
+    ) {
+        if self.generation == generation {
+            self.store(id, requested, result);
         }
     }
 }

@@ -1,27 +1,42 @@
 import type {AppError, ApplyRequest, Candidate, ConfigBaseline, ProfileInfo, Settings} from '../runtime/contracts.ts';
 import {MAX_PROFILES, normalize, validateSettings} from './settings.ts';
-import {allowed, identityChanged} from './profiles.ts';
+import {allowed, authLabel, identityChanged} from './profiles.ts';
+
+interface IdentityChange {
+  name: string;
+  auth: string;
+  authTag: string;
+  previousAuth?: string;
+  ssidHex?: string;
+  previousSsidHex?: string;
+}
 
 export type Confirmation =
   | {kind: 'switchAdapter' | 'repair'}
-  | {kind: 'identityChanged' | 'openRisk' | 'removeMissing'; names: string[]};
+  | {kind: 'identityChanged'; changes: IdentityChange[]}
+  | {kind: 'openRisk' | 'removeMissing'; names: string[]};
 
 export function rememberIdentity(candidate: Candidate, observed?: ProfileInfo): Candidate {
-  if (!observed || observed.metadataError || !observed.ssidHex || !observed.authTag ||
-      normalize(candidate.ssidHex) || normalize(candidate.authTag)) return candidate;
-  return {...candidate, ssidHex: observed.ssidHex, authTag: observed.authTag};
+  if (!observed || observed.metadataError || !observed.ssidHex || !observed.authTag) return candidate;
+  const hex = normalize(candidate.ssidHex);
+  const tag = normalize(candidate.authTag);
+  if ((hex && hex !== normalize(observed.ssidHex)) || (tag && tag !== normalize(observed.authTag))) return candidate;
+  if (hex && tag) return candidate;
+  return {...candidate, ssidHex: hex ? candidate.ssidHex : observed.ssidHex, authTag: tag ? candidate.authTag : observed.authTag};
 }
 
 export function confirmationQueue(
   {settings, baseline}: ApplyRequest,
-  {saved, profiles, reservedMissing}: Pick<DeploymentContext, 'saved' | 'profiles' | 'reservedMissing'>,
+  {saved, profiles, reservedMissing, clearedMissing = [], baselineProfiles = []}:
+    Pick<DeploymentContext, 'saved' | 'profiles' | 'reservedMissing'> &
+    {clearedMissing?: string[]; baselineProfiles?: readonly Candidate[]},
   changedInDraft: ReadonlySet<string> = new Set(),
 ): Confirmation[] {
   const steps: Confirmation[] = [];
   const switching = saved && saved.adapter.toLowerCase() !== settings.adapter.toLowerCase();
   if (switching) steps.push({kind: 'switchAdapter'});
   if (baseline.kind === 'corrupt') steps.push({kind: 'repair'});
-  const changed: string[] = [];
+  const changes: IdentityChange[] = [];
   const open: string[] = [];
   for (const {name} of settings.profiles) {
     const p = profiles.find(item => item.name === name);
@@ -29,12 +44,22 @@ export function confirmationQueue(
     const previous = switching ? null : saved;
     const different = changedInDraft.has(name) || identityChanged(settings, p) ||
       (previous && identityChanged(previous, p));
-    if (different) changed.push(name);
+    if (different) {
+      const old = previous?.profiles.find(c => c.name === name);
+      const remembered = baselineProfiles.find(c => c.name === name);
+      const previousAuth = old?.authTag || remembered?.authTag;
+      const prevSsidHex = old?.ssidHex || remembered?.ssidHex;
+      changes.push({name, auth: authLabel(p), authTag: p.authTag, previousAuth,
+        ...(prevSsidHex && normalize(prevSsidHex) !== normalize(p.ssidHex) &&
+          {ssidHex: p.ssidHex, previousSsidHex: prevSsidHex})});
+    }
     if (p.open && (different || !previous?.profiles.some(c => c.name === name && c.allowOpen))) open.push(name);
   }
-  if (changed.length) steps.push({kind: 'identityChanged', names: changed});
+  if (changes.length) steps.push({kind: 'identityChanged', changes});
   if (open.length) steps.push({kind: 'openRisk', names: open});
-  if (reservedMissing.length) steps.push({kind: 'removeMissing', names: [...reservedMissing]});
+  const missing = new Set([...reservedMissing, ...clearedMissing]);
+  for (const {name} of settings.profiles) missing.delete(name);
+  if (missing.size) steps.push({kind: 'removeMissing', names: [...missing]});
   return steps;
 }
 

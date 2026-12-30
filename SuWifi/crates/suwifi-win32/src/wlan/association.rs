@@ -15,6 +15,9 @@ use suwifi_core::{
     runtime::{LinkMode, LinkState},
 };
 use uuid::Uuid;
+use windows_sys::Win32::Foundation::{
+    ERROR_INVALID_PARAMETER, ERROR_INVALID_STATE, ERROR_NOT_SUPPORTED,
+};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Association {
@@ -22,27 +25,54 @@ pub struct Association {
     pub quality: Option<u8>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PassiveLinkState {
+    Connected,
+    Disconnected,
+    Transitioning,
+    #[default]
+    Unknown,
+}
+
 #[derive(Default)]
 pub struct PassiveLink {
+    pub state: PassiveLinkState,
     pub profile: Option<String>,
     pub ssid: Option<String>,
+    pub ssid_hex: Option<String>,
     pub quality: Option<u8>,
     pub radio: Option<bool>,
     pub addresses: Addresses,
 }
 
-pub(crate) fn current_ssid(data: &[u32]) -> Option<String> {
+fn hex_upper(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+pub(crate) fn current_ssid_bytes(data: &[u32]) -> Option<Vec<u8>> {
     // WLAN_CONNECTION_ATTRIBUTES places DOT11_SSID immediately after the profile WCHAR[256].
     let size = *data.get(130)? as usize;
     if !(1..=32).contains(&size) {
         return None;
     }
-    let bytes = data
-        .get(131..131 + size.div_ceil(4))?
-        .iter()
-        .flat_map(|v| v.to_le_bytes())
-        .take(size)
-        .collect::<Vec<_>>();
+    Some(
+        data.get(131..131 + size.div_ceil(4))?
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .take(size)
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn current_ssid(data: &[u32]) -> Option<String> {
+    let bytes = current_ssid_bytes(data)?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -60,6 +90,14 @@ pub(crate) fn profile_name(data: &[u32]) -> Option<String> {
 
 impl WlanHandle {
     pub(super) fn query(&self, id: Uuid, opcode: i32) -> NativeResult<Vec<u32>> {
+        // Optional association attributes must not interrupt the keeper's bound probes.
+        match self.query_strict(id, opcode) {
+            Err(code) if classify(code) != NativeError::InvalidHandle => Ok(vec![]),
+            result => result,
+        }
+    }
+
+    fn query_strict(&self, id: Uuid, opcode: i32) -> NativeResult<Vec<u32>> {
         let mut size = 0;
         let result = self.buffer(|out| unsafe {
             (self.api.query)(self.raw, &guid(id), opcode, null(), &mut size, out, &mut 0)
@@ -69,14 +107,73 @@ impl WlanHandle {
                 std::slice::from_raw_parts(buffer.raw.cast::<u32>(), size as usize / 4)
             }
             .to_vec()),
-            Err(code) if classify(code) == NativeError::InvalidHandle => Err(code),
-            Err(_) => Ok(vec![]),
+            Err(code) => query_error(opcode, code),
         }
     }
 
     fn profile_name(&self, id: Uuid) -> NativeResult<Option<String>> {
         Ok(profile_name(&self.query(id, 7)?))
     }
+}
+
+pub(super) fn query_error(opcode: i32, code: u32) -> NativeResult<Vec<u32>> {
+    match (opcode, code) {
+        (7 | 19, ERROR_INVALID_STATE)
+        | (4 | 19, ERROR_NOT_SUPPORTED)
+        | (19, ERROR_INVALID_PARAMETER) => Ok(vec![]),
+        _ => Err(code),
+    }
+}
+
+pub(super) fn sample_passive(
+    mut query: impl FnMut(i32) -> NativeResult<Vec<u32>>,
+    mut read_addresses: impl FnMut() -> NativeResult<Addresses>,
+) -> NativeResult<PassiveLink> {
+    use PassiveLinkState::*;
+    let radio = radio::state(&query(4)?);
+    let empty = |state| PassiveLink {
+        state,
+        radio,
+        ..Default::default()
+    };
+    if radio == Some(false) {
+        return Ok(empty(Disconnected));
+    }
+    for _ in 0..2 {
+        let before = query(7)?;
+        let Some(name) = profile_name(&before) else {
+            // The connection attribute can be unavailable during association as well as after disconnect.
+            let state = if before.is_empty() {
+                query(6)?.first().copied()
+            } else {
+                before.first().copied()
+            };
+            return Ok(empty(match state {
+                Some(4) => Disconnected,
+                Some(3 | 5..=7) => Transitioning,
+                Some(1) if before.is_empty() => Transitioning,
+                _ => Unknown,
+            }));
+        };
+        let addresses = read_addresses()?;
+        let quality = query(19)?.get(1).filter(|&&q| q <= 100).map(|&q| q as u8);
+        let after = query(7)?;
+        let after_ssid = current_ssid_bytes(&after);
+        if profile_name(&after).as_ref() == Some(&name) && current_ssid_bytes(&before) == after_ssid
+        {
+            let ssid_hex = after_ssid.as_deref().map(hex_upper);
+            return Ok(PassiveLink {
+                state: Connected,
+                profile: Some(name),
+                ssid: after_ssid.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
+                ssid_hex,
+                quality,
+                radio,
+                addresses,
+            });
+        }
+    }
+    Ok(empty(Transitioning))
 }
 
 pub(crate) fn sample(
@@ -139,38 +236,13 @@ pub(crate) fn sample(
 impl WlanClient {
     pub fn passive_link(&mut self, id: Uuid, cancel: &CancelToken) -> NativeResult<PassiveLink> {
         self.with(cancel, |handle| {
-            let radio = radio::state(&handle.query(id, 4)?);
-            let empty = PassiveLink {
-                radio,
-                ..Default::default()
-            };
-            if radio == Some(false) {
-                return Ok(empty);
-            }
-            let before = handle.query(id, 7)?;
-            let Some(name) = profile_name(&before) else {
-                return Ok(empty);
-            };
-            active(cancel)?;
-            let addresses = addresses::read(id)?;
-            let quality = handle
-                .query(id, 19)?
-                .get(1)
-                .filter(|&&q| q <= 100)
-                .map(|&q| q as u8);
-            active(cancel)?;
-            let after = handle.query(id, 7)?;
-            let ssid = current_ssid(&after);
-            if profile_name(&after).as_ref() != Some(&name) || current_ssid(&before) != ssid {
-                return Ok(empty);
-            }
-            Ok(PassiveLink {
-                profile: Some(name),
-                ssid,
-                quality,
-                radio,
-                addresses,
-            })
+            sample_passive(
+                |opcode| {
+                    active(cancel)?;
+                    handle.query_strict(id, opcode)
+                },
+                || addresses::read(id),
+            )
         })
     }
 

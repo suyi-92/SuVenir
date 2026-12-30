@@ -290,6 +290,7 @@ export interface ConfirmDialogProps {
   cancelLabel?: string;
   tone?: 'primary' | 'danger';
   loading?: boolean;
+  confirmDisabled?: boolean;
   onConfirm: () => void | Promise<void>;
 }
 
@@ -303,6 +304,7 @@ export function ConfirmDialog({
   cancelLabel = '取消',
   tone = 'primary',
   loading = false,
+  confirmDisabled = false,
   onConfirm,
 }: ConfirmDialogProps) {
   return (
@@ -333,6 +335,7 @@ export function ConfirmDialog({
               variant={tone === 'danger' ? 'danger' : 'primary'}
               size="sm"
               loading={loading}
+              disabled={confirmDisabled}
               onClick={() => void onConfirm()}
             >
               {confirmLabel}

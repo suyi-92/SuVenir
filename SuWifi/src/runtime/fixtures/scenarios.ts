@@ -10,8 +10,8 @@ export const scenarios = [
 export type Scenario = typeof scenarios[number];
 
 export const adapters: AdapterInfo[] = [
-  {adapterGuid: '00000000-0000-0000-0000-00000000000a', name: 'Wi-Fi · Lab Wireless AX210 160MHz', connected: true, offline: false},
-  {adapterGuid: '00000000-0000-0000-0000-00000000000b', name: 'Wi-Fi 2 · Lab USB Wireless AC1300', connected: false, offline: false},
+  {adapterGuid: '00000000-0000-0000-0000-00000000000a', name: 'WLAN', description: 'Intel(R) Wi-Fi 6E AX210 160MHz', connected: true, offline: false},
+  {adapterGuid: '00000000-0000-0000-0000-00000000000b', name: 'WLAN 2', description: 'USB Wireless AC1300 Adapter', connected: false, offline: false},
 ];
 
 function profile(name: string, auth = 'WPA2PSK', extra: Partial<ProfileInfo> = {}): ProfileInfo {
@@ -35,7 +35,8 @@ export function fixtureProfiles(scene: Scenario, guid: string): ProfileInfo[] {
   }
   const rows = [
     profile('Office-5G-Lab', 'WPA3SAE'),
-    profile('Studio-Lab', 'WPA2PSK', scene === 'transient' ? {metadataError: 170} : {}),
+    profile('Studio-Lab', 'WPA2PSK', scene === 'transient' ? {metadataError: 170} :
+      scene === 'identity' ? {authTag: 'WPA2PSK/TKIP'} : {}),
     profile('Campus-Corp-Auto', 'WPA2', {machineAuth: true, authTag: 'WPA2/AES/MACHINE'}),
     profile('Workshop-Lab', 'OWE'),
     profile('Atrium-Guest', 'OPEN'),
@@ -63,7 +64,7 @@ export function fixtureConfig(scene: Scenario): ConfigSnapshot {
   const count = scene === 'capacity' ? 128 : scene === 'missing' ? 127 : 3;
   settings.profiles = fixtureProfiles(scene, settings.adapter).slice(0, count)
     .map(({name, ssidHex, authTag}) => ({name, ssidHex, authTag, allowOpen: false}));
-  if (scene === 'identity') settings.profiles[1].ssidHex = '414243';
+  if (scene === 'identity') Object.assign(settings.profiles[1], {ssidHex: '414243', authTag: 'WPA2PSK/AES'});
   if (scene === 'missing') settings.profiles.splice(1, 0, {name: 'Fixture-Former', allowOpen: false});
   return {baseline: {kind: 'valid', generation: '1'.padStart(32, '0')}, settings};
 }

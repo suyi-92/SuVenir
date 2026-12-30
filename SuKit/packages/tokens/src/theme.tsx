@@ -28,8 +28,8 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     swatches: {
       lightCanvas: '#f6f3ec',
       darkCanvas: '#181715',
-      lightSurface: '#ece6db',
-      darkSurface: '#2c2823',
+      lightSurface: '#faf7f0',
+      darkSurface: '#201e1b',
       accent: '#c96442',
       darkAccent: '#e07d59',
     },
@@ -42,10 +42,10 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     swatches: {
       lightCanvas: '#ffffff',
       darkCanvas: '#0b0c0e',
-      lightSurface: '#eceff2',
-      darkSurface: '#1d2229',
-      accent: '#18181b',
-      darkAccent: '#e5e7eb',
+      lightSurface: '#ffffff',
+      darkSurface: '#121417',
+      accent: '#0f766e',
+      darkAccent: '#2dd4bf',
     },
   },
   {
@@ -56,8 +56,8 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     swatches: {
       lightCanvas: '#f3f5fa',
       darkCanvas: '#11121d',
-      lightSurface: '#e5e9f7',
-      darkSurface: '#252847',
+      lightSurface: '#fafbfe',
+      darkSurface: '#181a29',
       accent: '#4f46e5',
       darkAccent: '#7c7aff',
     },
@@ -70,8 +70,8 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     swatches: {
       lightCanvas: '#f3f0e8',
       darkCanvas: '#131714',
-      lightSurface: '#e3ddd0',
-      darkSurface: '#233026',
+      lightSurface: '#f8f6ef',
+      darkSurface: '#1a201b',
       accent: '#1d7a66',
       darkAccent: '#4ec4a7',
     },
@@ -83,9 +83,9 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     description: '冰透磨砂与夜幕 · 晴空高光',
     swatches: {
       lightCanvas: '#eef3fa',
-      darkCanvas: '#0d1424',
-      lightSurface: '#d6e6fa',
-      darkSurface: '#1e3050',
+      darkCanvas: '#0d111a',
+      lightSurface: 'rgba(246, 250, 255, 0.72)',
+      darkSurface: 'rgba(24, 31, 46, 0.78)',
       accent: '#0071e3',
       darkAccent: '#3b9eff',
     },
@@ -142,7 +142,7 @@ export interface ThemeProviderProps {
   children: React.ReactNode;
   defaultPreset?: ThemePreset;
   defaultMode?: ThemeMode;
-  storageKey?: string;
+  storageKey?: string | null;
   legacyModeStorageKey?: string;
   enableViewTransition?: boolean;
   onResolvedModeChange?: (mode: ResolvedThemeMode, preset: ThemePreset) => void;
@@ -158,10 +158,10 @@ export function ThemeProvider({
   onResolvedModeChange,
 }: ThemeProviderProps) {
   const [preset, setPresetState] = React.useState<ThemePreset>(() => {
-    return readStored(storageKey).preset ?? defaultPreset;
+    return storageKey === null ? defaultPreset : readStored(storageKey).preset ?? defaultPreset;
   });
   const [mode, setModeState] = React.useState<ThemeMode>(() => {
-    return readLegacyMode(legacyModeStorageKey) ?? readStored(storageKey).mode ?? defaultMode;
+    return storageKey === null ? defaultMode : readLegacyMode(legacyModeStorageKey) ?? readStored(storageKey).mode ?? defaultMode;
   });
   const [systemMode, setSystemMode] = React.useState<ResolvedThemeMode>(getSystemMode);
 
@@ -219,7 +219,7 @@ export function ThemeProvider({
   }, []);
 
   React.useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || storageKey === null) return;
     try {
       window.localStorage.setItem(storageKey, JSON.stringify({ preset, mode }));
       if (legacyModeStorageKey) {

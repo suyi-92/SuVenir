@@ -158,6 +158,13 @@ fn uac_cancellation_and_setup_error_keep_the_same_transaction() {
     let error = failure(id, 1072, Some("same transaction".into()));
     assert_eq!(error.kind, "setup");
     assert!(error.message.contains("same transaction"));
+    let line = format!("{} 2026-12-29T10:00:00Z  failed\nrollback", id.simple());
+    let error = failure(id, 1072, Some(line));
+    assert!(!error.message.contains(&id.simple().to_string()));
+    assert!(error
+        .message
+        .ends_with("2026-12-29T10:00:00Z  failed\nrollback"));
+    assert_eq!(error.transaction_id, Some(id.simple().to_string()));
     let result = to_value(DeploymentResult {
         transaction_id: id.simple().to_string(),
         baseline: ConfigBaseline::Corrupt,

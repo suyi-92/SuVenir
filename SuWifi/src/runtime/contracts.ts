@@ -52,6 +52,7 @@ export interface ConfigSnapshot {
 export interface AdapterInfo {
   adapterGuid: string;
   name: string;
+  description: string;
   connected: boolean;
   offline: boolean;
 }
@@ -76,16 +77,34 @@ export interface ProfileInfo {
 
 export interface LinkSnapshot {
   adapterGuid: string;
+  state?: 'connected' | 'disconnected' | 'transitioning' | 'unknown';
   connected: boolean;
   profileName: string | null;
   ssid: string | null;
+  ssidHex?: string | null;
   quality: number | null;
   addresses: string[];
   gateways: string[];
   radio: 'on' | 'off' | 'unknown';
 }
 
-export type ScanState = 'fresh' | 'cached' | 'unconfirmedCache' | 'denied' | 'failed';
+export interface ConnectRequest {
+  ticket: Ticket;
+  profileName: string;
+  ssidHex: string;
+  authTag: string;
+  allowOpen: boolean;
+}
+
+export interface ConnectResult {
+  adapterGuid: string;
+  profileName: string;
+  connected: boolean;
+  detail: string;
+  link: LinkSnapshot;
+}
+
+export type ScanState = 'fresh' | 'cached' | 'unconfirmedCache' | 'denied' | 'failed' | 'cooldown';
 export interface ScanResult {
   adapterGuid: string;
   state: ScanState;
@@ -141,11 +160,35 @@ export interface DeploymentResult {
   baseline: ConfigBaseline;
   warnings: string[];
 }
+export type CloseAction = 'tray' | 'exit';
+export interface TrayState {
+  serviceSummary: string;
+  linkSummary: string;
+  closeAction: CloseAction;
+  protectClose?: boolean;
+}
+export interface LifecycleSnapshot {
+  deploying: boolean;
+}
 export interface UiPreferences {
   preset: ThemePreset;
   mode: ThemeMode;
+  closeAction?: CloseAction;
+  revision?: number;
 }
-export type Job = 'adapters' | 'profiles' | 'link' | 'probe' | 'scan' | 'status';
+export interface WindowFrameRequest {
+  theme: 'light' | 'dark' | null;
+  background: number | null;
+  foreground: number | null;
+}
+export interface WindowControls {
+  minimize(): Promise<void>;
+  toggleMaximize(): Promise<boolean>;
+  isMaximized(): Promise<boolean>;
+  startDragging(): Promise<void>;
+  onMaximizedChanged(listener: (maximized: boolean) => void): Promise<() => void>;
+}
+export type Job = 'config' | 'adapters' | 'profiles' | 'link' | 'connect' | 'probe' | 'scan' | 'status';
 export interface Ticket {
   job: Job;
   adapterGuid: string | null;
@@ -162,10 +205,11 @@ export interface AppError {
 }
 
 export interface SuWifiRuntime {
-  readConfig(): Promise<ConfigSnapshot>;
+  readConfig(ticket?: Ticket): Promise<ConfigSnapshot>;
   listAdapters(ticket: Ticket): Promise<AdapterInfo[]>;
   listProfiles(ticket: Ticket): Promise<ProfileInfo[]>;
   readLink(ticket: Ticket): Promise<LinkSnapshot>;
+  connectProfile(request: ConnectRequest): Promise<ConnectResult>;
   scanSignals(ticket: Ticket, fresh: boolean): Promise<ScanResult>;
   probe(ticket: Ticket, policy: ProbePolicy): Promise<Health>;
   readStatus(ticket: Ticket): Promise<ServiceSnapshot>;
@@ -173,8 +217,16 @@ export interface SuWifiRuntime {
   validateApply(request: ApplyRequest): Promise<ValidationResult>;
   apply(request: ApplyRequest): Promise<DeploymentResult>;
   remove(request: RemoveRequest): Promise<DeploymentResult>;
-  readUiPreferences(): Promise<UiPreferences>;
-  saveUiPreferences(preferences: UiPreferences): Promise<void>;
+  readUiPreferences(): Promise<UiPreferences | null>;
+  saveUiPreferences(preferences: UiPreferences, sequence?: number): Promise<void>;
+  syncWindowFrame(req: WindowFrameRequest): Promise<void>;
+  windowControls?: WindowControls;
+  syncTrayState?(req: TrayState): Promise<void>;
+  hideToTray?(): Promise<void>;
+  restoreWindow?(): Promise<void>;
+  onCloseRequested?(prevent: (forceExit?: boolean) => boolean, change: (action: CloseAction) => void): Promise<() => void>;
+  destroyWindow?(): Promise<void>;
+  readLifecycleState?(): Promise<LifecycleSnapshot>;
   cancel(ticket: Ticket): Promise<void>;
   dispose(): void;
 }

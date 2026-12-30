@@ -331,7 +331,10 @@ export function Select({
   const dialogScope = React.useContext(ModalScopeContext);
   const [pointerFocus, setPointerFocus] = React.useState(false);
   const [requestedOpen, setRequestedOpen] = React.useState(false);
-  const owned = useOwnedOpen(requestedOpen, setRequestedOpen, true);
+  const owned = useOwnedOpen(!disabled && requestedOpen, setRequestedOpen, true);
+  React.useLayoutEffect(() => {
+    if (disabled && requestedOpen) setRequestedOpen(false);
+  }, [disabled, requestedOpen]);
   const bindPortal = useOwnedPortal();
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
   const dismissedByPointer = React.useRef(false);
@@ -398,8 +401,9 @@ export function Select({
         onValueChange={(next) => {
           onValueChange?.(next === '' ? '' : (JSON.parse(next) as string));
         }}
-        open={owned.open}
+        open={!disabled && owned.open}
         onOpenChange={(next) => {
+          if (disabled && next) return;
           if (next) dismissedByPointer.current = false;
           owned.changeOpen(next);
         }}

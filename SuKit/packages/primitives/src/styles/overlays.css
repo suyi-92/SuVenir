@@ -46,7 +46,7 @@
     z-index: var(--sk-z-modal);
     background: var(--sk-bg-scrim);
     backdrop-filter: var(--sk-scrim-blur);
-    animation: sk-fade-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation: var(--sk-scrim-animation, sk-fade-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both);
   }
 
   div[data-radix-portal]:has(.sk-dialog-overlay) ~ div[data-radix-portal] .sk-dialog-overlay {

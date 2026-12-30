@@ -42,7 +42,7 @@ fn cancelled_before_dispatch_and_invalid_job_are_rejected() {
     let mut t = ticket(Job::Profiles, 1, 1);
     t.adapter_guid = None;
     assert!(jobs.begin(Job::Profiles, t.clone()).is_err());
-    for job in [Job::Adapters, Job::Status] {
+    for job in [Job::Config, Job::Adapters, Job::Status] {
         jobs.begin(job, Ticket { job, ..t.clone() }).unwrap();
     }
 }
@@ -66,12 +66,60 @@ async fn close_discards_pending_reads_but_does_not_kill_authorized_deployment() 
     let result = state
         .deploy(move |token| {
             assert!(!token.is_cancelled());
+            window.reload();
+            assert!(!token.is_cancelled());
             window.close();
             Ok("committed")
         })
         .await;
     assert_eq!(result.unwrap(), "committed");
     assert!(state.deploy(|_| Ok(())).await.is_err());
+}
+
+#[tokio::test]
+async fn close_gate_and_deployment_admission_are_mutually_exclusive_with_rollback() {
+    use crate::state::AppState;
+    let state = AppState::default();
+
+    let deploy_guard = state.try_track_deploy(|| {}).unwrap();
+    let busy_err = state.try_begin_close().err().unwrap();
+    assert_eq!(busy_err.kind, "busy");
+    drop(deploy_guard);
+
+    let failed_close = state.try_begin_close().unwrap();
+    // F-03: duplicate try_begin_close while closing is already active must be rejected immediately.
+    assert_eq!(state.try_begin_close().err().unwrap().kind, "closing");
+    let rejected_validate = state
+        .validate_tracked(|| {}, |_| Ok(()))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(rejected_validate.kind, "closing");
+    let rejected_deploy = state.deploy_tracked(|| {}, |_| Ok(())).await.err().unwrap();
+    assert_eq!(rejected_deploy.kind, "closing");
+
+    // Simulated window.destroy() failure drops CloseGate without commit -> deployment admission recovers.
+    drop(failed_close);
+    assert_eq!(
+        state
+            .validate_tracked(|| {}, |_| Ok("recovered"))
+            .await
+            .unwrap(),
+        "recovered"
+    );
+
+    // Committed CloseGate permanently blocks both duplicate CloseGate acquisition and new deployment admission.
+    state.try_begin_close().unwrap().commit();
+    assert_eq!(state.try_begin_close().err().unwrap().kind, "closing");
+    assert_eq!(
+        state
+            .deploy_tracked(|| {}, |_| Ok(()))
+            .await
+            .err()
+            .unwrap()
+            .kind,
+        "closing"
+    );
 }
 #[test]
 fn tickets_accept_only_the_frontend_job_and_guid_shape() {

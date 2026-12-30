@@ -174,7 +174,11 @@ fn failure(id: Uuid, code: u32, detail: Option<String>) -> CoreError {
         CoreError::new("cancelled", "已取消管理员授权。")
     } else {
         let detail = detail
-            .unwrap_or_else(|| format!("请按事务 ID {} 检查提权账户下的 setup.log。", id.simple()));
+            .as_deref()
+            .unwrap_or("请按上方事务 ID 检查提权账户下的 setup.log。");
+        let detail = detail
+            .strip_prefix(&format!("{} ", id.simple()))
+            .unwrap_or(detail);
         CoreError::new(
             "setup",
             format!("服务设置未完成，退出码 {code}。\n{detail}"),

@@ -4,6 +4,7 @@ fn main() {
         "list_adapters",
         "list_profiles",
         "read_link",
+        "connect_profile",
         "scan_signals",
         "probe_target",
         "read_status",
@@ -13,6 +14,11 @@ fn main() {
         "remove_service",
         "read_ui_preferences",
         "save_ui_preferences",
+        "sync_window_frame",
+        "sync_tray_state",
+        "hide_to_tray",
+        "close_window",
+        "read_lifecycle_state",
         "cancel_job",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))

@@ -1,18 +1,20 @@
 import type {
   AppError, ApplyRequest, ConfigSnapshot, DiagnosticsRequest, LinkSnapshot, ScanResult,
-  SuWifiRuntime, Ticket,
+  SuWifiRuntime, Ticket, WindowControls,
 } from './contracts.ts';
 import {adapters, fixtureConfig, fixtureProfiles, scenarios} from './fixtures/scenarios.ts';
 import {systemClock, type Clock} from './scheduler.ts';
 import {checkBaseline, commandLength, preflight, submissionXml} from '../domain/deployment.ts';
 import {activeTargets, effectiveScope, matchesFamily, validateProbe} from '../domain/probePolicy.ts';
 import {serviceStatus, StatusAge} from '../domain/status.ts';
-import {normalizeTheme, themeKey} from './preferences.ts';
+import {cachedTheme, normalizeTheme, themeKey} from './preferences.ts';
+import {canConnect} from '../domain/profiles.ts';
 
 const epoch = Date.UTC(2026, 0, 1, 9, 30);
 const stamp = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
 const id = (n: number) => n.toString(16).padStart(32, '0');
 const jobKey = (t: Ticket) => JSON.stringify([t.job, t.adapterGuid, t.generation, t.seq]);
+const asciiUpper = (value: string) => value.replace(/[a-z]/g, c => c.toUpperCase());
 const executable = 'suwifi-service.exe';
 
 export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = systemClock): SuWifiRuntime {
@@ -28,6 +30,7 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
   let scanCount = 0;
   let probeCount = 0;
   let preferences = normalizeTheme(null);
+  let committedUiSeq = 0;
   const start = clock.now();
   const time = () => epoch + clock.now() - start;
   let modified = epoch - (scene === 'stale' ? 240000 : 0);
@@ -35,6 +38,7 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
   const scans = new Map<string, {at: number; result: ScanResult}>();
   const waits = new Map<string, () => void>();
   const history = new Map<string, string>();
+  const connectedProfiles = new Map<string, string>();
   let events = installed ? stamp(modified) + '  服务启动  读取守护配置\n' : '';
   let disposed = false;
 
@@ -55,6 +59,17 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
 
   function profiles(guid: string) {
     return fixtureProfiles(scene, guid);
+  }
+
+  function link(guid: string, quality: number): LinkSnapshot {
+    const name = connectedProfiles.get(guid);
+    const rows = profiles(guid);
+    const profile = name ? rows.find(p => p.name === name) : guid === adapters[0].adapterGuid ? rows[0] : null;
+    return {
+      adapterGuid: guid, connected: !!profile, state: profile ? 'connected' : 'disconnected', quality: profile ? quality : null, radio: 'on',
+      profileName: profile?.name ?? null, ssid: profile?.ssid ?? null,
+      addresses: profile ? ['192.0.2.24', '2001:db8::24'] : [], gateways: profile ? ['192.0.2.1'] : [],
+    };
   }
 
   function statusText() {
@@ -101,8 +116,9 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
       throw {kind: 'cancelled', win32Code: 1223, transactionId, message: '用户取消了授权。'} satisfies AppError;
     }
     if (scene === 'setup-error') {
-      const message = ['服务启动失败，已恢复原配置。', '已还原配置文件和服务启动方式。', '原服务已重新启动。'].join('\n');
-      history.set(transactionId, transactionId + ' ' + stamp(time()) + '\n' + message);
+      const message = new Date(time()).toISOString() + '  ' +
+        ['服务启动失败，已恢复原配置。', '已还原配置文件和服务启动方式。', '原服务已重新启动。'].join('\n');
+      history.set(transactionId, transactionId + ' ' + message);
       throw {kind: 'setup', transactionId, message} satisfies AppError;
     }
     return transactionId;
@@ -119,7 +135,8 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
       if (scene === 'no-wlan') throw {kind: 'noWlan', message: '缺少无线组件，请检查 Windows Server 的 Wireless-Networking 功能。'};
       if (scene === 'wlan-stopped') throw {kind: 'wlanStopped', message: 'WlanSvc 未运行，请检查 WLAN AutoConfig 服务后刷新。'};
       if (scene === 'no-adapter') return [];
-      return structuredClone(scene === 'offline' && enumerations++ === 0 ? adapters.slice(1) : adapters);
+      const listed = scene === 'offline' && enumerations++ === 0 ? adapters.slice(1) : adapters;
+      return listed.map(a => ({...a, connected: a.connected || connectedProfiles.has(a.adapterGuid)}));
     },
     async listProfiles(ticket) {
       const rows = profiles(ticket.adapterGuid!);
@@ -133,13 +150,21 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
       const guid = ticket.adapterGuid!;
       const quality = [86, 83, 87][linkReads++ % 3];
       if (scene === 'race' && ticket.seq === 1) await delay(ticket, 450);
-      const connected = guid === adapters[0].adapterGuid;
-      const first = profiles(guid)[0];
-      return {
-        adapterGuid: guid, connected, quality: connected ? quality : null, radio: 'on',
-        profileName: connected ? first.name : null, ssid: connected ? first.ssid : null,
-        addresses: connected ? ['192.0.2.24', '2001:db8::24'] : [], gateways: connected ? ['192.0.2.1'] : [],
-      };
+      return link(guid, quality);
+    },
+    async connectProfile({ticket, profileName, ssidHex, authTag, allowOpen}) {
+      const adapterGuid = ticket.adapterGuid!;
+      const profile = profiles(adapterGuid).find(p => p.name === profileName);
+      if (!adapters.some(a => a.adapterGuid === adapterGuid) || !profile || !canConnect(profile)) {
+        throw {kind: 'invalidProfile', message: '找不到可连接的已保存配置。'};
+      }
+      if (asciiUpper(profile.ssidHex) !== asciiUpper(ssidHex) || asciiUpper(profile.authTag) !== asciiUpper(authTag)) {
+        throw {kind: 'identityChanged', message: '同名配置的网络身份已变更，请刷新后重新核对。'} satisfies AppError;
+      }
+      if (profile.open && !allowOpen) throw {kind: 'openRisk', message: '请先确认开放网络风险。'};
+      await delay(ticket, 200);
+      connectedProfiles.set(adapterGuid, profileName);
+      return {adapterGuid, profileName, connected: true, link: link(adapterGuid, 82), detail: '已切换至 ' + profileName};
     },
     async scanSignals(ticket, fresh) {
       const guid = ticket.adapterGuid!;
@@ -204,23 +229,72 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
       return {transactionId, baseline: structuredClone(config.baseline), warnings: []};
     },
     async readUiPreferences() {
-      if (typeof window === 'undefined') return {...preferences};
-      try {
-        return normalizeTheme(JSON.parse(window.localStorage.getItem(themeKey) ?? 'null'));
-      } catch {
-        return normalizeTheme(null);
-      }
+      return typeof window === 'undefined' ? {...preferences} : cachedTheme();
     },
-    async saveUiPreferences(next) {
-      preferences = normalizeTheme(next);
-      if (typeof window !== 'undefined') localStorage.setItem(themeKey, JSON.stringify(preferences));
+    async saveUiPreferences(next, sequence = committedUiSeq + 1) {
+      if (sequence <= committedUiSeq) return;
+      const theme = normalizeTheme(next);
+      if (typeof window !== 'undefined') localStorage.setItem(themeKey, JSON.stringify(theme));
+      preferences = theme;
+      committedUiSeq = sequence;
     },
+    async syncWindowFrame() {},
+    ...(typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('desktop') === '1' && (() => {
+      let maximized = false;
+      const listeners = new Set<(value: boolean) => void>();
+      const hidePreviewToTray = async () => {
+        if (typeof window !== 'undefined') {
+          (window as Window & {__SUWIFI_PREVIEW_IN_TRAY__?: boolean}).__SUWIFI_PREVIEW_IN_TRAY__ = true;
+          window.dispatchEvent(new Event('suwifi://preview-tray-hidden'));
+        }
+      };
+      const windowControls: WindowControls = {
+        minimize: hidePreviewToTray,
+        async toggleMaximize() {
+          maximized = !maximized;
+          for (const listener of listeners) listener(maximized);
+          return maximized;
+        },
+        async isMaximized() {
+          return maximized;
+        },
+        async startDragging() {},
+        async onMaximizedChanged(listener) {
+          listeners.add(listener);
+          listener(maximized);
+          return () => {listeners.delete(listener);};
+        },
+      };
+      return {
+        windowControls,
+        async syncTrayState() {},
+        hideToTray: hidePreviewToTray,
+        async restoreWindow() {
+          if (typeof window !== 'undefined') {
+            (window as Window & {__SUWIFI_PREVIEW_IN_TRAY__?: boolean}).__SUWIFI_PREVIEW_IN_TRAY__ = false;
+            window.dispatchEvent(new Event('suwifi://preview-tray-restored'));
+            window.dispatchEvent(new Event('focus'));
+          }
+        },
+        async destroyWindow() {
+          disposed = true;
+          for (const stop of waits.values()) stop();
+          if (typeof window !== 'undefined') {
+            (window as Window & {__SUWIFI_PREVIEW_IN_TRAY__?: boolean}).__SUWIFI_PREVIEW_IN_TRAY__ = false;
+            window.dispatchEvent(new Event('suwifi://preview-closed'));
+          }
+        },
+      };
+    })()),
     async cancel(ticket) {
       // Simulate a driver that completes even after cancellation.
       if (scene !== 'race') waits.get(jobKey(ticket))?.();
     },
     dispose() {
       disposed = true;
+      if (typeof window !== 'undefined') {
+        (window as Window & {__SUWIFI_PREVIEW_IN_TRAY__?: boolean}).__SUWIFI_PREVIEW_IN_TRAY__ = false;
+      }
       for (const stop of waits.values()) stop();
     },
   };

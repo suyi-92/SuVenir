@@ -2,7 +2,7 @@
 
 继承 [SuVenir 总根约定](../AGENTS.md)。仅在 `main` 工作。
 
-- 界面从 SuKit 包根及 `lucide-react` 导入组件与图标，在 `suwifi` 层使用公共令牌。保留原生标题栏。
+- 界面从 SuKit 包根及 `lucide-react` 导入组件与图标，在 `suwifi` 层使用公共令牌。桌面端采用无边框自绘标题栏（`decorations: false` + `@sukit/workbench` `WindowTitlebar`），与主界面共用单一 WebView2 合成树与全窗模态遮罩。
 - `src/runtime/contracts.ts` 定义前端合同。更改配置字段或判据时同步更新 `crates/suwifi-core` 和 [共享向量](tests/fixtures/domain-vectors.json)。Rust 负责最终校验。
 - 仅桌面端依赖 Tauri。服务、Win32 适配与核心的依赖树均须保持无 GUI。无线元数据只保留准入与身份事实，禁止请求或保存密钥。
 - 测试放在 `tests/`，使用合成值和隔离的无头浏览器。临时材料放在 `.local/`。禁止用开发机的无线、服务、注册表或真实用户配置进行验收。
@@ -10,7 +10,9 @@
 
 ## 原生集成与交付
 
-- IPC 变更同步核对 `src/runtime/tauri.ts`、`src-tauri/src/commands.rs`、`src-tauri/build.rs`、`src-tauri/src/lib.rs` 和 `src-tauri/capabilities/main.json`。只授权本地主窗口。保留类型化请求与错误，禁止前端提交任意路径、命令行、服务名或直接切网操作。
+- IPC 变更同步核对 `src/runtime/tauri.ts`、`src-tauri/src/commands.rs`、`src-tauri/build.rs`、`src-tauri/src/lib.rs` 和 `src-tauri/capabilities/main.json`。只授权本地主窗口。保留类型化请求与错误，禁止前端提交任意路径、命令行或服务名。
+- 手动切网仅通过 `connect_profile` 请求所选网卡的已保存配置。原生端复核权限与开放授权，守护准入和草稿保持独立。自动化测试只用模拟 IPC 和替身 WLAN 函数表。
+- 桌面关闭按钮默认隐藏至托盘。直接退出和托盘彻底退出须保护跨卡草稿与在途部署。销毁时移除图标，服务不依赖托盘。诊断抽屉默认打开状态摘要，失败事务直接定位部署诊断。
 - 只读请求按任务类型、网卡、代次和序号淘汰迟到结果。阻塞调用放在后台执行。窗口关闭时取消读取，已授权的部署器自行完成事务或回滚。
 - 配置检查保留缺失、零字节与读取失败的区别。以磁盘配置核对代次和状态阈值。提权后再次核验准入与目录安全，未确认停机时禁止覆盖运行文件。
 - 使用 `npm run suwifi:desktop:build` 联编并核对版本、PE 和配套文件。服务依赖守卫必须通过。不要提交 `target/`、`dist/`、`src-tauri/staged/` 和自动生成的权限文件。

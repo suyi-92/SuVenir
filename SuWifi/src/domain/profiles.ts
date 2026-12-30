@@ -10,6 +10,11 @@ export function isEnterprise(p: Metadata): boolean {
   return enterprise.has(p.auth);
 }
 
+export function authLabel(p: Metadata) {
+  return p.open ? '开放网络' : isEnterprise(p) ? '企业 · 机器认证' :
+    p.auth === 'WPA3SAE' ? 'WPA3' : p.auth === 'WPA2PSK' ? 'WPA2' : p.auth;
+}
+
 export function profileAvailability(p: Metadata): ProfileAvailability {
   if (p.metadataError === 2 || p.metadataError === 1168) return 'missing';
   if (p.metadataError === 5) return 'locked';
@@ -21,6 +26,10 @@ export function profileAvailability(p: Metadata): ProfileAvailability {
 
 export function allowed(p: ProfileInfo): boolean {
   return p.availability === 'available' && profileAvailability(p) === 'available';
+}
+
+export function canConnect(p: ProfileInfo) {
+  return p.canConnect && !p.metadataError && p.availability !== 'missing' && p.availability !== 'unreadable';
 }
 
 export function visibleProfile(p: ProfileInfo): boolean {
@@ -49,8 +58,12 @@ export function lockReason(p: ProfileInfo): string | null {
   if (allowed(p)) return null;
   if (p.availability === 'unreadable') return '暂不可读';
   if (p.availability === 'missing') return '配置已缺失';
-  if (p.userOnly) return '仅当前用户';
   if (!p.canConnect || p.metadataError === 5) return '无连接权限';
+  if (p.userOnly) return '仅当前用户';
   if (isEnterprise(p)) return p.userAuth ? '企业 / 需用户登录' : '企业 / 凭据未证实';
   return '不支持此认证';
+}
+
+export function lockHint(p: ProfileInfo, reason: string) {
+  return canConnect(p) ? reason + '，无法用于后台开机守护。当前用户仍可点击“连接”手动切换。' : reason;
 }

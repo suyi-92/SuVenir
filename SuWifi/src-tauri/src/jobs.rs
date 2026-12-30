@@ -10,9 +10,11 @@ use uuid::Uuid;
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum Job {
+    Config,
     Adapters,
     Profiles,
     Link,
+    Connect,
     Probe,
     Scan,
     Status,
@@ -52,7 +54,7 @@ impl Jobs {
         if req.job != job {
             return Err(CoreError::new("invalidTicket", "请求类型与命令不匹配。"));
         }
-        if req.adapter_guid.is_some() || !matches!(job, Job::Adapters | Job::Status) {
+        if req.adapter_guid.is_some() || !matches!(job, Job::Config | Job::Adapters | Job::Status) {
             req.adapter()?;
         }
         if let Some((previous, token)) = self.entries.get(&job) {

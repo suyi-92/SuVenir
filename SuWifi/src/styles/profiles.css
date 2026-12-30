@@ -1,6 +1,6 @@
 @layer suwifi {
-  .profiles { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-  .profile-toolbar { display: grid; gap: 12px; padding: 18px 20px 14px; }
+  .profiles { display: flex; flex-direction: column; align-self: start; max-height: 100%; min-height: 0; overflow: hidden; }
+  .profile-toolbar { display: grid; gap: clamp(6px, 1.5vh - 4px, 12px); padding: var(--suwifi-gap) 18px; }
   .list-heading, .list-tools, .sort-tools {
     display: flex;
     align-items: center;
@@ -8,15 +8,28 @@
     flex-wrap: wrap;
   }
   .list-tools { justify-content: space-between; }
+  .sort-target {
+    display: flex; flex: 1; min-width: 130px; justify-content: end; white-space: nowrap;
+    color: var(--sk-fg-secondary); font-size: var(--sk-text-xs);
+  }
+  .sort-target span { overflow: hidden; text-overflow: ellipsis; }
   .sort-tools { gap: 6px; }
   .selected-count { margin-inline-start: auto; color: var(--sk-fg-muted); font-size: var(--sk-text-sm); }
   .selected-count b { color: var(--sk-fg); }
   .reserved { color: var(--sk-warning); font-size: var(--sk-text-xs); }
+  .change-label {
+    color: var(--sk-fg-secondary);
+    background: var(--sk-bg-inset);
+    border-radius: var(--sk-radius-sm);
+    padding: 2px 6px;
+    font-size: var(--sk-text-xs);
+  }
   .profile-scroll {
+    --suwifi-header-height: 32px;
     position: relative;
     min-height: 0;
     overflow: auto;
-    flex: 1;
+    scroll-padding-top: var(--suwifi-header-height);
   }
   .profile-row, .profile-columns {
     display: grid;
@@ -26,34 +39,42 @@
     align-items: center;
   }
   .profile-columns {
-    min-height: 34px;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    height: var(--suwifi-header-height);
     background: var(--sk-bg-inset);
     border-block: 1px solid var(--sk-border-subtle);
     font-size: var(--sk-text-xs);
     color: var(--sk-fg-secondary);
   }
+  [data-sukit-theme="glass"] .profile-columns {
+    background: linear-gradient(var(--sk-bg-inset), var(--sk-bg-inset)), var(--sk-bg-canvas);
+  }
   .profile-columns span:first-child { padding-left: 33px; }
   .profile-columns span:last-child { text-align: right; }
   .profile-row {
-    min-height: 50px;
+    min-height: clamp(42px, 2vh + 27px, 50px);
     border-bottom: 1px solid var(--sk-border-subtle);
     user-select: none;
     outline: none;
     font-size: var(--sk-text-sm);
   }
-  .profile-row:hover { background: var(--sk-bg-hover); }
-  .profile-row[data-active="true"] { background: var(--sk-bg-selected); }
-  .profile-row:focus-visible { box-shadow: inset 0 0 0 2px var(--sk-border-focus); }
+  .profile-row:hover, .profile-row[data-active="true"] { background: var(--sk-bg-hover); }
+  .profile-row[data-checked="true"] { background: var(--sk-bg-selected); }
+  .profile-row[data-active="true"] { box-shadow: inset 3px 0 0 var(--sk-accent); }
+  .profile-row:focus-visible { outline: 2px solid var(--sk-border-focus); outline-offset: -2px; }
   .profile-row[data-dragging="true"] { opacity: 0.6; background: var(--sk-accent-soft); }
   .profile-row[data-insert="before"] { box-shadow: inset 0 3px var(--sk-accent); }
   .profile-row[data-insert="after"] { box-shadow: inset 0 -3px var(--sk-accent); }
   .row-controls, .profile-name, .signal { display: flex; gap: 8px; align-items: center; }
   .row-controls { --sk-border-strong: var(--sk-fg-muted); }
+  .profile-row[data-locked="false"] .row-controls { align-self: stretch; }
   .row-grip, .row-lock { display: grid; place-items: center; color: var(--sk-fg-muted); }
   .row-grip { width: 22px; height: 34px; cursor: var(--sk-cursor-drag, pointer); touch-action: none; }
   .row-grip:hover { color: var(--sk-fg); background: var(--sk-bg-active); border-radius: var(--sk-radius-xs); }
   .row-lock { margin-left: 69px; width: 17px; }
-  .row-order { width: 31px; display: grid; place-items: center; }
+  .row-order { width: 31px; min-height: 30px; display: grid; place-items: center; }
   .row-order b {
     font-size: var(--sk-text-xs);
     background: var(--sk-primary-bg);
@@ -65,6 +86,7 @@
     line-height: 22px;
   }
   .profile-name { min-width: 0; }
+  .profile-connect { margin-inline-start: auto; flex: none; }
   .name-copy { display: grid; min-width: 0; }
   .name-copy > * { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
   .name-copy strong { font-size: var(--sk-text-md); font-weight: 550; }
@@ -77,15 +99,15 @@
   .signal-bars i:nth-child(2) { height: 7px; }
   .signal-bars i:nth-child(3) { height: 10px; }
   .signal-bars i:nth-child(4) { height: 13px; }
-  .signal-bars i[data-lit="true"] { background: var(--sk-positive); }
-  @media (min-width: 1200px) and (max-height: 900px) {
-    .profile-toolbar { padding-block: 12px; gap: 8px; }
-    .profile-row { min-height: 45px; }
-  }
+  .signal-bars[data-tone="positive"] { color: var(--sk-positive); }
+  .signal-bars[data-tone="warning"] { color: var(--sk-warning); }
+  .signal-bars[data-tone="danger"] { color: var(--sk-danger); }
+  .signal-bars i[data-lit="true"] { background: currentColor; }
   @media (max-width: 1199px) {
-    .profiles { height: clamp(360px, 56vh, 630px); }
+    .profiles { max-height: clamp(290px, 50vh, 630px); }
+    .profile-toolbar { padding: 8px 14px; gap: 6px; }
   }
-  @media (max-width: 919px) {
+  @media (max-width: 759px) {
     .profile-columns, .profile-row { grid-template-columns: 94px minmax(0, 1fr) 72px; gap: 0 8px; padding-inline: 12px; }
     .profile-columns span:nth-child(3) { display: none; }
     .profile-row { grid-template-rows: auto auto; padding-block: 6px; }
@@ -94,13 +116,13 @@
     .auth-copy { grid-column: 2; font-size: var(--sk-text-xs); }
   }
   @media (max-width: 540px) {
-    .profiles { height: 440px; }
+    .profiles { max-height: 440px; }
     .profile-toolbar { padding: 12px; }
     .profile-columns, .profile-row { grid-template-columns: 88px minmax(0, 1fr) 40px; gap: 0 4px; padding-inline: 6px; }
     .signal-bars { display: none; }
     .profile-name { flex-wrap: wrap; gap: 3px; }
   }
   @media (forced-colors: active) {
-    .profile-row:focus-visible { outline: 2px solid var(--sk-border-focus); outline-offset: -2px; }
+    .profile-row[data-active="true"], .profile-row:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
   }
 }

@@ -41,7 +41,7 @@
     height: var(--sk-h-md);
     padding: 0 11px;
     border-radius: var(--sk-radius-md);
-    border: 1px solid var(--sk-border);
+    border: 1px solid var(--sk-control-border);
     background: var(--sk-field-bg, var(--sk-bg-surface));
     color: var(--sk-fg);
     transition: border-color var(--sk-dur-fast) var(--sk-ease), box-shadow var(--sk-dur-fast) var(--sk-ease), background-color var(--sk-dur-fast) var(--sk-ease);
@@ -59,8 +59,25 @@
     border-radius: var(--sk-radius-lg);
   }
 
-  .sk-input-wrap:hover {
-    border-color: var(--sk-border-strong);
+  .sk-input-wrap:not([data-invalid="true"]):where(:not(:has(> .sk-input:disabled, > .sk-textarea:disabled))):hover:not(:focus-within) {
+    border-color: var(--sk-fg-secondary);
+  }
+
+  .sk-field:has(> .sk-input-wrap > .sk-input:disabled, > .sk-textarea:disabled) > .sk-field-label,
+  .sk-input:disabled,
+  .sk-textarea:disabled {
+    color: var(--sk-fg-muted);
+  }
+
+  .sk-input-wrap:has(> .sk-input:disabled, > .sk-textarea:disabled),
+  .sk-textarea:disabled {
+    background: var(--sk-bg-subtle);
+    border-color: var(--sk-border-subtle);
+    cursor: not-allowed;
+  }
+
+  .sk-input:disabled {
+    cursor: not-allowed;
   }
 
   .sk-input-wrap:focus-within {
@@ -122,7 +139,7 @@
   }
 
   .sk-input::placeholder {
-    color: var(--sk-fg-subtle);
+    color: var(--sk-fg-muted);
   }
 
   .sk-input[type="search"]::-webkit-search-cancel-button,
@@ -172,7 +189,7 @@
     min-height: 76px;
     padding: 9px 11px;
     border-radius: var(--sk-radius-md);
-    border: 1px solid var(--sk-border);
+    border: 1px solid var(--sk-control-border);
     background: var(--sk-field-bg, var(--sk-bg-surface));
     color: var(--sk-fg);
     font-size: var(--sk-text-sm);
@@ -183,11 +200,11 @@
   }
 
   .sk-textarea::placeholder {
-    color: var(--sk-fg-subtle);
+    color: var(--sk-fg-muted);
   }
 
-  .sk-textarea:hover {
-    border-color: var(--sk-border-strong);
+  .sk-textarea:hover:not(:disabled) {
+    border-color: var(--sk-fg-secondary);
   }
 
   .sk-textarea:focus {
@@ -222,7 +239,7 @@
     height: var(--sk-h-md);
     padding: 0 11px;
     border-radius: var(--sk-radius-md);
-    border: 1px solid var(--sk-border);
+    border: 1px solid var(--sk-control-border);
     background: var(--sk-field-bg, var(--sk-bg-surface));
     color: var(--sk-fg);
     font-size: var(--sk-text-sm);
@@ -243,8 +260,8 @@
     border-radius: var(--sk-radius-lg);
   }
 
-  .sk-select-trigger:hover {
-    border-color: var(--sk-border-strong);
+  .sk-select-trigger:hover:not(:disabled) {
+    border-color: var(--sk-fg-secondary);
   }
 
   .sk-select-trigger:focus {
@@ -559,7 +576,8 @@
     padding: 0;
     border: none;
     border-radius: var(--sk-radius-pill);
-    background: var(--sk-border-strong);
+    background: var(--sk-fg-muted);
+    box-shadow: inset 0 0 0 1px var(--sk-fg-secondary);
     cursor: pointer;
     flex: none;
     outline: none;
@@ -573,6 +591,7 @@
 
   .sk-toggle[data-checked="true"] {
     background: var(--sk-accent);
+    box-shadow: none;
   }
 
   .sk-toggle:focus {
@@ -580,8 +599,8 @@
   }
 
   :root:not([data-ui-input-modality="pointer"]) .sk-toggle:focus-visible:not([data-pointer-focus]) {
-    outline: none;
-    box-shadow: var(--sk-ring-focus);
+    outline: 2px solid var(--sk-accent-fg);
+    outline-offset: 2px;
   }
 
   .sk-toggle-thumb {
@@ -591,7 +610,7 @@
     width: 18px;
     height: 18px;
     border-radius: 9999px;
-    background: #ffffff;
+    background: var(--sk-primary-fg);
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
     transition: transform var(--sk-dur-fast) var(--sk-ease);
   }
@@ -607,6 +626,22 @@
 
   .sk-toggle[data-size="sm"][data-checked="true"] .sk-toggle-thumb {
     transform: translateX(14px);
+  }
+
+  @media (forced-colors: active) {
+    .sk-toggle, .sk-toggle-thumb {
+      forced-color-adjust: none;
+      box-shadow: none;
+    }
+    .sk-toggle { background: ButtonText; }
+    .sk-toggle-thumb { background: ButtonFace; }
+    .sk-toggle[data-checked="true"] { background: Highlight; }
+    .sk-toggle[data-checked="true"] .sk-toggle-thumb { background: HighlightText; }
+    :root:not([data-ui-input-modality="pointer"]) .sk-toggle:focus-visible:not([data-pointer-focus]) {
+      box-shadow: none;
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
   }
 
   /* SettingRow */

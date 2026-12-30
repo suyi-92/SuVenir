@@ -10,6 +10,7 @@ use std::{cmp::Reverse, collections::HashMap};
 pub enum ScanState {
     Fresh,
     Cached,
+    Cooldown,
     UnconfirmedCache,
     Denied,
     Failed,
@@ -55,6 +56,7 @@ pub fn make_plan(settings: &Settings, profiles: &[Profile], signals: Option<Scan
                 ScanState::Failed => "读取信号失败，按列表顺序轮询",
                 ScanState::UnconfirmedCache => "无法确认扫描结果，使用缓存",
                 ScanState::Cached => "使用缓存信号",
+                ScanState::Cooldown => "等待扫描冷却，按列表顺序轮询",
                 ScanState::Fresh if scan.quality.is_empty() => "无可用信号数据，按列表顺序轮询",
                 ScanState::Fresh => "有信号的配置优先，同强度按列表顺序",
             }

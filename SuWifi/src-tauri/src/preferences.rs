@@ -6,11 +6,23 @@ use suwifi_win32::storage;
 const PRESETS: &[&str] = &["Paper", "Pure", "Silk", "Botanical", "Glass"];
 const MODES: &[&str] = &["Light", "Dark", "System"];
 
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CloseAction {
+    #[default]
+    Tray,
+    Exit,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UiPreferences {
-    preset: String,
-    mode: String,
+    pub preset: String,
+    pub mode: String,
+    #[serde(default)]
+    pub close_action: CloseAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
 }
 
 impl UiPreferences {
@@ -28,12 +40,20 @@ impl UiPreferences {
         }
         let mut preset = None;
         let mut mode = None;
+        let mut close_action = CloseAction::Tray;
         for item in tag.attributes() {
             let attr = item.ok()?;
             let value = attr.value.to_ascii_lowercase();
             match attr.key.as_ref() {
                 "preset" => preset = Some(value),
                 "mode" => mode = Some(value),
+                "close" => {
+                    close_action = match value.as_str() {
+                        "tray" => CloseAction::Tray,
+                        "exit" => CloseAction::Exit,
+                        _ => return None,
+                    }
+                }
                 _ => return None,
             }
         }
@@ -45,6 +65,8 @@ impl UiPreferences {
         let prefs = Self {
             preset: preset?,
             mode: mode?,
+            close_action,
+            revision: None,
         };
         prefs.names()?;
         Some(prefs)
@@ -60,17 +82,26 @@ impl UiPreferences {
 
     fn encode(&self) -> Option<String> {
         let (preset, mode) = self.names()?;
-        Some(format!(r#"<ui preset="{preset}" mode="{mode}" />"#))
+        let close = match self.close_action {
+            CloseAction::Tray => "Tray",
+            CloseAction::Exit => "Exit",
+        };
+        Some(format!(
+            r#"<ui preset="{preset}" mode="{mode}" close="{close}" />"#
+        ))
     }
 }
 
-pub fn read() -> Result<UiPreferences> {
-    Ok(storage::read_ui()?
-        .and_then(|s| UiPreferences::decode(&s))
-        .unwrap_or_else(|| UiPreferences {
-            preset: "paper".into(),
-            mode: "light".into(),
-        }))
+fn parse(text: Option<&str>) -> Result<Option<UiPreferences>> {
+    text.map(|xml| {
+        UiPreferences::decode(xml)
+            .ok_or_else(|| CoreError::new("invalidPreferences", "主题偏好文件损坏"))
+    })
+    .transpose()
+}
+
+pub fn read() -> Result<Option<UiPreferences>> {
+    parse(storage::read_ui()?.as_deref())
 }
 
 pub fn save(req: UiPreferences) -> Result<()> {
@@ -92,21 +123,46 @@ mod tests {
                 let prefs = UiPreferences::decode(&xml).unwrap();
                 assert_eq!(prefs.preset, preset.to_ascii_lowercase());
                 assert_eq!(prefs.mode, mode.to_ascii_lowercase());
-                assert_eq!(prefs.encode().unwrap(), xml);
+                assert_eq!(prefs.close_action, CloseAction::Tray);
+                for action in ["Tray", "Exit"] {
+                    let xml = format!(r#"<ui preset="{preset}" mode="{mode}" close="{action}" />"#);
+                    let prefs = UiPreferences::decode(&xml.to_lowercase()).unwrap();
+                    assert_eq!(prefs.encode().unwrap(), xml);
+                    assert_eq!(
+                        serde_json::to_value(prefs).unwrap()["closeAction"],
+                        action.to_lowercase()
+                    );
+                }
             }
         }
     }
 
     #[test]
+    fn revision_is_ipc_only() {
+        let xml = r#"<ui preset="Glass" mode="Dark" close="Exit" />"#;
+        let mut prefs = UiPreferences::decode(xml).unwrap();
+        assert_eq!(prefs.revision, None);
+        assert!(serde_json::to_value(&prefs)
+            .unwrap()
+            .get("revision")
+            .is_none());
+        prefs.revision = Some(12);
+        assert_eq!(prefs.encode().unwrap(), xml);
+    }
+
+    #[test]
     fn damaged_preferences() {
+        assert_eq!(parse(None).unwrap(), None);
         for invalid in [
             "",
             "<ui/>",
             r#"<ui preset="Unknown" mode="Light" />"#,
+            r#"<ui preset="Paper" mode="System" close="Hide" />"#,
+            r#"<ui preset="Paper" mode="System" other="Exit" />"#,
             r#"<ui preset="Glass" mode="Light" /><ui/>"#,
             "<!DOCTYPE ui><ui/>",
         ] {
-            assert!(UiPreferences::decode(invalid).is_none());
+            assert_eq!(parse(Some(invalid)).unwrap_err().kind, "invalidPreferences");
         }
     }
 }

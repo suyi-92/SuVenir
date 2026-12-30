@@ -164,12 +164,12 @@
   .sk-btn[data-variant="secondary"] {
     background: var(--sk-bg-surface);
     color: var(--sk-fg);
-    border-color: var(--sk-border);
+    border-color: var(--sk-control-border);
     box-shadow: var(--sk-shadow-xs);
   }
   .sk-btn[data-variant="secondary"]:hover:not(:disabled) {
     background: var(--sk-bg-subtle);
-    border-color: var(--sk-border-strong);
+    border-color: var(--sk-fg-secondary);
   }
 
   .sk-btn[data-variant="ghost"] {
@@ -486,7 +486,7 @@
     border: none;
     border-radius: calc(var(--sk-radius-md) - 3px);
     background: transparent;
-    color: var(--sk-fg-muted);
+    color: var(--sk-fg-secondary);
     font-size: var(--sk-text-xs);
     font-weight: 500;
     cursor: pointer;
@@ -526,6 +526,41 @@
   :root:not([data-ui-input-modality="pointer"]) .sk-segmented-item:focus-visible:not([data-pointer-focus]) {
     outline: none;
     box-shadow: var(--sk-ring-focus);
+  }
+
+  @media (forced-colors: active) {
+    .sk-segmented,
+    [data-sukit-mode="dark"] .sk-segmented {
+      forced-color-adjust: none;
+      background: Canvas;
+      border: 1px solid ButtonBorder;
+      box-shadow: none;
+    }
+
+    .sk-segmented-item,
+    .sk-segmented-item:hover:not(:disabled) {
+      forced-color-adjust: none;
+      background: transparent;
+      color: ButtonText;
+      border: 1px solid transparent;
+      box-shadow: none;
+    }
+
+    .sk-segmented-item[data-selected="true"],
+    .sk-segmented-item[data-selected="true"]:hover:not(:disabled),
+    [data-sukit-mode="dark"] .sk-segmented-item[data-selected="true"],
+    [data-sukit-mode="dark"] .sk-segmented-item[data-selected="true"]:hover:not(:disabled) {
+      forced-color-adjust: none;
+      background: SelectedItem;
+      color: SelectedItemText;
+      border-color: SelectedItem;
+      box-shadow: none;
+    }
+
+    :root:not([data-ui-input-modality="pointer"]) .sk-segmented-item:focus-visible:not([data-pointer-focus]) {
+      outline: 2px solid Highlight;
+      outline-offset: 1px;
+    }
   }
 
   .sk-segmented-icon {
@@ -766,6 +801,10 @@
     color: var(--sk-fg-muted);
     line-height: 1.4;
     text-wrap: pretty;
+  }
+
+  .sk-theme-card[data-active="true"] .sk-theme-card-desc {
+    color: var(--sk-fg-secondary);
   }
 
   .sk-theme-card-check {

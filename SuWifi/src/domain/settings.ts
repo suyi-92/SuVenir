@@ -24,6 +24,26 @@ export function cloneForAdapter(settings: Readonly<Settings>, adapter: string): 
   return cloneSettings({...settings, adapter, profiles: []});
 }
 
+export function samePolicy(a: Settings, b: Settings) {
+  return a.interval === b.interval && a.failures === b.failures && a.joinSeconds === b.joinSeconds &&
+    a.roundDelay === b.roundDelay && a.preset === b.preset && a.family === b.family &&
+    a.targets.length === b.targets.length && a.targets.every((t, i) => {
+      const other = b.targets[i];
+      return t.protocol === other.protocol && t.host === other.host && t.port === other.port &&
+        t.explicitScope === other.explicitScope && (t.sniHost || '') === (other.sniHost || '') &&
+        (t.path ?? '/') === (other.path ?? '/') && t.expectedStatus === other.expectedStatus;
+    });
+}
+
+export function sameSettings(a: Readonly<Settings>, b: Readonly<Settings>) {
+  return a.adapter.toLowerCase() === b.adapter.toLowerCase() && a.bySignal === b.bySignal &&
+    samePolicy(a, b) && a.profiles.length === b.profiles.length && a.profiles.every((profile, i) => {
+      const other = b.profiles[i];
+      return profile.name === other.name && profile.allowOpen === other.allowOpen &&
+        normalize(profile.ssidHex) === normalize(other.ssidHex) && normalize(profile.authTag) === normalize(other.authTag);
+    });
+}
+
 export function remainingSlots(checked: number, reservedMissing: number): number {
   return Math.max(0, MAX_PROFILES - checked - reservedMissing);
 }

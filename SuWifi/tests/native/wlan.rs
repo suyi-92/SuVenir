@@ -1,6 +1,7 @@
 use super::{
     adapters::match_interfaces,
     association::profile_name,
+    connect::interactive_access,
     guid,
     loader::Api,
     radio::radio_off,
@@ -23,17 +24,195 @@ use suwifi_core::{
     clock::CancelToken,
     identity::Profile,
     plan::{ScanResult, ScanState},
-    policy::allowed,
+    policy::{allowed, ProfileAvailability},
     settings::{Candidate, Settings},
 };
 use uuid::Uuid;
 use windows_sys::{
     core::GUID,
-    Win32::{Foundation::HANDLE, NetworkManagement::WiFi::*},
+    Win32::{
+        Foundation::{ERROR_REVISION_MISMATCH, HANDLE},
+        NetworkManagement::WiFi::*,
+    },
 };
 
 const ID: Uuid = Uuid::from_u128(0x12345678123456781234123412345678);
 type Reserved = *const c_void;
+
+#[test]
+fn denied_connection_attributes_are_optional_only_for_the_keeper() {
+    use suwifi_core::runtime::LinkMode;
+    unsafe extern "system" fn denied(
+        h: HANDLE,
+        _: *const GUID,
+        opcode: i32,
+        _: Reserved,
+        _: *mut u32,
+        _: *mut *mut c_void,
+        _: *mut i32,
+    ) -> u32 {
+        if opcode == 7 {
+            unsafe { *h.cast::<u32>() }
+        } else {
+            50
+        }
+    }
+    let mut code = 5u32;
+    let mut api = Api::fake();
+    api.query = denied;
+    let mut client = WlanClient {
+        handle: Some(WlanHandle {
+            raw: (&raw mut code).cast(),
+            api,
+            invalid: Cell::new(false),
+        }),
+        ..Default::default()
+    };
+    let cancel = CancelToken::new();
+    for _ in 0..5 {
+        assert_eq!(client.passive_link(ID, &cancel).err(), Some(5));
+        assert_eq!(client.association(ID, &cancel).unwrap().profile, None);
+        let observed = client
+            .observe_link(ID, LinkMode::AssociationOnly, 800, &cancel, None)
+            .unwrap();
+        assert_eq!(observed.connected_profile, None);
+    }
+    code = 6;
+    assert_eq!(client.handle.as_ref().unwrap().query(ID, 7), Err(code));
+}
+
+#[test]
+fn passive_queries_distinguish_unavailable_attributes_from_errors() {
+    use super::association::{query_error, sample_passive, PassiveLinkState::*};
+    for (opcode, code) in [(7, 5023), (19, 87), (19, 50), (4, 50)] {
+        assert_eq!(query_error(opcode, code), Ok(vec![]));
+    }
+    for code in [5, 6, 87, 1168, 170, 1062] {
+        assert_eq!(query_error(7, code), Err(code));
+        let result = sample_passive(
+            |op| {
+                if op == 4 {
+                    Ok(vec![])
+                } else {
+                    query_error(op, code)
+                }
+            },
+            || panic!(),
+        );
+        assert_eq!(result.err(), Some(code));
+    }
+    for (state, expected) in [
+        (4, Disconnected),
+        (5, Transitioning),
+        (1, Transitioning),
+        (0, Unknown),
+    ] {
+        let link = sample_passive(
+            |op| match op {
+                4 => Ok(vec![]),
+                7 => query_error(op, 5023),
+                6 => Ok(vec![state]),
+                _ => panic!(),
+            },
+            || panic!(),
+        )
+        .unwrap();
+        assert_eq!(link.state, expected);
+        assert!(link.profile.is_none());
+    }
+}
+
+#[test]
+fn passive_roaming_retries_once_and_never_publishes_mixed_samples() {
+    use super::association::{sample_passive, PassiveLinkState::*};
+    for stable in [false, true] {
+        let mut samples = [
+            (65, 65),
+            (66, 65),
+            (66, 66),
+            (66, if stable { 66 } else { 67 }),
+        ]
+        .into_iter();
+        let mut reads = 0;
+        let link = sample_passive(
+            |op| match op {
+                4 => Ok(vec![1, 0, 1, 1]),
+                7 => {
+                    let (name, ssid) = samples.next().unwrap();
+                    let mut data = vec![0; 139];
+                    data[0] = 1;
+                    data[2] = name;
+                    data[130] = 1;
+                    data[131] = ssid;
+                    Ok(data)
+                }
+                19 => {
+                    reads += 1;
+                    Ok(vec![0, reads * 40])
+                }
+                _ => panic!(),
+            },
+            || Ok(Default::default()),
+        )
+        .unwrap();
+        assert_eq!(reads, 2);
+        assert_eq!(link.state, if stable { Connected } else { Transitioning });
+        assert_eq!(link.profile.as_deref(), stable.then_some("B"));
+        assert_eq!(link.ssid_hex.as_deref(), stable.then_some("42"));
+        assert_eq!(link.quality, stable.then_some(80));
+    }
+
+    // F-08 & Round-9 F-05: distinct non-UTF-8 SSID byte sequences (0x80 vs 0x81) under the same profile name
+    // both lossy-decode to U+FFFD, so raw SSID bytes must be compared within a sample and exported as ssid_hex.
+    let mut non_utf8_samples = [
+        (66, 0x80_u32),
+        (66, 0x81_u32),
+        (66, 0x80_u32),
+        (66, 0x81_u32),
+    ]
+    .into_iter();
+    let mixed = sample_passive(
+        |op| match op {
+            4 => Ok(vec![1, 0, 1, 1]),
+            7 => {
+                let (name, raw_byte) = non_utf8_samples.next().unwrap();
+                let mut data = vec![0; 139];
+                data[0] = 1;
+                data[2] = name;
+                data[130] = 1;
+                data[131] = raw_byte;
+                Ok(data)
+            }
+            19 => Ok(vec![0, 75]),
+            _ => panic!(),
+        },
+        || Ok(Default::default()),
+    )
+    .unwrap();
+    assert_eq!(mixed.state, Transitioning);
+    assert!(mixed.profile.is_none());
+
+    let stable_raw = sample_passive(
+        |op| match op {
+            4 => Ok(vec![1, 0, 1, 1]),
+            7 => {
+                let mut data = vec![0; 139];
+                data[0] = 1;
+                data[2] = 66;
+                data[130] = 1;
+                data[131] = 0x80;
+                Ok(data)
+            }
+            19 => Ok(vec![0, 77]),
+            _ => panic!(),
+        },
+        || Ok(Default::default()),
+    )
+    .unwrap();
+    assert_eq!(stable_raw.state, Connected);
+    assert_eq!(stable_raw.ssid.as_deref(), Some("\u{FFFD}"));
+    assert_eq!(stable_raw.ssid_hex.as_deref(), Some("80"));
+}
 
 #[test]
 fn passive_ssid_and_radio_distinguish_unknown_values() {
@@ -377,13 +556,7 @@ unsafe extern "system" fn close(h: HANDLE, _: Reserved) -> u32 {
     0
 }
 
-#[test]
-fn wlan_fake_api_reauthorizes_never_requests_plaintext_and_unregisters_on_exit() {
-    let xml = concat!(
-        "<WLANProfile><SSID><hex>41</hex></SSID><authEncryption>",
-        "<authentication>OWE</authentication><encryption>AES</encryption>",
-        "</authEncryption></WLANProfile>"
-    );
+fn profile_fixture(xml: &str) -> Fixture {
     let mut f = Fixture {
         xml: xml.encode_utf16().chain([0]).collect(),
         ..Default::default()
@@ -391,6 +564,10 @@ fn wlan_fake_api_reauthorizes_never_requests_plaintext_and_unregisters_on_exit()
     f.list.dwNumberOfItems = 1;
     f.list.ProfileInfo[0].strProfileName[0] = 65;
     f.access.set(0x20021);
+    f
+}
+
+fn fake_client(f: &Fixture) -> WlanClient {
     let mut api = Api::fake();
     api.profile = profile;
     api.profiles = profiles;
@@ -400,14 +577,108 @@ fn wlan_fake_api_reauthorizes_never_requests_plaintext_and_unregisters_on_exit()
     api.networks = networks;
     api.close = close;
     let handle = WlanHandle {
-        raw: std::ptr::from_ref(&f).cast_mut().cast(),
+        raw: std::ptr::from_ref(f).cast_mut().cast(),
         api,
         invalid: Cell::new(false),
     };
-    let mut client = WlanClient {
+    WlanClient {
         handle: Some(handle),
         ..Default::default()
+    }
+}
+
+#[test]
+fn interactive_connect_rejects_replaced_open_identity_without_submitting() {
+    let xml = |hex: &str, transition: bool| {
+        format!(
+            "<WLANProfile><SSID><hex>{hex}</hex></SSID><authEncryption>\
+             <authentication>OPEN</authentication><encryption>NONE</encryption>\
+             <transitionMode>{transition}</transitionMode></authEncryption></WLANProfile>"
+        )
     };
+    let original = profile_fixture(&xml("41", false));
+    let mut before = fake_client(&original);
+    let seen = before
+        .profiles(ID, &original.cancel)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert!(seen.open);
+    for replacement in [xml("42", false), xml("41", true)] {
+        let f = profile_fixture(&replacement);
+        let mut client = fake_client(&f);
+        assert_eq!(
+            client.connect_profile(
+                ID,
+                &seen.name,
+                &seen.ssid_hex,
+                &seen.auth_tag,
+                true,
+                &f.cancel
+            ),
+            Err(ERROR_REVISION_MISMATCH)
+        );
+        assert_eq!(f.reads.get(), 1);
+        assert_eq!(f.connects.get(), 0);
+    }
+    assert_eq!(
+        before.connect_profile(ID, "A", "41", "open/none", false, &original.cancel),
+        Err(5)
+    );
+    assert_eq!(original.connects.get(), 0);
+    assert_eq!(
+        before.connect_profile(ID, "A", "41", "open/none", true, &original.cancel),
+        Ok(())
+    );
+    assert_eq!(original.connects.get(), 1);
+}
+
+#[test]
+fn interactive_connect_respects_user_access_independently_of_keeper_eligibility() {
+    let mut user = profile_fixture(concat!(
+        "<WLANProfile><SSID><hex>41</hex></SSID><authEncryption>",
+        "<authentication>WPA2PSK</authentication><encryption>AES</encryption>",
+        "</authEncryption><sharedKey>present</sharedKey></WLANProfile>"
+    ));
+    user.list.ProfileInfo[0].dwFlags = 2;
+    let enterprise = profile_fixture(concat!(
+        "<WLANProfile><SSID><hex>41</hex></SSID><authEncryption>",
+        "<authentication>WPA2</authentication><encryption>AES</encryption>",
+        "</authEncryption><OneX><authMode>user</authMode></OneX></WLANProfile>"
+    ));
+    for f in [&user, &enterprise] {
+        let mut client = fake_client(f);
+        let seen = client.profiles(ID, &f.cancel).unwrap().pop().unwrap();
+        assert!(seen.can_connect && !allowed(&seen));
+        assert_eq!(
+            client.connect_profile(ID, "A", "41", &seen.auth_tag, false, &f.cancel),
+            Ok(())
+        );
+        assert_eq!(f.connects.get(), 1);
+    }
+    enterprise.access.set(0);
+    assert_eq!(
+        fake_client(&enterprise).connect_profile(
+            ID,
+            "A",
+            "41",
+            "WPA2/AES/USER",
+            false,
+            &enterprise.cancel,
+        ),
+        Err(5)
+    );
+    assert_eq!(enterprise.connects.get(), 1);
+}
+
+#[test]
+fn wlan_fake_api_reauthorizes_never_requests_plaintext_and_unregisters_on_exit() {
+    let f = profile_fixture(concat!(
+        "<WLANProfile><SSID><hex>41</hex></SSID><authEncryption>",
+        "<authentication>OWE</authentication><encryption>AES</encryption>",
+        "</authEncryption></WLANProfile>"
+    ));
+    let mut client = fake_client(&f);
     let mut settings = Settings {
         adapter: ID.to_string(),
         profiles: vec![Candidate {
@@ -426,6 +697,29 @@ fn wlan_fake_api_reauthorizes_never_requests_plaintext_and_unregisters_on_exit()
     assert_eq!(client.connect(&settings, "A", &f.cancel), Ok(5));
     assert_eq!(f.connects.get(), 1);
     assert_eq!(f.reads.get(), 4);
+    assert_eq!(
+        client.connect_profile(ID, "missing", "41", "OWE/AES", false, &f.cancel),
+        Err(1168)
+    );
+    assert_eq!(
+        client.connect_profile(ID, "A", "41", "OWE/AES", false, &f.cancel),
+        Ok(())
+    );
+    assert_eq!(f.connects.get(), 2);
+    let mut user = saved[0].clone();
+    user.user_only = true;
+    user.availability = ProfileAvailability::Locked;
+    assert!(!allowed(&user));
+    assert_eq!(interactive_access(&user, false), Ok(()));
+    user.open = true;
+    assert_eq!(interactive_access(&user, false), Err(5));
+    assert_eq!(interactive_access(&user, true), Ok(()));
+    user.can_connect = false;
+    assert_eq!(interactive_access(&user, true), Err(5));
+    user.availability = ProfileAvailability::Unreadable;
+    assert_eq!(interactive_access(&user, true), Err(13));
+    user.availability = ProfileAvailability::Missing;
+    assert_eq!(interactive_access(&user, true), Err(1168));
     assert_eq!(f.flags.get(), 0);
     assert_eq!(
         client.scan(ID, true, &f.cancel).unwrap().state,

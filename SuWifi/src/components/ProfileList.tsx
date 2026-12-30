@@ -4,7 +4,7 @@ import {WifiOff} from 'lucide-react';
 import {allowed} from '../domain/profiles';
 import type {Controller} from '../state/controller';
 import type {WindowState} from '../state/model';
-import {currentDraft, ready} from '../state/selectors';
+import {currentDraft, draftDirty, linkMatchesProfile, ready} from '../state/selectors';
 import {ProfileRow} from './ProfileRow';
 import {ProfileToolbar} from './ProfileToolbar';
 
@@ -27,6 +27,7 @@ export function ProfileList({state, actions}: {state: WindowState; actions: Cont
   const draft = currentDraft(state);
   const rows = draft?.rows ?? [];
   const active = rows.findIndex(r => r.rowId === draft?.activeRow);
+  const tabStop = active < 0 ? 0 : active;
   const movable = rows.filter(r => allowed(r.profile)).length;
   const list = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
@@ -34,6 +35,11 @@ export function ProfileList({state, actions}: {state: WindowState; actions: Cont
   const before = useRef<Map<string, number> | null>(null);
   const disabled = !ready(state);
   const offline = state.adapters.find(a => a.adapterGuid === state.selectedAdapter)?.offline;
+  const signalUnavailable = offline ? '网卡已离线' : state.link?.radio === 'off' ? '无线射频已关闭' : undefined;
+  const cached = state.scan?.state === 'cached' || state.scan?.state === 'unconfirmedCache';
+  const changeLabel = draft && state.dirty && draftDirty(draft, state.saved, state.pendingOpen) ? '未保存更改' :
+    state.dirty ? '其他网卡有未保存更改' : state.service?.installed && state.selectedAdapter === state.saved?.adapter &&
+      !draft?.reservedMissing.length ? '无未保存更改' : undefined;
 
   function focus(index: number) {
     if (!list.current) return;
@@ -50,6 +56,20 @@ export function ProfileList({state, actions}: {state: WindowState; actions: Cont
     actions.move(rowId, index);
   }
 
+  function moveFromToolbar(index: number) {
+    const viewport = list.current;
+    if (!viewport || active < 0) return;
+    const row = elements(viewport)[active];
+    const bounds = row.getBoundingClientRect();
+    if (bounds.bottom <= viewport.firstElementChild!.getBoundingClientRect().bottom ||
+        bounds.top >= viewport.getBoundingClientRect().bottom) {
+      row.focus({preventScroll: true});
+      row.scrollIntoView({block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
+      return;
+    }
+    move(index);
+  }
+
   useLayoutEffect(() => {
     const previous = before.current;
     if (!list.current || !previous) return;
@@ -57,8 +77,8 @@ export function ProfileList({state, actions}: {state: WindowState; actions: Cont
     const items = elements(list.current);
     const selected = items[active];
     selected?.focus({preventScroll: true});
-    selected?.scrollIntoView({block: 'nearest'});
     const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    selected?.scrollIntoView({block: 'nearest', behavior: reduceMotion ? 'instant' : 'smooth'});
     for (const item of items) {
       const top = previous.get(item.dataset.rowId!);
       item.getAnimations().forEach(a => a.cancel());
@@ -74,7 +94,7 @@ export function ProfileList({state, actions}: {state: WindowState; actions: Cont
     if (!viewport) return;
     const selected = viewport.querySelector<HTMLElement>('[data-active="true"]');
     if (selected && selected.offsetTop + selected.offsetHeight > viewport.clientHeight) {
-      viewport.scrollTop = selected.offsetTop;
+      viewport.scrollTop = selected.offsetTop - viewport.firstElementChild!.getBoundingClientRect().height;
     }
     const observer = new ResizeObserver(() => {
       if (viewport.contains(document.activeElement)) document.activeElement?.scrollIntoView({block: 'nearest'});
@@ -113,7 +133,8 @@ export function ProfileList({state, actions}: {state: WindowState; actions: Cont
     const current = drag.current;
     const viewport = list.current;
     if (!current || !viewport) return;
-    const {top, bottom} = viewport.getBoundingClientRect();
+    const {bottom} = viewport.getBoundingClientRect();
+    const top = viewport.firstElementChild!.getBoundingClientRect().bottom;
     const y = current.y;
     const items = elements(viewport).slice(0, movable).filter(el => el.dataset.rowId !== current.rowId);
     const hit = items.findIndex(el => {
@@ -156,23 +177,29 @@ export function ProfileList({state, actions}: {state: WindowState; actions: Cont
       if (e.key === 'Escape') cancelDrag();
       return;
     }
-    if (disabled || active < 0 || e.ctrlKey || e.metaKey) return;
-    const rowHeight = elements(e.currentTarget)[active]?.offsetHeight || 44;
-    const page = Math.max(1, Math.floor(e.currentTarget.clientHeight / rowHeight));
+    if (disabled || e.ctrlKey || e.metaKey) return;
+    const button = e.target instanceof Element && e.target.closest('button, [role="checkbox"]');
+    if (button && e.key === ' ') return;
+    const rowId = e.target instanceof Element && e.target.closest<HTMLElement>('[data-row-id]')?.dataset.rowId;
+    const index = rowId ? rows.findIndex(row => row.rowId === rowId) : active;
+    if (index < 0) return;
+    const rowHeight = elements(e.currentTarget)[index]?.offsetHeight || 44;
+    const header = e.currentTarget.firstElementChild!.getBoundingClientRect().height;
+    const page = Math.max(1, Math.floor((e.currentTarget.clientHeight - header) / rowHeight));
     const destinations: Record<string, number> = {
-      ArrowUp: active - 1, ArrowDown: active + 1, Home: 0, End: rows.length - 1,
-      PageUp: active - page, PageDown: active + page,
+      ArrowUp: index - 1, ArrowDown: index + 1, Home: 0, End: rows.length - 1,
+      PageUp: index - page, PageDown: index + page,
     };
     if (e.key === ' ') {
       e.preventDefault();
       if (!e.repeat) {
-        focus(active);
-        actions.toggle(rows[active].rowId);
+        focus(index);
+        actions.toggle(rows[index].rowId);
       }
     } else if (Object.hasOwn(destinations, e.key)) {
       e.preventDefault();
       if (e.altKey) {
-        if (['ArrowUp', 'ArrowDown', 'Home'].includes(e.key)) move(destinations[e.key]);
+        if (['ArrowUp', 'ArrowDown', 'Home'].includes(e.key)) move(destinations[e.key], rows[index].rowId);
       } else focus(Math.max(0, Math.min(rows.length - 1, destinations[e.key])));
     }
   }
@@ -183,26 +210,31 @@ export function ProfileList({state, actions}: {state: WindowState; actions: Cont
     state.refreshing || (state.selectedAdapter && !state.displayedAdapter) ? '正在读取配置…' :
     !state.selectedAdapter ? '未发现无线网卡' : '没有已保存的无线配置';
   return (
-    <section className="panel profiles" aria-label="轮询白名单">
+    <section className="panel profiles" aria-label="轮询白名单" aria-busy={state.refreshing}>
       <ProfileToolbar draft={draft} disabled={disabled || !!drop} active={active} movable={movable}
-        move={index => move(index)} bySignal={actions.bySignal} />
-      {!state.displayedAdapter || !rows.length ? (
+        changeLabel={changeLabel} move={moveFromToolbar} bySignal={actions.bySignal} />
+      {(!state.displayedAdapter && !offline) || !rows.length ? (
         <EmptyState icon={<WifiOff size={24} />} title={emptyTitle}
           description={offline ? '设备恢复后刷新即可继续编辑。' : undefined} />
-      ) : <>
-        <div className="profile-columns" aria-hidden="true"><span>顺序</span><span>网络与配置</span><span>认证 / 准入</span><span>信号</span></div>
+      ) : (
         <div className="profile-scroll" ref={list} role="list" aria-label="已保存的无线配置"
           onKeyDown={keyDown} onPointerMove={pointerMove} onPointerUp={end}
           onLostPointerCapture={cancelDrag} onPointerCancel={cancelDrag}>
+          <div className="profile-columns" aria-hidden="true"><span>顺序</span><span>网络与配置</span><span>认证 / 准入</span>
+            <span title={cached ? state.scan?.notice : undefined}>{cached && '缓存 · '}信号</span>
+          </div>
           {rows.map((row, i) => (
-            <ProfileRow key={row.rowId} row={row} current={!!state.link?.connected && row.profile.name === state.link.profileName}
-              number={row.checked ? ++number : 0} active={i === active} disabled={disabled}
+            <ProfileRow key={row.rowId} row={row} current={linkMatchesProfile(state.link, row.profile)}
+              number={row.checked ? ++number : 0} active={i === active} tabStop={i === tabStop} disabled={disabled}
+              connecting={state.connecting === row.rowId}
+              connectDisabled={disabled || state.reconciling || !!state.connecting || state.link?.radio === 'off'}
+              signalUnavailable={signalUnavailable} onConnect={() => actions.connectProfile(row.rowId)}
               dragging={i === source} insertion={drop && i === drop.index && source !== i ? (source < i ? 'after' : 'before') : undefined}
               onDragStart={e => start(e, row.rowId)} onFocus={() => actions.focus(row.rowId)}
               onToggle={() => actions.toggle(row.rowId)} />
           ))}
         </div>
-      </>}
+      )}
     </section>
   );
 }

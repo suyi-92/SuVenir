@@ -7,6 +7,15 @@ import { execFileSync } from 'node:child_process';
 const root = path.resolve(import.meta.dirname, '..', '..');
 
 describe('SuKit v2 tokens, architecture & boundary checks', () => {
+  it('keeps invalid borders on hover and ignores disabled trailing actions', () => {
+    const css = fs.readFileSync(path.join(root, 'SuKit/packages/primitives/src/styles/forms.css'), 'utf8');
+    assert.doesNotMatch(css, /:has\(:disabled\)/);
+    assert.ok(css.includes('.sk-input-wrap:has(> .sk-input:disabled, > .sk-textarea:disabled)'));
+    assert.ok(css.includes('.sk-field:has(> .sk-input-wrap > .sk-input:disabled, > .sk-textarea:disabled)'));
+    assert.match(css, /\.sk-input-wrap:not\(\[data-invalid="true"\]\)[^{]*:hover/);
+    assert.match(css, /\.sk-input-wrap\[data-invalid="true"\]\s*\{\s*border-color: var\(--sk-danger\)/);
+  });
+
   it('defines all 5 orthogonal presets × light/dark inside @layer sukit.tokens without !important', () => {
     const css = fs.readFileSync(path.join(root, 'SuKit/packages/tokens/src/tokens.css'), 'utf8');
     assert.match(css, /@layer sukit\.tokens, sukit\.reset, sukit\.primitives, sukit\.workbench;/);

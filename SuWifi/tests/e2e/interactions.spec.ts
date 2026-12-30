@@ -3,29 +3,158 @@ import {box, button, choose, expect, notice, open, test} from './support';
 test('空白名单可手动检测，勾选后启用并卸载保留配置与日志', async ({page}) => {
   await open(page);
   await expect(button(page, '启用开机守护服务')).toBeDisabled();
+  await expect(button(page, '停用并卸载服务')).toHaveAttribute('title', '尚未注册开机守护服务');
+  await expect(button(page, '停用并卸载服务')).toHaveAttribute('data-danger', 'true');
+  await expect(page.locator('.policy-summary')).toContainText('China · 3 个端点 · 公网目标');
   await expect(page.locator('.row-order b')).toHaveCount(0);
   await button(page, '检测网络').click();
   await expect(page.locator('.probe-result')).toContainText('公网目标可达');
+  await expect(button(page, '检测网络')).toBeFocused();
   await box(page, 'Office-5G-Lab').click();
+  await expect(notice(page)).toContainText('调整顺序。 自动切换 Wi-Fi 可能改变本机地址并中断远程会话');
   await expect(page.locator('.row-order b')).toHaveText('01');
   await button(page, '启用开机守护服务').click();
   await expect(button(page, '保存并重启守护服务')).toBeEnabled();
+  await expect(button(page, '保存并重启守护服务')).toBeFocused();
   await button(page, '停用并卸载服务').click();
-  await button(page, '确认').click();
+  await expect(button(page, '停用并卸载')).toHaveAttribute('data-variant', 'danger');
+  await button(page, '停用并卸载').click();
   await expect(button(page, '启用开机守护服务')).toBeEnabled();
+  await expect(button(page, '启用开机守护服务')).toBeFocused();
   await expect(box(page, 'Office-5G-Lab')).toBeChecked();
   await button(page, '查看日志').click();
+  await page.getByRole('tab', {name: '当前事件'}).click();
   await expect(page.getByRole('dialog')).toContainText('已保留配置与日志');
+});
+
+test('列表初始只设 Tab 入口，键盘进入后才显示调序目标', async ({page}) => {
+  await open(page);
+  for (const adapter of [/AX210/, /AC1300/]) {
+    if (adapter.source === 'AC1300') await choose(page, '无线网卡', adapter);
+    const first = page.locator('.profile-row').first();
+    await expect(first).toHaveAttribute('tabindex', '0');
+    await expect(page.locator('.profile-row[tabindex="0"]')).toHaveCount(1);
+    await expect(page.locator('.profile-row[data-active="true"]')).toHaveCount(0);
+    await expect(page.locator('.sort-target')).toHaveText('点击行或拖动手柄调整顺序');
+    for (const label of ['置顶', '上移', '下移']) await expect(button(page, label)).toBeDisabled();
+    await page.getByRole('switch').focus();
+    await page.keyboard.press('Tab');
+    await expect(first).toBeFocused();
+    await expect(first).toHaveAttribute('data-active', 'true');
+    await expect(button(page, '下移')).toBeEnabled();
+  }
+});
+
+test('勾选与连接均不选中调序目标，切换提示与远程风险提示分隔', async ({page}) => {
+  await open(page);
+  const selected = page.locator('.profile-row[data-active=true]');
+  const checkbox = box(page, 'Office-5G-Lab');
+  await checkbox.click();
+  await expect(checkbox).toBeFocused();
+  await expect(checkbox).toBeChecked();
+  await expect(selected).toHaveCount(0);
+  const connect = button(page, '连接 Atrium-Guest');
+  await connect.click();
+  await expect(page.getByRole('alertdialog')).toBeVisible();
+  await expect(selected).toHaveCount(0);
+  await expect(page.locator('.sort-target')).toHaveText('点击行或拖动手柄调整顺序');
+  await button(page, '取消').click();
+  await expect(connect).toBeFocused();
+  await expect(selected).toHaveCount(0);
+  await button(page, '连接 Studio-Lab').click();
+  await expect(notice(page)).toContainText('已切换至 Studio-Lab · 自动切换 Wi-Fi');
+  const studio = page.getByRole('listitem').filter({hasText: 'Studio-Lab'});
+  await expect(studio).toBeFocused();
+  await expect(selected).toHaveCount(0);
+  await expect(studio).toHaveCSS('box-shadow', 'none');
+  await expect(page.locator('.sort-target')).toHaveText('点击行或拖动手柄调整顺序');
+  await page.keyboard.press('Space');
+  await expect(box(page, 'Studio-Lab')).toBeChecked();
+  await studio.locator('.auth-copy').click();
+  await expect(selected).toContainText('Studio-Lab');
+});
+
+test('连接按钮独立于白名单，开放网络确认后才切换，连接完成回焦原行', async ({page}) => {
+  await page.setViewportSize({width: 920, height: 640});
+  await open(page);
+  const row = (name: string) => page.getByRole('listitem').filter({hasText: name});
+  const connect = (name: string) => row(name).getByRole('button', {name: '连接 ' + name, exact: true});
+  await expect(connect('Office-5G-Lab')).toHaveCount(0);
+  await expect(connect('Restricted-Lab')).toHaveCount(0);
+  await expect(connect('Design-Lab')).toBeEnabled();
+  await row('Studio-Lab').focus();
+  await page.keyboard.press('Tab');
+  await expect(connect('Studio-Lab')).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(row('Studio-Lab')).toContainText('连接中');
+  await expect(connect('Studio-Lab')).toBeFocused();
+  await expect(connect('Workshop-Lab')).toBeDisabled();
+  await expect(row('Studio-Lab')).toContainText('当前');
+  await expect(row('Studio-Lab')).toBeFocused();
+  await expect(notice(page)).toContainText('已切换至 Studio-Lab');
+  await expect(box(page, 'Studio-Lab')).not.toBeChecked();
+  await connect('Atrium-Guest').click();
+  const confirmation = page.getByRole('alertdialog', {name: '连接到开放网络'});
+  await expect(confirmation).toContainText('Atrium-Guest');
+  await expect(confirmation).toContainText('旁听');
+  await expect(page.locator('.sort-target')).toContainText('Studio-Lab');
+  await button(page, '取消').click();
+  await expect(connect('Atrium-Guest')).toBeFocused();
+  await expect(row('Studio-Lab')).toContainText('当前');
+  await connect('Atrium-Guest').click();
+  await button(page, '立即连接').click();
+  await expect(row('Atrium-Guest')).toContainText('当前');
+  await expect(row('Atrium-Guest')).toBeFocused();
+  await expect(row('Atrium-Guest')).toHaveAttribute('data-active', 'false');
+  await expect(row('Studio-Lab')).toHaveAttribute('data-active', 'true');
+  await expect(page.locator('.sort-target')).toContainText('Studio-Lab');
+  await button(page, '刷新').click();
+  await expect(row('Atrium-Guest')).toContainText('当前');
+  await expect(page.locator('.selected-count')).toContainText('已选 0');
+  await expect(page.locator('.change-label')).toHaveCount(0);
+});
+
+test('清空勾选后从工作区底部键盘确认卸载，回退聚焦刷新并自动滚回可见区', async ({page}) => {
+  await page.setViewportSize({width: 920, height: 640});
+  await open(page, 'installed');
+  for (const name of ['Office-5G-Lab', 'Studio-Lab', 'Campus-Corp-Auto']) await box(page, name).click();
+  await expect(button(page, '保存并重启守护服务')).toBeDisabled();
+  await button(page, '检测网络').click();
+  await button(page, '详情').focus();
+  await page.keyboard.press('Enter');
+  expect(await page.locator('.workspace').evaluate(el => el.scrollTop)).toBeGreaterThan(150);
+  await button(page, '停用并卸载服务').focus();
+  await page.keyboard.press('Enter');
+  await button(page, '停用并卸载').press('Enter');
+  await expect(button(page, '启用开机守护服务')).toBeDisabled();
+  await expect(button(page, '停用并卸载服务')).toBeDisabled();
+  const refresh = button(page, '刷新');
+  await expect(refresh).toBeFocused();
+  await expect(refresh).toBeInViewport({ratio: 1});
+  const visible = await refresh.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const view = document.querySelector('.workspace')!.getBoundingClientRect();
+    return box.top >= view.top && box.bottom <= view.bottom;
+  });
+  expect(visible).toBe(true);
 });
 
 test('跨卡保留参数、勾选、焦点与排序，主动取消勾选后刷新不恢复', async ({page}) => {
   await open(page, 'installed');
   await button(page, '高级参数').click();
+  await expect(page.getByRole('dialog')).toBeFocused();
+  await expect(page.locator('.advanced-body input:focus')).toHaveCount(0);
+  await expect(page.locator('.advanced-body .scope-summary')).toContainText('任一站点通过 TLS 验证');
+  await expect(page.locator('.advanced-footer [role=status]')).toHaveCount(0);
+  await page.keyboard.press('Tab');
   await expect(page.getByLabel('检测间隔（秒）')).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(page.getByLabel('连续失败（次）')).toBeFocused();
   await page.getByLabel('检测间隔（秒）').fill('25');
   await button(page, '确定').click();
   await expect(button(page, '高级参数')).toBeFocused();
   await box(page, 'Studio-Lab').click();
+  await page.getByRole('listitem').filter({hasText: 'Studio-Lab'}).locator('.name-copy').click();
   await button(page, '置顶').click();
   const picker = page.getByRole('combobox', {name: '无线网卡'});
   await picker.click();
@@ -40,6 +169,82 @@ test('跨卡保留参数、勾选、焦点与排序，主动取消勾选后刷�
   await expect(page.locator('.profile-row').first()).toContainText('Studio-Lab');
   await expect(box(page, 'Studio-Lab')).not.toBeChecked();
   await expect(page.locator('.policy-summary')).toContainText('25 秒');
+});
+
+test('保存另一网卡后保留草稿，卸载也保留当前未保存的 4 项与排序', async ({page}) => {
+  await open(page, 'installed');
+  const picker = page.getByRole('combobox', {name: '无线网卡'});
+  await expect(picker).toContainText('WLAN · Intel(R) Wi-Fi 6E AX210 160MHz');
+  await choose(page, '无线网卡', /AC1300/);
+  await expect(picker).toContainText('WLAN 2 · USB Wireless AC1300 Adapter');
+  await expect(page.locator('.adapter-warning')).toContainText(/AX210.*AC1300/);
+  await box(page, 'Fixture-B').click();
+  await choose(page, '无线网卡', /AX210/);
+  await button(page, '保存并重启守护服务').click();
+  await expect(notice(page)).toContainText('守护配置已保存');
+  await choose(page, '无线网卡', /AC1300/);
+  await expect(box(page, 'Fixture-B')).toBeChecked();
+  await expect(page.locator('.selected-count')).toContainText('1 / 可选 3');
+  await choose(page, '无线网卡', /AX210/);
+  await box(page, 'Workshop-Lab').click();
+  await page.getByRole('listitem').filter({hasText: 'Workshop-Lab'}).locator('.name-copy').click();
+  await button(page, '置顶').click();
+  await button(page, '停用并卸载服务').click();
+  await button(page, '停用并卸载').click();
+  await expect(button(page, '启用开机守护服务')).toBeEnabled();
+  await expect(page.locator('.selected-count')).toContainText('4 / 可选 7 · 共 10');
+  await expect(page.locator('.profile-row').first()).toContainText('Workshop-Lab');
+  await expect(box(page, 'Workshop-Lab')).toBeChecked();
+  await choose(page, '无线网卡', /AC1300/);
+  await expect(box(page, 'Fixture-B')).toBeChecked();
+});
+
+test('勾选、调序焦点和锁定提示互相独立，同卡刷新把缓存标在信号列', async ({page}) => {
+  await open(page, 'installed');
+  const rows = page.getByRole('listitem');
+  await expect(page.locator('.change-label')).toHaveText('无未保存更改');
+  await rows.nth(3).locator('.name-copy').click();
+  await expect(rows.nth(3)).toHaveAttribute('data-active', 'true');
+  await expect(rows.nth(3)).toHaveAttribute('data-checked', 'false');
+  await expect(rows.first()).toHaveAttribute('data-checked', 'true');
+  await expect(rows.first()).toHaveAttribute('data-active', 'false');
+  await expect(rows.nth(3)).toHaveCSS('box-shadow', /inset/);
+  await expect(button(page, '置顶')).toHaveAttribute('title', /Workshop-Lab/);
+  await rows.nth(3).locator('.row-order').click();
+  await rows.nth(3).locator('.row-controls').click({position: {x: 100, y: 3}});
+  for (const part of ['.auth-copy', '.signal']) {
+    await rows.nth(3).locator(part).dblclick();
+    await expect(box(page, 'Workshop-Lab')).not.toBeChecked();
+  }
+  await box(page, 'Workshop-Lab').click();
+  await expect(box(page, 'Workshop-Lab')).toBeChecked();
+  await expect(page.locator('.change-label')).toHaveText('未保存更改');
+  await rows.nth(3).locator('.name-copy').dblclick();
+  await expect(box(page, 'Workshop-Lab')).not.toBeChecked();
+  await expect(page.locator('.change-label')).toHaveText('无未保存更改');
+  await rows.last().locator('.signal').click();
+  await expect(notice(page)).toContainText('Restricted-Lab · 无连接权限');
+  await page.keyboard.press('Home');
+  await expect(notice(page)).not.toContainText('Restricted-Lab');
+  await button(page, '刷新').click();
+  await expect(page.locator('.profile-columns')).toContainText('缓存 · 信号');
+  await expect(notice(page)).toContainText('调整顺序');
+});
+
+test('调序按钮将滚出视口的目标行移回可见区域', async ({page}) => {
+  await open(page, 'capacity');
+  const list = page.locator('.profile-scroll');
+  await page.getByRole('listitem').first().focus();
+  await list.evaluate(el => {el.scrollTop = el.scrollHeight;});
+  await expect(box(page, 'Fixture-001')).not.toBeInViewport();
+  await expect(page.locator('.sort-target')).toContainText('调序项：Fixture-001');
+  await button(page, '下移').click();
+  await expect(box(page, 'Fixture-001')).toBeInViewport({ratio: 1});
+  await expect(page.getByRole('listitem').first()).toBeFocused();
+  await expect(page.getByRole('listitem').first()).toContainText('Fixture-001');
+  await button(page, '下移').click();
+  await expect(page.getByRole('listitem').nth(1)).toBeFocused();
+  await expect(page.getByRole('listitem').nth(1)).toContainText('Fixture-001');
 });
 
 test('空格单次切换，键盘调序、翻页与锁定行播报', async ({page}) => {
@@ -76,7 +281,8 @@ test('翻页遇到零行高或当前行节点缺失时按 44 像素移动', asyn
   const list = page.locator('.profile-scroll');
   const rows = list.getByRole('listitem');
   const count = await rows.count();
-  const step = await list.evaluate(el => Math.max(1, Math.floor(el.clientHeight / 44)));
+  const step = await list.evaluate(el =>
+    Math.max(1, Math.floor((el.clientHeight - el.querySelector('.profile-columns')!.getBoundingClientRect().height) / 44)));
   await rows.first().focus();
   await rows.first().evaluate(el => Object.defineProperty(el, 'offsetHeight', {value: 0}));
   await page.keyboard.press('PageDown');
@@ -150,7 +356,7 @@ test('128 项容量包含缺失保留名额，定位限制只提示一次', asyn
     if (scene === 'missing') {
       await button(page, '保存并重启守护服务').click();
       await expect(page.getByRole('alertdialog')).toContainText('Fixture-Former');
-      await button(page, '确认').click();
+      await button(page, '确认移除').click();
       await expect(page.locator('.reserved')).toHaveCount(0);
       await extra.click();
       await expect(extra).toBeChecked();
@@ -163,12 +369,24 @@ test('128 项容量包含缺失保留名额，定位限制只提示一次', asyn
 
 test('底部操作显式清除缺失占位，暂不可读时不提供操作', async ({page}) => {
   await open(page, 'missing');
+  await expect(notice(page)).toContainText('Fixture-Former');
+  await expect(page.locator('.operation-bar')).not.toContainText('当前无未保存更改');
+  await button(page, '清除缺失占位').click();
+  await expect(notice(page)).toContainText('已释放 1 个缺失配置占位（保存后生效）');
+  await button(page, '撤销').click();
+  await expect(notice(page)).toContainText('Fixture-Former');
+  await expect(page.locator('.reserved')).toContainText('保留 1 个名额');
   await notice(page).getByRole('button', {name: '清除缺失占位'}).click();
   await expect(page.locator('.reserved')).toHaveCount(0);
   await box(page, 'Fixture-129').click();
   await expect(box(page, 'Fixture-129')).toBeChecked();
   await button(page, '保存并重启守护服务').click();
+  await expect(page.getByRole('alertdialog')).toContainText('Fixture-Former');
+  await expect(button(page, '确认移除')).toHaveAttribute('data-variant', 'primary');
+  await button(page, '确认移除').click();
   await expect(notice(page)).toContainText('守护配置已保存');
+  await expect(box(page, 'Fixture-129')).toBeChecked();
+  await expect(button(page, '撤销')).toHaveCount(0);
   await open(page, 'transient');
   await expect(notice(page)).toContainText('暂不可读');
   await expect(button(page, '清除缺失占位')).toHaveCount(0);
@@ -176,6 +394,10 @@ test('底部操作显式清除缺失占位，暂不可读时不提供操作', as
 
 test('外部冲突确认后重新加载，离线恢复与无线环境降级', async ({page}) => {
   await open(page, 'conflict');
+  await button(page, '高级参数').click();
+  await page.getByLabel('检测间隔（秒）').fill(' 8 ');
+  await button(page, '确定').click();
+  await expect(page.locator('.change-label')).toHaveText('无未保存更改');
   await button(page, '刷新').click();
   await expect(page.locator('.policy-summary')).toContainText('30 秒');
   await expect(button(page, '保存并重启守护服务')).toBeEnabled();
@@ -185,10 +407,11 @@ test('外部冲突确认后重新加载，离线恢复与无线环境降级', as
   await expect(button(page, '保存并重启守护服务')).toBeDisabled();
   await expect(button(page, '停用并卸载服务')).toBeDisabled();
   await button(page, '重新加载').click();
+  await expect(button(page, '放弃草稿并重载')).toHaveAttribute('data-variant', 'danger');
   await button(page, '取消').click();
   await expect(box(page, 'Studio-Lab')).not.toBeChecked();
   await button(page, '重新加载').click();
-  await button(page, '确认').click();
+  await button(page, '放弃草稿并重载').click();
   await expect(page.locator('.policy-summary')).toContainText('30 秒');
   await expect(box(page, 'Studio-Lab')).toBeChecked();
   await open(page, 'offline');
@@ -213,11 +436,24 @@ test('开放风险可取消，部署失败按事务查看诊断，取消授权�
   await open(page, 'setup-error');
   await button(page, '保存并重启守护服务').click();
   await expect(page.getByRole('dialog')).toContainText('事务 ID');
+  await expect(page.locator('.diagnostic-text')).not.toContainText(/[a-f0-9]{32}/);
   await expect(page.locator('.diagnostic-text')).toContainText('原服务已重新启动');
   await button(page, '查看本次部署诊断').click();
   await expect(page.getByRole('tab', {name: '部署诊断'})).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('.diagnostic-text mark')).toHaveText(/^[a-f0-9]{32}$/);
   await expect(page.getByRole('dialog')).toContainText('原服务已重新启动');
+  await button(page, '查看全部部署日志').click();
+  await expect(page.locator('.diagnostic-text mark')).toHaveCount(0);
+  await expect(page.locator('.diagnostic-text')).toContainText(/[a-f0-9]{32}/);
+  await button(page, '仅看本次事务').click();
+  await expect(page.locator('.diagnostic-text mark')).toHaveCount(1);
+  await page.getByRole('tab', {name: '当前事件'}).click();
+  await expect(page.locator('.diagnostic-text')).toContainText('服务启动');
+  await page.getByRole('tab', {name: '部署诊断'}).click();
+  await button(page, '仅看本次事务').click();
+  await expect(page.locator('.diagnostic-text mark')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(button(page, '保存并重启守护服务')).toBeFocused();
   await open(page, 'uac-cancel');
   await box(page, 'Studio-Lab').click();
   await button(page, '保存并重启守护服务').click();
@@ -228,19 +464,31 @@ test('开放风险可取消，部署失败按事务查看诊断，取消授权�
 
 test('运行、校验和探测独立展示，切卡与开放风险分步确认', async ({page}) => {
   await open(page, 'degraded');
+  await expect(notice(page)).toContainText(/服务账户配置待复核.*当前探测目标不可达/);
   await expect(page.locator('.service-fact dd')).toHaveText(['已注册', '运行中 · 开机自启', '待复核', '公网目标不可达']);
   await page.getByRole('combobox').click();
   await page.getByRole('option', {name: /AC1300/}).click();
   await box(page, 'Annex-Guest').click();
   await button(page, '保存并重启守护服务').click();
   await expect(page.getByRole('alertdialog')).toContainText('切换守护网卡');
-  await button(page, '确认').click();
+  await expect(page.getByRole('alertdialog')).toContainText(/原守护网卡：.*AX210.*切换至目标网卡：.*AC1300/);
+  await expect(page.getByRole('alertdialog')).toContainText('第 1 / 2 步');
+  await expect(button(page, '切换守护网卡')).toHaveAttribute('data-variant', 'primary');
+  const overlay = await page.locator('.sk-dialog-overlay').elementHandle();
+  await button(page, '切换守护网卡').click();
   await expect(page.getByRole('alertdialog')).toContainText('开放网络风险确认');
-  await button(page, '确认').click();
+  expect(await overlay!.evaluate(el => el.isConnected)).toBe(true);
+  await expect(page.locator('.sk-dialog-overlay')).toHaveCount(1);
+  await expect(page.getByRole('alertdialog')).toContainText('第 2 / 2 步');
+  await expect(button(page, '允许开放网络')).toHaveAttribute('data-variant', 'danger');
+  await button(page, '允许开放网络').click();
   await expect(page.locator('.adapter-warning')).toHaveCount(0);
   await expect(box(page, 'Annex-Guest')).toBeChecked();
   await open(page, 'stale');
-  await expect(page.locator('.service-detail')).toContainText('状态长时间未更新');
+  await expect(notice(page)).toContainText('守护服务状态长时间未更新');
+  await expect(page.locator('.service-detail')).toContainText('状态长时间未更新，以下仅为上次上报记录：当前连接稳定');
+  await expect(page.locator('.service-fact').nth(2)).toHaveAttribute('data-state', 'warn');
+  await expect(page.locator('.service-fact').nth(2)).toContainText('校验通过（历史）');
   await open(page, 'transient');
   await expect(button(page, '保存并重启守护服务')).toBeDisabled();
   await open(page, 'unreadable');
@@ -254,17 +502,23 @@ test('损坏重建、身份变更和开放风险连续确认，取消后需要�
   await box(page, 'Office-5G-Lab').click();
   await button(page, '保存并重启守护服务').click();
   await expect(page.getByRole('alertdialog')).toContainText('重建配置文件');
-  await button(page, '确认').click();
+  await expect(button(page, '重建配置')).toHaveAttribute('data-variant', 'danger');
+  await button(page, '重建配置').click();
   await expect(notice(page)).toContainText('配置已保存');
   await open(page, 'identity');
   await expect(box(page, 'Studio-Lab')).not.toBeChecked();
+  await expect(notice(page)).toContainText('已暂停自动连接');
   await box(page, 'Studio-Lab').click();
+  await expect(notice(page)).toContainText('已重新勾选身份变更配置');
   await box(page, 'Atrium-Guest').click();
-  for (const action of ['取消', '确认']) {
+  for (const action of ['取消', '允许开放网络']) {
     await button(page, '保存并重启守护服务').click();
     await expect(page.getByRole('alertdialog')).toContainText('确认身份变更');
+    await expect(page.getByRole('alertdialog')).toContainText('Studio-Lab · 当前 WPA2 (WPA2PSK/TKIP)，原记录 WPA2PSK/AES');
+    await expect(page.getByRole('alertdialog')).toContainText(/SSID（十六进制）· 当前 .+，原记录 414243/);
+    await expect(button(page, '确认身份更新')).toHaveAttribute('data-variant', 'primary');
     await expect(button(page, '取消')).toBeFocused();
-    await button(page, '确认').click();
+    await button(page, '确认身份更新').click();
     await expect(page.getByRole('alertdialog')).toContainText('Atrium-Guest');
     await expect(button(page, '取消')).toBeFocused();
     await button(page, action).click();
@@ -294,12 +548,39 @@ test('安装态保存重启、卸载后仍可读取配置与事件', async ({pag
   await box(page, 'Workshop-Lab').click();
   await button(page, '保存并重启守护服务').click();
   await expect(notice(page)).toContainText('配置已保存');
+  await expect(button(page, '保存并重启守护服务')).toBeFocused();
   await button(page, '停用并卸载服务').click();
-  await button(page, '确认').click();
+  await button(page, '停用并卸载').click();
+  await expect(button(page, '启用开机守护服务')).toBeFocused();
   await expect(box(page, 'Workshop-Lab')).toBeChecked();
   await button(page, '查看日志').click();
+  await page.getByRole('tab', {name: '当前事件'}).click();
   await expect(page.locator('.diagnostic-text')).toContainText('已载入新代次');
   await expect(page.locator('.diagnostic-text')).toContainText('已停止');
+});
+
+test('日志默认状态摘要无排版按钮或重复空提示，空事件使用内嵌引导', async ({page}) => {
+  await page.setViewportSize({width: 920, height: 640});
+  await open(page);
+  await button(page, '查看日志').click();
+  const drawer = page.getByRole('dialog');
+  await expect(drawer).toHaveCSS('background-color', 'rgb(250, 247, 240)');
+  await expect(drawer.locator('.diagnostic-meta')).toHaveText('服务运行概况');
+  await expect(drawer).not.toContainText('运行状态快照');
+  await expect(drawer.getByRole('tab', {name: '状态摘要'})).toHaveAttribute('aria-selected', 'true');
+  await expect(drawer.locator('.diagnostic-summary')).toContainText('未注册');
+  await expect(drawer).not.toContainText('暂无记录');
+  await expect(drawer.locator('pre, [data-tone=warning]')).toHaveCount(0);
+  await expect(drawer.locator('.diagnostic-privacy')).toBeInViewport({ratio: 1});
+  const tools = drawer.getByRole('button', {name: /宽屏|自动换行|跳至最新/});
+  await expect(tools).toHaveCount(0);
+  await drawer.getByRole('tab', {name: '当前事件'}).click();
+  await expect(drawer.locator('.diagnostic-empty')).toContainText('当前事件 · 暂无记录');
+  await expect(drawer.locator('.diagnostic-empty svg')).toBeVisible();
+  expect(await drawer.locator('.diagnostic-empty').evaluate(el =>
+    el.parentElement!.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom)).toBeLessThan(1);
+  await expect(tools).toHaveCount(0);
+  await expect(button(page, '刷新诊断')).toBeEnabled();
 });
 
 test('只读诊断四标签展示纯文本、状态年龄、陈旧阈值和刷新结果', async ({page}) => {
@@ -308,12 +589,17 @@ test('只读诊断四标签展示纯文本、状态年龄、陈旧阈值和刷�
   const drawer = page.getByRole('dialog', {name: '运行状态与日志'});
   await expect(drawer).toContainText('分享前请脱敏配置名、SSID、指纹与端点');
   await expect(drawer.getByRole('tab')).toHaveCount(4);
+  await expect(drawer.locator('.diagnostic-meta')).toContainText('最近上报 · ');
+  await expect(drawer.locator('.diagnostic-summary')).toContainText('目标暂不可达，等待下一轮重试');
+  await drawer.getByRole('tab', {name: '当前事件'}).click();
   await expect(drawer.locator('pre')).toContainText('服务启动');
   await drawer.getByRole('tab', {name: '历史事件'}).click();
   await expect(drawer.locator('pre')).toContainText('<Fixture-A> & Fixture-B');
   await expect(drawer.locator('pre *')).toHaveCount(0);
   await drawer.getByRole('tab', {name: '部署诊断'}).click();
-  await expect(drawer.locator('pre')).toHaveText('暂无记录');
+  await expect(drawer.locator('.diagnostic-empty')).toContainText('部署诊断 · 暂无记录');
+  await expect(drawer.locator('.diagnostic-empty')).toContainText('部署或卸载出现告警与错误时，可在这里查阅诊断详情。');
+  await expect(drawer.locator('pre')).toHaveCount(0);
   await drawer.getByRole('tab', {name: '状态摘要'}).click();
   await button(page, '刷新诊断').click();
   for (const label of ['待复核', '公网不可达', '状态年龄', '超过 180 秒']) await expect(drawer).toContainText(label);

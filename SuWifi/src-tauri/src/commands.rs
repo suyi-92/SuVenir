@@ -4,12 +4,18 @@ use crate::{
     preferences::{self, UiPreferences},
     state::{worker_error, AppState},
     status::{self, DiagnosticsRequest, DiagnosticsSnapshot, ServiceSnapshot},
-    window::authorize,
+    tray::{self, TrayState},
+    window::{self, authorize, WindowFrameRequest},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, sync::Mutex, time::Instant};
+use std::{
+    collections::HashMap,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 use suwifi_core::{
     clock::{ensure_active, CancelToken},
+    error::CoreError,
     identity::Profile,
     plan::{ScanResult, ScanState},
     probe::{schedule::Winner, Health, ProbeMode},
@@ -23,27 +29,51 @@ use suwifi_win32::{
     error::native_error,
     network::dns::NetworkTransport,
     storage::Files,
-    wlan::{association::PassiveLink, scan::ScanCache, WlanClient},
+    wlan::{
+        adapters::Adapter,
+        association::{PassiveLink, PassiveLinkState},
+        scan::ScanCache,
+        WlanClient,
+    },
 };
-use tauri::{State, WebviewWindow};
+use tauri::{Manager, State, WebviewWindow};
 use uuid::Uuid;
+use windows_sys::Win32::Foundation::{
+    ERROR_NDIS_DOT11_POWER_STATE_INVALID, ERROR_REVISION_MISMATCH,
+};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdapterInfo {
     adapter_guid: String,
     name: String,
+    description: String,
     connected: bool,
     offline: bool,
+}
+
+impl From<Adapter> for AdapterInfo {
+    fn from(adapter: Adapter) -> Self {
+        Self {
+            adapter_guid: adapter.id.to_string(),
+            name: adapter.name,
+            description: adapter.description,
+            connected: adapter.connected,
+            offline: false,
+        }
+    }
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkSnapshot {
     adapter_guid: String,
+    state: &'static str,
     connected: bool,
     profile_name: Option<String>,
     ssid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ssid_hex: Option<String>,
     quality: Option<u8>,
     addresses: Vec<String>,
     gateways: Vec<String>,
@@ -59,9 +89,16 @@ impl LinkSnapshot {
         };
         Self {
             adapter_guid,
-            connected: link.profile.is_some(),
+            state: match link.state {
+                PassiveLinkState::Connected => "connected",
+                PassiveLinkState::Disconnected => "disconnected",
+                PassiveLinkState::Transitioning => "transitioning",
+                PassiveLinkState::Unknown => "unknown",
+            },
+            connected: link.state == PassiveLinkState::Connected,
             profile_name: link.profile,
             ssid: link.ssid,
+            ssid_hex: link.ssid_hex,
             quality: link.quality,
             addresses: link
                 .addresses
@@ -100,7 +137,7 @@ impl ScanSnapshot {
             ScanState::UnconfirmedCache => "未收到扫描完成通知，使用缓存信号。",
             ScanState::Denied => "定位权限受限，无法扫描信号，按列表顺序轮询。",
             ScanState::Failed => "读取信号失败，按列表顺序轮询。",
-            ScanState::Fresh => "",
+            ScanState::Fresh | ScanState::Cooldown => "",
         };
         Self {
             adapter_guid,
@@ -148,7 +185,11 @@ impl ProbeResult {
         Self {
             online: health.online,
             scope: scope(settings),
-            detail: health.detail,
+            detail: if winner.is_some() {
+                "目标响应符合预期".into()
+            } else {
+                health.detail
+            },
             endpoint: winner.as_ref().map(|w| {
                 if w.host.contains(':') {
                     format!("[{}]:{}", w.host, w.port)
@@ -168,9 +209,17 @@ impl ProbeResult {
 pub async fn read_config(
     window: WebviewWindow,
     state: State<'_, AppState>,
+    req: Option<Ticket>,
 ) -> Result<ConfigSnapshot> {
     authorize(window.label())?;
-    state.background(|_| Ok(Files::machine()?.snapshot())).await
+    match req {
+        Some(ticket) => {
+            state
+                .request(Job::Config, ticket, |_| Ok(Files::machine()?.snapshot()))
+                .await
+        }
+        None => state.background(|_| Ok(Files::machine()?.snapshot())).await,
+    }
 }
 #[tauri::command]
 pub async fn list_adapters(
@@ -185,12 +234,7 @@ pub async fn list_adapters(
                 .adapters(cancel)
                 .map_err(native_error)?
                 .into_iter()
-                .map(|a| AdapterInfo {
-                    adapter_guid: a.id.to_string(),
-                    name: a.name,
-                    connected: a.connected,
-                    offline: false,
-                })
+                .map(AdapterInfo::from)
                 .collect())
         })
         .await
@@ -228,6 +272,145 @@ pub async fn read_link(
         })
         .await
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConnectRequest {
+    ticket: Ticket,
+    profile_name: String,
+    ssid_hex: String,
+    auth_tag: String,
+    allow_open: bool,
+}
+
+impl ConnectRequest {
+    fn adapter(&self) -> Result<Uuid> {
+        if self.profile_name.trim().is_empty()
+            || self.profile_name.contains('\0')
+            || self.profile_name.encode_utf16().count() > 256
+        {
+            return Err(
+                CoreError::new("invalidProfile", "请选择有效的已保存配置。").field("profileName")
+            );
+        }
+        self.ticket.adapter()
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectResult {
+    adapter_guid: String,
+    profile_name: String,
+    connected: bool,
+    detail: String,
+    link: LinkSnapshot,
+}
+
+fn connection_error(code: u32) -> CoreError {
+    if code == ERROR_REVISION_MISMATCH {
+        return CoreError::new(
+            "identityChanged",
+            "同名配置的网络身份已变更，请刷新后重新核对。",
+        );
+    }
+    let mut error = native_error(code);
+    error.message = match code {
+        ERROR_NDIS_DOT11_POWER_STATE_INVALID => {
+            error.kind = "radioOff";
+            "无线射频已关闭，请先开启 Wi-Fi。".into()
+        }
+        5 => "没有连接此配置的权限，开放网络需要先确认风险。".into(),
+        13 => "无线配置暂不可读，请刷新后重试。".into(),
+        _ => format!("无法连接无线网络：{}", error.message),
+    };
+    error
+}
+
+fn ssid_matches_expected(expected_ssid_hex: &str, observed_ssid_hex: Option<&str>) -> bool {
+    let expected = expected_ssid_hex.trim();
+    if expected.is_empty() {
+        return true;
+    }
+    observed_ssid_hex
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
+}
+
+fn observe_connection(
+    id: Uuid,
+    name: String,
+    expected_ssid_hex: &str,
+    cancel: &CancelToken,
+    mut sample: impl FnMut() -> Result<PassiveLink>,
+    mut wait: impl FnMut() -> bool,
+) -> Result<ConnectResult> {
+    loop {
+        ensure_active(cancel)?;
+        let link = sample()?;
+        if link.radio == Some(false) {
+            return Err(connection_error(ERROR_NDIS_DOT11_POWER_STATE_INVALID));
+        }
+        let connected = link.state == PassiveLinkState::Connected
+            && link.profile.as_ref() == Some(&name)
+            && ssid_matches_expected(expected_ssid_hex, link.ssid_hex.as_deref());
+        if connected || !wait() {
+            return Ok(ConnectResult {
+                adapter_guid: id.to_string(),
+                detail: if connected {
+                    format!("已切换至 {name}")
+                } else {
+                    "已发送连接请求，系统正在完成无线关联…".into()
+                },
+                profile_name: name,
+                connected,
+                link: LinkSnapshot::new(id.to_string(), link),
+            });
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn connect_profile(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    req: ConnectRequest,
+) -> Result<ConnectResult> {
+    authorize(window.label())?;
+    let id = req.adapter()?;
+    state
+        .request(Job::Connect, req.ticket, move |cancel| {
+            let mut client = WlanClient::default();
+            client
+                .connect_profile(
+                    id,
+                    &req.profile_name,
+                    &req.ssid_hex,
+                    &req.auth_tag,
+                    req.allow_open,
+                    cancel,
+                )
+                .map_err(connection_error)?;
+            let deadline = Instant::now() + Duration::from_secs(8);
+            observe_connection(
+                id,
+                req.profile_name,
+                &req.ssid_hex,
+                cancel,
+                || client.passive_link(id, cancel).map_err(native_error),
+                || {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return false;
+                    }
+                    std::thread::sleep(remaining.min(Duration::from_millis(350)));
+                    true
+                },
+            )
+        })
+        .await
+}
+
 fn cached_scan(
     cache: &Mutex<ScanCache>,
     id: Uuid,
@@ -235,21 +418,21 @@ fn cached_scan(
     cancel: &CancelToken,
     scan: impl FnOnce() -> Result<ScanResult>,
 ) -> Result<ScanResult> {
-    let requested = {
+    let (generation, requested) = {
         let mut cache = cache.lock().map_err(|_| worker_error())?;
         ensure_active(cancel)?;
         let now = Instant::now();
         if let Some(result) = cache.begin(id, fresh, now) {
             return Ok(result);
         }
-        now
+        (cache.generation(), now)
     };
     let result = scan()?;
     ensure_active(cancel)?;
     cache
         .lock()
         .map_err(|_| worker_error())?
-        .store(id, requested, result.clone());
+        .store_for_generation(generation, id, requested, result.clone());
     Ok(result)
 }
 
@@ -330,6 +513,68 @@ pub async fn read_diagnostics(
     authorize(window.label())?;
     state.background(move |_| req.read()).await
 }
+static NATIVE_DEPLOY_SYNC_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LifecycleSnapshot {
+    pub deploying: bool,
+}
+
+fn eval_native_deploying(app: &tauri::AppHandle) -> std::result::Result<(), ()> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let res = if let Some(main) = handle.get_webview_window("main") {
+            let active = handle.state::<AppState>().is_deploying();
+            let flag = if active { "true" } else { "false" };
+            main.eval(format!(
+                "window.__SUWIFI_NATIVE_DEPLOYING__ = {flag}; window.dispatchEvent(new CustomEvent('suwifi://native-deploying', {{ detail: {flag} }}));"
+            ))
+            .map_err(|_| ())
+        } else {
+            Ok(())
+        };
+        let _ = tx.send(res);
+    })
+    .map_err(|_| ())?;
+    rx.recv_timeout(std::time::Duration::from_millis(250))
+        .map_err(|_| ())?
+}
+
+pub fn sync_native_deploying(app: &tauri::AppHandle) {
+    use std::sync::atomic::Ordering;
+    let seq = NATIVE_DEPLOY_SYNC_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for delay_ms in [0_u64, 25, 75, 200, 500] {
+            if delay_ms > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            }
+            if NATIVE_DEPLOY_SYNC_SEQ.load(Ordering::Acquire) != seq {
+                return;
+            }
+            if handle.get_webview_window("main").is_none() {
+                return;
+            }
+            if eval_native_deploying(&handle).is_ok() {
+                return;
+            }
+        }
+    });
+}
+
+#[tauri::command]
+pub fn read_lifecycle_state(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<LifecycleSnapshot> {
+    authorize(window.label())?;
+    Ok(LifecycleSnapshot {
+        deploying: state.is_deploying(),
+    })
+}
+
 #[tauri::command]
 pub async fn validate_apply(
     window: WebviewWindow,
@@ -337,8 +582,12 @@ pub async fn validate_apply(
     req: ApplyRequest,
 ) -> Result<ValidationResult> {
     authorize(window.label())?;
+    let app = window.app_handle().clone();
     state
-        .background(move |token| deployment::validate(req, token))
+        .validate_tracked(
+            move || sync_native_deploying(&app),
+            move |token| deployment::validate(req, token),
+        )
         .await
 }
 #[tauri::command]
@@ -348,8 +597,12 @@ pub async fn apply_settings(
     req: ApplyRequest,
 ) -> Result<DeploymentResult> {
     authorize(window.label())?;
+    let app = window.app_handle().clone();
     state
-        .deploy(move |token| deployment::apply(req, token))
+        .deploy_tracked(
+            move || sync_native_deploying(&app),
+            move |token| deployment::apply(req, token),
+        )
         .await
 }
 #[tauri::command]
@@ -359,18 +612,23 @@ pub async fn remove_service(
     req: RemoveRequest,
 ) -> Result<DeploymentResult> {
     authorize(window.label())?;
+    let app = window.app_handle().clone();
     state
-        .deploy(move |token| deployment::remove(req, token))
+        .deploy_tracked(
+            move || sync_native_deploying(&app),
+            move |token| deployment::remove(req, token),
+        )
         .await
 }
 #[tauri::command]
 pub async fn read_ui_preferences(
     window: WebviewWindow,
     state: State<'_, AppState>,
-) -> Result<UiPreferences> {
+) -> Result<Option<UiPreferences>> {
     authorize(window.label())?;
     state.background(|_| preferences::read()).await
 }
+
 #[tauri::command]
 pub async fn save_ui_preferences(
     window: WebviewWindow,
@@ -378,7 +636,41 @@ pub async fn save_ui_preferences(
     req: UiPreferences,
 ) -> Result<()> {
     authorize(window.label())?;
-    state.background(move |_| preferences::save(req)).await
+    state.accept_ui(req)?;
+    let ui = state.ui.clone();
+    tokio::task::spawn_blocking(move || ui.flush(preferences::save))
+        .await
+        .map_err(|_| worker_error())?
+}
+#[tauri::command]
+pub fn sync_window_frame(window: WebviewWindow, req: WindowFrameRequest) -> Result<()> {
+    authorize(window.label())?;
+    window::mark_client_frame();
+    window::mark_close_handler_ready();
+    let result = window::apply_frame(&window, req);
+    window::show_when_ready(&window);
+    result
+}
+#[tauri::command]
+pub fn sync_tray_state(window: WebviewWindow, req: TrayState) -> Result<()> {
+    authorize(window.label())?;
+    window::mark_close_handler_ready();
+    tray::sync(&window, req)
+}
+#[tauri::command]
+pub fn hide_to_tray(window: WebviewWindow) -> Result<()> {
+    authorize(window.label())?;
+    tray::hide(&window)
+}
+#[tauri::command]
+pub fn close_window(window: WebviewWindow, state: State<'_, AppState>) -> Result<()> {
+    authorize(window.label())?;
+    let gate = state.try_begin_close()?;
+    window
+        .destroy()
+        .map_err(|e| CoreError::new("window", e.to_string()))?;
+    gate.commit();
+    Ok(())
 }
 #[tauri::command]
 pub fn cancel_job(window: WebviewWindow, state: State<'_, AppState>, req: Ticket) -> Result<()> {

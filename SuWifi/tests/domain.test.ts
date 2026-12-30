@@ -11,12 +11,12 @@ import {
   isPrivateLiteral, presetTargets, usableDestination, validateProbe, validateTarget,
 } from '../src/domain/probePolicy.ts';
 import {
-  allowed, authorized, canSelect, identityChanged, isEnterprise, lockReason, profileAvailability, visibleProfile,
+  allowed, authorized, canConnect, canSelect, identityChanged, isEnterprise, lockReason, profileAvailability, visibleProfile,
 } from '../src/domain/profiles.ts';
 import {
   checkBaseline, checkCapacity, commandLength, confirmationQueue, preflight, submissionXml,
 } from '../src/domain/deployment.ts';
-import {serviceLabel, serviceStatus, staleThreshold, StatusAge, targetLabel} from '../src/domain/status.ts';
+import {accountLabel, serviceLabel, serviceStatus, staleThreshold, StatusAge, targetLabel} from '../src/domain/status.ts';
 
 const v: {
   defaults: Settings; settings: Settings; timing: typeof timingBounds;
@@ -106,10 +106,18 @@ test('N06–08 元数据错误分离与锁定提示', () => {
     const p = profile({metadataError});
     assert.equal(p.availability, expected);
     assert.equal(allowed(p), !metadataError);
+    assert.equal(canConnect(p), !metadataError);
     assert.equal(visibleProfile(p), expected !== 'missing');
   }
   assert.equal(lockReason(profile({metadataError: 5})), '无连接权限');
   assert.equal(lockReason(profile({userOnly: true})), '仅当前用户');
+  assert.equal(lockReason(profile({userOnly: true, canConnect: false})), '无连接权限');
+  for (const p of [profile({userOnly: true}), profile({auth: 'WPA2', userAuth: true})]) {
+    assert.ok(canConnect(p) && !allowed(p));
+    assert.ok(!canConnect({...p, canConnect: false}));
+    assert.ok(!canConnect({...p, availability: 'missing'}));
+    assert.ok(!canConnect({...p, availability: 'unreadable'}));
+  }
   assert.equal(lockReason(profile({metadataError: 170})), '暂不可读');
   assert.ok(!allowed(profile({hasKey: false})));
   assert.ok(!visibleProfile(profile({hasKey: false})));
@@ -254,10 +262,13 @@ test('确认队列按固定顺序冻结名称', () => {
   const saved = settings();
   saved.adapter = '00000000-0000-0000-0000-000000000002';
   saved.profiles[0].allowOpen = true;
-  const context = {saved, profiles: [profile({auth: 'OPEN', open: true})], reservedMissing: ['C']};
+  const context = {saved, profiles: [profile({auth: 'OPEN', authTag: 'OPEN/NONE', open: true})], reservedMissing: ['C']};
   const steps = confirmationQueue({settings: settings(), baseline: {kind: 'corrupt'}}, context, new Set(['Fixture-0']));
   context.reservedMissing.length = 0;
   assert.deepEqual(steps.map(s => s.kind), ['switchAdapter', 'repair', 'identityChanged', 'openRisk', 'removeMissing']);
+  assert.deepEqual(steps[2], {kind: 'identityChanged', changes: [
+    {name: 'Fixture-0', auth: '开放网络', authTag: 'OPEN/NONE', previousAuth: undefined},
+  ]});
   assert.deepEqual(steps[4], {kind: 'removeMissing', names: ['C']});
   saved.adapter = adapter;
   assert.deepEqual(confirmationQueue({settings: settings(), baseline}, context), []);
@@ -335,6 +346,8 @@ test('四层服务事实分离，旧日志只匹配状态列', () => {
   assert.equal(serviceStatus(scm, null, online, 0, events + '\n' + stamp + '启动检查  x').validation, 'review');
   const recovering = serviceStatus(scm, settings(), stamp + '等待重试  x\n服务账户配置检查通过', 0);
   assert.equal(recovering.validation, 'passed');
+  assert.equal(accountLabel(recovering), '校验通过');
+  assert.equal(accountLabel({...recovering, stale: true}), '校验通过（历史）');
   assert.equal(recovering.target, 'recovering');
   assert.equal(serviceStatus(scm, settings(), stamp + '未通过检测  x', 0).target, 'unreachable');
   assert.equal(serviceStatus(scm, {...v.settings, targets: [tcp]}, online, 0).targetScope, 'Lan');

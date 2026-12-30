@@ -64,6 +64,11 @@ export function serviceStatus(
   };
 }
 
+export function accountLabel(s: Pick<ServiceSnapshot, 'validation' | 'stale'>) {
+  const labels = {unknown: '尚未校验', pending: '等待校验', passed: '校验通过', review: '待复核'};
+  return labels[s.validation] + (s.stale ? '（历史）' : '');
+}
+
 export function targetLabel(s: Pick<ServiceSnapshot, 'target' | 'targetScope' | 'stale'>, compact = false): string {
   if (s.stale) return '状态已陈旧';
   if (s.target === 'unknown') return compact ? '暂无结论' : '尚未探测';

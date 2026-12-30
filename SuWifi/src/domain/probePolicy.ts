@@ -135,6 +135,15 @@ export function validateTarget(t: ProbeTarget, preset: ProbePreset, originalPath
   return null;
 }
 
+export function targetErrors(policy: ProbePolicy, previous: readonly ProbeTarget[] = []) {
+  const originals = previous.filter(t => t.protocol === 'Https').map(t => t.path);
+  return policy.targets.map((target, targetIndex) => {
+    const index = originals.indexOf(target.path);
+    const error = validateTarget(target, policy.preset, index < 0 ? undefined : originals.splice(index, 1)[0]);
+    return error && {...error, targetIndex};
+  });
+}
+
 export function validateProbe(policy: ProbePolicy, previous: readonly ProbeTarget[] = []): AppError | null {
   const {preset, family, targets} = policy;
   if (!['China', 'Global', 'Custom'].includes(preset) || !['Any', 'IPv4Only', 'IPv6Only'].includes(family)) {
@@ -143,12 +152,8 @@ export function validateProbe(policy: ProbePolicy, previous: readonly ProbeTarge
   if (targets.length > 8 || (preset === 'Custom' && !targets.length)) {
     return {kind: 'invalidSettings', field: 'targets', message: '自定义探测需要 1 至 8 个端点。'};
   }
-  const originals = previous.filter(t => t.protocol === 'Https').map(t => t.path);
-  for (const [targetIndex, target] of targets.entries()) {
-    const index = originals.indexOf(target.path);
-    const error = validateTarget(target, preset, index < 0 ? undefined : originals.splice(index, 1)[0]);
-    if (error) return {...error, targetIndex};
-  }
+  const error = targetErrors(policy, previous).find(Boolean);
+  if (error) return error;
   if (preset === 'Custom' && !activeTargets(policy).some(t => matchesFamily(t, family))) {
     return {kind: 'invalidSettings', field: 'family', message: '生效探测目标的 IP 地址与地址族策略不匹配。'};
   }

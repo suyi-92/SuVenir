@@ -1,27 +1,46 @@
 import {TextField, isImeComposingEvent} from '@sukit/primitives';
+import {useLayoutEffect, useRef} from 'react';
 
 interface Props {
+  name: string;
   label: string;
   value: string;
   min: number;
   max: number;
   disabled?: boolean;
-  autoFocus?: boolean;
-  onChange: (value: string) => void;
+  placeholder?: string;
+  fallbackValue?: number;
+  onChange: (value: string, lastValid: number) => void;
 }
 
 export function unsigned(text: string) {
-  return /^\d{1,6}$/.test(text) ? Number(text) : NaN;
+  const value = text.trim();
+  return /^\d{1,6}$/.test(value) ? Number(value) : NaN;
 }
 
-export function NumberField({label, value, min, max, disabled, autoFocus, onChange}: Props) {
-  return <TextField label={label} value={value} inputMode="numeric" maxLength={6} disabled={disabled}
-    data-autofocus={autoFocus} onChange={e => onChange(e.currentTarget.value)}
+export function NumberField({name, label, value, min, max, disabled, placeholder, fallbackValue, onChange}: Props) {
+  const current = unsigned(value);
+  const status = name === 'expectedStatus';
+  const valid = (n: number) => n >= min && n <= max && (!status || n === 0 || n >= 200);
+  const invalid = !valid(current);
+  const last = useRef(invalid ? fallbackValue ?? min : current);
+  useLayoutEffect(() => {
+    if (!invalid) last.current = current;
+  }, [current, invalid]);
+  return <TextField name={name} label={label} value={value} inputMode="numeric" disabled={disabled}
+    placeholder={placeholder} aria-invalid={!disabled && invalid}
+    onChange={e => {
+      const value = e.currentTarget.value;
+      const n = unsigned(value);
+      onChange(value, valid(n) ? n : last.current);
+    }}
     onKeyDown={e => {
       if (isImeComposingEvent(e.nativeEvent) || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
       e.preventDefault();
-      const current = unsigned(value);
-      const next = Number.isNaN(current) ? min : current + (e.key === 'ArrowUp' ? 1 : -1);
-      onChange(String(Math.max(min, Math.min(max, next))));
+      const up = e.key === 'ArrowUp';
+      let next = (Number.isNaN(current) ? last.current : current) + (up ? 1 : -1);
+      if (status && next > 0 && next < 200) next = up ? 200 : 0;
+      next = Math.max(min, Math.min(max, next));
+      onChange(String(next), next);
     }} />;
 }

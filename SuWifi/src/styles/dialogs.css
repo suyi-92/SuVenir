@@ -1,14 +1,20 @@
 @layer suwifi {
-  .theme-menu { width: min(410px, calc(100vw - 32px)); }
+  .theme-menu { width: min(496px, calc(100vw - 32px)); }
+  .close-preference {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--sk-border-subtle);
+    color: var(--sk-fg-secondary); font-size: var(--sk-text-sm);
+  }
+  .advanced-fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
   .advanced-body, .advanced-footer, .target-editor, .preset-summary, .diagnostics {
     display: grid;
-    gap: 16px;
+    gap: clamp(6px, 3vh - 12px, 16px);
     grid-template-columns: minmax(0, 1fr);
   }
-  .advanced-body h3 { margin: 0 0 10px; font-size: var(--sk-text-md); font-weight: 600; }
+  .advanced-body h3 { margin: 0 0 clamp(5px, 1.5vh - 4px, 10px); font-size: var(--sk-text-md); font-weight: 600; }
   .advanced-fields, .policy-fields, .target-fields, .endpoint-bar {
     display: grid;
-    gap: 12px;
+    gap: clamp(6px, 2vh - 6px, 12px) 12px;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     align-items: end;
   }
@@ -16,7 +22,7 @@
   .option-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
   .option-field > span { font-size: var(--sk-text-sm); color: var(--sk-fg-secondary); }
   .preset-summary, .target-editor {
-    padding: 14px 16px;
+    padding: clamp(8px, 2vh - 4px, 14px) 12px;
     border-radius: var(--sk-radius-lg);
     border: 1px solid var(--sk-border);
     background: var(--sk-bg-inset);
@@ -25,24 +31,64 @@
   .preset-summary { gap: 6px; overflow-wrap: anywhere; }
   .preset-summary span, .target-help { margin: 0; color: var(--sk-fg-secondary); line-height: 1.6; }
   .endpoint-bar { grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 8px; }
-  .target-fields { grid-template-columns: 200px minmax(0, 1fr) 86px 170px; }
+  .target-fields { grid-template-columns: 186px minmax(0, 1fr) 86px 190px; }
   .target-fields > * { min-width: 0; }
   .path-field { grid-column: span 2; }
   .advanced-footer { flex: 1; gap: 12px; min-width: 0; }
+  .scope-summary { margin: 0; font-size: var(--sk-text-sm); color: var(--sk-fg-secondary); }
   .dialog-actions, .diagnostic-tools { display: flex; align-items: center; gap: 8px; }
   .dialog-actions > :first-child { margin-inline-end: auto; }
-  .diagnostic-tools { justify-content: space-between; margin-bottom: 12px; }
+  .log-drawer, .advanced-dialog { --sk-overlay-bg: var(--sk-bg-surface); }
+  .log-drawer {
+    inset: 16px 16px 16px auto;
+    max-height: calc(100dvh - 32px);
+    width: min(clamp(460px, 46vw, 680px), 100vw - 24px);
+  }
+  .log-drawer.wide { width: min(920px, 100vw - 24px); }
+  @media (prefers-reduced-motion: no-preference) {
+    .log-drawer { transition: width var(--sk-dur-base) var(--sk-ease); }
+  }
+  .diagnostics { height: 100%; grid-template-rows: minmax(0, 1fr) auto; container-type: inline-size; }
+  .diagnostic-tabs, .diagnostic-tabs [role="tabpanel"]:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+  }
+  .diagnostic-tabs [role="tabpanel"] { gap: 10px; }
+  .diagnostic-tools { font-size: var(--sk-text-sm); white-space: nowrap; }
+  .diagnostic-meta { color: var(--sk-fg-muted); font-size: var(--sk-text-xs); }
+  .diagnostic-tools strong { font-weight: 550; overflow: hidden; text-overflow: ellipsis; }
+  .diagnostic-tools > :last-child { margin-inline-start: auto; }
+  .diagnostic-view { display: flex; align-items: center; gap: 6px; }
+  .wrap-toggle[data-active="true"] {
+    background: color-mix(in srgb, var(--sk-accent) 12%, var(--sk-bg-elevated));
+    border-color: var(--sk-border-focus);
+    color: color-mix(in srgb, var(--sk-accent-fg) 72%, var(--sk-fg));
+  }
+  @media (forced-colors: active) {
+    .wrap-toggle[data-active="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+  }
+  .diagnostic-privacy { color: var(--sk-fg-muted); font-size: var(--sk-text-xs); margin: 0; }
+  .diagnostic-summary, .diagnostic-empty {
+    background: var(--sk-bg-inset);
+    border: 1px solid var(--sk-border-subtle);
+    border-radius: var(--sk-radius-lg);
+    padding: 14px 16px;
+  }
+  .diagnostic-empty { flex: 1; min-height: 180px; }
   .diagnostic-summary {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     gap: 10px;
     font-size: var(--sk-text-sm);
-    padding: 14px 0;
+    overflow: auto;
+    user-select: text;
     margin: 0;
-    border-top: 1px solid var(--sk-border-subtle);
   }
   .diagnostic-summary dt, .transaction { color: var(--sk-fg-secondary); }
-  .diagnostic-summary dd { margin: 0; text-align: end; }
+  .diagnostic-summary dd { margin: 0; text-align: end; overflow-wrap: anywhere; }
   .diagnostic-text, .confirmation-names {
     max-height: 48dvh;
     overflow: auto;
@@ -57,15 +103,16 @@
     user-select: text;
   }
   .diagnostic-text { font-family: var(--sk-font-mono); }
-  .diagnostic-text mark { color: var(--sk-accent-fg); background: var(--sk-bg-selected); font-weight: 600; }
-  @media (max-height: 760px) {
-    .advanced-body, .target-editor, .advanced-footer { gap: 10px; }
-    .advanced-body h3 { margin-bottom: 6px; }
-    .target-editor { padding: 10px 12px; }
+  .diagnostics .diagnostic-text { flex: 1; min-height: 96px; max-height: none; margin: 0; }
+  .diagnostics[data-wrap="false"] .diagnostic-text { white-space: pre; overflow-wrap: normal; }
+  .diagnostic-text mark { color: var(--sk-fg); background: var(--sk-bg-selected); font-weight: 600; }
+  @container (max-width: 510px) {
+    .diagnostic-tools, .diagnostic-view { gap: 4px; }
+    .diagnostic-tools button { font-size: var(--sk-text-xs); gap: 4px; padding-inline: 5px; }
+    .diagnostic-tools strong { font-size: var(--sk-text-xs); }
   }
-  @media (max-height: 680px) and (min-width: 760px) {
-    .advanced-footer { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-    .advanced-body, .target-editor, .target-fields { row-gap: 6px; }
+  @container (max-width: 400px) {
+    .diagnostic-tools { flex-wrap: wrap; }
   }
   @media (max-width: 760px) {
     .target-fields, .advanced-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -3192,6 +3192,7 @@ dependencies = [
 name = "suwifi-desktop"
 version = "0.1.0"
 dependencies = [
+ "ico",
  "quick-xml",
  "serde",
  "serde_json",
