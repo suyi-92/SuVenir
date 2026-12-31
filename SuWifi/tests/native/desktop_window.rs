@@ -18,12 +18,14 @@ fn second_launch_notifies_first_before_listener_starts() {
 
 #[test]
 fn caption_uses_independent_icon_frames() {
-    for size in [16, 20, 24, 32, 48, 64, 256] {
+    for size in [16, 24, 32, 48, 64, 128, 256] {
         let icon = caption_icon(f64::from(size) / 16.).unwrap();
         assert_eq!((icon.width(), icon.height()), (size, size));
         let (pixels, _) = icon.rgba().as_chunks::<4>();
         assert!(pixels.iter().any(|p| p[3] > 0 && p[3] < 255));
     }
+    let scaled_125 = caption_icon(1.25).unwrap();
+    assert!(matches!(scaled_125.width(), 16 | 24));
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 继承 [SuVenir 总根约定](../AGENTS.md)。仅在 `main` 工作。
 
-- 界面从 SuKit 包根及 `lucide-react` 导入组件与图标，在 `suwifi` 层使用公共令牌。桌面端采用无边框自绘标题栏（`decorations: false` + `@sukit/workbench` `WindowTitlebar`），与主界面共用单一 WebView2 合成树与全窗模态遮罩。
+- 界面从 SuKit 包根及 `lucide-react` 导入组件与图标，在 `suwifi` 层使用公共令牌。桌面端采用无边框自绘标题栏（`decorations: false` + `@sukit/workbench` `WindowTitlebar`），与主界面共用单一 WebView2 合成树与全窗模态遮罩。应用图标源自 `SuIcons` 仓库 `suwifi` 条目（`assets/windows/suwifi.ico` 与 `assets/png/{32,256}/suwifi.png`），不在应用目录内手绘不一致的替代图标。
 - **交互几何零位移（硬性约束）**：除非用户明确要求，点击表头排序、重置列、勾选守护、点击「检测网络」、刷新网卡或手动连接时，工具栏控件、各列标题文字（含右对齐「信号」列）、行内信号柱/操作槽以及右侧三张观测卡片（当前关联 / 手动检测 / 断网检测策略）的几何坐标必须保持 `0 px` 偏移——排序箭头与缓存圆点须固定预留槽位、表头保持恒定字重、工具栏按钮常驻不动态插拔或换行、手动检测结果区锁定固定双行高度。
 - `src/runtime/contracts.ts` 定义前端合同。更改配置字段或判据时同步更新 `crates/suwifi-core` 和 [共享向量](tests/fixtures/domain-vectors.json)。Rust 负责最终校验。
 - 仅桌面端依赖 Tauri。服务、Win32 适配与核心的依赖树均须保持无 GUI。无线元数据只保留准入与身份事实，禁止读取或落盘保存无线密钥；桌面新增附近个人网络仅在内存一次性提交 `WlanSetProfile` 并即时清零内存缓冲。

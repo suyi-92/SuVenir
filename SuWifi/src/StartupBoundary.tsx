@@ -1,7 +1,6 @@
 import {Component, useCallback, useEffect, useRef, useState, useSyncExternalStore, type PropsWithChildren} from 'react';
 import {Button} from '@sukit/primitives';
 import {WindowTitlebar, WorkbenchShell} from '@sukit/workbench';
-import {Wifi} from 'lucide-react';
 import {
   cachedPreviewCloseAction,
   createDualChannelBridge,
@@ -265,7 +264,7 @@ export function StartupErrorView({title, detail}: {title: string; detail?: strin
           leading={
             <span className="suwifi-window-brand">
               <span className="suwifi-brand-mark" aria-hidden="true">
-                <Wifi size={12} strokeWidth={2.25} />
+                <img src="/suwifi-32.png" alt="" className="suwifi-brand-icon" width={18} height={18} draggable={false} />
               </span>
               <span className="suwifi-window-title">SuWifi</span>
             </span>

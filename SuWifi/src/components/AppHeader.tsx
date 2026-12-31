@@ -1,7 +1,7 @@
 import {useEffect, useState} from 'react';
 import {Button} from '@sukit/primitives';
 import {WindowTitlebar} from '@sukit/workbench';
-import {FileText, ShieldCheck, Wifi} from 'lucide-react';
+import {FileText, ShieldCheck} from 'lucide-react';
 import type {SuWifiRuntime} from '../runtime/contracts';
 import type {Controller} from '../state/controller';
 import type {WindowState} from '../state/model';
@@ -68,7 +68,7 @@ export function AppHeader({state, actions, runtime}: {
           leading={
             <span className="suwifi-window-brand">
               <span className="suwifi-brand-mark" aria-hidden="true">
-                <Wifi size={12} strokeWidth={2.25} />
+                <img src="/suwifi-32.png" alt="" className="suwifi-brand-icon" width={18} height={18} draggable={false} />
               </span>
               <span className="suwifi-window-title">SuWifi</span>
             </span>

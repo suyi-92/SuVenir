@@ -189,7 +189,18 @@ function renderStaticBootFailure(container: HTMLElement, detail: string) {
       const mark = document.createElement('span');
       mark.className = 'suwifi-brand-mark';
       mark.setAttribute('aria-hidden', 'true');
-      mark.textContent = 'W';
+      const markImg = document.createElement('img');
+      markImg.src = '/suwifi-32.png';
+      markImg.alt = '';
+      markImg.className = 'suwifi-brand-icon';
+      markImg.width = 18;
+      markImg.height = 18;
+      markImg.draggable = false;
+      markImg.addEventListener('error', () => {
+        markImg.remove();
+        mark.textContent = 'W';
+      });
+      mark.append(markImg);
       const titleSpan = document.createElement('span');
       titleSpan.className = 'suwifi-window-title';
       titleSpan.textContent = 'SuWifi';

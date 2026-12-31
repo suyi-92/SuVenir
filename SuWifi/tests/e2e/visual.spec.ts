@@ -638,7 +638,11 @@ test('桌面一体化自绘标题栏在十组配色下与顶栏零色差、满�
       await page.keyboard.press('Escape');
 
       expect(await contrast(page, '.suwifi-window-title'), preset + label + ' 标题').toBeGreaterThanOrEqual(4.5);
-      expect(await contrast(page, '.suwifi-brand-mark svg'), preset + label + ' 品牌图标').toBeGreaterThanOrEqual(4.5);
+      const brandIcon = await page.locator('.suwifi-brand-mark img.suwifi-brand-icon').evaluate((img: HTMLImageElement) => {
+        const r = img.getBoundingClientRect();
+        return {complete: img.complete, nw: img.naturalWidth, nh: img.naturalHeight, w: Math.round(r.width), h: Math.round(r.height)};
+      });
+      expect(brandIcon, preset + label + ' 品牌图标').toEqual({complete: true, nw: 32, nh: 32, w: 18, h: 18});
       expect(await contrast(page, '.suwifi-titlebar button[aria-label="最小化"]'), preset + label + ' 窗口按钮').toBeGreaterThanOrEqual(4.5);
 
       // F-03: verify keyboard :focus-visible outline >= 3:1 contrast on window buttons across all 10 palettes.
