@@ -1,8 +1,10 @@
-import {Badge, Tooltip} from '@sukit/primitives';
+import {Badge, Tooltip, type MenuItemEntry} from '@sukit/primitives';
 import {Wifi, WifiOff} from 'lucide-react';
 import {pickPrimaryAddress} from '../domain/status';
 import type {LinkSnapshot} from '../runtime/contracts';
+import {copyToClipboard} from '../runtime/contextMenuGuard';
 import {linkLabel} from '../state/selectors';
+import {DesktopContextMenu} from './DesktopContextMenu';
 
 function AddressValue({items}: {items: string[] | undefined}) {
   const {primary, extra} = pickPrimaryAddress(items);
@@ -32,30 +34,64 @@ export function LinkSummary({link, error}: {link: LinkSnapshot | null; error: st
   const quality = connected ? link.quality : null;
   const tone = quality == null ? 'unknown' : quality >= 60 ? 'positive' : quality >= 30 ? 'warning' : 'danger';
   const showSsid = Boolean(link?.ssid && link.ssid !== link.profileName);
+  const ipInfo = pickPrimaryAddress(link?.addresses);
+  const gwInfo = pickPrimaryAddress(link?.gateways);
+  const linkMenuItems: MenuItemEntry[] = [
+    {type: 'label', id: 'link-title', label: '当前关联信息'},
+    {
+      id: 'copy-ssid',
+      action: 'copy',
+      label: '复制关联网络名称',
+      disabled: !link?.ssid && !link?.profileName,
+      onSelect: () => copyToClipboard(link?.ssid || link?.profileName || ''),
+    },
+    {
+      id: 'copy-ip',
+      action: 'copy',
+      label: '复制首选 IP 地址',
+      disabled: !ipInfo.primary,
+      onSelect: () => copyToClipboard(ipInfo.primary || ''),
+    },
+    ...(ipInfo.extra.length > 0 ? [{
+      id: 'copy-all-ips',
+      action: 'copy' as const,
+      label: `复制全部 IP 地址（共 ${1 + ipInfo.extra.length} 项）`,
+      onSelect: () => copyToClipboard([ipInfo.primary!, ...ipInfo.extra].join('\n')),
+    }] : []),
+    {
+      id: 'copy-gw',
+      action: 'copy',
+      label: '复制默认网关',
+      disabled: !gwInfo.primary,
+      onSelect: () => copyToClipboard(gwInfo.primary || ''),
+    },
+  ];
   return (
-    <section className="panel observation">
-      <div className="card-heading">
-        <h2>{connected ? <Wifi size={17} /> : <WifiOff size={17} />}当前关联</h2>
-        <Badge dot tone={connected ? 'positive' : 'neutral'}>{linkLabel(link, error)}</Badge>
-      </div>
-      <div className="network-name">
-        <strong title={[link?.profileName, showSsid ? link?.ssid : null].filter(Boolean).join(' · ') || undefined}>
-          {link?.profileName ?? '—'}
-        </strong>
-        <b data-quality={tone}>{quality == null ? '—' : quality + '%'}</b>
-      </div>
-      <dl className="details">
-        <dt>IP 地址</dt>
-        <dd><AddressValue items={link?.addresses} /></dd>
-        <dt>默认网关</dt>
-        <dd><AddressValue items={link?.gateways} /></dd>
-        {link?.radio === 'off' && (
-          <>
-            <dt>无线射频</dt>
-            <dd className="problem">已关闭</dd>
-          </>
-        )}
-      </dl>
-    </section>
+    <DesktopContextMenu label="当前关联快捷操作" items={linkMenuItems}>
+      <section className="panel observation">
+        <div className="card-heading">
+          <h2>{connected ? <Wifi size={17} /> : <WifiOff size={17} />}当前关联</h2>
+          <Badge dot tone={connected ? 'positive' : 'neutral'}>{linkLabel(link, error)}</Badge>
+        </div>
+        <div className="network-name">
+          <strong title={[link?.profileName, showSsid ? link?.ssid : null].filter(Boolean).join(' · ') || undefined}>
+            {link?.profileName ?? '—'}
+          </strong>
+          <b data-quality={tone}>{quality == null ? '—' : quality + '%'}</b>
+        </div>
+        <dl className="details">
+          <dt>IP 地址</dt>
+          <dd><AddressValue items={link?.addresses} /></dd>
+          <dt>默认网关</dt>
+          <dd><AddressValue items={link?.gateways} /></dd>
+          {link?.radio === 'off' && (
+            <>
+              <dt>无线射频</dt>
+              <dd className="problem">已关闭</dd>
+            </>
+          )}
+        </dl>
+      </section>
+    </DesktopContextMenu>
   );
 }

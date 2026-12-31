@@ -400,4 +400,42 @@ test('表格列顺序与列宽校验钳制、模板生成与默认态检测', as
     pickPrimaryAddress(['febf::2', '169.254.1.2']),
     {primary: '169.254.1.2', extra: ['febf::2']},
   );
+
+  // Desktop context menu guard blocks browser default contextmenu everywhere except enabled editable text controls:
+  const {shouldAllowNativeEditingContextMenu, installDesktopContextMenuGuard} = await import('../src/runtime/contextMenuGuard.ts');
+  assert.equal(shouldAllowNativeEditingContextMenu(null), false);
+  assert.equal(shouldAllowNativeEditingContextMenu({closest: () => null}), false);
+  assert.equal(shouldAllowNativeEditingContextMenu({closest: () => ({disabled: false})}), true);
+  assert.equal(shouldAllowNativeEditingContextMenu({closest: () => ({disabled: true})}), false);
+
+  const listeners = new Map<string, (e: unknown) => void>();
+  const fakeDoc = {
+    addEventListener: (type: string, fn: (e: unknown) => void) => listeners.set(type, fn),
+    removeEventListener: (type: string) => listeners.delete(type),
+  } as unknown as Document;
+  const disposeGuard = installDesktopContextMenuGuard(fakeDoc, () => true);
+  let prevented = false;
+  listeners.get('contextmenu')!({
+    defaultPrevented: false,
+    target: {closest: () => null},
+    preventDefault: () => { prevented = true; },
+  });
+  assert.equal(prevented, true);
+  prevented = false;
+  listeners.get('contextmenu')!({
+    defaultPrevented: false,
+    target: {closest: () => ({disabled: false})},
+    preventDefault: () => { prevented = true; },
+  });
+  assert.equal(prevented, false);
+  let keyPrevented = false;
+  listeners.get('keydown')!({
+    key: 'p',
+    ctrlKey: true,
+    metaKey: false,
+    altKey: false,
+    preventDefault: () => { keyPrevented = true; },
+  });
+  assert.equal(keyPrevented, true);
+  disposeGuard();
 });

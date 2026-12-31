@@ -795,5 +795,42 @@ test('表头支持拖拽换列与左右缩放列宽并持久化，右侧手动�
   expect(openVisual.chevTransform).not.toBe('none');
   await adapterTrigger.click();
   await expect(adapterTrigger).toHaveAttribute('data-state', 'closed');
+
+  // 5. 原生桌面右键体验：非编辑区屏蔽浏览器默认右键菜单，已保存行、附近网络行与表头弹出 SuKit 业务右键菜单且零布局位移：
+  const blankPrevented = await page.locator('.overview').evaluate(el => {
+    const evt = new MouseEvent('contextmenu', {bubbles: true, cancelable: true, button: 2});
+    el.dispatchEvent(evt);
+    return evt.defaultPrevented;
+  });
+  expect(blankPrevented).toBe(true);
+
+  const studioRow = page.locator('.profile-row').filter({hasText: 'Studio-Lab'});
+  await expect(box(page, 'Studio-Lab')).toBeChecked();
+  await studioRow.click({button: 'right'});
+  const ctxMenu = page.locator('[data-sk-primitive="context-menu"]');
+  await expect(ctxMenu).toBeVisible();
+  await expect(ctxMenu).toContainText('连接此网络');
+  await expect(ctxMenu).toContainText('移出守护白名单');
+  await expect(ctxMenu).toContainText('置顶守护优先级');
+  await expect(ctxMenu).toContainText('复制网络名称');
+  await ctxMenu.getByRole('menuitem', {name: '移出守护白名单'}).click();
+  await expect(ctxMenu).toHaveCount(0);
+  await expect(box(page, 'Studio-Lab')).not.toBeChecked();
+
+  const nearbyRow = page.locator('.nearby-row').filter({hasText: 'Nearby-5G-Pro'});
+  await nearbyRow.click({button: 'right'});
+  await expect(ctxMenu).toBeVisible();
+  await ctxMenu.getByRole('menuitem', {name: '添加并配置此网络…'}).click();
+  const addFromCtx = page.getByRole('dialog', {name: '添加附近无线网络'});
+  await expect(addFromCtx).toBeVisible();
+  // Inside password input, native editing contextmenu remains allowed:
+  const inputAllowed = await addFromCtx.locator('input[name="wifiPassphrase"]').evaluate(el => {
+    const evt = new MouseEvent('contextmenu', {bubbles: true, cancelable: true, button: 2});
+    el.dispatchEvent(evt);
+    return !evt.defaultPrevented;
+  });
+  expect(inputAllowed).toBe(true);
+  await button(page, '取消').click();
+  await expect(addFromCtx).toHaveCount(0);
 });
 

@@ -1,10 +1,12 @@
 import type {PointerEventHandler, ReactNode} from 'react';
-import {Badge, Button, Checkbox, Tooltip} from '@sukit/primitives';
-import {ArrowDown, ArrowUp, ArrowUpToLine, GripVertical, LockKeyhole} from 'lucide-react';
+import {Badge, Button, Checkbox, Tooltip, type MenuItemEntry} from '@sukit/primitives';
+import {ArrowDown, ArrowUp, ArrowUpToLine, GripVertical, KeyRound, LockKeyhole, ShieldCheck, ShieldOff, Wifi} from 'lucide-react';
 import {authLabel, canConnect, lockHint, lockReason} from '../domain/profiles';
 import type {ColumnId} from '../domain/tableColumns';
 import type {NearbyNetwork} from '../runtime/contracts';
+import {copyToClipboard} from '../runtime/contextMenuGuard';
 import type {ProfileRow as Row} from '../state/model';
+import {DesktopContextMenu} from './DesktopContextMenu';
 
 export function shortNearbyAuth(network: Pick<NearbyNetwork, 'auth' | 'security'>): string {
   if (network.security === 'open') return '开放网络';
@@ -44,6 +46,8 @@ interface Props {
   onDragLost?: () => void;
   onFocus: () => void;
   onToggle: () => void;
+  onRefresh?: () => void;
+  refreshDisabled?: boolean;
 }
 
 export function Signal({
@@ -135,6 +139,8 @@ export function ProfileRow({
   onDragLost,
   onFocus,
   onToggle,
+  onRefresh,
+  refreshDisabled = false,
 }: Props) {
   const p = row.profile;
   const reason = lockReason(p);
@@ -275,26 +281,121 @@ export function ProfileRow({
     ),
   };
 
+  const menuItems: MenuItemEntry[] = [
+    {type: 'label', id: 'row-title', label: p.name},
+  ];
+  if (current) {
+    menuItems.push({
+      id: 'connect-current',
+      label: '当前已连接此网络',
+      icon: <Wifi size={15} />,
+      disabled: true,
+      onSelect: () => {},
+    });
+  } else if (mismatchNetwork && mismatchAddable && onUpdateMismatch) {
+    menuItems.push({
+      id: 'update-mismatch',
+      label: mismatchNetwork.security === 'personal' ? '更新无线密码…' : '更新无线配置…',
+      icon: <KeyRound size={15} />,
+      disabled: !canUpdateMismatch,
+      onSelect: onUpdateMismatch,
+    });
+  } else if (canConnect(p)) {
+    menuItems.push({
+      id: 'connect',
+      label: connecting ? '正在连接…' : '连接此网络',
+      icon: <Wifi size={15} />,
+      disabled: disabled || (connectDisabled && !connecting) || connecting,
+      onSelect: () => {
+        if (!connecting) onConnect();
+      },
+    });
+  }
+  if (!reason) {
+    menuItems.push({
+      id: 'toggle-guard',
+      label: row.checked ? '移出守护白名单' : '加入守护白名单',
+      icon: row.checked ? <ShieldOff size={15} /> : <ShieldCheck size={15} />,
+      disabled,
+      onSelect: onToggle,
+    });
+    menuItems.push(
+      {type: 'separator', id: 'sep-order'},
+      {
+        id: 'move-top',
+        label: '置顶守护优先级',
+        icon: <ArrowUpToLine size={15} />,
+        shortcut: 'Alt+Home',
+        disabled: disabled || !canMoveTop,
+        onSelect: onMoveTop,
+      },
+      {
+        id: 'move-up',
+        label: '上移一位',
+        icon: <ArrowUp size={15} />,
+        shortcut: 'Alt+↑',
+        disabled: disabled || !canMoveUp,
+        onSelect: onMoveUp,
+      },
+      {
+        id: 'move-down',
+        label: '下移一位',
+        icon: <ArrowDown size={15} />,
+        shortcut: 'Alt+↓',
+        disabled: disabled || !canMoveDown,
+        onSelect: onMoveDown,
+      },
+    );
+  } else {
+    menuItems.push({
+      id: 'locked-reason',
+      label: '不可加入守护（' + reason + '）',
+      icon: <LockKeyhole size={15} />,
+      disabled: true,
+      onSelect: () => {},
+    });
+  }
+  menuItems.push(
+    {type: 'separator', id: 'sep-util'},
+    {
+      id: 'copy-name',
+      action: 'copy',
+      label: '复制网络名称',
+      onSelect: () => copyToClipboard(p.ssid || p.name),
+    },
+  );
+  if (onRefresh) {
+    menuItems.push({
+      id: 'refresh',
+      action: 'refresh',
+      label: '刷新无线列表',
+      disabled: refreshDisabled,
+      onSelect: onRefresh,
+    });
+  }
+
   return (
-    <div className="profile-row" role="listitem" tabIndex={tabStop ? 0 : -1}
-      aria-label={p.name + (hint ? '，' + hint : row.checked ? '，已勾选' : '，未勾选') + (mismatchNetwork ? '，加密方式已变更' : outOfRange ? '，当前不在信号范围' : '')}
-      data-row-id={row.rowId} data-active={active} data-checked={row.checked} data-locked={!!reason}
-      data-in-range={inRange ? 'true' : outOfRange ? 'false' : 'unknown'}
-      data-mismatch={mismatchNetwork ? 'true' : undefined}
-      data-dragging={dragging} data-insert={insertion}
-      onFocus={event => {
-        if (event.target === event.currentTarget && event.currentTarget.dataset.keepActive !== '1') onFocus();
-      }}
-      onClick={event => {
-        if (!(event.target instanceof Element) || event.target.closest('[role="checkbox"], button')) return;
-        if (!active && document.activeElement === event.currentTarget) onFocus();
-        else event.currentTarget.focus({preventScroll: true});
-        if (!disabled && reason) onToggle();
-      }}
-      onDoubleClick={event => {
-        if (!disabled && !reason && event.target instanceof Element && event.target.closest('.profile-name')) onToggle();
-      }}>
-      {columns.map(colId => cells[colId])}
-    </div>
+    <DesktopContextMenu label={p.name + ' 快捷操作'} items={menuItems}>
+      <div className="profile-row" role="listitem" tabIndex={tabStop ? 0 : -1}
+        aria-label={p.name + (hint ? '，' + hint : row.checked ? '，已勾选' : '，未勾选') + (mismatchNetwork ? '，加密方式已变更' : outOfRange ? '，当前不在信号范围' : '')}
+        data-row-id={row.rowId} data-active={active} data-checked={row.checked} data-locked={!!reason}
+        data-in-range={inRange ? 'true' : outOfRange ? 'false' : 'unknown'}
+        data-mismatch={mismatchNetwork ? 'true' : undefined}
+        data-dragging={dragging} data-insert={insertion}
+        onFocus={event => {
+          if (event.target === event.currentTarget && event.currentTarget.dataset.keepActive !== '1') onFocus();
+        }}
+        onClick={event => {
+          if (!(event.target instanceof Element) || event.target.closest('[role="checkbox"], button')) return;
+          if (!active && document.activeElement === event.currentTarget) onFocus();
+          else event.currentTarget.focus({preventScroll: true});
+          if (!disabled && reason) onToggle();
+        }}
+        onDoubleClick={event => {
+          if (!disabled && !reason && event.target instanceof Element && event.target.closest('.profile-name')) onToggle();
+        }}>
+        {columns.map(colId => cells[colId])}
+      </div>
+    </DesktopContextMenu>
   );
 }

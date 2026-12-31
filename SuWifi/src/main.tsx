@@ -592,6 +592,31 @@ function renderStaticBootFailure(container: HTMLElement, detail: string) {
   }
 }
 
+const editableFieldSelector =
+  'input:not([type]), input[type="text"], input[type="search"], input[type="url"], input[type="email"], input[type="tel"], input[type="password"], input[type="number"], textarea, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]';
+
+document.addEventListener('contextmenu', event => {
+  if (event.defaultPrevented) return;
+  const target = event.target instanceof Element ? event.target.closest<HTMLElement>(editableFieldSelector) : null;
+  if (!target || (target as HTMLInputElement).disabled) {
+    event.preventDefault();
+  }
+});
+
+document.addEventListener('keydown', event => {
+  const win = window as unknown as MinimalHostWindow;
+  if (!win.__TAURI_INTERNALS__ || typeof win.__TAURI_INTERNALS__.metadata?.currentWindow?.label !== 'string') return;
+  const key = event.key.toLowerCase();
+  const ctrlOrMeta = event.ctrlKey || event.metaKey;
+  if (
+    event.key === 'F5'
+    || (ctrlOrMeta && (key === 'r' || key === 'p' || key === 'u'))
+    || (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight'))
+  ) {
+    event.preventDefault();
+  }
+});
+
 const rootEl = document.getElementById('root')!;
 void import('./boot')
   .then(({bootApp}) => bootApp(rootEl))

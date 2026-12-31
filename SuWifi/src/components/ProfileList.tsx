@@ -1,6 +1,6 @@
 import {useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode} from 'react';
-import {Button, EmptyState, isImeComposingEvent, Tooltip, useScrollArea} from '@sukit/primitives';
-import {ChevronDown, ChevronRight, Plus, Wifi, WifiOff} from 'lucide-react';
+import {Button, EmptyState, isImeComposingEvent, Tooltip, useScrollArea, type MenuItemEntry} from '@sukit/primitives';
+import {Check, ChevronDown, ChevronRight, Plus, RotateCcw, Wifi, WifiOff} from 'lucide-react';
 import {allowed} from '../domain/profiles';
 import {normalize} from '../domain/settings';
 import {
@@ -16,10 +16,12 @@ import {
   type ColumnLayout,
 } from '../domain/tableColumns';
 import type {NearbyNetwork} from '../runtime/contracts';
+import {copyToClipboard} from '../runtime/contextMenuGuard';
 import type {Controller} from '../state/controller';
 import type {WindowState} from '../state/model';
 import {canonicalSsidKey, compareRowsBySignal} from '../state/reducer';
 import {currentDraft, draftDirty, linkMatchesProfile, ready} from '../state/selectors';
+import {DesktopContextMenu} from './DesktopContextMenu';
 import {ProfileRow, shortNearbyAuth, Signal} from './ProfileRow';
 import {ProfileToolbar} from './ProfileToolbar';
 
@@ -483,9 +485,51 @@ export function ProfileList({state, actions}: {state: WindowState; actions: Cont
     state.refreshing || (state.selectedAdapter && !state.displayedAdapter) ? '正在读取配置…' :
     !state.selectedAdapter ? '未发现无线网卡' : '没有已保存的无线配置';
   const canAddNearby = Boolean(runtimeSupportsAdd(actions) && !disabled && !state.addingWifi && !state.connecting);
+  const refreshDisabled = state.busy || state.deploying || state.inheritedDeploying || state.reconciling || state.closingWindow || state.refreshing;
   const gridTemplate = useMemo(() => buildGridTemplateColumns(colLayout), [colLayout]);
   const responsiveTemplates = useMemo(() => buildResponsiveGridTemplates(colLayout.order), [colLayout.order]);
   const hasCustomColumns = !isDefaultColumnLayout(colLayout);
+  const headerMenuItems: MenuItemEntry[] = [
+    {type: 'label', id: 'hdr-label', label: '列表排序与列布局'},
+    {
+      id: 'sort-priority',
+      label: '按守护优先级顺序显示',
+      icon: viewSort === 'priority' ? <Check size={15} /> : undefined,
+      onSelect: () => setViewSort('priority'),
+    },
+    {
+      id: 'sort-signal-desc',
+      label: '按信号由强到弱排序',
+      icon: viewSort === 'signalDesc' ? <Check size={15} /> : undefined,
+      onSelect: () => setViewSort('signalDesc'),
+    },
+    {
+      id: 'sort-signal-asc',
+      label: '按信号由弱到强排序',
+      icon: viewSort === 'signalAsc' ? <Check size={15} /> : undefined,
+      onSelect: () => setViewSort('signalAsc'),
+    },
+    {
+      id: 'sort-name-asc',
+      label: '按网络名称 A → Z 排序',
+      icon: viewSort === 'nameAsc' ? <Check size={15} /> : undefined,
+      onSelect: () => setViewSort('nameAsc'),
+    },
+    {
+      id: 'sort-name-desc',
+      label: '按网络名称 Z → A 排序',
+      icon: viewSort === 'nameDesc' ? <Check size={15} /> : undefined,
+      onSelect: () => setViewSort('nameDesc'),
+    },
+    {type: 'separator', id: 'sep-reset-cols'},
+    {
+      id: 'reset-cols',
+      label: '恢复默认列宽与列顺序',
+      icon: <RotateCcw size={15} />,
+      disabled: !hasCustomColumns,
+      onSelect: () => updateColLayout(() => defaultColumnLayout()),
+    },
+  ];
 
   return (
     <section className="panel profiles" aria-label="已保存的 Wi-Fi" aria-busy={state.refreshing}>
@@ -514,17 +558,12 @@ export function ProfileList({state, actions}: {state: WindowState; actions: Cont
           onLostPointerCapture={cancelDrag}
           onPointerCancel={cancelDrag}
         >
-          <div
-            ref={headerRef}
-            className="profile-columns"
-            aria-hidden="true"
-            onContextMenu={e => {
-              if (hasCustomColumns) {
-                e.preventDefault();
-                updateColLayout(() => defaultColumnLayout());
-              }
-            }}
-          >
+          <DesktopContextMenu label="列表排序与列布局" items={headerMenuItems}>
+            <div
+              ref={headerRef}
+              className="profile-columns"
+              aria-hidden="true"
+            >
             {colLayout.order.map((colId, colIdx) => {
               const spec = COLUMN_SPECS[colId];
               const isSortActive = (colId === 'guard' && viewSort === 'priority')
@@ -577,7 +616,8 @@ export function ProfileList({state, actions}: {state: WindowState; actions: Cont
                 </div>
               );
             })}
-          </div>
+            </div>
+          </DesktopContextMenu>
           {rows.map((row, i) => {
             const baseIdx = baseRows.findIndex(r => r.rowId === row.rowId);
             const rowMovable = baseIdx >= 0 && baseIdx < movable;
@@ -604,7 +644,9 @@ export function ProfileList({state, actions}: {state: WindowState; actions: Cont
                 onDragStart={e => start(e, row.rowId)}
                 onDragLost={cancelDrag}
                 onFocus={() => actions.focus(row.rowId)}
-                onToggle={() => actions.toggle(row.rowId)} />
+                onToggle={() => actions.toggle(row.rowId)}
+                onRefresh={() => { void actions.refresh(); }}
+                refreshDisabled={refreshDisabled} />
             );
           })}
           {nearbyNetworks.length > 0 && (
@@ -678,10 +720,36 @@ export function ProfileList({state, actions}: {state: WindowState; actions: Cont
                         </div>
                       ),
                     };
+                    const nearbyMenuItems: MenuItemEntry[] = [
+                      {type: 'label', id: 'nearby-title', label: net.ssid},
+                      {
+                        id: 'nearby-add',
+                        label: addable ? '添加并配置此网络…' : net.security === 'enterprise' ? '企业 802.1X 需在系统设置配网' : '暂不支持此加密制式',
+                        icon: <Plus size={15} />,
+                        disabled: !addable || !canAddNearby,
+                        onSelect: () => actions.openAddWifi(net),
+                      },
+                      {type: 'separator', id: 'sep-nearby'},
+                      {
+                        id: 'nearby-copy',
+                        action: 'copy',
+                        label: '复制网络名称',
+                        onSelect: () => copyToClipboard(net.ssid),
+                      },
+                      {
+                        id: 'nearby-refresh',
+                        action: 'refresh',
+                        label: '刷新无线列表',
+                        disabled: refreshDisabled,
+                        onSelect: () => { void actions.refresh(); },
+                      },
+                    ];
                     return (
-                      <div key={net.ssidHex} className="nearby-row" data-security={net.security}>
-                        {colLayout.order.map(colId => nearbyCells[colId])}
-                      </div>
+                      <DesktopContextMenu key={net.ssidHex} label={net.ssid + ' 快捷操作'} items={nearbyMenuItems}>
+                        <div className="nearby-row" data-security={net.security}>
+                          {colLayout.order.map(colId => nearbyCells[colId])}
+                        </div>
+                      </DesktopContextMenu>
                     );
                   })}
                 </div>
