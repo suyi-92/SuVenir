@@ -234,6 +234,52 @@ impl WlanClient {
         self.with(cancel, |handle| handle.profiles(id, None, cancel))
     }
 
+    pub fn delete_profile(
+        &mut self,
+        id: Uuid,
+        profile_name: &str,
+        cancel: &CancelToken,
+    ) -> Result<bool, CoreError> {
+        ensure_active(cancel)?;
+        if profile_name.trim().is_empty()
+            || profile_name.contains('\0')
+            || profile_name.encode_utf16().count() > 256
+        {
+            return Err(
+                CoreError::new("invalidProfile", "待忘记的无线配置名称无效。").field("profileName"),
+            );
+        }
+        let name_wide: Vec<u16> = profile_name.encode_utf16().chain([0]).collect();
+        let code = self
+            .with(cancel, |handle| {
+                let raw_id = guid(id);
+                let code = unsafe {
+                    (handle.api.delete_profile)(handle.raw, &raw_id, name_wide.as_ptr(), null())
+                };
+                if classify(code) == NativeError::InvalidHandle {
+                    return Err(code);
+                }
+                Ok(code)
+            })
+            .map_err(native_error)?;
+        match code {
+            0 => Ok(true),
+            2 | 1168 => Ok(false),
+            5 => {
+                let mut err = CoreError::new(
+                    "accessDenied",
+                    "系统拒绝删除此无线配置（可能由组策略下发，或需管理员权限移除所有用户配置）。",
+                );
+                err.win32_code = Some(5);
+                Err(err)
+            }
+            87 => Err(
+                CoreError::new("invalidProfile", "待忘记的无线配置名称无效。").field("profileName"),
+            ),
+            other => Err(native_error(other)),
+        }
+    }
+
     pub fn add_profile(
         &mut self,
         id: Uuid,

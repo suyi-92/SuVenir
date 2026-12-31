@@ -326,7 +326,7 @@ fn capabilities_are_main_only_with_close_listener_and_destroy() {
         .skip(1)
         .map(|s| s.split('\'').next().unwrap())
         .collect::<std::collections::HashSet<_>>();
-    assert_eq!(names.len(), 21);
+    assert_eq!(names.len(), 22);
     let handler = include_str!("../../src-tauri/src/lib.rs")
         .split("commands::")
         .skip(1)

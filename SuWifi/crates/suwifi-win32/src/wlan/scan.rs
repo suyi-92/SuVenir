@@ -212,6 +212,17 @@ impl ScanCache {
                 .or_insert((stamp, q));
         }
     }
+
+    pub fn forget_saved(&mut self, id: Uuid, profile_name: &str) {
+        self.generation = self.generation.wrapping_add(1);
+        self.last_requested.remove(&id);
+        if let Some(rq) = self.recent_quality.get_mut(&id) {
+            rq.remove(profile_name);
+        }
+        if let Some((_, cached)) = self.cached.get_mut(&id) {
+            cached.quality.remove(profile_name);
+        }
+    }
 }
 
 pub(crate) struct Signal {

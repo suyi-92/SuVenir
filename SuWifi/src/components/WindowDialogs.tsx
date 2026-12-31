@@ -1,5 +1,5 @@
 import {useEffect, useState} from 'react';
-import {ConfirmDialog} from '@sukit/primitives';
+import {ConfirmDialog, Notice} from '@sukit/primitives';
 import {remainingSlots} from '../domain/settings';
 import type {Controller} from '../state/controller';
 import type {WindowState} from '../state/model';
@@ -30,6 +30,41 @@ export function WindowDialogs({state, actions}: {state: WindowState; actions: Co
     confirmDisabled={state.busy || state.refreshing || state.deploying || state.inheritedDeploying || state.reconciling || state.closingWindow || Boolean(state.readTimeout)}
     onOpenChange={open => !open && actions.closeDialog()}
     onConfirm={() => actions.confirm(dialog)} />;
+  if (dialog.kind === 'forgetWifi') {
+    const nameLabel = '「' + dialog.profileName + '」'
+      + (dialog.ssid && dialog.ssid !== dialog.profileName ? '（SSID：' + dialog.ssid + '）' : '');
+    const details = [
+      '将从 Windows 系统中彻底移除 ' + nameLabel + ' 的已保存无线配置与密码。之后再次连接此热点需重新输入密码。',
+      dialog.isCurrent ? '当前正连接在此网络，忘记后无线连接将立即断开。' : '',
+      dialog.isSavedInService
+        ? '该网络原已部署在开机守护白名单中，移除后请保存守护配置以同步后台服务。'
+        : dialog.isChecked
+          ? '该网络也将一并从当前守护草稿白名单中取消勾选。'
+          : '',
+    ].filter(Boolean).join(' ');
+    return (
+      <ConfirmDialog
+        open
+        tone="danger"
+        title="忘记此无线网络？"
+        description={details}
+        confirmLabel="忘记此网络"
+        cancelLabel="取消"
+        loading={state.forgettingWifi}
+        confirmDisabled={
+          state.forgettingWifi || state.addingWifi || state.busy || state.refreshing
+          || state.deploying || state.inheritedDeploying || state.reconciling || state.closingWindow
+          || Boolean(state.readTimeout)
+        }
+        onOpenChange={open => {
+          if (!open && !state.forgettingWifi) actions.closeDialog();
+        }}
+        onConfirm={() => actions.confirm(dialog)}
+      >
+        {dialog.error && <Notice tone="danger">{dialog.error}</Notice>}
+      </ConfirmDialog>
+    );
+  }
   if (dialog.kind === 'addWifi') {
     const draft = currentDraft(state);
     const whitelistFull = Boolean(

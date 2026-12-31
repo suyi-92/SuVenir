@@ -44,6 +44,17 @@ export interface AdapterDraft {
 export type WindowDialog =
   | {kind: 'connect'; rowId: string; adapterGuid: string; name: string; ssid: string; ssidHex: string; authTag: string}
   | {kind: 'addWifi'; adapterGuid: string; network: NearbyNetwork; overwriteProfileName?: string; error?: string}
+  | {
+      kind: 'forgetWifi';
+      adapterGuid: string;
+      rowId: string;
+      profileName: string;
+      ssid: string;
+      isCurrent: boolean;
+      isChecked: boolean;
+      isSavedInService: boolean;
+      error?: string;
+    }
   | {kind: 'advanced'; settings: Settings}
   | {kind: 'apply'; request: ApplyRequest; steps: Confirmation[]; total: number}
   | {kind: 'remove'; request: RemoveRequest}
@@ -74,6 +85,7 @@ export interface WindowState {
   inTray: boolean;
   connecting: string | null;
   addingWifi: boolean;
+  forgettingWifi: boolean;
   saved: Readonly<Settings> | null;
   unverifiedApplied: Readonly<Settings> | null;
   baseline: ConfigBaseline;

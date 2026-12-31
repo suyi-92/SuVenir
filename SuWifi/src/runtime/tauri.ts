@@ -42,6 +42,7 @@ export function createTauriRuntime(): SuWifiRuntime {
     readLink: req => invoke('read_link', {req}),
     connectProfile: req => invoke('connect_profile', {req}),
     addWifiProfile: req => invoke('add_wifi_profile', {req}),
+    forgetWifiProfile: req => invoke('forget_wifi_profile', {req}),
     scanSignals: (ticket, fresh, passive) => invoke('scan_signals', {
       req: {ticket, fresh, ...(passive ? {passive: true} : {})},
     }),

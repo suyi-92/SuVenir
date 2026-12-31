@@ -48,6 +48,8 @@ interface Props {
   onToggle: () => void;
   onRefresh?: () => void;
   refreshDisabled?: boolean;
+  onForget?: () => void;
+  forgetDisabled?: boolean;
 }
 
 export function Signal({
@@ -141,6 +143,8 @@ export function ProfileRow({
   onToggle,
   onRefresh,
   refreshDisabled = false,
+  onForget,
+  forgetDisabled = false,
 }: Props) {
   const p = row.profile;
   const reason = lockReason(p);
@@ -372,6 +376,18 @@ export function ProfileRow({
       disabled: refreshDisabled,
       onSelect: onRefresh,
     });
+  }
+  if (onForget) {
+    menuItems.push(
+      {type: 'separator', id: 'sep-danger'},
+      {
+        id: 'forget-profile',
+        action: 'delete',
+        label: '忘记此网络…',
+        disabled: forgetDisabled || p.availability === 'missing',
+        onSelect: onForget,
+      },
+    );
   }
 
   return (

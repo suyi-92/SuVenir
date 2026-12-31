@@ -1,5 +1,6 @@
 import type {
-  AddProfileRequest, AddProfileResult, AppError, ApplyRequest, ConfigSnapshot, DiagnosticsRequest, LinkSnapshot,
+  AddProfileRequest, AddProfileResult, AppError, ApplyRequest, ConfigSnapshot, DiagnosticsRequest,
+  ForgetProfileRequest, ForgetProfileResult, LinkSnapshot,
   NearbyNetwork, ProfileInfo, ScanResult, SuWifiRuntime, Ticket, WindowControls,
 } from './contracts.ts';
 import {adapters, fixtureConfig, fixtureProfiles, scenarios} from './fixtures/scenarios.ts';
@@ -55,9 +56,11 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
   const scans = new Map<string, {at: number; result: ScanResult}>();
   const waits = new Map<string, () => void>();
   const history = new Map<string, string>();
-  const connectedProfiles = new Map<string, string>();
+  const connectedProfiles = new Map<string, string | null>();
   const addedProfiles = new Map<string, ProfileInfo[]>();
   const overwrittenProfiles = new Map<string, Map<string, ProfileInfo>>();
+  const forgottenProfiles = new Map<string, Set<string>>();
+  const forgottenNearby = new Map<string, Map<string, NearbyNetwork>>();
   let events = installed ? stamp(modified) + '  服务启动  读取守护配置\n' : '';
   let disposed = false;
 
@@ -77,16 +80,20 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
   }
 
   function profiles(guid: string) {
+    const removed = forgottenProfiles.get(guid);
     const replaced = overwrittenProfiles.get(guid);
-    const base = fixtureProfiles(scene, guid).map(p => replaced?.get(p.name) ? {...replaced.get(p.name)!} : p);
-    const extra = addedProfiles.get(guid) ?? [];
+    const base = fixtureProfiles(scene, guid)
+      .filter(p => !removed?.has(p.name))
+      .map(p => replaced?.get(p.name) ? {...replaced.get(p.name)!} : p);
+    const extra = (addedProfiles.get(guid) ?? []).filter(p => !removed?.has(p.name));
     return extra.length ? [...base, ...extra.map(p => ({...p}))] : base;
   }
 
   function link(guid: string, quality: number): LinkSnapshot {
-    const name = connectedProfiles.get(guid);
     const rows = profiles(guid);
-    const profile = name ? rows.find(p => p.name === name) : guid === adapters[0].adapterGuid ? rows[0] : null;
+    const profile = connectedProfiles.has(guid)
+      ? (connectedProfiles.get(guid) ? rows.find(p => p.name === connectedProfiles.get(guid)) ?? null : null)
+      : (guid === adapters[0].adapterGuid ? rows[0] ?? null : null);
     return {
       adapterGuid: guid, connected: !!profile, state: profile ? 'connected' : 'disconnected', quality: profile ? quality : null, radio: 'on',
       profileName: profile?.name ?? null, ssid: profile?.ssid ?? null,
@@ -158,7 +165,13 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
       if (scene === 'wlan-stopped') throw {kind: 'wlanStopped', message: 'WlanSvc 未运行，请检查 WLAN AutoConfig 服务后刷新。'};
       if (scene === 'no-adapter') return [];
       const listed = scene === 'offline' && enumerations++ === 0 ? adapters.slice(1) : adapters;
-      return listed.map(a => ({...a, connected: a.connected || connectedProfiles.has(a.adapterGuid)}));
+      return listed.map(a => {
+        const explicit = connectedProfiles.get(a.adapterGuid);
+        const connected = explicit !== undefined
+          ? Boolean(explicit && profiles(a.adapterGuid).some(p => p.name === explicit))
+          : a.connected;
+        return {...a, connected};
+      });
     },
     async listProfiles(ticket) {
       const rows = profiles(ticket.adapterGuid!);
@@ -251,6 +264,8 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
         metadataError: 0,
         availability: 'available',
       };
+      forgottenProfiles.get(adapterGuid)?.delete(profileName);
+      forgottenNearby.get(adapterGuid)?.delete(ssidHex);
       if (overwriteTarget) {
         const byAdapter = overwrittenProfiles.get(adapterGuid) ?? new Map<string, ProfileInfo>();
         byAdapter.set(overwriteTarget, profile);
@@ -260,7 +275,8 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
           addedProfiles.set(adapterGuid, extras.map(p => p.name === overwriteTarget ? profile : p));
         }
       } else {
-        addedProfiles.set(adapterGuid, [...(addedProfiles.get(adapterGuid) ?? []), profile]);
+        const prevExtras = (addedProfiles.get(adapterGuid) ?? []).filter(p => p.name !== profileName);
+        addedProfiles.set(adapterGuid, [...prevExtras, profile]);
       }
       const cached = scans.get(adapterGuid);
       if (cached) {
@@ -275,6 +291,67 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
         detail: overwriteTarget
           ? `已更新「${profile.name}」的无线配置。`
           : `已将「${profile.name}」加入已保存的 Wi-Fi。`,
+      };
+    },
+    async forgetWifiProfile(req: ForgetProfileRequest): Promise<ForgetProfileResult> {
+      const adapterGuid = req.ticket.adapterGuid!;
+      if (!adapters.some(a => a.adapterGuid === adapterGuid)) {
+        throw {kind: 'invalidAdapter', message: '请选择有效的无线网卡。'} satisfies AppError;
+      }
+      const profileName = req.profileName;
+      if (!profileName || !profileName.trim() || profileName.includes('\0') || profileName.length > 256) {
+        throw {kind: 'invalidProfile', field: 'profileName', message: '待忘记的无线配置名称无效。'} satisfies AppError;
+      }
+      const currentLink = link(adapterGuid, 84);
+      const existing = profiles(adapterGuid).find(p => p.name === profileName);
+      const prevQuality = scans.get(adapterGuid)?.result.quality[profileName];
+      await delay(req.ticket, 100);
+      if (currentLink.profileName === profileName) {
+        connectedProfiles.set(adapterGuid, null);
+      } else if (!connectedProfiles.has(adapterGuid) && currentLink.profileName) {
+        connectedProfiles.set(adapterGuid, currentLink.profileName);
+      }
+      const removed = forgottenProfiles.get(adapterGuid) ?? new Set<string>();
+      removed.add(profileName);
+      forgottenProfiles.set(adapterGuid, removed);
+      const extras = addedProfiles.get(adapterGuid);
+      if (extras) {
+        addedProfiles.set(adapterGuid, extras.filter(p => p.name !== profileName));
+      }
+      overwrittenProfiles.get(adapterGuid)?.delete(profileName);
+      if (existing && existing.availability === 'available' && existing.ssid && existing.ssidHex) {
+        const hex = asciiUpper(existing.ssidHex);
+        const [rawAuth = existing.auth || 'WPA2PSK', rawCipher = 'AES'] = asciiUpper(existing.authTag || '').split('/');
+        const security: NearbyNetwork['security'] = existing.open
+          ? 'open'
+          : rawAuth === 'OWE'
+            ? 'enhancedOpen'
+            : (rawAuth === 'WPAPSK' || rawAuth === 'WPA2PSK' || rawAuth === 'WPA3SAE')
+              ? 'personal'
+              : (rawAuth.includes('ENT') || existing.machineAuth || existing.userAuth)
+                ? 'enterprise'
+                : 'unsupported';
+        const byAdapter = forgottenNearby.get(adapterGuid) ?? new Map<string, NearbyNetwork>();
+        byAdapter.set(hex, {
+          ssid: existing.ssid,
+          ssidHex: hex,
+          auth: existing.open ? 'OPEN' : rawAuth,
+          cipher: existing.open ? 'NONE' : rawCipher,
+          security,
+          quality: prevQuality ?? 78,
+          connectable: existing.canConnect,
+        });
+        forgottenNearby.set(adapterGuid, byAdapter);
+      }
+      scans.delete(adapterGuid);
+      return {
+        adapterGuid,
+        profileName,
+        existed: Boolean(existing),
+        detail: existing
+          ? `已从系统忘记「${profileName}」。`
+          : `系统已无「${profileName}」无线配置，已从列表移除。`,
+        link: link(adapterGuid, 84),
       };
     },
     async scanSignals(ticket, fresh, passive) {
@@ -295,6 +372,12 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
       const quality = Object.fromEntries(savedRows
         .filter(p => p.availability === 'available' && p.name !== mismatchTarget?.name)
         .map((p, i) => [p.name, Math.min(100, levels[i % levels.length] + delta)]));
+      const nearbyPool = [
+        ...mockNearbyPool,
+        ...[...(forgottenNearby.get(guid)?.values() ?? [])].filter(
+          item => !mockNearbyPool.some(m => asciiUpper(m.ssidHex) === asciiUpper(item.ssidHex)),
+        ),
+      ];
       const nearby = [
         ...(mismatchTarget ? [{
           ssid: mismatchTarget.ssid,
@@ -305,7 +388,7 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
           quality: 97,
           connectable: true,
         }] : []),
-        ...mockNearbyPool
+        ...nearbyPool
           .filter(n => !savedHex.has(asciiUpper(n.ssidHex)) && !savedNames.has(n.ssid))
           .map(n => ({...n, quality: Math.min(100, n.quality + (delta === 2 ? -1 : delta))})),
       ];

@@ -15,7 +15,7 @@ const prompts = {
 };
 
 interface Props {
-  dialog: Exclude<WindowDialog, {kind: 'advanced' | 'diagnostics' | 'connect' | 'addWifi'}>;
+  dialog: Exclude<WindowDialog, {kind: 'advanced' | 'diagnostics' | 'connect' | 'addWifi' | 'forgetWifi'}>;
   actions: Controller;
   state: WindowState;
 }

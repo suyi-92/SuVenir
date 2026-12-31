@@ -459,6 +459,64 @@ pub async fn add_wifi_profile(
         .await
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ForgetProfileRequest {
+    ticket: Ticket,
+    profile_name: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgetProfileResult {
+    adapter_guid: String,
+    profile_name: String,
+    existed: bool,
+    detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    link: Option<LinkSnapshot>,
+}
+
+#[tauri::command]
+pub async fn forget_wifi_profile(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    req: ForgetProfileRequest,
+) -> Result<ForgetProfileResult> {
+    authorize(window.label())?;
+    let id = req.ticket.adapter()?;
+    let cache = state.scans.clone();
+    let ForgetProfileRequest {
+        ticket,
+        profile_name,
+    } = req;
+    state
+        .request(Job::ForgetProfile, ticket, move |cancel| {
+            let mut client = WlanClient::default();
+            let existed = client.delete_profile(id, &profile_name, cancel)?;
+            if let Ok(mut guard) = cache.lock() {
+                guard.forget_saved(id, &profile_name);
+            }
+            let link = client
+                .passive_link(id, cancel)
+                .ok()
+                .map(|l| LinkSnapshot::new(id.to_string(), l));
+            let detail = if existed {
+                format!("已从系统忘记「{profile_name}」。")
+            } else {
+                format!("系统已无「{profile_name}」无线配置，已从列表移除。")
+            };
+            Ok(ForgetProfileResult {
+                adapter_guid: id.to_string(),
+                profile_name,
+                existed,
+                detail,
+                link,
+            })
+        })
+        .await
+}
+
 #[tauri::command]
 pub async fn connect_profile(
     window: WebviewWindow,

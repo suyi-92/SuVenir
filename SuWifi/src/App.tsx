@@ -64,7 +64,7 @@ export function App({runtime, pendingTheme, closeAction}: {
     }).catch(() => {});
   }, [runtime, serviceSummary, linkSummary, state.closeAction, hasUnsaved]);
   const closing = state.closeIntent === 'confirm';
-  const waiting = state.busy || state.addingWifi || state.deploying || state.inheritedDeploying || state.reconciling || state.refreshing;
+  const waiting = state.busy || state.addingWifi || state.forgettingWifi || state.deploying || state.inheritedDeploying || state.reconciling || state.refreshing;
   const workspace = useRef<HTMLDivElement>(null);
   const workspaceScrollRef = useScrollArea(workspace);
   const primary = useRef<HTMLButtonElement>(null);

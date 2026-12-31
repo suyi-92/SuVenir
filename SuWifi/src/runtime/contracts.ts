@@ -134,6 +134,19 @@ export interface AddProfileResult {
   detail: string;
 }
 
+export interface ForgetProfileRequest {
+  ticket: Ticket;
+  profileName: string;
+}
+
+export interface ForgetProfileResult {
+  adapterGuid: string;
+  profileName: string;
+  existed: boolean;
+  detail: string;
+  link?: LinkSnapshot;
+}
+
 export type ScanState = 'fresh' | 'cached' | 'unconfirmedCache' | 'denied' | 'failed' | 'cooldown';
 export interface ScanResult {
   adapterGuid: string;
@@ -219,7 +232,7 @@ export interface WindowControls {
   startDragging(): Promise<void>;
   onMaximizedChanged(listener: (maximized: boolean) => void): Promise<() => void>;
 }
-export type Job = 'config' | 'adapters' | 'profiles' | 'link' | 'connect' | 'addProfile' | 'probe' | 'scan' | 'status';
+export type Job = 'config' | 'adapters' | 'profiles' | 'link' | 'connect' | 'addProfile' | 'forgetProfile' | 'probe' | 'scan' | 'status';
 export interface Ticket {
   job: Job;
   adapterGuid: string | null;
@@ -242,6 +255,7 @@ export interface SuWifiRuntime {
   readLink(ticket: Ticket): Promise<LinkSnapshot>;
   connectProfile(request: ConnectRequest): Promise<ConnectResult>;
   addWifiProfile?(request: AddProfileRequest): Promise<AddProfileResult>;
+  forgetWifiProfile?(request: ForgetProfileRequest): Promise<ForgetProfileResult>;
   scanSignals(ticket: Ticket, fresh: boolean, passive?: boolean): Promise<ScanResult>;
   probe(ticket: Ticket, policy: ProbePolicy): Promise<Health>;
   readStatus(ticket: Ticket): Promise<ServiceSnapshot>;

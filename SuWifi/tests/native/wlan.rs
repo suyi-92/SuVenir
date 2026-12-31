@@ -1064,3 +1064,116 @@ fn scan_cache_retains_recent_5g_signals_within_35s_ttl_and_clears_on_reload() {
     assert!(xml.as_str().contains("<name>CAD330B-S1 (Legacy)</name>"));
     assert!(xml.as_str().contains("<name>CAD330B-S1</name>"));
 }
+
+#[test]
+fn delete_profile_validates_names_maps_win32_codes_and_clears_scan_cache() {
+    use suwifi_core::plan::{NearbyNetwork, NearbySecurity};
+
+    #[derive(Default)]
+    struct DeleteFixture {
+        calls: Cell<u32>,
+        next_code: Cell<u32>,
+        last_name: std::cell::RefCell<String>,
+    }
+
+    unsafe extern "system" fn fake_delete(
+        h: HANDLE,
+        id: *const GUID,
+        name: *const u16,
+        _: Reserved,
+    ) -> u32 {
+        let f = unsafe { &*h.cast::<DeleteFixture>() };
+        assert_eq!(super::uuid(unsafe { *id }), ID);
+        let mut len = 0usize;
+        while unsafe { *name.add(len) } != 0 {
+            len += 1;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(name, len) };
+        *f.last_name.borrow_mut() = String::from_utf16(slice).unwrap();
+        f.calls.set(f.calls.get() + 1);
+        f.next_code.get()
+    }
+    unsafe extern "system" fn noop_close(_: HANDLE, _: Reserved) -> u32 {
+        0
+    }
+
+    let fixture = DeleteFixture::default();
+    let mut api = Api::fake();
+    api.delete_profile = fake_delete;
+    api.close = noop_close;
+    let mut client = WlanClient {
+        handle: Some(WlanHandle {
+            raw: std::ptr::from_ref(&fixture).cast_mut().cast(),
+            api,
+            invalid: Cell::new(false),
+        }),
+        ..Default::default()
+    };
+    let cancel = CancelToken::new();
+
+    for invalid in ["", "   ", "bad\0name", &"无线".repeat(129)] {
+        let err = client.delete_profile(ID, invalid, &cancel).unwrap_err();
+        assert_eq!(err.kind, "invalidProfile");
+        assert_eq!(err.field, Some("profileName"));
+    }
+    assert_eq!(fixture.calls.get(), 0);
+
+    fixture.next_code.set(0);
+    assert_eq!(client.delete_profile(ID, "Office-24G", &cancel), Ok(true));
+    assert_eq!(fixture.calls.get(), 1);
+    assert_eq!(&*fixture.last_name.borrow(), "Office-24G");
+
+    for missing_code in [2u32, 1168u32] {
+        fixture.next_code.set(missing_code);
+        assert_eq!(client.delete_profile(ID, "Gone-Net", &cancel), Ok(false));
+    }
+
+    fixture.next_code.set(5);
+    let denied = client.delete_profile(ID, "Corp-GPO", &cancel).unwrap_err();
+    assert_eq!(denied.kind, "accessDenied");
+    assert_eq!(denied.win32_code, Some(5));
+
+    let mut cache = ScanCache::default();
+    let t0 = Instant::now();
+    let gen0 = cache.generation();
+    assert!(cache.begin(ID, true, t0).is_none());
+    cache.store_for_generation_at(
+        gen0,
+        ID,
+        t0,
+        ScanResult {
+            state: ScanState::Fresh,
+            quality: HashMap::from([("Office-24G".into(), 88), ("Studio-Lab".into(), 94)]),
+            nearby: Vec::new(),
+        },
+        t0,
+    );
+    // Forgetting Office-24G clears its 35s recent_quality retention AND unthrottles immediate rescan:
+    cache.forget_saved(ID, "Office-24G");
+    let t1 = t0 + Duration::from_secs(1);
+    assert!(cache.begin(ID, true, t1).is_none());
+    let gen1 = cache.generation();
+    let post = cache.store_for_generation_at(
+        gen1,
+        ID,
+        t1,
+        ScanResult {
+            state: ScanState::Fresh,
+            quality: HashMap::from([("Studio-Lab".into(), 94)]),
+            nearby: vec![NearbyNetwork {
+                ssid: "Office-24G".into(),
+                ssid_hex: "4F66666963652D323447".into(),
+                auth: "WPA2PSK".into(),
+                cipher: "AES".into(),
+                security: NearbySecurity::Personal,
+                quality: 86,
+                connectable: true,
+            }],
+        },
+        t1,
+    );
+    assert_eq!(post.quality.get("Office-24G"), None);
+    assert_eq!(post.quality.get("Studio-Lab"), Some(&94));
+    assert_eq!(post.nearby.len(), 1);
+    assert_eq!(post.nearby[0].ssid, "Office-24G");
+}

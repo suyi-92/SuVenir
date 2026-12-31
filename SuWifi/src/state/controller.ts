@@ -109,7 +109,8 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
   let cancelDestroy: (() => void) | undefined;
 
   const USER_EDIT_ACTIONS = new Set<Parameters<typeof reducer>[1]['type']>([
-    'applied', 'advanced', 'bySignal', 'sortOrderBySignal', 'profileAdded', 'clearMissing', 'restoreMissing', 'focus', 'toggle', 'move',
+    'applied', 'advanced', 'bySignal', 'sortOrderBySignal', 'profileAdded', 'profileForgotten',
+    'clearMissing', 'restoreMissing', 'focus', 'toggle', 'move',
   ]);
 
   function dispatch(action: Parameters<typeof reducer>[1]) {
@@ -185,6 +186,7 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
         || state.reconciling
         || state.connecting
         || state.addingWifi
+        || state.forgettingWifi
         || Boolean(trayScan)
         || Boolean(pendingInterruptedScan)
         || !ready(state)
@@ -225,7 +227,7 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
       return current;
     }
     const linkReady = scheduled ? canPollLink(state) : canPollLink({...state, reconciling: false});
-    if (!linkReady || state.connecting || state.addingWifi) return;
+    if (!linkReady || state.connecting || state.addingWifi || state.forgettingWifi) return;
     const seq = ++observation;
     const current = requests.run(job, timedRead(runtime.readLink), link => {
       reset();
@@ -417,7 +419,7 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
       || (!state.externalChange && (state.dialog?.kind === 'remove' || state.dialog?.kind === 'apply' || state.dialog?.kind === 'connect'))
     );
     const preservedDialog = preserveInheritedDialog ? state.dialog : null;
-    patch({refreshing: true, listGeneration: generation, probing: false, connecting: null, addingWifi: false,
+    patch({refreshing: true, listGeneration: generation, probing: false, connecting: null, addingWifi: false, forgettingWifi: false,
       ...(preserveInheritedDialog ? {} : {dialog: null}),
       hint: hint?.tone === 'warning' && (hint.deployment || hint.transactionWarning || (fromInherited && (hint.windowError || hint.localCancel))) ? hint : null});
     const result: {
@@ -761,7 +763,7 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
     }
     if (disposed || ctx.cancelled) return;
     if (state.inheritedDeploying) recheckNativeLifecycleNow();
-    if (state.deploying || state.inheritedDeploying || state.reconciling || state.busy || state.addingWifi
+    if (state.deploying || state.inheritedDeploying || state.reconciling || state.busy || state.addingWifi || state.forgettingWifi
       || (!confirmedDirty && (state.dirty || state.dialogDirty))) {
       if (ctx.fromDeferred && !ctx.forceExit && !(state.dirty || state.dialogDirty)) {
         patch({closeIntent: 'deferred'});
@@ -893,7 +895,7 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
       }
       return true;
     }
-    const activelyDeploying = state.deploying || state.inheritedDeploying || state.reconciling || state.addingWifi;
+    const activelyDeploying = state.deploying || state.inheritedDeploying || state.reconciling || state.addingWifi || state.forgettingWifi;
     const hideToTray = !forceExit && state.closeAction === 'tray' && runtime.hideToTray;
     if (state.closeIntent === 'confirm' && !(hideToTray && cancelDestroy)) {
       cancelDestroy?.();
@@ -904,8 +906,8 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
       cancelDestroy?.();
       deferredBusyRetries = 0;
       if (state.connecting) requests.cancel('connect');
-      // F-03: never cancel an in-flight addProfile write on tray hide; let the ~20ms profile save commit into state.
-      patch({connecting: null, closeIntent: 'idle', dialog: (state.dialogDirty || state.addingWifi) ? state.dialog : null,
+      // F-03: never cancel an in-flight addProfile/forgetProfile write on tray hide; let the ~20ms profile write commit into state.
+      patch({connecting: null, closeIntent: 'idle', dialog: (state.dialogDirty || state.addingWifi || state.forgettingWifi) ? state.dialog : null,
         hint: state.hint?.windowError ? null : state.hint});
       if (activeHideSeq === 0 || activeHideSeq !== visibilitySeq) {
         const hideSeq = ++visibilitySeq;
@@ -1021,13 +1023,77 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
     else return deploy(flow);
   }
 
+  function submitForgetWifi(dialog: Extract<WindowDialog, {kind: 'forgetWifi'}>) {
+    if (!runtime.forgetWifiProfile || state.forgettingWifi || state.addingWifi || state.busy || state.deploying
+      || state.inheritedDeploying || state.reconciling || state.closingWindow || state.readTimeout) {
+      return;
+    }
+    const {adapterGuid, rowId, profileName, isCurrent, isSavedInService} = dialog;
+    if (adapterGuid !== state.selectedAdapter) {
+      patch({dialog: null});
+      return;
+    }
+    if (state.connecting === rowId) {
+      requests.cancel('connect');
+    }
+    if (isCurrent) {
+      requests.cancel('link');
+      requests.cancel('probe');
+    }
+    requests.cancel('scan');
+    patch({
+      forgettingWifi: true,
+      ...(state.connecting === rowId ? {connecting: null} : {}),
+      dialog: {...dialog, error: undefined},
+      ...(isCurrent ? {probing: false, probe: null, probeError: null} : {}),
+    });
+    return requests.run('forgetProfile', timedRead(ticket => runtime.forgetWifiProfile!({
+      ticket,
+      profileName,
+    }), 9000), result => {
+      if (result.adapterGuid !== state.selectedAdapter) return;
+      requests.cancel('scan');
+      dispatch({type: 'profileForgotten', profileName: result.profileName});
+      if (result.link) {
+        dispatch({type: 'link', link: result.link, observation: ++observation});
+      } else if (isCurrent) {
+        void poll('link');
+      }
+      const serviceNote = isSavedInService
+        ? (currentDraft(state)?.rows.some(r => r.checked)
+            ? '（该网络原在守护服务中，请点击右下角「保存并重启守护服务」同步后台配置）'
+            : '（该网络原在守护服务中，请勾选其他网络保存或停用守护服务）')
+        : '';
+      patch({
+        forgettingWifi: false,
+        dialog: null,
+        hint: {
+          tone: isSavedInService ? 'warning' : 'positive',
+          message: result.detail.replace(/。$/, '') + serviceNote + '。',
+        },
+      });
+      if (!state.inTray && state.link?.radio !== 'off') {
+        void scan(false);
+      }
+    }, error => {
+      const err = errorOf(error);
+      const current = state.dialog;
+      if (current?.kind === 'forgetWifi' && current.adapterGuid === adapterGuid && current.profileName === profileName) {
+        patch({forgettingWifi: false, dialog: {...current, error: err.message}});
+      } else {
+        patch({forgettingWifi: false, hint: {tone: 'warning', message: err.message}});
+      }
+    });
+  }
+
   function confirm(expected = state.dialog) {
     const dialog = state.dialog;
-    if (state.busy || state.refreshing || state.reconciling || state.deploying || state.inheritedDeploying || state.closingWindow || !dialog || expected !== dialog) return;
+    if (state.busy || state.forgettingWifi || state.addingWifi || state.refreshing || state.reconciling || state.deploying || state.inheritedDeploying || state.closingWindow || !dialog || expected !== dialog) return;
     if (dialog.kind === 'connect') {
       patch({dialog: null});
       return connect(dialog.rowId, dialog);
     }
+    if (dialog.kind === 'forgetWifi') return submitForgetWifi(dialog);
     if (dialog.kind === 'reload') return refresh('reload').then(() => {});
     if (dialog.kind === 'remove') return canRemove(state) ? deploy(dialog) : patch({dialog: null});
     if (dialog.kind !== 'apply') return;
@@ -1147,9 +1213,10 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
     get dialogTrigger() {return dialogTrigger;},
     get closeTrigger() {return closeTrigger;},
     get protectClose() {
-      return !disposed && (state.deploying || state.inheritedDeploying || state.reconciling || state.addingWifi || state.dirty || state.dialogDirty);
+      return !disposed && (state.deploying || state.inheritedDeploying || state.reconciling || state.addingWifi || state.forgettingWifi || state.dirty || state.dialogDirty);
     },
     get supportsTray() {return !!runtime.hideToTray;},
+    get canForgetProfiles() {return Boolean(runtime.forgetWifiProfile);},
     setCloseAction(action: CloseAction) {
       if (!state.closingWindow && action !== state.closeAction) patch({closeAction: action});
     },
@@ -1215,10 +1282,37 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
         patch({dialog: {kind: 'remove', request: {baseline: structuredClone(state.baseline)}}});
       }
     },
-    closeDialog: () => {if (!state.busy && !state.addingWifi && !state.closingWindow) patch({dialog: null});},
+    closeDialog: () => {if (!state.busy && !state.addingWifi && !state.forgettingWifi && !state.closingWindow) patch({dialog: null});},
     openAddWifi(network: NearbyNetwork, overwriteProfileName?: string) {
-      if (!ready(state) || state.dialog || state.closingWindow || state.addingWifi || !state.selectedAdapter || !runtime.addWifiProfile) return;
+      if (!ready(state) || state.dialog || state.closingWindow || state.addingWifi || state.forgettingWifi || !state.selectedAdapter || !runtime.addWifiProfile) return;
       patch({dialog: {kind: 'addWifi', adapterGuid: state.selectedAdapter, network, ...(overwriteProfileName ? {overwriteProfileName} : {})}});
+    },
+    requestForgetWifi(rowId: string) {
+      const draft = currentDraft(state);
+      const row = draft?.rows.find(r => r.rowId === rowId);
+      if (!draft || !row || !ready(state) || state.dialog || state.closingWindow || state.addingWifi || state.forgettingWifi
+        || !state.selectedAdapter || !runtime.forgetWifiProfile || row.profile.availability === 'missing') {
+        return;
+      }
+      const adapterGuid = state.selectedAdapter;
+      const isCurrent = linkMatchesProfile(state.link, row.profile);
+      const isSavedInService = Boolean(
+        state.service?.installed
+        && state.saved?.adapter === adapterGuid
+        && state.saved.profiles.some(c => c.name === row.profile.name),
+      );
+      patch({
+        dialog: {
+          kind: 'forgetWifi',
+          adapterGuid,
+          rowId,
+          profileName: row.profile.name,
+          ssid: row.profile.ssid || row.profile.name,
+          isCurrent,
+          isChecked: row.checked,
+          isSavedInService,
+        },
+      });
     },
     submitAddWifi(options: {passphrase: string; allowOpen: boolean; connectNow: boolean; whitelist: boolean}) {
       const dialog = state.dialog;

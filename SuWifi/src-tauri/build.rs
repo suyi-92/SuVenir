@@ -9,6 +9,7 @@ fn main() {
         "read_link",
         "connect_profile",
         "add_wifi_profile",
+        "forget_wifi_profile",
         "scan_signals",
         "probe_target",
         "read_status",

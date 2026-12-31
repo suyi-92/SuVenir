@@ -68,6 +68,7 @@ wlan_api! {
     profiles => WlanGetProfileList(HANDLE, *const GUID, Reserved, *mut *mut WLAN_PROFILE_INFO_LIST) -> u32,
     profile => WlanGetProfile(HANDLE, *const GUID, *const u16, Reserved, *mut *mut u16, *mut u32, *mut u32) -> u32,
     set_profile => WlanSetProfile(HANDLE, *const GUID, u32, *const u16, *const u16, i32, Reserved, *mut u32) -> u32,
+    delete_profile => WlanDeleteProfile(HANDLE, *const GUID, *const u16, Reserved) -> u32,
     networks => WlanGetAvailableNetworkList(HANDLE, *const GUID, u32, Reserved, *mut *mut WLAN_AVAILABLE_NETWORK_LIST) -> u32,
     register => WlanRegisterNotification(HANDLE, u32, i32, WLAN_NOTIFICATION_CALLBACK, Reserved, Reserved, *mut u32) -> u32,
     scan => WlanScan(HANDLE, *const GUID, *const DOT11_SSID, *const WLAN_RAW_DATA, Reserved) -> u32,

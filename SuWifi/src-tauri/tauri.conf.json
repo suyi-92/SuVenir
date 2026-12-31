@@ -1,6 +1,6 @@
 {
   "productName": "SuWifi",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "mainBinaryName": "suwifi",
   "identifier": "com.suvenir.suwifi",
   "build": {

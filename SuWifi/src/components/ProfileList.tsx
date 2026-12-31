@@ -484,7 +484,9 @@ export function ProfileList({state, actions}: {state: WindowState; actions: Cont
   const emptyTitle = state.adapterError ? '无线配置不可用' : offline ? '网卡已离线' :
     state.refreshing || (state.selectedAdapter && !state.displayedAdapter) ? '正在读取配置…' :
     !state.selectedAdapter ? '未发现无线网卡' : '没有已保存的无线配置';
-  const canAddNearby = Boolean(runtimeSupportsAdd(actions) && !disabled && !state.addingWifi && !state.connecting);
+  const canAddNearby = Boolean(runtimeSupportsAdd(actions) && !disabled && !state.addingWifi && !state.forgettingWifi && !state.connecting);
+  const canForgetSaved = Boolean(actions.canForgetProfiles && typeof actions.requestForgetWifi === 'function');
+  const forgetDisabled = disabled || state.reconciling || state.addingWifi || state.forgettingWifi || Boolean(state.readTimeout);
   const refreshDisabled = state.busy || state.deploying || state.inheritedDeploying || state.reconciling || state.closingWindow || state.refreshing;
   const gridTemplate = useMemo(() => buildGridTemplateColumns(colLayout), [colLayout]);
   const responsiveTemplates = useMemo(() => buildResponsiveGridTemplates(colLayout.order), [colLayout.order]);
@@ -627,7 +629,7 @@ export function ProfileList({state, actions}: {state: WindowState; actions: Cont
                 current={linkMatchesProfile(state.link, row.profile)}
                 number={priorityNumbers.get(row.rowId) ?? 0} active={i === active} tabStop={i === tabStop} disabled={disabled}
                 connecting={state.connecting === row.rowId}
-                connectDisabled={disabled || state.reconciling || !!state.connecting || state.addingWifi || state.link?.radio === 'off'}
+                connectDisabled={disabled || state.reconciling || !!state.connecting || state.addingWifi || state.forgettingWifi || state.link?.radio === 'off'}
                 scanReady={scanReady && !row.scanStale}
                 signalUnavailable={signalUnavailable}
                 mismatchNetwork={mismatch}
@@ -646,7 +648,9 @@ export function ProfileList({state, actions}: {state: WindowState; actions: Cont
                 onFocus={() => actions.focus(row.rowId)}
                 onToggle={() => actions.toggle(row.rowId)}
                 onRefresh={() => { void actions.refresh(); }}
-                refreshDisabled={refreshDisabled} />
+                refreshDisabled={refreshDisabled}
+                onForget={canForgetSaved ? () => actions.requestForgetWifi(row.rowId) : undefined}
+                forgetDisabled={forgetDisabled} />
             );
           })}
           {nearbyNetworks.length > 0 && (

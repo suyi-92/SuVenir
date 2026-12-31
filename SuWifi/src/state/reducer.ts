@@ -39,7 +39,7 @@ export function compareRowsBySignal(
 
 export function initialState(closeAction: CloseAction = 'tray'): WindowState {
   return {
-    closeAction, closeIntent: 'idle', inTray: false, connecting: null, addingWifi: false,
+    closeAction, closeIntent: 'idle', inTray: false, connecting: null, addingWifi: false, forgettingWifi: false,
     saved: null, unverifiedApplied: null, baseline: {kind: 'missing'}, selectedAdapter: null, displayedAdapter: null,
     drafts: new Map(), explicitlyUnchecked: new Set(), pendingOpen: new Set(),
     dirty: false, externalChange: false, readFailed: false, configCorrupted: false, busy: false, busyKind: null,
@@ -72,6 +72,7 @@ type Action =
   | {type: 'bySignal'; checked: boolean}
   | {type: 'sortOrderBySignal'}
   | {type: 'profileAdded'; profile: ProfileInfo; quality: number | null; whitelist: boolean}
+  | {type: 'profileForgotten'; profileName: string}
   | {type: 'focus' | 'toggle'; rowId: string}
   | {type: 'move'; rowId: string; index: number};
 
@@ -363,8 +364,8 @@ export function reducer(s: WindowState, action: Action): WindowState {
         linkObserved: sameActiveAdapter ? s.linkObserved : false,
         lastLinkMode: sameActiveAdapter ? s.lastLinkMode : 'none' as const,
         lastNetwork: sameActiveAdapter ? s.lastNetwork : null,
-        linkError: null, scan: keep ? s.scan : null, probing: false, connecting: null, addingWifi: false,
-        ...(s.dialog?.kind === 'addWifi' && guid !== s.selectedAdapter && {dialog: null, dialogDirty: false}),
+        linkError: null, scan: keep ? s.scan : null, probing: false, connecting: null, addingWifi: false, forgettingWifi: false,
+        ...((s.dialog?.kind === 'addWifi' || s.dialog?.kind === 'forgetWifi') && guid !== s.selectedAdapter && {dialog: null, dialogDirty: false}),
         hint: guid === s.selectedAdapter ? s.hint : null,
         ...((offline || guid !== s.selectedAdapter) && {...invalidateProbe(s), lastOfflineObservation: 0}),
         ...(guid !== s.selectedAdapter && {adapterError: null, adapterListError: false})};
@@ -638,6 +639,58 @@ export function reducer(s: WindowState, action: Action): WindowState {
       {...s, observedProfileIdentities, verifiedSignalSsids, staleSignalSsids, unverifiedSignalProfiles, explicitlyUnchecked, pendingOpen, scan: nextScan},
       merged,
       edited,
+    );
+  }
+  if (action.type === 'profileForgotten') {
+    const {profileName} = action;
+    const adapter = settings.adapter;
+    const key = signalKey(adapter, profileName);
+    const targetRowId = profileKey(adapter, profileName);
+    const observedProfileIdentities = {...s.observedProfileIdentities};
+    delete observedProfileIdentities[key];
+    const verifiedSignalSsids = {...s.verifiedSignalSsids};
+    delete verifiedSignalSsids[key];
+    const staleSignalSsids = {...s.staleSignalSsids};
+    delete staleSignalSsids[key];
+    const unverifiedSignalProfiles = {...s.unverifiedSignalProfiles};
+    delete unverifiedSignalProfiles[key];
+    const explicitlyUnchecked = new Set(s.explicitlyUnchecked);
+    explicitlyUnchecked.delete(targetRowId);
+    const pendingOpen = new Set(s.pendingOpen);
+    pendingOpen.delete(targetRowId);
+
+    const nextProfiles = draft.lastProfiles.filter(p => p.name !== profileName);
+    const hadCandidate = draft.settings.profiles.some(p => p.name === profileName);
+    const wasInSaved = Boolean(s.saved?.adapter === adapter && s.saved.profiles.some(p => p.name === profileName));
+    const nextDraftBase: AdapterDraft = {
+      ...draft,
+      order: draft.order.filter(name => name !== profileName),
+      initialOrder: wasInSaved ? draft.initialOrder : draft.initialOrder.filter(name => name !== profileName),
+      changedIdentities: new Set([...draft.changedIdentities].filter(n => n !== profileName)),
+      reservedMissing: draft.reservedMissing.filter(n => n !== profileName),
+      confirmedMissing: draft.confirmedMissing.filter(n => n !== profileName),
+      clearedMissing: draft.clearedMissing.filter(n => n !== profileName),
+      settings: {
+        ...draft.settings,
+        profiles: draft.settings.profiles.filter(p => p.name !== profileName),
+      },
+    };
+    const merged = mergeProfiles(
+      {...s, observedProfileIdentities, verifiedSignalSsids, staleSignalSsids, unverifiedSignalProfiles, explicitlyUnchecked, pendingOpen},
+      nextDraftBase,
+      nextProfiles,
+      true,
+    );
+    let nextScan = s.scan;
+    if (nextScan && nextScan.adapterGuid === adapter) {
+      const nextQuality = {...nextScan.quality};
+      delete nextQuality[profileName];
+      nextScan = {...nextScan, quality: nextQuality};
+    }
+    return update(
+      {...s, observedProfileIdentities, verifiedSignalSsids, staleSignalSsids, unverifiedSignalProfiles, explicitlyUnchecked, pendingOpen, scan: nextScan},
+      merged,
+      hadCandidate || wasInSaved,
     );
   }
   if (!ready(s)) return s;

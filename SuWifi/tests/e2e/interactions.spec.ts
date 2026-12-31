@@ -813,9 +813,43 @@ test('表头支持拖拽换列与左右缩放列宽并持久化，右侧手动�
   await expect(ctxMenu).toContainText('移出守护白名单');
   await expect(ctxMenu).toContainText('置顶守护优先级');
   await expect(ctxMenu).toContainText('复制网络名称');
+  await expect(ctxMenu).toContainText('忘记此网络…');
   await ctxMenu.getByRole('menuitem', {name: '移出守护白名单'}).click();
   await expect(ctxMenu).toHaveCount(0);
   await expect(box(page, 'Studio-Lab')).not.toBeChecked();
+
+  // 右键「忘记此网络…」打开危险确认框，确认后从已保存列表移除并转入附近网络，且工具栏/表头/侧栏几何零位移：
+  const readAnchorRects = () => page.evaluate(() => {
+    const snap = (sel: string) => {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return {x: Math.round(r.x * 100) / 100, y: Math.round(r.y * 100) / 100, w: Math.round(r.width * 100) / 100};
+    };
+    return {
+      toolbarHeading: snap('.profiles .list-heading'),
+      resetColsBtn: snap('.profiles .reset-columns-btn'),
+      signalHeader: snap('.profile-columns [data-col-id="signal"] .col-label-text'),
+      linkCard: snap('.observations > *:nth-child(1)'),
+      probeCard: snap('.observations > *:nth-child(2)'),
+    };
+  });
+  const beforeForgetRects = await readAnchorRects();
+  const archiveRow = page.locator('.profile-row').filter({hasText: 'Archive-2.4G'});
+  await expect(archiveRow).toBeVisible();
+  await archiveRow.click({button: 'right'});
+  await expect(ctxMenu).toBeVisible();
+  const forgetItem = ctxMenu.getByRole('menuitem', {name: '忘记此网络…'});
+  await expect(forgetItem).toHaveAttribute('data-tone', 'danger');
+  await forgetItem.click();
+  const forgetDialog = page.getByRole('alertdialog', {name: '忘记此无线网络？'});
+  await expect(forgetDialog).toBeVisible();
+  await forgetDialog.getByRole('button', {name: '忘记此网络'}).click();
+  await expect(forgetDialog).toHaveCount(0);
+  await expect(page.locator('.profile-row').filter({hasText: 'Archive-2.4G'})).toHaveCount(0);
+  await expect(page.locator('.nearby-row').filter({hasText: 'Archive-2.4G'})).toBeVisible();
+  const afterForgetRects = await readAnchorRects();
+  expect(afterForgetRects).toEqual(beforeForgetRects);
 
   const nearbyRow = page.locator('.nearby-row').filter({hasText: 'Nearby-5G-Pro'});
   await nearbyRow.click({button: 'right'});

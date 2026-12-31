@@ -22,6 +22,7 @@ test('全部桌面 IPC 方法使用固定命令和 req 包装', async t => {
   const diagnostics = {source: 'previousEvents'} as const;
   const connect = {ticket: ticket('connect'), profileName: 'Lab', ssidHex: '4C6162', authTag: 'OPEN/NONE', allowOpen: true};
   const addWifi = {ticket: ticket('addProfile'), ssidHex: '4C616232', auth: 'WPA2PSK', cipher: 'AES', passphrase: 'password123', allowOpen: false, autoConnect: true};
+  const forgetWifi = {ticket: ticket('forgetProfile'), profileName: 'Lab2'};
   await rt.readConfig();
   await rt.readConfig(ticket('config'));
   await rt.listAdapters(ticket('adapters'));
@@ -29,6 +30,7 @@ test('全部桌面 IPC 方法使用固定命令和 req 包装', async t => {
   await rt.readLink(ticket('link'));
   await rt.connectProfile(connect);
   await rt.addWifiProfile!(addWifi);
+  await rt.forgetWifiProfile!(forgetWifi);
   await rt.scanSignals(ticket('scan'), true);
   await rt.probe(ticket('probe'), {...policy, targets: []});
   await rt.readStatus(ticket('status'));
@@ -49,7 +51,7 @@ test('全部桌面 IPC 方法使用固定命令和 req 包装', async t => {
   assert.deepEqual(calls, [
     ['read_config', {}], ['read_config', {req: ticket('config')}], ['list_adapters', {req: ticket('adapters')}],
     ['list_profiles', {req: ticket('profiles')}], ['read_link', {req: ticket('link')}],
-    ['connect_profile', {req: connect}], ['add_wifi_profile', {req: addWifi}],
+    ['connect_profile', {req: connect}], ['add_wifi_profile', {req: addWifi}], ['forget_wifi_profile', {req: forgetWifi}],
     ['scan_signals', {req: {ticket: ticket('scan'), fresh: true}}],
     ['probe_target', {req: {ticket: ticket('probe'), policy}}],
     ['read_status', {req: ticket('status')}], ['read_diagnostics', {req: diagnostics}],
@@ -3365,4 +3367,63 @@ test('listen 成功后删除全局函数时，原生退出与关闭偏好 Custom
   cleanup();
   (win.dispatchEvent as (e: Event) => boolean)(new CustomEvent('suwifi://native-exit-fallback', {detail: 502}));
   assert.deepEqual(events, ['exit', 'action:exit']);
+});
+
+test('忘记无线网络支持组策略拒绝内联报错、断开当前关联并同步守护白名单变更状态', async () => {
+  const {createController} = await import('../src/state/controller.ts');
+  const {createMockRuntime} = await import('../src/runtime/mock.ts');
+  const {currentDraft} = await import('../src/state/selectors.ts');
+  const {profileKey} = await import('../src/state/model.ts');
+
+  let latest = null as unknown as ReturnType<typeof import('../src/state/reducer.ts').initialState>;
+  const baseRt = createMockRuntime('installed');
+  let denyNext = true;
+  const rt: import('../src/runtime/contracts.ts').SuWifiRuntime = {
+    ...baseRt,
+    async forgetWifiProfile(req) {
+      if (denyNext) {
+        denyNext = false;
+        throw {
+          kind: 'accessDenied',
+          win32Code: 5,
+          message: '系统拒绝删除此无线配置（可能由组策略下发，或需管理员权限移除所有用户配置）。',
+        };
+      }
+      return baseRt.forgetWifiProfile!(req);
+    },
+  };
+  const ctl = createController(rt, s => { latest = s; });
+  await ctl.start();
+  await new Promise(r => setTimeout(r, 40));
+
+  const guid = latest.selectedAdapter!;
+  const connectedName = latest.link?.profileName!;
+  assert.ok(connectedName);
+  const rowId = profileKey(guid, connectedName);
+  ctl.requestForgetWifi(rowId);
+  assert.equal(latest.dialog?.kind, 'forgetWifi');
+  if (latest.dialog?.kind === 'forgetWifi') {
+    assert.equal(latest.dialog.isCurrent, true);
+    assert.equal(latest.dialog.isSavedInService, true);
+  }
+
+  // First attempt denied by GPO -> dialog remains open with inline error, row still preserved:
+  await ctl.confirm();
+  assert.equal(latest.forgettingWifi, false);
+  assert.equal(latest.dialog?.kind, 'forgetWifi');
+  if (latest.dialog?.kind === 'forgetWifi') {
+    assert.ok(latest.dialog.error?.includes('系统拒绝删除'));
+  }
+  assert.ok(currentDraft(latest)?.rows.some(r => r.profile.name === connectedName));
+
+  // Second attempt succeeds -> row removed from saved list, link disconnected, dirty=true for deployed service sync:
+  await ctl.confirm();
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(latest.dialog, null);
+  assert.equal(latest.forgettingWifi, false);
+  assert.equal(currentDraft(latest)?.rows.some(r => r.profile.name === connectedName), false);
+  assert.equal(latest.link?.connected, false);
+  assert.equal(latest.dirty, true);
+  assert.ok(latest.scan?.nearby?.some(n => n.ssid === connectedName));
+  ctl.dispose();
 });
