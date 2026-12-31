@@ -21,7 +21,7 @@ test.afterEach(({page}) => {expect(problems.get(page)).toEqual([]);});
 async function open(page: Page, scene = 'default') {
   await page.goto(scene === 'default' ? '/' : '/?fixture=' + scene);
   await expect(page.getByRole('heading', {name: 'WLAN 守护'})).toBeVisible();
-  await expect(page.locator('.service-fact')).toHaveCount(4);
+  await expect(page.locator('.service-status-pill')).toHaveCount(1);
 }
 const button = (page: Page, name: string) => page.getByRole('button', {name, exact: true});
 const box = (page: Page, name: string) => page.getByRole('checkbox', {name, exact: true});

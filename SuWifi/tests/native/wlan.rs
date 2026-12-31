@@ -945,3 +945,122 @@ fn profile_xml_connection_modes_wpa3_ascii_and_realtek_connection_quality_fallba
     assert_eq!(link.state, Connected);
     assert_eq!(link.quality, Some(96));
 }
+
+#[test]
+fn scan_cache_retains_recent_5g_signals_within_35s_ttl_and_clears_on_reload() {
+    use super::profiles::build_named_profile_xml;
+    use suwifi_core::plan::{NearbyNetwork, NearbySecurity};
+
+    let mut cache = ScanCache::default();
+    let t0 = Instant::now();
+    let gen = cache.generation();
+    assert!(cache.begin(ID, true, t0).is_none());
+
+    let nearby_a = NearbyNetwork {
+        ssid: "CAD330B-S1".into(),
+        ssid_hex: "434144333330422D5331".into(),
+        auth: "WPA2PSK".into(),
+        cipher: "AES".into(),
+        security: NearbySecurity::Personal,
+        quality: 100,
+        connectable: true,
+    };
+    let s1 = cache.store_for_generation_at(
+        gen,
+        ID,
+        t0,
+        ScanResult {
+            state: ScanState::Fresh,
+            quality: HashMap::from([("CAD330B-C".into(), 100)]),
+            nearby: vec![nearby_a],
+        },
+        t0,
+    );
+    assert_eq!(s1.quality.get("CAD330B-C"), Some(&100));
+    assert_eq!(s1.nearby.len(), 1);
+
+    // 12s later: partial off-channel sweep sees CAD330B-T (62%) and CAD330B-S1_5G (92%) but misses CAD330B-C and CAD330B-S1:
+    let t1 = t0 + Duration::from_secs(12);
+    assert!(cache.begin(ID, true, t1).is_none());
+    let s2 = cache.store_for_generation_at(
+        gen,
+        ID,
+        t1,
+        ScanResult {
+            state: ScanState::Fresh,
+            quality: HashMap::from([("CAD330B-T".into(), 62), ("CAD330B-S1_5G".into(), 92)]),
+            nearby: Vec::new(),
+        },
+        t1,
+    );
+    assert_eq!(s2.quality.get("CAD330B-C"), Some(&100));
+    assert_eq!(s2.quality.get("CAD330B-T"), Some(&62));
+    assert_eq!(s2.quality.get("CAD330B-S1_5G"), Some(&92));
+    assert_eq!(s2.nearby.len(), 1);
+    assert_eq!(s2.nearby[0].ssid, "CAD330B-S1");
+
+    // 15s later: user updates CAD330B-S1 in Windows WLAN flyout so CAD330B-S1 binds into quality -> immediately evicted from nearby:
+    let t_bound = t0 + Duration::from_secs(15);
+    let s_bound = cache.store_passive_for_generation_at(
+        gen,
+        ID,
+        ScanResult {
+            state: ScanState::Cached,
+            quality: HashMap::from([("CAD330B-S1".into(), 100)]),
+            nearby: Vec::new(),
+        },
+        t_bound,
+    );
+    assert_eq!(s_bound.quality.get("CAD330B-S1"), Some(&100));
+    assert!(s_bound.nearby.is_empty());
+
+    // 50s after t0 (38s after t1): CAD330B-C (age 50s > 35s) and CAD330B-T (age 38s > 35s) both expire cleanly:
+    let t2 = t0 + Duration::from_secs(50);
+    let s3 = cache.store_passive_for_generation_at(
+        gen,
+        ID,
+        ScanResult {
+            state: ScanState::Cached,
+            quality: HashMap::from([("CAD330BS2".into(), 96)]),
+            nearby: Vec::new(),
+        },
+        t2,
+    );
+    assert_eq!(s3.quality.get("CAD330B-C"), None);
+    assert_eq!(s3.quality.get("CAD330B-T"), None);
+    assert_eq!(s3.quality.get("CAD330BS2"), Some(&96));
+    assert!(s3.nearby.is_empty());
+
+    // Reload wipes recent memory immediately:
+    cache.invalidate_for_reload();
+    let post = cache.store_passive_for_generation_at(
+        cache.generation(),
+        ID,
+        ScanResult {
+            state: ScanState::Cached,
+            quality: HashMap::new(),
+            nearby: Vec::new(),
+        },
+        t2 + Duration::from_secs(1),
+    );
+    assert!(post.quality.is_empty());
+
+    // Overwrite XML preserves distinct profile_name vs ssid_name:
+    let spec = super::profiles::NewWifiProfile {
+        ssid_hex: "434144333330422D5331".into(),
+        auth: "WPA2PSK".into(),
+        cipher: "AES".into(),
+        allow_open: false,
+        auto_connect: true,
+        overwrite_profile_name: Some("CAD330B-S1 (Legacy)".into()),
+    };
+    let xml = build_named_profile_xml(
+        "CAD330B-S1 (Legacy)",
+        "CAD330B-S1",
+        &spec,
+        "UpdatedPass2026!",
+    )
+    .unwrap();
+    assert!(xml.as_str().contains("<name>CAD330B-S1 (Legacy)</name>"));
+    assert!(xml.as_str().contains("<name>CAD330B-S1</name>"));
+}

@@ -18,17 +18,19 @@ export function AdapterPicker({state, actions}: {state: WindowState; actions: Co
   }, [state.refreshing, state.reconciling]);
   const locked = state.busy || state.deploying || state.inheritedDeploying || state.reconciling || state.closingWindow;
   return (
-    <section className="adapter-picker">
-      <h2><Radio size={18} />无线网卡</h2>
-      <Select aria-label="无线网卡" value={state.selectedAdapter ?? ''} onValueChange={actions.selectAdapter}
+    <div className="adapter-picker" role="group" aria-label="无线网卡选择">
+      <span className="adapter-label"><Radio size={15} />网卡</span>
+      <Select aria-label="无线网卡" size="sm" value={state.selectedAdapter ?? ''} onValueChange={actions.selectAdapter}
         disabled={!state.adapters.length || locked || state.refreshing}
         placeholder={state.refreshing ? '正在读取网卡' : '无可用网卡'}
         options={state.adapters.map(a => ({
-          value: a.adapterGuid, label: formatAdapterName(a) + ' · ' + (a.offline ? '离线' :
+          value: a.adapterGuid,
+          label: formatAdapterName(a) + ' · ' + (a.offline ? '离线' :
             a.adapterGuid === state.displayedAdapter && (state.link || state.linkError) ?
               linkLabel(state.link, state.linkError) : a.connected ? '已连接' : '未连接'),
+          description: state.adapters.length === 1 ? '当前系统仅检测到这一张无线网卡' : undefined,
         }))} />
-      <Button className="adapter-refresh" icon={<RefreshCw size={15} />} loading={state.refreshing || state.reconciling}
+      <Button className="adapter-refresh" size="sm" icon={<RefreshCw size={14} />} loading={state.refreshing || state.reconciling}
         disabled={locked}
         onClick={event => {
           const trigger = event.currentTarget;
@@ -39,6 +41,6 @@ export function AdapterPicker({state, actions}: {state: WindowState; actions: Co
       </Button>
       <ProbeButton state={state} onProbe={actions.probe} />
       <ProbeSummary state={state} />
-    </section>
+    </div>
   );
 }

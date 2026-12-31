@@ -18,6 +18,7 @@ pub struct NewWifiProfile {
     pub cipher: String,
     pub allow_open: bool,
     pub auto_connect: bool,
+    pub overwrite_profile_name: Option<String>,
 }
 
 pub struct AddedWifiProfile {
@@ -75,6 +76,7 @@ fn decode_ssid_name(hex: &str) -> Result<String, CoreError> {
     Ok(name)
 }
 
+#[cfg(test)]
 pub(crate) fn build_profile_xml(
     name: &str,
     ssid_hex: &str,
@@ -84,6 +86,28 @@ pub(crate) fn build_profile_xml(
     auto_connect: bool,
     secret: &str,
 ) -> Result<SecretText, CoreError> {
+    let spec = NewWifiProfile {
+        ssid_hex: ssid_hex.into(),
+        auth: auth.into(),
+        cipher: cipher.into(),
+        allow_open,
+        auto_connect,
+        overwrite_profile_name: None,
+    };
+    build_named_profile_xml(name, name, &spec, secret)
+}
+
+pub(crate) fn build_named_profile_xml(
+    profile_name: &str,
+    ssid_name: &str,
+    spec: &NewWifiProfile,
+    secret: &str,
+) -> Result<SecretText, CoreError> {
+    let ssid_hex = spec.ssid_hex.as_str();
+    let auth = spec.auth.as_str();
+    let cipher = spec.cipher.as_str();
+    let allow_open = spec.allow_open;
+    let auto_connect = spec.auto_connect;
     let (xml_auth, xml_enc, key_type): (&str, &str, Option<&str>) = match (auth, cipher) {
         ("OPEN", "NONE") => {
             if !allow_open {
@@ -157,13 +181,15 @@ pub(crate) fn build_profile_xml(
         "manual"
     };
 
-    let mut xml = SecretText::with_capacity(640 + name.len() * 12 + secret.len() * 6);
+    let mut xml = SecretText::with_capacity(
+        640 + profile_name.len() * 6 + ssid_name.len() * 6 + secret.len() * 6,
+    );
     xml.push_str("<?xml version=\"1.0\"?>\n<WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\">\n  <name>");
-    xml.push_xml_escaped(name);
+    xml.push_xml_escaped(profile_name);
     xml.push_str("</name>\n  <SSIDConfig>\n    <SSID>\n      <hex>");
     xml.push_str(ssid_hex);
     xml.push_str("</hex>\n      <name>");
-    xml.push_xml_escaped(name);
+    xml.push_xml_escaped(ssid_name);
     xml.push_str("</name>\n    </SSID>\n  </SSIDConfig>\n  <connectionType>ESS</connectionType>\n  <connectionMode>");
     xml.push_str(conn_mode);
     xml.push_str("</connectionMode>\n  <MSM>\n    <security>\n      <authEncryption>\n        <authentication>");
@@ -219,31 +245,72 @@ impl WlanClient {
         let ssid_hex = normalize(Some(&spec.ssid_hex));
         let auth = normalize(Some(&spec.auth));
         let cipher = normalize(Some(&spec.cipher));
-        let name = decode_ssid_name(&ssid_hex)?;
-        let xml = build_profile_xml(
-            &name,
-            &ssid_hex,
-            &auth,
-            &cipher,
-            spec.allow_open,
-            spec.auto_connect,
-            secret.as_str(),
-        )?;
+        let ssid_name = decode_ssid_name(&ssid_hex)?;
+        let overwrite_target = match spec.overwrite_profile_name.as_deref() {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty()
+                    || trimmed.contains('\0')
+                    || trimmed.encode_utf16().count() > 256
+                {
+                    return Err(
+                        CoreError::new("invalidProfile", "待更新的无线配置名称无效。")
+                            .field("overwriteProfileName"),
+                    );
+                }
+                Some(trimmed.to_owned())
+            }
+            None => None,
+        };
+        let profile_name = overwrite_target
+            .as_deref()
+            .unwrap_or(ssid_name.as_str())
+            .to_owned();
+        let normalized_spec = NewWifiProfile {
+            ssid_hex: ssid_hex.clone(),
+            auth,
+            cipher,
+            allow_open: spec.allow_open,
+            auto_connect: spec.auto_connect,
+            overwrite_profile_name: overwrite_target.clone(),
+        };
+        let xml =
+            build_named_profile_xml(&profile_name, &ssid_name, &normalized_spec, secret.as_str())?;
         drop(secret);
         let xml_wide = SensitiveWide::from_str(xml.as_str());
         drop(xml);
 
         let existing = self
-            .with(cancel, |handle| handle.profiles(id, Some(&name), cancel))
+            .with(cancel, |handle| {
+                handle.profiles(id, Some(&profile_name), cancel)
+            })
             .map_err(native_error)?;
-        if !existing.is_empty() {
+        let is_overwrite = overwrite_target.is_some();
+        let mut prefer_user_scope = false;
+        if is_overwrite {
+            let Some(current) = existing.first() else {
+                return Err(CoreError::new(
+                    "invalidProfile",
+                    "找不到待更新的已保存无线配置，请刷新后重试。",
+                ));
+            };
+            if !current.ssid_hex.is_empty() && !current.ssid_hex.eq_ignore_ascii_case(&ssid_hex) {
+                return Err(CoreError::new(
+                    "identityChanged",
+                    "同名配置的 SSID 已变化，请刷新列表后重新确认。",
+                ));
+            }
+            prefer_user_scope = current.user_only;
+        } else if !existing.is_empty() {
             return Err(CoreError::new(
                 "alreadyExists",
                 "该网络已在已保存的 Wi-Fi 列表中，请直接在上方连接。",
             ));
         }
 
-        let mut user_only = false;
+        let overwrite_flag = i32::from(is_overwrite);
+        let initial_flags = if prefer_user_scope { 2u32 } else { 0u32 };
+        let mut user_only = prefer_user_scope;
         let set_code = self
             .with(cancel, |handle| {
                 let raw_id = guid(id);
@@ -252,10 +319,10 @@ impl WlanClient {
                     (handle.api.set_profile)(
                         handle.raw,
                         &raw_id,
-                        0,
+                        initial_flags,
                         xml_wide.as_ptr(),
                         null(),
-                        0,
+                        overwrite_flag,
                         null(),
                         &mut reason,
                     )
@@ -263,7 +330,7 @@ impl WlanClient {
                 if classify(code) == NativeError::InvalidHandle {
                     return Err(code);
                 }
-                if code == 5 {
+                if code == 5 && initial_flags == 0 {
                     reason = 0;
                     let fallback = unsafe {
                         (handle.api.set_profile)(
@@ -272,7 +339,7 @@ impl WlanClient {
                             2,
                             xml_wide.as_ptr(),
                             null(),
-                            0,
+                            overwrite_flag,
                             null(),
                             &mut reason,
                         )
@@ -309,7 +376,9 @@ impl WlanClient {
         }
 
         let created = self
-            .with(cancel, |handle| handle.profiles(id, Some(&name), cancel))
+            .with(cancel, |handle| {
+                handle.profiles(id, Some(&profile_name), cancel)
+            })
             .map_err(native_error)?
             .pop()
             .ok_or_else(|| {

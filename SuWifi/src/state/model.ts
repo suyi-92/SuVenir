@@ -43,7 +43,7 @@ export interface AdapterDraft {
 
 export type WindowDialog =
   | {kind: 'connect'; rowId: string; adapterGuid: string; name: string; ssid: string; ssidHex: string; authTag: string}
-  | {kind: 'addWifi'; adapterGuid: string; network: NearbyNetwork; error?: string}
+  | {kind: 'addWifi'; adapterGuid: string; network: NearbyNetwork; overwriteProfileName?: string; error?: string}
   | {kind: 'advanced'; settings: Settings}
   | {kind: 'apply'; request: ApplyRequest; steps: Confirmation[]; total: number}
   | {kind: 'remove'; request: RemoveRequest}

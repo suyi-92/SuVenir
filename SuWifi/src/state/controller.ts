@@ -129,7 +129,9 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
     const interrupt = cancelDestroy && ((!state.busy && next.busy) || (!state.dialogDirty && next.dialogDirty) ||
       (next.dirty && (!state.dirty || currentDraft(next)?.settings !== currentDraft(state)?.settings)));
     if (!state.dialog && !state.busy && (next.dialog || next.busy) && typeof document !== 'undefined') {
-      dialogTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      dialogTrigger = typeof HTMLElement !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     }
     state = next;
     if (interrupt) {
@@ -173,7 +175,35 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
     patch({service, serviceError: !service, hint});
   }
 
-  async function poll(job: 'status' | 'link', scheduled = false) {
+  async function poll(job: 'status' | 'link' | 'passiveScan' | 'periodicScan', scheduled = false) {
+    if (job === 'passiveScan' || job === 'periodicScan') {
+      if (
+        disposed
+        || state.inTray
+        || state.busy
+        || state.refreshing
+        || state.reconciling
+        || state.connecting
+        || state.addingWifi
+        || Boolean(trayScan)
+        || Boolean(pendingInterruptedScan)
+        || !ready(state)
+        || state.link?.radio === 'off'
+        || requests.running('scan')
+      ) {
+        return;
+      }
+      const draft = currentDraft(state);
+      if (!draft) return;
+      const cooldownActive = Boolean(cooldown && cooldown.guid === state.selectedAdapter && clock.now() < cooldown.until);
+      const needsFresh = !draft.hasScanned || draft.scanInvalidated;
+      const isPassive = job === 'passiveScan' && (!needsFresh || cooldownActive);
+      const seq = ++observation;
+      return requests.run('scan', timedRead(t => runtime.scanSignals(t, !isPassive, isPassive)), result => {
+        if (result.adapterGuid !== state.selectedAdapter) return;
+        dispatch({type: 'scan', scan: result, observation: seq});
+      }, () => {});
+    }
     const retry = backoff[job];
     if (disposed || state.busy) return;
     if (requests.running(job)) return job === 'status' ? statusRun : linkRun;
@@ -1186,15 +1216,15 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
       }
     },
     closeDialog: () => {if (!state.busy && !state.addingWifi && !state.closingWindow) patch({dialog: null});},
-    openAddWifi(network: NearbyNetwork) {
+    openAddWifi(network: NearbyNetwork, overwriteProfileName?: string) {
       if (!ready(state) || state.dialog || state.closingWindow || state.addingWifi || !state.selectedAdapter || !runtime.addWifiProfile) return;
-      patch({dialog: {kind: 'addWifi', adapterGuid: state.selectedAdapter, network}});
+      patch({dialog: {kind: 'addWifi', adapterGuid: state.selectedAdapter, network, ...(overwriteProfileName ? {overwriteProfileName} : {})}});
     },
     submitAddWifi(options: {passphrase: string; allowOpen: boolean; connectNow: boolean; whitelist: boolean}) {
       const dialog = state.dialog;
       if (dialog?.kind !== 'addWifi' || !runtime.addWifiProfile || state.addingWifi || state.busy || state.deploying
         || state.inheritedDeploying || state.reconciling || state.closingWindow || state.readTimeout) return;
-      const {adapterGuid, network} = dialog;
+      const {adapterGuid, network, overwriteProfileName} = dialog;
       if (adapterGuid !== state.selectedAdapter) {
         patch({dialog: null});
         return;
@@ -1216,6 +1246,7 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
         passphrase: options.passphrase,
         allowOpen: options.allowOpen,
         autoConnect: options.connectNow && network.security !== 'open',
+        ...(overwriteProfileName ? {overwriteProfileName} : {}),
       }), 9000), result => {
         if (result.adapterGuid !== state.selectedAdapter) return;
         // F-08: cancel any pre-save in-flight scan so its stale payload cannot overwrite the promoted signal.

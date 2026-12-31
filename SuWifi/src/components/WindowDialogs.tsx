@@ -38,6 +38,7 @@ export function WindowDialogs({state, actions}: {state: WindowState; actions: Co
     return (
       <AddWifiDialog
         network={dialog.network}
+        overwriteProfileName={dialog.overwriteProfileName}
         error={dialog.error}
         busy={state.addingWifi || state.busy || state.deploying || state.inheritedDeploying || state.reconciling || state.closingWindow}
         radioOff={state.link?.radio === 'off'}

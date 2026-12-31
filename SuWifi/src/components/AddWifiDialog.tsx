@@ -28,6 +28,7 @@ function validateSecret(network: NearbyNetwork, secret: string): string | null {
 
 export function AddWifiDialog({
   network,
+  overwriteProfileName,
   error,
   busy,
   radioOff,
@@ -36,6 +37,7 @@ export function AddWifiDialog({
   actions,
 }: {
   network: NearbyNetwork;
+  overwriteProfileName?: string;
   error?: string;
   busy: boolean;
   radioOff: boolean;
@@ -43,6 +45,7 @@ export function AddWifiDialog({
   readTimeout?: string;
   actions: Controller;
 }) {
+  const isUpdate = Boolean(overwriteProfileName);
   const needsPassword = network.security === 'personal';
   const isOpen = network.security === 'open';
   const [passphrase, setPassphrase] = useState('');
@@ -86,8 +89,10 @@ export function AddWifiDialog({
     <Dialog
       open
       className="add-wifi-dialog"
-      title="添加附近无线网络"
-      description="将周围搜到的未保存热点写入 Windows 系统无线配置，并纳入上方已保存列表管理。"
+      title={isUpdate ? '更新无线网络配置' : '添加附近无线网络'}
+      description={isUpdate
+        ? `现场热点「${network.ssid}」加密方式已变更，重新输入无线密码即可覆盖更新原有配置「${overwriteProfileName}」。`
+        : '将周围搜到的未保存热点写入 Windows 系统无线配置，并纳入上方已保存列表管理。'}
       dismissOnOutsidePointer={!busy && !(needsPassword && passphrase.length > 0)}
       onOpenChange={open => {
         if (!open && !busy) actions.closeDialog();
@@ -103,7 +108,7 @@ export function AddWifiDialog({
               loading={busy && pendingMode === 'save'}
               onClick={() => submit(false)}
             >
-              仅保存到列表
+              {isUpdate ? '仅更新配置' : '仅保存到列表'}
             </Button>
             <Button
               variant="primary"
@@ -111,7 +116,7 @@ export function AddWifiDialog({
               loading={busy && pendingMode === 'connect'}
               onClick={() => submit(true)}
             >
-              {isOpen ? '确认风险并连接' : '保存并立即连接'}
+              {isOpen ? '确认风险并连接' : isUpdate ? '更新并立即连接' : '保存并立即连接'}
             </Button>
           </div>
         </div>
@@ -126,7 +131,7 @@ export function AddWifiDialog({
             <div>
               <div className="add-wifi-ssid">
                 <strong>{network.ssid}</strong>
-                <Badge tone={isOpen ? 'warning' : 'neutral'}>未保存</Badge>
+                <Badge tone={isUpdate || isOpen ? 'warning' : 'neutral'}>{isUpdate ? '加密已变更' : '未保存'}</Badge>
               </div>
               <span className="add-wifi-meta">{nearbyAuthLabel(network)}</span>
             </div>

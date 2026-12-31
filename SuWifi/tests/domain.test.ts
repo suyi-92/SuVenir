@@ -352,3 +352,52 @@ test('四层服务事实分离，旧日志只匹配状态列', () => {
   assert.equal(serviceStatus(scm, settings(), stamp + '未通过检测  x', 0).target, 'unreachable');
   assert.equal(serviceStatus(scm, {...v.settings, targets: [tcp]}, online, 0).targetScope, 'Lan');
 });
+
+test('表格列顺序与列宽校验钳制、模板生成与默认态检测', async () => {
+  const {
+    buildGridTemplateColumns,
+    clampColumnWidth,
+    defaultColumnLayout,
+    isDefaultColumnLayout,
+    normalizeColumnLayout,
+  } = await import('../src/domain/tableColumns.ts');
+  const def = defaultColumnLayout();
+  assert.equal(isDefaultColumnLayout(def), true);
+  assert.equal(buildGridTemplateColumns(def), '80px minmax(150px, 1fr) 120px 88px 148px');
+  assert.equal(clampColumnWidth('guard', 10), 68);
+  assert.equal(clampColumnWidth('guard', 999), 168);
+
+  // Invalid / partial orders fall back to full 5-column permutation safely:
+  const damaged = normalizeColumnLayout({order: ['signal', 'signal', 'unknown'], widths: {guard: 96, signal: 'bad'}});
+  assert.deepEqual(damaged.order, ['guard', 'name', 'auth', 'signal', 'actions']);
+  assert.deepEqual(damaged.widths, {guard: 96});
+  assert.equal(isDefaultColumnLayout(damaged), false);
+
+  // Reordered columns with explicit name width keep rightmost column flexible until rightmost is also locked:
+  const reordered = normalizeColumnLayout({
+    order: ['guard', 'signal', 'name', 'auth', 'actions'],
+    widths: {name: 310, signal: 104},
+  });
+  assert.deepEqual(reordered.order, ['guard', 'signal', 'name', 'auth', 'actions']);
+  assert.equal(buildGridTemplateColumns(reordered), '80px 104px 310px 120px minmax(148px, 1fr)');
+  const lockedLast = normalizeColumnLayout({
+    order: ['guard', 'signal', 'name', 'auth', 'actions'],
+    widths: {name: 310, signal: 104, actions: 160},
+  });
+  assert.equal(buildGridTemplateColumns(lockedLast), '80px 104px 310px 120px 160px');
+
+  // LinkSummary primary address ranking prefers routable IPv4 > routable IPv6 > APIPA/fe80::/10 link-local:
+  const {pickPrimaryAddress} = await import('../src/domain/status.ts');
+  assert.deepEqual(
+    pickPrimaryAddress(['fe80::1%27', '169.254.10.5', '240c:c983:5:3c0::1013']),
+    {primary: '240c:c983:5:3c0::1013', extra: ['fe80::1%27', '169.254.10.5']},
+  );
+  assert.deepEqual(
+    pickPrimaryAddress(['fe80::1%27', '240c:c983:5:3c0::1013', '192.168.1.106']),
+    {primary: '192.168.1.106', extra: ['fe80::1%27', '240c:c983:5:3c0::1013']},
+  );
+  assert.deepEqual(
+    pickPrimaryAddress(['febf::2', '169.254.1.2']),
+    {primary: '169.254.1.2', extra: ['febf::2']},
+  );
+});

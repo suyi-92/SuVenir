@@ -416,8 +416,8 @@ test('干净窗口直接关闭由控制器接管，失败后仍可正常重试',
   assert.equal(w.clock.callbacks.size, 0);
 });
 
-test('全部 20 个场景通过同一控制器初始化与刷新', async () => {
-  assert.equal(new Set(scenarios).size, 20);
+test('全部 21 个场景通过同一控制器初始化与刷新', async () => {
+  assert.equal(new Set(scenarios).size, 21);
   for (const scene of scenarios) {
     const w = await windowFor(scene);
     assert.equal(w.state.refreshing, false, scene);
@@ -4686,5 +4686,45 @@ test('一键按信号重排守护顺序，添加附近新网络支持仅保存�
   assert.equal(addedRow.checked, true);
   assert.equal(addedRow.scanned, target.quality);
   assert.equal(w.state.scan?.nearby?.some(n => n.ssid === 'Nearby-5G-Pro'), false);
+  w.actions.dispose();
+});
+
+test('首轮扫描返回 unconfirmedCache 时不阻断后续 suwifi://wlan-updated，且无 HTMLElement 环境安全打开覆盖重配弹窗', async t => {
+  const page = Object.assign(new EventTarget(), {visibilityState: 'visible', defaultView: new EventTarget(), activeElement: {}});
+  Object.assign(globalThis, {document: page});
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, 'document');
+  });
+  let first = true;
+  const scanCalls: Array<{fresh: boolean; passive?: boolean}> = [];
+  const w = await windowFor('mismatch', rt => {
+    const {scanSignals} = rt;
+    rt.scanSignals = async (ticket, fresh, passive) => {
+      scanCalls.push({fresh, passive});
+      if (first) {
+        first = false;
+        return {adapterGuid: ticket.adapterGuid!, state: 'unconfirmedCache', quality: {}, nearby: [], notice: ''};
+      }
+      return scanSignals(ticket, fresh, passive);
+    };
+  });
+  assert.equal(currentDraft(w.state)!.hasScanned, false);
+  page.defaultView.dispatchEvent(new Event('suwifi://wlan-updated'));
+  await flush();
+  assert.equal(scanCalls.length, 2);
+  assert.equal(scanCalls[1].fresh, true, 'unconfirmed initial scan must upgrade wlan-updated to a fresh scan');
+  assert.equal(currentDraft(w.state)!.hasScanned, true);
+
+  // Overwrite mismatch profile in headless environment without global HTMLElement:
+  const mismatchAp = w.state.scan?.nearby?.find(n => n.ssid === 'Atrium-Guest')!;
+  assert.ok(mismatchAp);
+  w.actions.openAddWifi(mismatchAp, 'Atrium-Guest');
+  assert.equal(w.state.dialog?.kind, 'addWifi');
+  assert.equal(w.state.dialog?.overwriteProfileName, 'Atrium-Guest');
+  await w.actions.submitAddWifi({passphrase: 'UpdatedWpa2Pass!', allowOpen: false, connectNow: false, whitelist: true});
+  const atrium = currentDraft(w.state)!.rows.find(r => r.profile.name === 'Atrium-Guest')!;
+  assert.equal(atrium.profile.open, false);
+  assert.equal(atrium.profile.authTag, 'WPA2PSK/AES');
+  assert.equal(atrium.checked, true);
   w.actions.dispose();
 });

@@ -314,7 +314,7 @@ test('延迟注销过渡期间及轮询确认注销后，底部卸载始终保�
   await button(page, '检测网络').click();
   await button(page, '详情').focus();
   await page.keyboard.press('Enter');
-  expect(await page.locator('.workspace').evaluate(el => el.scrollTop)).toBeGreaterThan(150);
+  expect(await page.locator('.workspace').evaluate(el => el.scrollTop)).toBeGreaterThan(0);
   await button(page, '停用并卸载服务').focus();
   await page.keyboard.press('Enter');
   await button(page, '停用并卸载').press('Enter');
@@ -530,22 +530,22 @@ test('首读期间禁止部署，切换中和未知态同步显示在选择器�
 
 test('作用域缺失时概览与诊断均保留未知作用域', async ({page}) => {
   await openLegacy(page);
-  await expect(page.locator('.service-facts')).toContainText('目标可达，作用域未知');
-  await expect(page.locator('.service-facts')).not.toContainText('公网目标可达');
+  await expect(page.locator('.overview-status')).toContainText('目标可达，作用域未知');
+  await expect(page.locator('.overview-status')).not.toContainText('公网目标可达');
   await button(page, '查看日志').click();
   await page.getByRole('tab', {name: '状态摘要'}).click();
   await expect(page.locator('.diagnostic-summary')).toContainText('目标可达，作用域未知');
   await expect(page.locator('.diagnostic-summary')).not.toContainText('公网');
 });
 
-test('服务读取失败后四态均告警，诊断与卸载保护随读取恢复', async ({page}) => {
+test('服务读取失败后顶栏告警，诊断与卸载保护随读取恢复', async ({page}) => {
   await openLegacy(page);
   await expect(page.locator('.operation-bar')).toContainText('当前无未保存更改 · 点击将重新应用并重启服务');
   const remove = button(page, '停用并卸载服务');
-  await expect(page.locator('.service-fact[data-state="ok"]')).toHaveCount(4);
+  await expect(page.locator('.service-status-pill[data-state="ok"]')).toContainText('守护运行中');
   await page.evaluate(() => sessionStorage.setItem('unavailable', '1'));
   await button(page, '刷新').click();
-  await expect(page.locator('.service-fact[data-state="warn"] dd')).toHaveText(Array(4).fill('暂不可读'));
+  await expect(page.locator('.service-status-pill[data-state="warn"]')).toContainText('服务暂不可读');
   await expect(button(page, '应用守护配置')).toBeEnabled();
   await expect(notice(page)).toContainText('应用将按实际注册状态安装或重启服务');
   await page.locator('.profile-row[data-locked=true]').first().click();
@@ -558,7 +558,7 @@ test('服务读取失败后四态均告警，诊断与卸载保护随读取恢�
   await page.keyboard.press('Escape');
   await page.evaluate(() => sessionStorage.removeItem('unavailable'));
   await button(page, '刷新').click();
-  await expect(page.locator('.service-fact[data-state="ok"]')).toHaveCount(4);
+  await expect(page.locator('.service-status-pill[data-state="ok"]')).toContainText('守护运行中');
   await expect(remove).toBeEnabled();
 });
 

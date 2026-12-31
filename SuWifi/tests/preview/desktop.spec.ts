@@ -16,7 +16,7 @@ windowRegressions('/desktop/index.html');
 test('桌面构建缺少宿主时只显示启动错误', async ({page}) => {
   await page.goto('/desktop/index.html?fixture=installed');
   await expect(page.getByRole('alert')).toContainText('未检测到 Tauri 宿主');
-  await expect(page.locator('.service-fact')).toHaveCount(0);
+  await expect(page.locator('.service-status-pill')).toHaveCount(0);
 });
 
 test('桌面偏好 IPC 永不返回也能使用已验证的缓存挂载并操作', async ({page}) => {

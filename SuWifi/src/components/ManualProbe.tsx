@@ -36,25 +36,37 @@ export function ManualProbe({state, onProbe}: Props) {
   const result = state.probe;
   const health = result?.health;
   const endpoint = [health?.protocol?.toUpperCase(), health?.family, health?.endpoint].filter(Boolean).join(' · ');
+  const subline = state.probing && result
+    ? `上次检测（${result.time}）：${outcome(result)}`
+    : state.probeError
+      ? state.probeError
+      : result && health
+        ? [endpoint, health.detail].filter(Boolean).join(' · ')
+        : '检测当前网卡连通性，不切换网络。';
   return (
     <section className="panel observation" id="manual-probe" tabIndex={-1} aria-label="手动检测">
       <div className="card-heading">
-        <h2><Activity size={18} />手动检测</h2>
+        <h2><Activity size={17} />手动检测</h2>
         <ProbeButton state={state} onProbe={onProbe} />
       </div>
       <div className="probe-result" aria-live="polite">
-        {state.probing && result ? <>
-          <strong>正在重新验证目标…</strong>
-          <span>上次检测（{result.time}）：{outcome(result)}</span>
-        </> : state.probeError ? <span className="problem">{state.probeError}</span> :
-          result && health ? <>
-            <strong className={health.online ? 'healthy' : 'problem'}>{outcome(result)}</strong>
-            {endpoint && <span>{endpoint}</span>}
-            <span>{[result.time, result.elapsedMs + ' ms', health.detail].filter(Boolean).join(' · ')}</span>
-          </> : <>
+        <div className="probe-headline">
+          {state.probing && result ? (
+            <strong>正在重新验证目标…</strong>
+          ) : state.probeError ? (
+            <strong className="problem">检测未通过</strong>
+          ) : result && health ? (
+            <>
+              <strong className={health.online ? 'healthy' : 'problem'}>{outcome(result)}</strong>
+              <small className="probe-meta">{result.elapsedMs} ms · {result.time}</small>
+            </>
+          ) : (
             <strong>{state.probing ? '正在验证目标…' : '尚未检测'}</strong>
-            <span>使用当前网卡与检测策略测试连通性，不切换网络。</span>
-          </>}
+          )}
+        </div>
+        <span className={state.probeError ? 'probe-subline problem' : 'probe-subline'} title={subline}>
+          {subline}
+        </span>
       </div>
     </section>
   );

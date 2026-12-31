@@ -7,6 +7,7 @@ mod state;
 mod status;
 mod tray;
 mod window;
+mod wlan_watch;
 
 use self::commands as ipc;
 use state::AppState;
@@ -24,6 +25,7 @@ pub fn run() {
             if let Some(main) = app.get_webview_window("main") {
                 window::setup(&main)?;
                 tray::setup(&main);
+                wlan_watch::start(app.handle().clone());
                 instance::listen(wake, main);
             }
             Ok(())
@@ -89,6 +91,7 @@ pub fn run() {
                     }
                 }
                 Destroyed => {
+                    wlan_watch::stop();
                     tray::destroy();
                     let state = window.state::<AppState>();
                     state.close();

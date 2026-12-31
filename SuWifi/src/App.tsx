@@ -1,5 +1,5 @@
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
-import {Button, ConfirmDialog, isImeComposingEvent, Notice} from '@sukit/primitives';
+import {Button, ConfirmDialog, isImeComposingEvent, Notice, useScrollArea} from '@sukit/primitives';
 import type {CloseAction, SuWifiRuntime, UiPreferences} from './runtime/contracts';
 import {hasNativeWindow} from './runtime/host';
 import {serviceLabel} from './domain/status';
@@ -7,10 +7,9 @@ import {WindowTheme} from './components/WindowTheme';
 import {WorkbenchShell} from '@sukit/workbench';
 import {Power, Save, ShieldCheck} from 'lucide-react';
 import {useSuWifiController} from './state/useSuWifiController';
-import {canClearMissing, canDeploy, canRemove, canRestoreMissing, currentDraft, linkLabel, notice, ready} from './state/selectors';
+import {bannerNotice, canClearMissing, canDeploy, canRemove, canRestoreMissing, currentDraft, linkLabel, ready} from './state/selectors';
 import {AppHeader} from './components/AppHeader';
 import {ServiceOverview} from './components/ServiceOverview';
-import {AdapterPicker} from './components/AdapterPicker';
 import {ProfileList} from './components/ProfileList';
 import {LinkSummary} from './components/LinkSummary';
 import {ManualProbe} from './components/ManualProbe';
@@ -67,6 +66,7 @@ export function App({runtime, pendingTheme, closeAction}: {
   const closing = state.closeIntent === 'confirm';
   const waiting = state.busy || state.addingWifi || state.deploying || state.inheritedDeploying || state.reconciling || state.refreshing;
   const workspace = useRef<HTMLDivElement>(null);
+  const workspaceScrollRef = useScrollArea(workspace);
   const primary = useRef<HTMLButtonElement>(null);
   const promptTitle = useRef<HTMLSpanElement>(null);
   const wasClosing = useRef(false);
@@ -166,18 +166,31 @@ export function App({runtime, pendingTheme, closeAction}: {
       window.removeEventListener('beforeunload', beforeUnload);
     };
   }, [actions, previewClosed, runtime]);
-  const hint = notice(state);
+  const banner = bannerNotice(state);
+  const draft = currentDraft(state);
+  const hasChecked = Boolean(draft?.rows.some(r => r.checked));
   const installed = state.service?.installed;
+  const footerText = state.serviceError
+    ? '服务状态未知 · 点击应用将安装或重启服务'
+    : installed && !state.dirty && state.selectedAdapter === state.saved?.adapter && !draft?.reservedMissing.length
+      ? '当前无未保存更改 · 点击将重新应用并重启服务'
+      : installed === false && !hasChecked
+        ? (actions.supportsTray && state.closeAction === 'tray'
+            ? '勾选要守护的 Wi-Fi 即可启用 · 关闭窗口将最小化至托盘'
+            : '勾选要守护的 Wi-Fi 即可启用 · 关闭窗口不影响后台服务')
+        : installed === false && canDeploy(state)
+          ? (actions.supportsTray && state.closeAction === 'tray'
+              ? '自动切网可能改变本机地址 · 关闭窗口将最小化至托盘'
+              : '自动切网可能改变本机地址 · 关闭窗口不影响后台服务')
+          : actions.supportsTray && state.closeAction === 'tray'
+            ? '关闭窗口将最小化至托盘 · 后台服务独立运行'
+            : '关闭窗口不影响后台服务';
   const footer = (
     <div className="operation-bar">
       <Button variant="ghost" data-danger="true" icon={<Power size={15} />} disabled={!canRemove(state)}
         loading={state.busyKind === 'remove'} title={installed === false ? '尚未注册开机守护服务' : undefined}
         onClick={actions.requestRemove}>停用并卸载服务</Button>
-      <span>{state.serviceError ? '服务状态未知 · 点击应用将安装或重启服务' :
-        installed && !state.dirty && state.selectedAdapter === state.saved?.adapter && !currentDraft(state)?.reservedMissing.length
-          ? '当前无未保存更改 · 点击将重新应用并重启服务'
-          : actions.supportsTray && state.closeAction === 'tray' ? '关闭窗口将最小化至托盘 · 后台服务独立运行'
-          : '关闭窗口不影响后台服务'}</span>
+      <span>{footerText}</span>
       <Button ref={primary} variant="primary" size="lg" disabled={!canDeploy(state)} loading={state.busyKind === 'apply'}
         icon={installed ? <Save size={17} /> : <ShieldCheck size={17} />} onClick={actions.requestApply}>
         {state.serviceError ? '应用守护配置' : !state.service ? '正在核实服务状态…' :
@@ -213,25 +226,24 @@ export function App({runtime, pendingTheme, closeAction}: {
     <WorkbenchShell className="suwifi" titlebar={<AppHeader state={state} actions={actions} runtime={runtime} />}>
       <WindowTheme runtime={runtime} pending={pendingTheme} save={actions.saveTheme}
         closeAction={state.closeAction} setCloseAction={actions.setCloseAction} />
-      <div ref={workspace} className="workspace">
+      <div ref={workspaceScrollRef} className="workspace">
         <div className="workspace-content">
-          <ServiceOverview state={state} />
-          <AdapterPicker state={state} actions={actions} />
+          <ServiceOverview state={state} actions={actions} />
           <div className="workspace-body">
             <ProfileList state={state} actions={actions} />
             <aside className="observations" aria-label="网卡观测">
               <LinkSummary link={state.link} error={state.linkError} />
               <ManualProbe state={state} onProbe={actions.probe} />
-              <PolicySummary settings={currentDraft(state)?.settings} disabled={!ready(state) || state.deploying} onEdit={actions.editAdvanced} />
+              <PolicySummary settings={draft?.settings} disabled={!ready(state) || state.deploying || state.reconciling} onEdit={actions.editAdvanced} />
             </aside>
           </div>
         </div>
       </div>
-      <Notice className="workspace-notice" tone={hint.tone} action={<>
+      {banner && <Notice className="workspace-notice" tone={banner.tone} action={<>
         {canClearMissing(state) && <Button size="sm" onClick={actions.clearMissing}>清除缺失占位</Button>}
         {canRestoreMissing(state) && <Button size="sm" onClick={actions.restoreMissing}>撤销</Button>}
-      </>}>{hint.message}{installed === false && canDeploy(state) &&
-        ((/[。！？.!?]$/.test(hint.message) ? ' ' : ' · ') + '自动切换 Wi-Fi 可能改变本机地址并中断远程会话。')}</Notice>
+      </>}>{banner.message}{installed === false && canDeploy(state) &&
+        ((/[。！？.!?]$/.test(banner.message) ? ' ' : ' · ') + '自动切换 Wi-Fi 可能改变本机地址并中断远程会话。')}</Notice>}
       <footer className="operation-footer">{footer}</footer>
       {state.dialog && (!closing || (!state.busy && state.dialog.kind !== 'failure')) && <WindowDialogs state={state} actions={actions} />}
       {closing && <ConfirmDialog open tone="danger" loading={waiting}

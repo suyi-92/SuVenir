@@ -9,7 +9,9 @@ function sameEditableDialog(a: WindowDialog | null, b: WindowDialog | null): boo
   if (!a || !b || a.kind !== b.kind) return false;
   if (a.kind === 'advanced' && b.kind === 'advanced') return a.settings.adapter === b.settings.adapter;
   if (a.kind === 'addWifi' && b.kind === 'addWifi') {
-    return a.adapterGuid === b.adapterGuid && normalize(a.network.ssidHex) === normalize(b.network.ssidHex);
+    return a.adapterGuid === b.adapterGuid
+      && normalize(a.network.ssidHex) === normalize(b.network.ssidHex)
+      && a.overwriteProfileName === b.overwriteProfileName;
   }
   return false;
 }
@@ -19,9 +21,10 @@ export function compareRowsBySignal(
   b: ProfileRow,
   link: LinkSnapshot | null,
   dir: 'desc' | 'asc' = 'desc',
+  fallbackQuality?: ReadonlyMap<string, number>,
 ): number {
-  const qa = a.live ?? a.scanned;
-  const qb = b.live ?? b.scanned;
+  const qa = a.live ?? a.scanned ?? fallbackQuality?.get(a.rowId) ?? null;
+  const qb = b.live ?? b.scanned ?? fallbackQuality?.get(b.rowId) ?? null;
   const ca = linkMatchesProfile(link, a.profile);
   const cb = linkMatchesProfile(link, b.profile);
   const group = (q: number | null, current: boolean) => (q !== null ? 0 : current ? 1 : 2);
@@ -562,15 +565,43 @@ export function reducer(s: WindowState, action: Action): WindowState {
     const adapter = settings.adapter;
     const key = signalKey(adapter, profile.name);
     const ssid = canonicalSsidKey(profile.ssid, profile.ssidHex);
+    const existed = draft.lastProfiles.some(p => p.name === profile.name);
     const observedProfileIdentities = {...s.observedProfileIdentities, [key]: profileFingerprint(profile)};
     const verifiedSignalSsids = {...s.verifiedSignalSsids, [key]: ssid};
-    const nextProfiles = [...draft.lastProfiles.filter(p => p.name !== profile.name), profile];
-    let merged = mergeProfiles({...s, observedProfileIdentities, verifiedSignalSsids}, draft, nextProfiles, true);
+    const staleSignalSsids = {...s.staleSignalSsids};
+    delete staleSignalSsids[key];
+    const unverifiedSignalProfiles = {...s.unverifiedSignalProfiles};
+    delete unverifiedSignalProfiles[key];
+    const nextProfiles = existed
+      ? draft.lastProfiles.map(p => p.name === profile.name ? profile : p)
+      : [...draft.lastProfiles, profile];
+    const hadCandidate = draft.settings.profiles.some(p => p.name === profile.name);
+    const updatedDraftBase: AdapterDraft = hadCandidate
+      ? {
+          ...draft,
+          changedIdentities: new Set([...draft.changedIdentities].filter(n => n !== profile.name)),
+          settings: {
+            ...draft.settings,
+            profiles: draft.settings.profiles.map(p => p.name === profile.name ? {
+              name: profile.name,
+              ssidHex: profile.ssidHex,
+              authTag: profile.authTag,
+              allowOpen: profile.open ? p.allowOpen : false,
+            } : p),
+          },
+        }
+      : draft;
+    let merged = mergeProfiles(
+      {...s, observedProfileIdentities, verifiedSignalSsids, staleSignalSsids, unverifiedSignalProfiles},
+      updatedDraftBase,
+      nextProfiles,
+      true,
+    );
     const newRowId = profileKey(adapter, profile.name);
     merged = {
       ...merged,
       activeRow: newRowId,
-      rows: merged.rows.map(r => r.rowId === newRowId && quality !== null ? {...r, scanned: quality} : r),
+      rows: merged.rows.map(r => r.rowId === newRowId && quality !== null ? {...r, scanned: quality, scanStale: false} : r),
     };
     const nextScan = s.scan && s.scan.adapterGuid === adapter
       ? {
@@ -579,7 +610,7 @@ export function reducer(s: WindowState, action: Action): WindowState {
           ...(s.scan.nearby ? {nearby: s.scan.nearby.filter(n => normalize(n.ssidHex) !== normalize(profile.ssidHex) && n.ssid !== profile.name)} : {}),
         }
       : s.scan;
-    let edited = false;
+    let edited = hadCandidate;
     const explicitlyUnchecked = new Set(s.explicitlyUnchecked);
     const pendingOpen = new Set(s.pendingOpen);
     if (whitelist && allowed(profile)) {
@@ -604,7 +635,7 @@ export function reducer(s: WindowState, action: Action): WindowState {
       }
     }
     return update(
-      {...s, observedProfileIdentities, verifiedSignalSsids, explicitlyUnchecked, pendingOpen, scan: nextScan},
+      {...s, observedProfileIdentities, verifiedSignalSsids, staleSignalSsids, unverifiedSignalProfiles, explicitlyUnchecked, pendingOpen, scan: nextScan},
       merged,
       edited,
     );

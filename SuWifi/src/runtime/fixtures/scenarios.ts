@@ -5,7 +5,7 @@ import {profileAvailability} from '../../domain/profiles.ts';
 export const scenarios = [
   'default', 'installed', 'degraded', 'conflict', 'corrupt', 'unreadable', 'offline',
   'no-wlan', 'wlan-stopped', 'no-adapter', 'denied', 'transient', 'identity', 'open',
-  'capacity', 'missing', 'stale', 'race', 'setup-error', 'uac-cancel',
+  'capacity', 'missing', 'stale', 'race', 'setup-error', 'uac-cancel', 'mismatch',
 ] as const;
 export type Scenario = typeof scenarios[number];
 

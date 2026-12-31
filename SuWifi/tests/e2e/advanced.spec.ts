@@ -270,7 +270,7 @@ test('恢复默认仅修改弹窗副本，确定保留白名单顺序和强信�
   await open(page, 'installed');
   await box(page, 'Studio-Lab').click();
   await page.getByRole('listitem').filter({hasText: 'Studio-Lab'}).locator('.name-copy').click();
-  await button(page, '置顶').click();
+  await button(page, '置顶 Studio-Lab').click();
   await page.getByRole('switch').click();
   await button(page, '高级参数').click();
   await choose(page, '探测模式', /Global/);

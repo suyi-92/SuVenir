@@ -124,6 +124,7 @@ export interface AddProfileRequest {
   passphrase?: string;
   allowOpen?: boolean;
   autoConnect?: boolean;
+  overwriteProfileName?: string;
 }
 
 export interface AddProfileResult {
@@ -241,7 +242,7 @@ export interface SuWifiRuntime {
   readLink(ticket: Ticket): Promise<LinkSnapshot>;
   connectProfile(request: ConnectRequest): Promise<ConnectResult>;
   addWifiProfile?(request: AddProfileRequest): Promise<AddProfileResult>;
-  scanSignals(ticket: Ticket, fresh: boolean): Promise<ScanResult>;
+  scanSignals(ticket: Ticket, fresh: boolean, passive?: boolean): Promise<ScanResult>;
   probe(ticket: Ticket, policy: ProbePolicy): Promise<Health>;
   readStatus(ticket: Ticket): Promise<ServiceSnapshot>;
   readDiagnostics(request: DiagnosticsRequest): Promise<DiagnosticsSnapshot>;

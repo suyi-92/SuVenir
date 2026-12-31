@@ -84,3 +84,18 @@ export function serviceLabel(status: ServiceSnapshot): string {
   if (!status.stateText) return '等待首次状态上报';
   return status.automatic ? '运行中 · 开机自启' : '运行中 · 手动启动';
 }
+
+export function pickPrimaryAddress(items: string[] | undefined): {primary: string | null; extra: string[]} {
+  if (!items?.length) return {primary: null, extra: []};
+  const unique = [...new Set(items.map(s => s.trim()).filter(Boolean))];
+  if (!unique.length) return {primary: null, extra: []};
+  const isIpv6LinkLocal = (ip: string) => /^fe[89ab][0-9a-f]:/i.test(ip) || ip.includes('%');
+  const isIpv4LinkLocal = (ip: string) => ip.startsWith('169.254.');
+  const routableV4Idx = unique.findIndex(ip => !ip.includes(':') && !isIpv4LinkLocal(ip));
+  const routableV6Idx = unique.findIndex(ip => ip.includes(':') && !isIpv6LinkLocal(ip));
+  const anyV4Idx = unique.findIndex(ip => !ip.includes(':'));
+  const chosenIdx = routableV4Idx >= 0 ? routableV4Idx : routableV6Idx >= 0 ? routableV6Idx : anyV4Idx >= 0 ? anyV4Idx : 0;
+  const primary = unique[chosenIdx];
+  const extra = unique.filter((_, idx) => idx !== chosenIdx);
+  return {primary, extra};
+}

@@ -157,3 +157,42 @@ export function notice(s: WindowState): Hint {
     ? '故障时优先尝试信号更强的网络，信号相同时按列表顺序轮询。'
     : '故障时按白名单顺序尝试连接。拖动手柄或按 Alt + ↑ / ↓ 调整顺序。'};
 }
+
+export function bannerNotice(s: WindowState): Hint | null {
+  const draft = currentDraft(s);
+  if (s.busy || s.inheritedDeploying) return notice(s);
+  if (s.hint) return notice(s);
+  if (
+    s.readFailed
+    || s.externalChange
+    || s.adapterError
+    || (draft && protectedSelection(s, draft))
+    || s.serviceError
+    || s.linkError
+    || s.configCorrupted
+    || s.scan?.state === 'denied'
+    || s.scan?.state === 'failed'
+  ) {
+    return notice(s);
+  }
+  if (s.refreshing || s.reconciling) return null;
+  if (!s.selectedAdapter) return notice(s);
+  if (s.adapters.find(a => a.adapterGuid === s.selectedAdapter)?.offline) return notice(s);
+  if (!ready(s)) return null;
+  if (
+    draft?.clearedMissing.length
+    || draft?.confirmedMissing.length
+    || draft?.rows.some(r => r.identityChanged)
+    || draft?.rows.some(r => r.checked && r.pendingOpen)
+    || draft?.reservedMissing.length
+  ) {
+    return notice(s);
+  }
+  if (s.service?.running && (s.service.stale || s.service.validation === 'review' || s.service.target === 'unreachable')) {
+    return notice(s);
+  }
+  if (draft?.rows.length && !draft.rows.some(r => allowed(r.profile))) {
+    return notice(s);
+  }
+  return null;
+}

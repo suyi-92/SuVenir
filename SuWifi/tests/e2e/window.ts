@@ -838,11 +838,10 @@ export function windowRegressions(path: string) {
       if (moved) await advanced.focus();
       await page.clock.runFor(12050);
       await expect(target).toContainText('当前');
-      await expect(notice(page)).not.toContainText('正在完成无线关联');
+      await expect(notice(page)).toHaveCount(0);
       await expect(connect).toHaveCount(0);
       await expect(moved ? advanced : target).toBeFocused();
       await expect(target).toHaveAttribute('data-active', 'false');
-      await expect(page.locator('.sort-target')).toHaveText('点击行或拖动手柄调整顺序');
     }
   });
 
@@ -861,7 +860,7 @@ export function windowRegressions(path: string) {
     const request = JSON.parse((await stored(page, 'manual'))!);
     expect(JSON.parse((await stored(page, 'cancelled'))!)).toEqual(request.ticket);
     await expect(target).not.toContainText('当前');
-    await expect(notice(page)).not.toContainText('已切换');
+    await expect(notice(page)).toHaveCount(0);
     await expect(box(page, 'Workshop-Lab')).toBeChecked();
     expect(await page.evaluate(() => {
       sessionStorage.removeItem('read_status');
@@ -916,7 +915,7 @@ export function windowRegressions(path: string) {
     await button(page, '刷新诊断').click();
     await expect(value('当前状态')).toHaveText('无线射频已关闭，等待开启（历史）');
     await expect(value('本次启动账户')).toHaveText('校验通过（历史）');
-    await expect(page.locator('.service-facts')).toContainText('校验通过（历史）');
+    await expect(page.locator('.overview-status')).toContainText('校验通过（历史）');
     await page.evaluate(() => sessionStorage.setItem('status', JSON.stringify({
       running: false, stale: false, reportedAt: '2026-01-01 09:30:00', stateText: '联网正常',
     })));

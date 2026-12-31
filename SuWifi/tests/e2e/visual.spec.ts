@@ -142,7 +142,7 @@ test('五种主题与三种亮度切换不改变工作区几何尺寸', async ({
   const root = page.locator('html');
   await expect(root).toHaveAttribute('data-sukit-theme', 'paper');
   await expect(root).toHaveAttribute('data-sukit-mode', 'light');
-  const geometry = () => page.locator('.app-header,.header-content,.overview,.adapter-picker,.profiles,.profile-columns,.profile-row,.observation,.operation-footer,.operation-bar,.suwifi button,.row-order b,.row-grip,.workspace-notice').evaluateAll(
+  const geometry = () => page.locator('.app-header,.header-content,.overview,.adapter-picker,.profiles,.profile-columns,.profile-row,.observation,.operation-footer,.operation-bar,.suwifi button,.row-order b,.row-grip').evaluateAll(
     items => items.map(item => {
       const {x, y, width, height} = item.getBoundingClientRect();
       return [x, y, width, height];
@@ -169,8 +169,8 @@ test('五种主题与三种亮度切换不改变工作区几何尺寸', async ({
         return result;
       });
       expect(chrome.actual, preset + label).toEqual(chrome.expected);
-      for (const selector of ['.row-order b', '.profile-name [data-tone="positive"]', '.profile-name [data-tone="warning"]',
-        '.profile-row[data-locked=true] .auth-copy', '.parameters dt', '.service-fact dt', '.probe-result span',
+      for (const selector of ['.row-order b', '.profile-name [data-tone="positive"]', '.service-status-pill strong',
+        '.profile-row[data-locked=true] .auth-copy', '.parameters dt', '.service-summary-text', '.probe-result span',
         '.profile-connect', '.operation-bar > span', '.theme-menu [aria-checked=true] .sk-theme-card-desc']) {
         expect(await contrast(page, selector), preset + label + selector).toBeGreaterThanOrEqual(4.5);
       }
@@ -491,7 +491,7 @@ test('首屏可操作，版心、滚动表头及相邻高度连续对齐', async
     await page.setViewportSize({width, height});
     const layout = await page.evaluate(() => {
       const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
-      const edges = ['.header-content', '.overview', '.adapter-picker', '.workspace-body', '.workspace-notice', '.operation-bar']
+      const edges = ['.header-content', '.overview', '.workspace-body', '.operation-bar']
         .map(s => [rect(s).left, rect(s).right]);
       const footer = rect('.operation-bar > span');
       const bottom = Math.min(rect('.profile-scroll').bottom, rect('.workspace').bottom);
@@ -525,7 +525,7 @@ test('首屏可操作，版心、滚动表头及相邻高度连续对齐', async
       await expect(page.locator('#manual-probe')).toBeInViewport({ratio: 1});
       await expect(page.locator('#manual-probe')).toBeFocused();
       await page.keyboard.press('Tab');
-      await expect(button(page, '编辑')).toBeFocused();
+      await expect(button(page, '高级参数')).toBeFocused();
       expect(await page.locator('.workspace').evaluate(el => el.scrollTop)).toBeGreaterThan(0);
       await page.locator('.workspace').evaluate(el => {el.scrollTop = 0;});
     }
@@ -566,7 +566,7 @@ for (const scale of [1.5, 2]) {
             const el = document.querySelector(selector)!;
             if (el.scrollWidth > el.clientWidth + 1) failures.push(selector);
           }
-          for (const selector of ['.header-tools', '.operation-bar', '.adapter-picker', '.list-tools', '.dialog-actions',
+          for (const selector of ['.header-tools', '.operation-bar', '.adapter-picker', '.toolbar-actions', '.dialog-actions',
             '.advanced-fields', '.policy-fields', '.endpoint-bar', '.target-fields']) {
             const group = document.querySelector(selector)!;
             const controls = [...group.children].map(el => el.getBoundingClientRect());
@@ -612,7 +612,7 @@ test('宽屏侧栏、中屏双列与小窗口堆叠均能完整滚动', async ({
       workspace.scrollTop = workspace.scrollHeight;
       return {
         overflow: Math.max(document.documentElement.scrollWidth - innerWidth, workspace.scrollWidth - workspace.clientWidth),
-        visible: rect('.policy-summary').bottom <= rect('.workspace-notice').top + 1 && rect('.operation-bar').bottom <= innerHeight,
+        visible: rect('.policy-summary').bottom <= rect('.operation-footer').top + 1 && rect('.operation-bar').bottom <= innerHeight,
         side: rect('.observations').width,
         double: rect('.observation').top === rect('.observation:nth-child(2)').top,
       };

@@ -122,6 +122,8 @@ impl LinkSnapshot {
 pub struct ScanRequest {
     ticket: Ticket,
     fresh: bool,
+    #[serde(default)]
+    passive: bool,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -386,6 +388,8 @@ pub struct AddProfileRequest {
     allow_open: bool,
     #[serde(default)]
     auto_connect: bool,
+    #[serde(default)]
+    overwrite_profile_name: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -414,7 +418,9 @@ pub async fn add_wifi_profile(
         passphrase,
         allow_open,
         auto_connect,
+        overwrite_profile_name,
     } = req;
+    let is_overwrite = overwrite_profile_name.is_some();
     state
         .request(Job::AddProfile, ticket, move |cancel| {
             let mut client = WlanClient::default();
@@ -424,6 +430,7 @@ pub async fn add_wifi_profile(
                 cipher,
                 allow_open,
                 auto_connect,
+                overwrite_profile_name,
             };
             let added = client.add_profile(id, &spec, passphrase, cancel)?;
             if let Ok(mut guard) = cache.lock() {
@@ -434,10 +441,14 @@ pub async fn add_wifi_profile(
             } else {
                 ""
             };
-            let detail = format!(
-                "已将「{}」加入已保存的 Wi-Fi{scope_note}。",
-                added.profile.name
-            );
+            let detail = if is_overwrite {
+                format!("已更新「{}」的无线配置{scope_note}。", added.profile.name)
+            } else {
+                format!(
+                    "已将「{}」加入已保存的 Wi-Fi{scope_note}。",
+                    added.profile.name
+                )
+            };
             Ok(AddProfileResult {
                 adapter_guid: id.to_string(),
                 profile: added.profile,
@@ -507,11 +518,31 @@ fn cached_scan(
     };
     let result = scan()?;
     ensure_active(cancel)?;
-    cache
+    let merged = cache
         .lock()
         .map_err(|_| worker_error())?
-        .store_for_generation(generation, id, requested, result.clone());
-    Ok(result)
+        .store_for_generation(generation, id, requested, result);
+    Ok(merged)
+}
+
+fn passive_scan(
+    cache: &Mutex<ScanCache>,
+    id: Uuid,
+    cancel: &CancelToken,
+    read: impl FnOnce() -> Result<ScanResult>,
+) -> Result<ScanResult> {
+    let generation = {
+        let cache = cache.lock().map_err(|_| worker_error())?;
+        ensure_active(cancel)?;
+        cache.generation()
+    };
+    let result = read()?;
+    ensure_active(cancel)?;
+    let merged = cache
+        .lock()
+        .map_err(|_| worker_error())?
+        .store_passive_for_generation_at(generation, id, result, Instant::now());
+    Ok(merged)
 }
 
 #[tauri::command]
@@ -523,13 +554,23 @@ pub async fn scan_signals(
     authorize(window.label())?;
     let id = req.ticket.adapter()?;
     let cache = state.scans.clone();
+    let passive = req.passive;
+    let fresh = req.fresh;
     state
         .request(Job::Scan, req.ticket, move |cancel| {
-            let result = cached_scan(&cache, id, req.fresh, cancel, || {
-                WlanClient::default()
-                    .scan(id, false, cancel)
-                    .map_err(native_error)
-            })?;
+            let result = if passive {
+                passive_scan(&cache, id, cancel, || {
+                    WlanClient::default()
+                        .read_available(id, cancel)
+                        .map_err(native_error)
+                })?
+            } else {
+                cached_scan(&cache, id, fresh, cancel, || {
+                    WlanClient::default()
+                        .scan(id, false, cancel)
+                        .map_err(native_error)
+                })?
+            };
             Ok(ScanSnapshot::new(id.to_string(), result))
         })
         .await

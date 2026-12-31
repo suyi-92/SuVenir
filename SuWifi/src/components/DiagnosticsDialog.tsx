@@ -1,5 +1,5 @@
-import {Button, Dialog, EmptyState, Notice, Tabs} from '@sukit/primitives';
-import {useRef, useState, type Ref} from 'react';
+import {Button, Dialog, EmptyState, Notice, Tabs, useScrollArea} from '@sukit/primitives';
+import {useRef, useState, type RefObject} from 'react';
 import {Check, FileText, RefreshCw} from 'lucide-react';
 import {accountLabel, targetLabel} from '../domain/status';
 import type {DiagnosticsRequest, ServiceSnapshot} from '../runtime/contracts';
@@ -16,8 +16,9 @@ const empty = {
 type Source = DiagnosticsRequest['source'];
 
 function Summary({service}: {service: ServiceSnapshot | null}) {
+  const summaryScroll = useScrollArea<HTMLDListElement>();
   if (!service) return <p>服务状态暂不可读。</p>;
-  return <dl className="diagnostic-summary">
+  return <dl ref={summaryScroll} className="diagnostic-summary">
     <dt>服务注册</dt><dd>{service.installed ? '已注册' : '未注册'}</dd>
     <dt>运行状态</dt><dd>{service.running ? '运行中' : '未运行'}
       {service.installed && (service.automatic ? ' · 开机自启' : ' · 手动启动')}</dd>
@@ -34,13 +35,14 @@ function Summary({service}: {service: ServiceSnapshot | null}) {
   </dl>;
 }
 
-function Log({text, transactionId, logRef}: {text: string; transactionId?: string; logRef: Ref<HTMLPreElement>}) {
-  if (!transactionId) return <pre ref={logRef} className="diagnostic-text" tabIndex={0}>{text}</pre>;
+function Log({text, transactionId, logRef}: {text: string; transactionId?: string; logRef: RefObject<HTMLPreElement | null>}) {
+  const scrollRef = useScrollArea(logRef);
+  if (!transactionId) return <pre ref={scrollRef} className="diagnostic-text" tabIndex={0}>{text}</pre>;
   const lines = text.split(/\r?\n/);
   const start = lines.findIndex(line => line.startsWith(transactionId + ' '));
   if (start < 0) return <Notice tone="warning">未找到事务 ID · {transactionId} 的部署记录。</Notice>;
   const next = lines.findIndex((line, i) => i > start && /^[a-f0-9]{32} /i.test(line));
-  return <pre ref={logRef} className="diagnostic-text" tabIndex={0}><mark>{transactionId}</mark>
+  return <pre ref={scrollRef} className="diagnostic-text" tabIndex={0}><mark>{transactionId}</mark>
     {lines.slice(start, next < 0 ? undefined : next).join('\n').slice(transactionId.length)}</pre>;
 }
 

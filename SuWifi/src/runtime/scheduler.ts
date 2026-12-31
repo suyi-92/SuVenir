@@ -17,7 +17,7 @@ export const systemClock: Clock = {
 };
 
 export function startPolling(
-  run: (job: 'status' | 'link', scheduled?: boolean) => Promise<void>,
+  run: (job: 'status' | 'link' | 'passiveScan' | 'periodicScan', scheduled?: boolean) => Promise<void>,
   clock: Clock = systemClock,
   onTrayChange?: (hidden: boolean) => void,
 ) {
@@ -42,6 +42,14 @@ export function startPolling(
     }
     onTrayChange?.(false);
   };
+  const onWlanUpdated = () => {
+    if (inTray || isPreviewTrayLocked() || page?.visibilityState === 'hidden') return;
+    void run('passiveScan', true);
+  };
+  const onPeriodicScan = () => {
+    if (inTray || isPreviewTrayLocked() || page?.visibilityState === 'hidden') return;
+    void run('periodicScan', true);
+  };
   const onPreviewHidden = () => {
     if (!inTray) {
       inTray = true;
@@ -50,6 +58,8 @@ export function startPolling(
   };
   page?.addEventListener('visibilitychange', resume);
   page?.defaultView?.addEventListener('focus', onFocus);
+  page?.defaultView?.addEventListener('suwifi://wlan-updated', onWlanUpdated);
+  page?.defaultView?.addEventListener('suwifi://wlan-periodic-scan', onPeriodicScan);
   page?.defaultView?.addEventListener('suwifi://preview-tray-hidden', onPreviewHidden);
   page?.defaultView?.addEventListener('suwifi://preview-tray-restored', resume);
   const stop = clock.every(3000, () => {
@@ -67,6 +77,8 @@ export function startPolling(
       stop();
       page?.removeEventListener('visibilitychange', resume);
       page?.defaultView?.removeEventListener('focus', onFocus);
+      page?.defaultView?.removeEventListener('suwifi://wlan-updated', onWlanUpdated);
+      page?.defaultView?.removeEventListener('suwifi://wlan-periodic-scan', onPeriodicScan);
       page?.defaultView?.removeEventListener('suwifi://preview-tray-hidden', onPreviewHidden);
       page?.defaultView?.removeEventListener('suwifi://preview-tray-restored', resume);
     },

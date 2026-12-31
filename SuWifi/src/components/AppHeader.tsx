@@ -1,11 +1,10 @@
 import {useEffect, useState} from 'react';
 import {Button} from '@sukit/primitives';
 import {WindowTitlebar} from '@sukit/workbench';
-import {FileText, ShieldCheck, SlidersHorizontal, Wifi} from 'lucide-react';
+import {FileText, ShieldCheck, Wifi} from 'lucide-react';
 import type {SuWifiRuntime} from '../runtime/contracts';
 import type {Controller} from '../state/controller';
 import type {WindowState} from '../state/model';
-import {ready} from '../state/selectors';
 import {ThemeMenu} from './ThemeMenu';
 
 export function AppHeader({state, actions, runtime}: {
@@ -86,9 +85,6 @@ export function AppHeader({state, actions, runtime}: {
             <Button className="view-logs" variant="ghost" icon={<FileText size={16} />}
               disabled={state.busy || state.deploying || state.inheritedDeploying || state.closingWindow}
               onClick={() => actions.diagnostics()}>查看日志</Button>
-            <Button variant="ghost" icon={<SlidersHorizontal size={16} />}
-              disabled={!ready(state) || state.deploying || state.reconciling}
-              onClick={actions.editAdvanced}>高级参数</Button>
             <ThemeMenu closeAction={state.closeAction} onChange={actions.supportsTray ? actions.setCloseAction : undefined} />
           </div>
         </div>

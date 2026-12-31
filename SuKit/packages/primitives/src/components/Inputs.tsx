@@ -339,6 +339,7 @@ export function Select({
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
   const dismissedByPointer = React.useRef(false);
   const pointerInteracted = React.useRef(false);
+  const toggledCloseByTrigger = React.useRef(false);
   const autoId = React.useId();
   const controlId = id ?? autoId;
   const labelId = label ? `${controlId}-label` : undefined;
@@ -423,10 +424,24 @@ export function Select({
           data-pointer-focus={pointerFocus ? '' : undefined}
           data-testid={testId}
           className={cx('sk-select-trigger', className)}
-          onPointerDown={() => {
+          onPointerDown={(event) => {
             if (!disabled) {
               pointerInteracted.current = true;
               setPointerFocus(true);
+              if (owned.open && event.button === 0 && !event.ctrlKey) {
+                toggledCloseByTrigger.current = true;
+                dismissedByPointer.current = true;
+                event.preventDefault();
+                owned.changeOpen(false);
+                return;
+              }
+              toggledCloseByTrigger.current = false;
+            }
+          }}
+          onClick={(event) => {
+            if (toggledCloseByTrigger.current) {
+              toggledCloseByTrigger.current = false;
+              event.preventDefault();
             }
           }}
           onFocus={(event) => {

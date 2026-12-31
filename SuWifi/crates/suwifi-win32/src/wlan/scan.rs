@@ -24,11 +24,15 @@ use windows_sys::Win32::NetworkManagement::WiFi::{
     L2_NOTIFICATION_DATA, WLAN_AVAILABLE_NETWORK, WLAN_NOTIFICATION_SOURCE_ACM,
 };
 
+const RECENT_SIGNAL_TTL: Duration = Duration::from_secs(35);
+
 #[derive(Default)]
 pub struct ScanCache {
     generation: u64,
     last_requested: HashMap<Uuid, Instant>,
     cached: HashMap<Uuid, (Instant, ScanResult)>,
+    recent_quality: HashMap<Uuid, HashMap<String, (Instant, u8)>>,
+    recent_nearby: HashMap<Uuid, HashMap<String, (Instant, NearbyNetwork)>>,
 }
 
 impl ScanCache {
@@ -39,6 +43,8 @@ impl ScanCache {
     pub fn invalidate_for_reload(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.cached.clear();
+        self.recent_quality.clear();
+        self.recent_nearby.clear();
     }
     pub fn begin(&mut self, id: Uuid, fresh: bool, now: Instant) -> Option<ScanResult> {
         let limited = self
@@ -63,10 +69,62 @@ impl ScanCache {
         Some(result)
     }
 
-    pub fn store(&mut self, id: Uuid, requested: Instant, result: ScanResult) {
-        if self.last_requested.get(&id) == Some(&requested) {
-            self.cached.insert(id, (Instant::now(), result));
+    fn merge_recent(&mut self, id: Uuid, result: &mut ScanResult, now: Instant) {
+        if !matches!(
+            result.state,
+            ScanState::Fresh | ScanState::Cached | ScanState::UnconfirmedCache
+        ) {
+            return;
         }
+        let rq = self.recent_quality.entry(id).or_default();
+        rq.retain(|_, (seen, _)| now.saturating_duration_since(*seen) <= RECENT_SIGNAL_TTL);
+        for (name, q) in &result.quality {
+            rq.insert(name.clone(), (now, *q));
+        }
+        for (name, (_, q)) in rq.iter() {
+            result.quality.entry(name.clone()).or_insert(*q);
+        }
+
+        let rn = self.recent_nearby.entry(id).or_default();
+        rn.retain(|_, (seen, net)| {
+            now.saturating_duration_since(*seen) <= RECENT_SIGNAL_TTL
+                && !result.quality.contains_key(&net.ssid)
+        });
+        let mut seen_hex = HashSet::with_capacity(result.nearby.len());
+        for net in &result.nearby {
+            let key = net.ssid_hex.to_ascii_uppercase();
+            seen_hex.insert(key.clone());
+            rn.insert(key, (now, net.clone()));
+        }
+        for (key, (_, net)) in rn.iter() {
+            if !seen_hex.contains(key) {
+                result.nearby.push(net.clone());
+            }
+        }
+        result.nearby.sort_by(|a, b| {
+            Reverse(a.connectable)
+                .cmp(&Reverse(b.connectable))
+                .then_with(|| Reverse(a.quality).cmp(&Reverse(b.quality)))
+                .then_with(|| a.ssid.cmp(&b.ssid))
+        });
+    }
+
+    pub fn store(&mut self, id: Uuid, requested: Instant, result: ScanResult) {
+        let _ = self.store_at(id, requested, result, Instant::now());
+    }
+
+    pub fn store_at(
+        &mut self,
+        id: Uuid,
+        requested: Instant,
+        mut result: ScanResult,
+        now: Instant,
+    ) -> ScanResult {
+        if self.last_requested.get(&id) == Some(&requested) {
+            self.merge_recent(id, &mut result, now);
+            self.cached.insert(id, (now, result.clone()));
+        }
+        result
     }
 
     pub fn store_for_generation(
@@ -75,16 +133,53 @@ impl ScanCache {
         id: Uuid,
         requested: Instant,
         result: ScanResult,
-    ) {
+    ) -> ScanResult {
+        self.store_for_generation_at(generation, id, requested, result, Instant::now())
+    }
+
+    pub fn store_for_generation_at(
+        &mut self,
+        generation: u64,
+        id: Uuid,
+        requested: Instant,
+        result: ScanResult,
+        now: Instant,
+    ) -> ScanResult {
         if self.generation == generation {
-            self.store(id, requested, result);
+            self.store_at(id, requested, result, now)
+        } else {
+            result
         }
+    }
+
+    pub fn store_passive_for_generation_at(
+        &mut self,
+        generation: u64,
+        id: Uuid,
+        mut result: ScanResult,
+        now: Instant,
+    ) -> ScanResult {
+        if self.generation == generation {
+            self.merge_recent(id, &mut result, now);
+            self.cached.insert(id, (now, result.clone()));
+        }
+        result
     }
 
     pub fn promote_saved(&mut self, id: Uuid, profile_name: &str, ssid_hex: &str) {
         self.generation = self.generation.wrapping_add(1);
+        let mut best = None::<u8>;
+        if let Some(rn) = self.recent_nearby.get_mut(&id) {
+            rn.retain(|_, (_, n)| {
+                if n.ssid_hex.eq_ignore_ascii_case(ssid_hex) {
+                    best = Some(best.map_or(n.quality, |q| q.max(n.quality)));
+                    false
+                } else {
+                    true
+                }
+            });
+        }
         if let Some((_, cached)) = self.cached.get_mut(&id) {
-            let mut best = None::<u8>;
             cached.nearby.retain(|n| {
                 if n.ssid_hex.eq_ignore_ascii_case(ssid_hex) {
                     best = Some(best.map_or(n.quality, |q| q.max(n.quality)));
@@ -100,6 +195,21 @@ impl ScanCache {
                     .and_modify(|cur| *cur = (*cur).max(q))
                     .or_insert(q);
             }
+        }
+        if let Some(q) = best {
+            let stamp = self
+                .cached
+                .get(&id)
+                .map_or_else(Instant::now, |(at, _)| *at);
+            self.recent_quality
+                .entry(id)
+                .or_default()
+                .entry(profile_name.to_owned())
+                .and_modify(|(at, cur)| {
+                    *at = stamp;
+                    *cur = (*cur).max(q);
+                })
+                .or_insert((stamp, q));
         }
     }
 }
@@ -207,7 +317,7 @@ fn request(handle: &WlanHandle, id: Uuid, cancel: &CancelToken) -> NativeResult<
     if result != 0 || code != 0 {
         return Ok(ScanState::UnconfirmedCache);
     }
-    let limit = Duration::from_millis(2800);
+    let limit = Duration::from_millis(4000);
     while start.elapsed() < limit {
         active(cancel)?;
         match signal.outcome() {
@@ -383,7 +493,139 @@ pub(crate) fn nearby_networks(rows: &[WLAN_AVAILABLE_NETWORK]) -> Vec<NearbyNetw
     items
 }
 
+type AcmListener = Arc<dyn Fn(Uuid, u32) + Send + Sync>;
+static WATCHERS: LazyLock<Mutex<HashMap<usize, AcmListener>>> = LazyLock::new(Mutex::default);
+static NEXT_WATCHER: AtomicUsize = AtomicUsize::new(1);
+
+unsafe extern "system" fn watcher_callback(data: *mut L2_NOTIFICATION_DATA, context: *mut c_void) {
+    let Some(data) = (unsafe { data.as_ref() }) else {
+        return;
+    };
+    if data.NotificationSource != WLAN_NOTIFICATION_SOURCE_ACM {
+        return;
+    }
+    if !matches!(data.NotificationCode, 5 | 7 | 8 | 10 | 21) {
+        return;
+    }
+    let listener = WATCHERS
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&(context as usize)).cloned());
+    if let Some(cb) = listener {
+        cb(uuid(data.InterfaceGuid), data.NotificationCode);
+    }
+}
+
+pub struct AcmWatcher {
+    key: usize,
+    stop_tx: Option<std::sync::mpsc::Sender<()>>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl AcmWatcher {
+    pub fn start(listener: impl Fn(Uuid, u32) + Send + Sync + 'static) -> Option<Self> {
+        let key = NEXT_WATCHER.fetch_add(1, Ordering::Relaxed);
+        let cb: AcmListener = Arc::new(listener);
+        WATCHERS.lock().ok()?.insert(key, cb);
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<bool>(1);
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let join = std::thread::Builder::new()
+            .name("suwifi-wlan-acm".into())
+            .spawn(move || {
+                let Ok(handle) = WlanHandle::open() else {
+                    let _ = ready_tx.send(false);
+                    return;
+                };
+                let code = unsafe {
+                    (handle.api.register)(
+                        handle.raw,
+                        WLAN_NOTIFICATION_SOURCE_ACM,
+                        1,
+                        Some(watcher_callback),
+                        key as *const c_void,
+                        null(),
+                        &mut 0,
+                    )
+                };
+                if code != 0 {
+                    let _ = ready_tx.send(false);
+                    return;
+                }
+                let _guard = NotificationGuard {
+                    handle: &handle,
+                    registered: true,
+                };
+                let _ = ready_tx.send(true);
+                let _ = stop_rx.recv();
+            })
+            .ok();
+        let Some(join) = join else {
+            if let Ok(mut map) = WATCHERS.lock() {
+                map.remove(&key);
+            }
+            return None;
+        };
+        if ready_rx.recv().unwrap_or(false) {
+            Some(Self {
+                key,
+                stop_tx: Some(stop_tx),
+                join: Some(join),
+            })
+        } else {
+            if let Ok(mut map) = WATCHERS.lock() {
+                map.remove(&key);
+            }
+            let _ = join.join();
+            None
+        }
+    }
+}
+
+impl Drop for AcmWatcher {
+    fn drop(&mut self) {
+        if let Ok(mut map) = WATCHERS.lock() {
+            map.remove(&self.key);
+        }
+        drop(self.stop_tx.take());
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
 impl WlanClient {
+    pub fn read_available(&mut self, id: Uuid, cancel: &CancelToken) -> NativeResult<ScanResult> {
+        active(cancel)?;
+        self.with(cancel, |handle| {
+            active(cancel)?;
+            if handle.invalid.get() {
+                return Err(6);
+            }
+            match handle.buffer(|out| unsafe {
+                (handle.api.networks)(handle.raw, &guid(id), 0, null(), out)
+            }) {
+                Ok(buf) => {
+                    let rows = unsafe { buf.rows()? };
+                    Ok(ScanResult {
+                        state: ScanState::Cached,
+                        quality: quality(rows),
+                        nearby: nearby_networks(rows),
+                    })
+                }
+                Err(code) if classify(code) == NativeError::InvalidHandle => Err(code),
+                Err(code) => Ok(ScanResult {
+                    state: if code == 5 {
+                        ScanState::Denied
+                    } else {
+                        ScanState::Failed
+                    },
+                    quality: HashMap::new(),
+                    nearby: Vec::new(),
+                }),
+            }
+        })
+    }
+
     pub fn scan(&mut self, id: Uuid, gui: bool, cancel: &CancelToken) -> NativeResult<ScanResult> {
         active(cancel)?;
         let requested = Instant::now();
@@ -429,7 +671,7 @@ impl WlanClient {
             }
         })?;
         if gui {
-            self.scans.store(id, requested, result.clone());
+            return Ok(self.scans.store_at(id, requested, result, Instant::now()));
         }
         Ok(result)
     }

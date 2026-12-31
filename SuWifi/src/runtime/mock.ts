@@ -57,6 +57,7 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
   const history = new Map<string, string>();
   const connectedProfiles = new Map<string, string>();
   const addedProfiles = new Map<string, ProfileInfo[]>();
+  const overwrittenProfiles = new Map<string, Map<string, ProfileInfo>>();
   let events = installed ? stamp(modified) + '  服务启动  读取守护配置\n' : '';
   let disposed = false;
 
@@ -76,7 +77,8 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
   }
 
   function profiles(guid: string) {
-    const base = fixtureProfiles(scene, guid);
+    const replaced = overwrittenProfiles.get(guid);
+    const base = fixtureProfiles(scene, guid).map(p => replaced?.get(p.name) ? {...replaced.get(p.name)!} : p);
     const extra = addedProfiles.get(guid) ?? [];
     return extra.length ? [...base, ...extra.map(p => ({...p}))] : base;
   }
@@ -219,13 +221,23 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
         throw {kind: 'unsupportedSecurity', message: '此网络需企业证书或系统网络设置完成首次配网。'} satisfies AppError;
       }
       const existing = profiles(adapterGuid);
-      if (existing.some(p => p.name === ssid || asciiUpper(p.ssidHex) === ssidHex)) {
+      const overwriteTarget = req.overwriteProfileName?.trim();
+      if (overwriteTarget) {
+        const target = existing.find(p => p.name === overwriteTarget);
+        if (!target) {
+          throw {kind: 'invalidProfile', message: '找不到待更新的已保存无线配置，请刷新后重试。'} satisfies AppError;
+        }
+        if (target.ssidHex && asciiUpper(target.ssidHex) !== ssidHex) {
+          throw {kind: 'identityChanged', message: '同名配置的 SSID 已变化，请刷新列表后重新确认。'} satisfies AppError;
+        }
+      } else if (existing.some(p => p.name === ssid || asciiUpper(p.ssidHex) === ssidHex)) {
         throw {kind: 'alreadyExists', message: '该网络已在已保存的 Wi-Fi 列表中，请直接在上方连接。'} satisfies AppError;
       }
       await delay(req.ticket, 120);
       const open = auth === 'OPEN' && cipher === 'NONE';
+      const profileName = overwriteTarget || ssid;
       const profile: ProfileInfo = {
-        name: ssid,
+        name: profileName,
         ssid,
         ssidHex,
         auth,
@@ -239,7 +251,17 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
         metadataError: 0,
         availability: 'available',
       };
-      addedProfiles.set(adapterGuid, [...(addedProfiles.get(adapterGuid) ?? []), profile]);
+      if (overwriteTarget) {
+        const byAdapter = overwrittenProfiles.get(adapterGuid) ?? new Map<string, ProfileInfo>();
+        byAdapter.set(overwriteTarget, profile);
+        overwrittenProfiles.set(adapterGuid, byAdapter);
+        const extras = addedProfiles.get(adapterGuid);
+        if (extras?.some(p => p.name === overwriteTarget)) {
+          addedProfiles.set(adapterGuid, extras.map(p => p.name === overwriteTarget ? profile : p));
+        }
+      } else {
+        addedProfiles.set(adapterGuid, [...(addedProfiles.get(adapterGuid) ?? []), profile]);
+      }
       const cached = scans.get(adapterGuid);
       if (cached) {
         const hit = cached.result.nearby?.find(n => asciiUpper(n.ssidHex) === ssidHex);
@@ -250,14 +272,16 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
         adapterGuid,
         profile: structuredClone(profile),
         userOnly: false,
-        detail: `已将「${profile.name}」加入已保存的 Wi-Fi。`,
+        detail: overwriteTarget
+          ? `已更新「${profile.name}」的无线配置。`
+          : `已将「${profile.name}」加入已保存的 Wi-Fi。`,
       };
     },
-    async scanSignals(ticket, fresh) {
+    async scanSignals(ticket, fresh, passive) {
       const guid = ticket.adapterGuid!;
       if (scene === 'denied') return {adapterGuid: guid, quality: {}, nearby: [], state: 'denied', notice: '定位权限受限，无法扫描信号，按列表顺序轮询。'};
       const cached = scans.get(guid);
-      if (cached && (!fresh || clock.now() - cached.at < 10000)) {
+      if (!passive && cached && (!fresh || clock.now() - cached.at < 10000)) {
         return {...structuredClone(cached.result), state: 'cached', notice: '使用最近 10 秒内的扫描结果。'};
       }
       const levels = [81, 74, 68, 57, 46, 35, 23];
@@ -265,12 +289,27 @@ export function createMockRuntime(name = 'default', clock: Pick<Clock, 'now'> = 
       const savedRows = profiles(guid);
       const savedHex = new Set(savedRows.map(p => asciiUpper(p.ssidHex)));
       const savedNames = new Set(savedRows.map(p => p.name));
-      const quality = Object.fromEntries(savedRows.filter(p => p.availability === 'available')
+      const mismatchTarget = scene === 'mismatch'
+        ? savedRows.find(p => p.name === 'Atrium-Guest' && p.open)
+        : undefined;
+      const quality = Object.fromEntries(savedRows
+        .filter(p => p.availability === 'available' && p.name !== mismatchTarget?.name)
         .map((p, i) => [p.name, Math.min(100, levels[i % levels.length] + delta)]));
-      const nearby = mockNearbyPool
-        .filter(n => !savedHex.has(asciiUpper(n.ssidHex)) && !savedNames.has(n.ssid))
-        .map(n => ({...n, quality: Math.min(100, n.quality + (delta === 2 ? -1 : delta))}));
-      const result: ScanResult = {adapterGuid: guid, quality, nearby, state: 'fresh', notice: ''};
+      const nearby = [
+        ...(mismatchTarget ? [{
+          ssid: mismatchTarget.ssid,
+          ssidHex: mismatchTarget.ssidHex,
+          auth: 'WPA2PSK',
+          cipher: 'AES',
+          security: 'personal' as const,
+          quality: 97,
+          connectable: true,
+        }] : []),
+        ...mockNearbyPool
+          .filter(n => !savedHex.has(asciiUpper(n.ssidHex)) && !savedNames.has(n.ssid))
+          .map(n => ({...n, quality: Math.min(100, n.quality + (delta === 2 ? -1 : delta))})),
+      ];
+      const result: ScanResult = {adapterGuid: guid, quality, nearby, state: passive ? 'cached' : 'fresh', notice: ''};
       scans.set(guid, {at: clock.now(), result});
       if (scene === 'race') await delay(ticket, 380);
       return structuredClone(result);
