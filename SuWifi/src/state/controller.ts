@@ -1069,6 +1069,7 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
         dialog: null,
         hint: {
           tone: isSavedInService ? 'warning' : 'positive',
+          transient: true,
           message: result.detail.replace(/。$/, '') + serviceNote + '。',
         },
       });
@@ -1283,6 +1284,9 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
       }
     },
     closeDialog: () => {if (!state.busy && !state.addingWifi && !state.forgettingWifi && !state.closingWindow) patch({dialog: null});},
+    dismissHint() {
+      if (state.hint) patch({hint: null});
+    },
     openAddWifi(network: NearbyNetwork, overwriteProfileName?: string) {
       if (!ready(state) || state.dialog || state.closingWindow || state.addingWifi || state.forgettingWifi || !state.selectedAdapter || !runtime.addWifiProfile) return;
       patch({dialog: {kind: 'addWifi', adapterGuid: state.selectedAdapter, network, ...(overwriteProfileName ? {overwriteProfileName} : {})}});
@@ -1363,6 +1367,7 @@ export function createController(runtime: SuWifiRuntime, render: (state: WindowS
           dialogDirty: false,
           hint: {
             tone: whitelistSkipped ? 'warning' : 'positive',
+            transient: true,
             message: result.detail.replace(/。$/, '') + skipReason + '。',
           },
         });

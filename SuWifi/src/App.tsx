@@ -170,6 +170,45 @@ export function App({runtime, pendingTheme, closeAction}: {
   const draft = currentDraft(state);
   const hasChecked = Boolean(draft?.rows.some(r => r.checked));
   const installed = state.service?.installed;
+  const isBusyBanner = state.busy || state.inheritedDeploying;
+  const isHintBanner = Boolean(banner && state.hint && banner.message === state.hint.message);
+  const [dismissedBannerKey, setDismissedBannerKey] = useState<string | null>(null);
+  const [toastHovered, setToastHovered] = useState(false);
+  const bannerKey = banner && !isBusyBanner && !isHintBanner
+    ? `${state.selectedAdapter ?? ''}\0${state.listGeneration}\0${banner.tone}\0${banner.message}`
+    : null;
+  const visibleBanner = banner && (isBusyBanner || isHintBanner || bannerKey !== dismissedBannerKey)
+    ? banner
+    : null;
+  useEffect(() => {
+    if (!visibleBanner) setToastHovered(false);
+  }, [visibleBanner]);
+  useEffect(() => {
+    if (!visibleBanner || !isHintBanner || !state.hint || toastHovered) return;
+    const h = state.hint;
+    const delayMs = h.tone === 'positive'
+      ? 3600
+      : (h.localCancel || h.rowId || h.transient)
+        ? 4500
+        : null;
+    if (delayMs === null) return;
+    const timer = window.setTimeout(() => {
+      actions.dismissHint();
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [actions, isHintBanner, state.hint, toastHovered, visibleBanner]);
+  const showMissingClear = canClearMissing(state);
+  const showMissingRestore = canRestoreMissing(state);
+  const noticeAction = showMissingClear || showMissingRestore ? (
+    <>
+      {showMissingClear && <Button size="sm" onClick={actions.clearMissing}>清除缺失占位</Button>}
+      {showMissingRestore && <Button size="sm" onClick={actions.restoreMissing}>撤销</Button>}
+    </>
+  ) : undefined;
+  const handleDismissBanner = !isBusyBanner ? () => {
+    if (isHintBanner) actions.dismissHint();
+    else if (bannerKey) setDismissedBannerKey(bannerKey);
+  } : undefined;
   const footerText = state.serviceError
     ? '服务状态未知 · 点击应用将安装或重启服务'
     : installed && !state.dirty && state.selectedAdapter === state.saved?.adapter && !draft?.reservedMissing.length
@@ -239,11 +278,22 @@ export function App({runtime, pendingTheme, closeAction}: {
           </div>
         </div>
       </div>
-      {banner && <Notice className="workspace-notice" tone={banner.tone} action={<>
-        {canClearMissing(state) && <Button size="sm" onClick={actions.clearMissing}>清除缺失占位</Button>}
-        {canRestoreMissing(state) && <Button size="sm" onClick={actions.restoreMissing}>撤销</Button>}
-      </>}>{banner.message}{installed === false && canDeploy(state) &&
-        ((/[。！？.!?]$/.test(banner.message) ? ' ' : ' · ') + '自动切换 Wi-Fi 可能改变本机地址并中断远程会话。')}</Notice>}
+      {visibleBanner && (
+        <div className="workspace-toast-layer">
+          <Notice
+            className="workspace-notice"
+            tone={visibleBanner.tone}
+            action={noticeAction}
+            onDismiss={handleDismissBanner}
+            onPointerEnter={() => setToastHovered(true)}
+            onPointerLeave={() => setToastHovered(false)}
+          >
+            {visibleBanner.message}
+            {installed === false && canDeploy(state) &&
+              ((/[。！？.!?]$/.test(visibleBanner.message) ? ' ' : ' · ') + '自动切换 Wi-Fi 可能改变本机地址并中断远程会话。')}
+          </Notice>
+        </div>
+      )}
       <footer className="operation-footer">{footer}</footer>
       {state.dialog && (!closing || (!state.busy && state.dialog.kind !== 'failure')) && <WindowDialogs state={state} actions={actions} />}
       {closing && <ConfirmDialog open tone="danger" loading={waiting}

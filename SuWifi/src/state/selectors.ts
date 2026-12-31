@@ -183,15 +183,11 @@ export function bannerNotice(s: WindowState): Hint | null {
     draft?.clearedMissing.length
     || draft?.confirmedMissing.length
     || draft?.rows.some(r => r.identityChanged)
-    || draft?.rows.some(r => r.checked && r.pendingOpen)
     || draft?.reservedMissing.length
   ) {
     return notice(s);
   }
   if (s.service?.running && (s.service.stale || s.service.validation === 'review' || s.service.target === 'unreachable')) {
-    return notice(s);
-  }
-  if (draft?.rows.length && !draft.rows.some(r => allowed(r.profile))) {
     return notice(s);
   }
   return null;

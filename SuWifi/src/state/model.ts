@@ -69,6 +69,7 @@ export interface Hint {
   connection?: string;
   windowError?: boolean;
   localCancel?: boolean;
+  transient?: boolean;
   deployment?: 'apply' | 'remove';
   transactionWarning?: string;
 }

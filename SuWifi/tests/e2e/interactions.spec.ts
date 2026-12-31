@@ -851,6 +851,19 @@ test('表头支持拖拽换列与左右缩放列宽并持久化，右侧手动�
   const afterForgetRects = await readAnchorRects();
   expect(afterForgetRects).toEqual(beforeForgetRects);
 
+  // 浮层通知不挤压 .workspace 高度，支持点击 × 立即关闭，且保存成功提示自动消退不常驻：
+  await expect(notice(page)).toContainText('已从系统忘记「Archive-2.4G」');
+  const workspaceHWithToast = await page.locator('.workspace').evaluate(el => el.getBoundingClientRect().height);
+  await notice(page).getByRole('button', {name: '关闭提示'}).click();
+  await expect(notice(page)).toHaveCount(0);
+  const workspaceHWithoutToast = await page.locator('.workspace').evaluate(el => el.getBoundingClientRect().height);
+  expect(workspaceHWithoutToast).toBe(workspaceHWithToast);
+
+  await button(page, '保存并重启守护服务').click();
+  await expect(notice(page)).toContainText('守护配置已保存，服务已启动。');
+  expect(await page.locator('.workspace').evaluate(el => el.getBoundingClientRect().height)).toBe(workspaceHWithoutToast);
+  await expect(notice(page)).toHaveCount(0, {timeout: 5500});
+
   const nearbyRow = page.locator('.nearby-row').filter({hasText: 'Nearby-5G-Pro'});
   await nearbyRow.click({button: 'right'});
   await expect(ctxMenu).toBeVisible();

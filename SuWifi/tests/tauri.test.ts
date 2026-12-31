@@ -3425,5 +3425,34 @@ test('忘记无线网络支持组策略拒绝内联报错、断开当前关联�
   assert.equal(latest.link?.connected, false);
   assert.equal(latest.dirty, true);
   assert.ok(latest.scan?.nearby?.some(n => n.ssid === connectedName));
+  assert.ok(latest.hint?.transient);
+  ctl.dismissHint();
+  assert.equal(latest.hint, null);
+  ctl.dispose();
+});
+
+test('一次性操作回执支持 dismissHint 即时清除且开放网络勾选不再触发常驻黄条', async () => {
+  const {createController} = await import('../src/state/controller.ts');
+  const {createMockRuntime} = await import('../src/runtime/mock.ts');
+  const {bannerNotice, currentDraft} = await import('../src/state/selectors.ts');
+  let latest = null as unknown as ReturnType<typeof import('../src/state/reducer.ts').initialState>;
+  const rt = createMockRuntime('open');
+  const ctl = createController(rt, s => { latest = s; });
+  await ctl.start();
+  await new Promise(r => setTimeout(r, 30));
+
+  const openRow = currentDraft(latest)!.rows.find(r => r.profile.open)!;
+  ctl.toggle(openRow.rowId);
+  // Checking an open network no longer mounts a permanent bottom warning banner (confirmation happens on Apply):
+  assert.equal(bannerNotice(latest), null);
+
+  await ctl.requestApply();
+  // Step through open-risk confirmation dialog -> save succeeds -> positive hint can be dismissed immediately:
+  await ctl.confirm();
+  assert.equal(latest.hint?.tone, 'positive');
+  assert.match(latest.hint?.message ?? '', /守护配置已保存/);
+  ctl.dismissHint();
+  assert.equal(latest.hint, null);
+  assert.equal(bannerNotice(latest), null);
   ctl.dispose();
 });
