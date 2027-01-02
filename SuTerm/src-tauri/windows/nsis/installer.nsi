@@ -1,6 +1,5 @@
 ; Derived from the Tauri CLI 2.12.4 NSIS template (MIT, see LICENSE-MIT).
 ; https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.12.4/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi
-; SuTerm's changes are limited to the default choice for a confirmed NSIS upgrade.
 Unicode true
 ManifestDPIAware true
 ; Add in `dpiAwareness` `PerMonitorV2` to manifest for Windows 10 1607+ (note this should not affect lower versions since they should be able to ignore this and pick up `dpiAware` `true` set by `ManifestDPIAware true`)
@@ -79,6 +78,12 @@ Var UpdateMode
 Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
+Var ReinstallAction
+Var ReinstallPageCheck
+Var ReinstallContext
+Var SuVenirUpgradeDir
+Var DeleteAppDataCheckbox
+Var DeleteAppDataCheckboxState
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -168,27 +173,165 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_LANGDLL_REGISTRY_KEY "${MANUPRODUCTKEY}"
 !define MUI_LANGDLL_REGISTRY_VALUENAME "Installer Language"
 
-; Installer pages, must be ordered as they appear
+!insertmacro SuVenirOuter ""
+!insertmacro SuVenirOuter "un."
+
+!if "${PRODUCTNAME}" == "SuWifi"
+; $5 is the directory on entry and its volume:file-index pair on return.
+; Follow reparse points. Only a missing path may legitimately have no identity.
+!macro SuVenirDirectoryId
+  System::Call 'kernel32::CreateFileW(w r5, i 0, i 7, p 0, i 3, i 0x02000000, p 0) p.r6 ?e'
+  Pop $7
+  ${If} $6 P= -1
+    ${If} $7 = 2
+    ${OrIf} $7 = 3
+      StrCpy $5 ""
+    ${Else}
+      StrCpy $5 "error"
+    ${EndIf}
+    Return
+  ${EndIf}
+  System::Alloc 52
+  Pop $7
+  StrCpy $5 "error"
+  ${If} $7 P<> 0
+    System::Call 'kernel32::GetFileInformationByHandle(p r6, p r7) i.r8'
+    ${If} $8 <> 0
+      ; BY_HANDLE_FILE_INFORMATION DWORD offsets 7, 11 and 12.
+      System::Call '*$7(i,i,i,i,i,i,i,i.r5,i,i,i,i.r8,i.r9)'
+      StrCpy $5 "$5:$8:$9"
+    ${EndIf}
+    System::Free $7
+  ${EndIf}
+  System::Call 'kernel32::CloseHandle(p r6)'
+!macroend
+
+!macro SuVenirCheckServiceDir path unattendedExit
+  ClearErrors
+  StrCpy $0 ""
+  ${If} ${path} != ""
+    ; A trailing separator lets GetFullPathName resolve a not-yet-created directory.
+    GetFullPathName $0 "${path}\"
+    ${IfThen} ${Errors} ${|} StrCpy $0 "" ${|}
+  ${EndIf}
+  ${If} $0 != ""
+    StrLen $1 $0
+    StrCpy $2 $0 1 -1
+    ${If} $1 > 3
+    ${AndIf} $2 == "\"
+      StrCpy $0 $0 -1
+    ${EndIf}
+    System::Call 'kernel32::GetLongPathNameW(w r0, w .r1, i ${NSIS_MAX_STRLEN}) i.r2'
+    ${If} $2 >= ${NSIS_MAX_STRLEN}
+      StrCpy $0 ""
+    ${ElseIf} $2 > 0
+      StrCpy $0 $1
+    ${Else}
+      ; A short Program Files parent may exist before the service directory does.
+      StrCpy $1 $0 7 -7
+      ${If} $1 == "\SuWifi"
+        StrCpy $1 $0 -7
+        System::Call 'kernel32::GetLongPathNameW(w r1, w .r2, i ${NSIS_MAX_STRLEN}) i.r3'
+        ${If} $3 > 0
+        ${AndIf} $3 < ${NSIS_MAX_STRLEN}
+          StrCpy $0 "$2\SuWifi"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+
+  ${If} $0 == "$PROGRAMFILES64\SuWifi"
+  ${OrIf} $0 == "$PROGRAMFILES\SuWifi"
+    StrCpy $0 ""
+  ${ElseIf} $0 != ""
+    StrCpy $5 $0
+    ${CallArtificialFunction} SuVenirDirectoryId
+    ${If} $5 == "error"
+      StrCpy $0 ""
+    ${ElseIf} $5 != ""
+      StrCpy $1 $5
+      StrCpy $5 "$PROGRAMFILES64\SuWifi"
+      ${CallArtificialFunction} SuVenirDirectoryId
+      StrCpy $2 $5
+      StrCpy $5 "$PROGRAMFILES\SuWifi"
+      ${CallArtificialFunction} SuVenirDirectoryId
+      ${If} $2 == "error"
+      ${OrIf} $5 == "error"
+      ${OrIf} $1 == $2
+      ${OrIf} $1 == $5
+        StrCpy $0 ""
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $0 == ""
+    ${If} ${Silent}
+    ${OrIf} $PassiveMode = 1
+    ${OrIf} $UpdateMode = 1
+      SetErrorLevel 2
+      ${unattendedExit}
+    ${EndIf}
+    MessageBox MB_ICONSTOP "$(serviceDirConflict)"
+    SetErrors
+  ${EndIf}
+!macroend
+
+Function SuVenirValidateInstallDir
+  !insertmacro SuVenirCheckServiceDir $INSTDIR Abort
+FunctionEnd
+
+Function SuVenirInitialDir
+  Call SuVenirValidateInstallDir
+  ${If} ${Errors}
+    !if "${INSTALLMODE}" == "currentUser"
+      StrCpy $INSTDIR "$LOCALAPPDATA\SuWifi"
+    !else
+      StrCpy $INSTDIR "$PROGRAMFILES64\SuWifi Desktop"
+    !endif
+    ClearErrors
+  ${EndIf}
+FunctionEnd
+
+Function SuVenirDirectoryLeave
+  Call SuVenirValidateInstallDir
+  ${IfThen} ${Errors} ${|} Abort ${|}
+FunctionEnd
+!endif
+
 ; 1. Welcome Page
+!define MUI_WELCOMEPAGE_TITLE "$(welcomeTitle)"
+!define MUI_WELCOMEPAGE_TEXT "$(welcomeText)"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW SuVenirWelcomeShow
 !insertmacro MUI_PAGE_WELCOME
+Function SuVenirWelcomeShow
+  sukit_ui::BindPage welcome $mui.WelcomePage "$(welcomeTitle)" "$(welcomeIntro)" "$(runtimeInfo)" "$(dataInfo)" "$(exitHint)"
+FunctionEnd
 
 ; 2. License Page (if defined)
 !if "${LICENSE}" != ""
   !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+  !define MUI_PAGE_CUSTOMFUNCTION_SHOW SuVenirLicenseShow
   !insertmacro MUI_PAGE_LICENSE "${LICENSE}"
+  Function SuVenirLicenseShow
+    sukit_ui::BindPage license $mui.LicensePage
+  FunctionEnd
 !endif
 
 ; 3. Install mode (if it is set to `both`)
 !if "${INSTALLMODE}" == "both"
   !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+  !define MUI_PAGE_CUSTOMFUNCTION_SHOW SuVenirModeShow
+  !if "${PRODUCTNAME}" == "SuWifi"
+    !define MUI_PAGE_CUSTOMFUNCTION_LEAVE SuVenirInitialDir
+  !endif
   !insertmacro MULTIUSER_PAGE_INSTALLMODE
+  Function SuVenirModeShow
+    sukit_ui::BindPage mode $MultiUser.InstallModePage $MultiUser.InstallModePage.Text $MultiUser.InstallModePage.AllUsers $MultiUser.InstallModePage.CurrentUser
+  FunctionEnd
 !endif
 
 ; 4. Custom page to ask user if he wants to reinstall/uninstall
 ;    only if a previous installation was detected
-Var ReinstallPageCheck
-Var SuTermUpgradeDir
 Page custom PageReinstall PageLeaveReinstall
 
 ; Find a previous WiX installation and set $R6 to its uninstall registry key, or to "" if none.
@@ -211,17 +354,21 @@ Function FindWixInstall
     IntOp $0 $0 + 1
     ReadRegStr $R0 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1" "DisplayName"
     ReadRegStr $R1 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1" "Publisher"
-    StrCmp "$R0$R1" "${PRODUCTNAME}${MANUFACTURER}" 0 wix_loop
+    StrCmp $R0 "${PRODUCTNAME}" 0 wix_loop
+    StrCmp $R1 "${MANUFACTURER}" 0 wix_loop
     ReadRegStr $R0 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1" "UninstallString"
     ${StrCase} $R1 $R0 "L"
     ${StrLoc} $R0 $R1 "msiexec" ">"
-    StrCmp $R0 0 0 wix_loop_done
+    StrCmp $R0 0 0 wix_loop
     StrCpy $R6 "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1"
+    Goto wix_loop_done
   wix_loop_done:
 FunctionEnd
 
 Function PageReinstall
-  StrCpy $SuTermUpgradeDir ""
+  StrCpy $SuVenirUpgradeDir ""
+  StrCpy $WixMode 0
+  StrCpy $ReinstallAction "uninstall"
   ; Uninstall previous WiX installation if exists.
   Call FindWixInstall
   ${If} $R6 != ""
@@ -234,8 +381,6 @@ Function PageReinstall
   ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
   ${IfThen} "$R0$R1" == "" ${|} Abort ${|}
 
-  ; Compare this installar version with the existing installation
-  ; and modify the messages presented to the user accordingly
   compare_version:
   StrCpy $R4 "$(older)"
   ${If} $WixMode = 1
@@ -245,17 +390,30 @@ Function PageReinstall
   ${EndIf}
   ${IfThen} $R0 == "" ${|} StrCpy $R4 "$(unknown)" ${|}
 
+  StrCpy $0 "$WixMode|$R0|$INSTDIR"
+  !if "${INSTALLMODE}" == "both"
+    StrCpy $0 "$MultiUser.InstallMode|$0"
+  !endif
+  ${If} $0 != $ReinstallContext
+    StrCpy $ReinstallPageCheck ""
+    StrCpy $ReinstallContext $0
+  ${EndIf}
+
   nsis_tauri_utils::SemverCompare "${VERSION}" $R0
   Pop $R0
 
   ; Read the install choice header through $R5 so a custom language file that only
   ; defines the misspelled `choowHowToInstall` still shows its own text
-  ; TODO: remove the `choowHowToInstall` fallback in a future major version
   StrCpy $R5 "$(chooseHowToInstall)"
   ${IfThen} $R5 == "" ${|} StrCpy $R5 "$(choowHowToInstall)" ${|}
 
-  ; Reinstalling the same version
-  ${If} $R0 = 0
+  ${If} $WixMode = 1
+    StrCpy $R1 "$(migrateWix)"
+    StrCpy $R2 "$(uninstallBeforeInstalling)"
+    StrCpy $R3 "$(dontUninstall)"
+    StrCpy $ReinstallPageCheck 1
+    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$R5"
+  ${ElseIf} $R0 = 0
     StrCpy $R1 "$(alreadyInstalledLong)"
     StrCpy $R2 "$(addOrReinstall)"
     StrCpy $R3 "$(uninstallApp)"
@@ -265,9 +423,7 @@ Function PageReinstall
     StrCpy $R1 "$(olderOrUnknownVersionInstalled)"
     StrCpy $R2 "$(uninstallBeforeInstalling)"
     StrCpy $R3 "$(dontUninstall)"
-    ${If} $WixMode != 1
-      Call SuTermPreferInPlaceUpgrade
-    ${EndIf}
+    Call SuVenirPreferInPlaceUpgrade
     !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$R5"
   ; Downgrading
   ${ElseIf} $R0 = -1
@@ -283,53 +439,61 @@ Function PageReinstall
     Abort
   ${EndIf}
 
-  ; Skip showing the page if passive
-  ;
-  ; Note that we don't call this earlier at the beginning
-  ; of this function because we need to populate some variables
-  ; related to current installed version if detected and whether
-  ; we are downgrading or not.
-  ${If} $PassiveMode = 1
-    Call PageLeaveReinstall
-  ${Else}
-    nsDialogs::Create 1018
-    Pop $R4
-    ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
-
-    ${NSD_CreateLabel} 0 0 100% 24u $R1
-    Pop $R1
-
-    ${NSD_CreateRadioButton} 30u 50u -30u 8u $R2
-    Pop $R2
-    ${NSD_OnClick} $R2 PageReinstallUpdateSelection
-
-    ${NSD_CreateRadioButton} 30u 70u -30u 8u $R3
-    Pop $R3
-    ; Disable this radio button if downgrading and downgrades are disabled
-    !if "${ALLOWDOWNGRADES}" == "false"
-      ${IfThen} $R0 = -1 ${|} EnableWindow $R3 0 ${|}
-    !endif
-    ${NSD_OnClick} $R3 PageReinstallUpdateSelection
-
-    ; Prefer the confirmed upgrade path until the user makes their own choice.
-    StrCpy $0 $ReinstallPageCheck
-    ${If} $0 == ""
-    ${AndIf} $SuTermUpgradeDir != ""
-      StrCpy $0 2
-    ${EndIf}
-    ${If} $0 <> 2
-      SendMessage $R2 ${BM_SETCHECK} ${BST_CHECKED} 0
-      ${NSD_SetFocus} $R2
+  ${If} $ReinstallPageCheck == ""
+    ${If} $SuVenirUpgradeDir != ""
+      StrCpy $ReinstallPageCheck 2
     ${Else}
-      SendMessage $R3 ${BM_SETCHECK} ${BST_CHECKED} 0
-      ${NSD_SetFocus} $R3
+      StrCpy $ReinstallPageCheck 1
     ${EndIf}
-
-    nsDialogs::Show
   ${EndIf}
+  Call SuVenirResolveReinstall
+  ${If} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
+    Call PageLeaveReinstall
+    Abort
+  ${EndIf}
+
+  nsDialogs::Create 1018
+  Pop $R4
+  ${If} $R4 == error
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+  ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
+
+  ${NSD_CreateLabel} 0 0 100% 36u $R1
+  Pop $R1
+  ${NSD_CreateFirstRadioButton} 12u 46u -12u 16u $R2
+  Pop $R2
+  ${NSD_OnClick} $R2 PageReinstallUpdateSelection
+  ${NSD_CreateAdditionalRadioButton} 12u 70u -12u 16u $R3
+  Pop $R3
+  ${NSD_OnClick} $R3 PageReinstallUpdateSelection
+  ${IfThen} $WixMode = 1 ${|} EnableWindow $R3 0 ${|}
+  !if "${ALLOWDOWNGRADES}" == "false"
+    ${IfThen} $R0 = -1 ${|} EnableWindow $R3 0 ${|}
+  !endif
+
+  ${If} $SuVenirUpgradeDir != ""
+    sukit_ui::BindPage maintenance $R4 $R1 $R2 $R3 "$(removeFirstInfo)" "$(upgradeInfo)" "$(recommended)"
+  ${ElseIf} $WixMode = 0
+  ${AndIf} $R0 = 0
+    sukit_ui::BindPage maintenance $R4 $R1 $R2 $R3 "$(repairInfo)" "$(removeFirstInfo)" ""
+  ${Else}
+    sukit_ui::BindPage maintenance $R4 $R1 $R2 $R3 "$(removeFirstInfo)" "$(directInfo)" ""
+  ${EndIf}
+  ${If} $ReinstallPageCheck = 2
+    SendMessage $R3 ${BM_SETCHECK} ${BST_CHECKED} 0
+    ${NSD_SetFocus} $R3
+  ${Else}
+    SendMessage $R2 ${BM_SETCHECK} ${BST_CHECKED} 0
+    ${NSD_SetFocus} $R2
+  ${EndIf}
+  Call SuVenirSyncReinstallPrimaryButton
+  nsDialogs::Show
 FunctionEnd
 
-Function SuTermPreferInPlaceUpgrade
+Function SuVenirPreferInPlaceUpgrade
   ; The first comparison also treats invalid installed versions as older.
   ; Comparing against an invalid value distinguishes a valid installed version.
   ReadRegStr $0 SHCTX "${UNINSTKEY}" "DisplayVersion"
@@ -354,62 +518,78 @@ Function SuTermPreferInPlaceUpgrade
   ${AndIf} $5 == "$\"$3\uninstall.exe$\""
   ${AndIf} ${FileExists} "$3\${MAINBINARYNAME}.exe"
   ${AndIf} ${FileExists} "$3\uninstall.exe"
-    StrCpy $R1 "An earlier version of ${PRODUCTNAME} is installed."
-    StrCpy $R3 "Upgrade in place (keep application data)"
-    StrCpy $SuTermUpgradeDir $3
+    StrCpy $R1 "$(upgradeDetected)"
+    StrCpy $R3 "$(upgradeInPlace)"
+    StrCpy $SuVenirUpgradeDir $3
   ${EndIf}
 FunctionEnd
 
 Function PageReinstallUpdateSelection
-  ${NSD_GetState} $R2 $R1
-  ${If} $R1 == ${BST_CHECKED}
+  Pop $0
+  ${If} $0 == $R2
     StrCpy $ReinstallPageCheck 1
   ${Else}
     StrCpy $ReinstallPageCheck 2
   ${EndIf}
+  Call SuVenirResolveReinstall
+  Call SuVenirSyncReinstallPrimaryButton
 FunctionEnd
-Function PageLeaveReinstall
-  ${NSD_GetState} $R2 $R1
 
-  ; If migrating from Wix, always uninstall
+Function SuVenirSyncReinstallPrimaryButton
+  !if "${STARTMENUFOLDER}" == ""
+    ${If} $ReinstallAction == "inplace"
+    ${AndIf} $SuVenirUpgradeDir != ""
+      SendMessage $mui.Button.Next ${WM_SETTEXT} 0 "STR:$(^InstallBtn)"
+      Return
+    ${EndIf}
+  !endif
+  SendMessage $mui.Button.Next ${WM_SETTEXT} 0 "STR:$(^NextBtn)"
+FunctionEnd
+
+Function SuVenirResolveReinstall
+  ; Same-version repair is first. Upgrades and downgrades list removal first.
+  StrCpy $ReinstallAction "uninstall"
   ${If} $WixMode = 1
-    Goto reinst_uninstall
+    Return
   ${EndIf}
-
-  ; In update mode, always proceeds without uninstalling
   ${If} $UpdateMode = 1
-    Goto reinst_done
-  ${EndIf}
-
-  ; $R0 holds whether same(0)/upgrading(1)/downgrading(-1) version
-  ; $R1 holds the radio buttons state:
-  ;   1 => first choice was selected
-  ;   0 => second choice was selected
-  ${If} $R0 = 0 ; Same version, proceed
-    ${If} $R1 = 1              ; User chose to add/reinstall
-      Goto reinst_done
-    ${Else}                    ; User chose to uninstall
-      Goto reinst_uninstall
-    ${EndIf}
-  ${ElseIf} $R0 = 1 ; Upgrading
-    ${If} $R1 = 1              ; User chose to uninstall
-      StrCpy $SuTermUpgradeDir ""
-      Goto reinst_uninstall
-    ${Else}
-      ${If} $SuTermUpgradeDir != ""
-        StrCpy $INSTDIR $SuTermUpgradeDir
+    ${If} $SuVenirUpgradeDir != ""
+      StrCpy $ReinstallAction "inplace"
+    ${ElseIf} $R0 = 0
+      ReadRegStr $0 SHCTX "${MANUPRODUCTKEY}" ""
+      ${If} $0 != ""
+      ${AndIf} $0 == $INSTDIR
+        StrCpy $ReinstallAction "inplace"
+        StrCpy $SuVenirUpgradeDir $0
       ${EndIf}
-      Goto reinst_done         ; User chose NOT to uninstall
     ${EndIf}
-  ${ElseIf} $R0 = -1 ; Downgrading
-    ${If} $R1 = 1              ; User chose to uninstall
-      Goto reinst_uninstall
-    ${Else}
-      Goto reinst_done         ; User chose NOT to uninstall
-    ${EndIf}
+  ${ElseIf} $R0 = 0
+    ${IfThen} $ReinstallPageCheck = 1 ${|} StrCpy $ReinstallAction "inplace" ${|}
+  ${ElseIf} $ReinstallPageCheck = 2
+    StrCpy $ReinstallAction "inplace"
   ${EndIf}
+FunctionEnd
 
-  reinst_uninstall:
+Function PageLeaveReinstall
+  ${If} $ReinstallAction == "inplace"
+    ${IfThen} $SuVenirUpgradeDir != "" ${|} StrCpy $INSTDIR $SuVenirUpgradeDir ${|}
+    Return
+  ${EndIf}
+  ${If} $ReinstallAction == "uninstall"
+    StrCpy $R7 "$INSTDIR\${MAINBINARYNAME}.exe"
+    ${If} $WixMode = 0
+      ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
+      ${If} $4 != ""
+        ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
+        ${IfThen} $OldMainBinaryName == "" ${|} StrCpy $OldMainBinaryName "${MAINBINARYNAME}.exe" ${|}
+        StrCpy $R7 "$4\$OldMainBinaryName"
+        !if "${PRODUCTNAME}" == "SuWifi"
+          ; The old uninstaller receives its own directory via _?= even with a new /D.
+          !insertmacro SuVenirCheckServiceDir $4 Quit
+          ${IfThen} ${Errors} ${|} Abort ${|}
+        !endif
+      ${EndIf}
+    ${EndIf}
     HideWindow
     ClearErrors
 
@@ -417,11 +597,10 @@ Function PageLeaveReinstall
       ReadRegStr $R1 HKLM "$R6" "UninstallString"
       ExecWait '$R1' $0
     ${Else}
-      ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
       ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
       ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|} ; append /UPDATE
       ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|} ; append /P
-      StrCpy $R1 "$R1 _?=$4" ; append uninstall directory
+      ${IfThen} $4 != "" ${|} StrCpy $R1 "$R1 _?=$4" ${|} ; append uninstall directory
       ExecWait '$R1' $0
     ${EndIf}
 
@@ -430,7 +609,12 @@ Function PageLeaveReinstall
     ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|} ; ExecWait failed, set fake exit code
 
     ${If} $0 <> 0
-    ${OrIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    ${OrIf} ${FileExists} "$R7"
+      ${If} $PassiveMode = 1
+      ${OrIf} $UpdateMode = 1
+        SetErrorLevel 2
+        Quit
+      ${EndIf}
       ; User cancelled wix uninstaller? return to select un/reinstall page
       ${If} $WixMode = 1
       ${AndIf} $0 = 1602
@@ -450,23 +634,39 @@ Function PageLeaveReinstall
     ; The NSIS uninstaller was run in place (`_?=`), so it cannot delete itself
     ; and the install directory, clean them up here once the uninstall succeeded
     ; https://nsis.sourceforge.io/Docs/Chapter3.html#:~:text=path%20contains%20spaces.-,3.2.3%20Examples,-installer.exe%20/NCRC
+    StrCpy $SuVenirUpgradeDir ""
     ${If} $WixMode = 0
     ${AndIf} $4 != ""
       Delete "$4\uninstall.exe"
       RMDir "$4"
     ${EndIf}
-  reinst_done:
+  ${EndIf}
 FunctionEnd
 
 ; 5. Choose install directory page
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SuTermSkipUpgradeDirectory
+!define MUI_PAGE_HEADER_TEXT "$(directoryTitle)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(directorySubtitle)"
+!define MUI_DIRECTORYPAGE_TEXT_TOP "$(directoryText)"
+!define MUI_DIRECTORYPAGE_TEXT_DESTINATION "$(destination)"
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SuVenirSkipUpgradeDirectory
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW SuVenirDirectoryShow
+!if "${PRODUCTNAME}" == "SuWifi"
+  !define MUI_PAGE_CUSTOMFUNCTION_LEAVE SuVenirDirectoryLeave
+!endif
 !insertmacro MUI_PAGE_DIRECTORY
 
-Function SuTermSkipUpgradeDirectory
-  ${If} $SuTermUpgradeDir != ""
+Function SuVenirSkipUpgradeDirectory
+  ${If} $SuVenirUpgradeDir != ""
     Abort
   ${EndIf}
   Call SkipIfPassive
+FunctionEnd
+
+Function SuVenirDirectoryShow
+  !if "${STARTMENUFOLDER}" == ""
+    SendMessage $mui.Button.Next ${WM_SETTEXT} 0 "STR:$(^InstallBtn)"
+  !endif
+  sukit_ui::BindPage directory $mui.DirectoryPage "$(destination)" "$(directoryText)"
 FunctionEnd
 
 ; 6. Start menu shortcut page
@@ -477,85 +677,103 @@ Var AppStartMenuFolder
 !else
   !define MUI_PAGE_CUSTOMFUNCTION_PRE Skip
 !endif
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW SuVenirStartMenuShow
 !insertmacro MUI_PAGE_STARTMENU Application $AppStartMenuFolder
+Function SuVenirStartMenuShow
+  sukit_ui::BindPage menu $mui.StartMenuPage
+FunctionEnd
 
 ; 7. Installation page
+!define MUI_PAGE_HEADER_TEXT "$(installTitle)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(installSubtitle)"
+!define MUI_INSTFILESPAGE_FINISHHEADER_TEXT "$(finishTitle)"
+!define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "$(installed)"
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW SuVenirProgressShow
 !insertmacro MUI_PAGE_INSTFILES
+!insertmacro SuVenirProgress ""
+!insertmacro SuVenirProgress "un."
 
 ; 8. Finish page
 ;
 ; Don't auto jump to finish page after installation page,
 ; because the installation page has useful info that can be used debug any issues with the installer.
 !define MUI_FINISHPAGE_NOAUTOCLOSE
+!define MUI_FINISHPAGE_TITLE "$(finishTitle)"
+!define MUI_FINISHPAGE_TEXT "$(finishText)"
+!define MUI_FINISHPAGE_TEXT_REBOOT "$(restartRequired)"
 ; Use show readme button in the finish page as a button create a desktop shortcut
 !define MUI_FINISHPAGE_SHOWREADME
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "$(createDesktop)"
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateOrUpdateDesktopShortcut
 ; Show run app after installation.
 !define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "$(launchApp)"
 !define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW SuVenirFinishShow
 !insertmacro MUI_PAGE_FINISH
+
+Function SuVenirFinishShow
+  ${If} ${RebootFlag}
+    sukit_ui::BindPage finish $mui.FinishPage "$(finishTitle)" "$(restartRequired)" "$(installed)" $mui.FinishPage.RebootNow $mui.FinishPage.RebootLater
+  ${Else}
+    sukit_ui::BindPage finish $mui.FinishPage "$(finishTitle)" "$(finishText)" "$(installed)" $mui.FinishPage.Run $mui.FinishPage.ShowReadme
+  ${EndIf}
+FunctionEnd
 
 Function RunMainBinary
   nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
 FunctionEnd
 
-; Uninstaller Pages
-; 1. Confirm uninstall page
-Var DeleteAppDataCheckbox
-Var DeleteAppDataCheckboxState
-!define /ifndef WS_EX_LAYOUTRTL         0x00400000
-!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
-Function un.ConfirmShow ; Add add a `Delete app data` check box
-  ; $1 inner dialog HWND
-  ; $2 window DPI
-  ; $3 style
-  ; $4 x
-  ; $5 y
-  ; $6 width
-  ; $7 height
-  FindWindow $1 "#32770" "" $HWNDPARENT ; Find inner dialog
-  System::Call "user32::GetDpiForWindow(p r1) i .r2"
-  ${If} $(^RTL) = 1
-    StrCpy $3 "${__NSD_CheckBox_EXSTYLE} | ${WS_EX_LAYOUTRTL}"
-    IntOp $4 50 * $2
-  ${Else}
-    StrCpy $3 "${__NSD_CheckBox_EXSTYLE}"
-    IntOp $4 0 * $2
-  ${EndIf}
-  IntOp $5 100 * $2
-  IntOp $6 400 * $2
-  IntOp $7 25 * $2
-  IntOp $4 $4 / 96
-  IntOp $5 $5 / 96
-  IntOp $6 $6 / 96
-  IntOp $7 $7 / 96
-  System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(deleteAppData)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
-  Pop $DeleteAppDataCheckbox
-  SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $1
-  SendMessage $DeleteAppDataCheckbox ${WM_SETFONT} $1 1
-FunctionEnd
-!define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
-Function un.ConfirmLeave
-  SendMessage $DeleteAppDataCheckbox ${BM_GETCHECK} 0 0 $DeleteAppDataCheckboxState
-FunctionEnd
+; Uninstaller pages
+!define MUI_PAGE_HEADER_TEXT "$(removeTitle)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(removeSubtitle)"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "$(removeText)"
+!define MUI_UNCONFIRMPAGE_TEXT_LOCATION "$(removeLocation)"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
 !insertmacro MUI_UNPAGE_CONFIRM
 
-; 2. Uninstalling Page
+Function un.ConfirmShow
+  StrCpy $DeleteAppDataCheckboxState 0
+  StrCpy $DeleteAppDataCheckbox 0
+  ${If} $UpdateMode != 1
+  ${AndIf} $PassiveMode != 1
+  ${AndIfNot} ${Silent}
+    System::Call 'user32::CreateWindowExW(i 0, w "BUTTON", w "$(deleteAppData)", i ${__NSD_CheckBox_STYLE}, i 0, i 0, i 1, i 1, p $mui.UnConfirmPage, p 0, p 0, p 0) p.s'
+    Pop $DeleteAppDataCheckbox
+    ${If} $DeleteAppDataCheckbox != 0
+      EnableWindow $DeleteAppDataCheckbox 0
+      ShowWindow $DeleteAppDataCheckbox ${SW_HIDE}
+    ${EndIf}
+  ${EndIf}
+  sukit_ui::BindPage confirm $mui.UnConfirmPage $DeleteAppDataCheckbox "$(removeText)" "$(removeLocation)" "$INSTDIR"
+FunctionEnd
+
+Function un.ConfirmLeave
+  StrCpy $DeleteAppDataCheckboxState 0
+  ${IfNot} ${Silent}
+  ${AndIf} $PassiveMode != 1
+  ${AndIf} $UpdateMode != 1
+  ${AndIf} $DeleteAppDataCheckbox != 0
+    System::Call 'user32::IsWindowEnabled(p $DeleteAppDataCheckbox) i.r0'
+    ${If} $0 <> 0
+      SendMessage $DeleteAppDataCheckbox ${BM_GETCHECK} 0 0 $0
+      ${IfThen} $0 = ${BST_CHECKED} ${|} StrCpy $DeleteAppDataCheckboxState 1 ${|}
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+!define MUI_PAGE_HEADER_TEXT "$(removingTitle)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(removingSubtitle)"
+!define MUI_INSTFILESPAGE_FINISHHEADER_TEXT "$(removedTitle)"
+!define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "$(removedSubtitle)"
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.SuVenirProgressShow
 !insertmacro MUI_UNPAGE_INSTFILES
 
-;Languages
-; PageReinstall reads the misspelled `choowHowToInstall` as a fallback, and makensis warns
-; about a language string that is read but never set, so default it to an empty string for
-; every language. This runs before the language files are included, so a custom language
-; file that only defines the old spelling overrides the default and the fallback shows its
-; text. `0` as the language id means the language inserted right above.
-; TODO: remove the `choowHowToInstall` fallback in a future major version
 {{#each languages}}
 !insertmacro MUI_LANGUAGE "{{this}}"
-LangString choowHowToInstall 0 ""
 {{/each}}
 !insertmacro MUI_RESERVEFILE_LANGDLL
 {{#each language_files}}
@@ -563,6 +781,7 @@ LangString choowHowToInstall 0 ""
 {{/each}}
 
 Function .onInit
+  StrCpy $DeleteAppDataCheckboxState 0
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
     StrCpy $PassiveMode 1
@@ -579,7 +798,10 @@ Function .onInit
   ${EndIf}
 
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
-    !insertmacro MUI_LANGDLL_DISPLAY
+    ${If} $PassiveMode != 1
+    ${AndIf} $UpdateMode != 1
+      !insertmacro MUI_LANGDLL_DISPLAY
+    ${EndIf}
   !endif
 
   !insertmacro SetContext
@@ -608,6 +830,9 @@ Function .onInit
 
   !if "${INSTALLMODE}" == "both"
     !insertmacro MULTIUSER_INIT
+  !endif
+  !if "${PRODUCTNAME}" == "SuWifi"
+    Call SuVenirInitialDir
   !endif
 
   ; Abort downgrades if they are disabled, in the modes that skip the reinstall page choice:
@@ -659,10 +884,10 @@ Section WebView2
     ;
     ; Skip if updating
     ${If} $UpdateMode <> 1
+      InitPluginsDir
       !if "${INSTALLWEBVIEW2MODE}" == "downloadBootstrapper"
-        Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
         DetailPrint "$(webview2Downloading)"
-        NSISdl::download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        NSISdl::download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" "$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe"
         Pop $0
         ${If} $0 == "success"
           DetailPrint "$(webview2DownloadSuccess)"
@@ -670,23 +895,19 @@ Section WebView2
           DetailPrint "$(webview2DownloadError)"
           Abort "$(webview2AbortError)"
         ${EndIf}
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        StrCpy $6 "$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe"
         Goto install_webview2
       !endif
 
       !if "${INSTALLWEBVIEW2MODE}" == "embedBootstrapper"
-        Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        File "/oname=$TEMP\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2BOOTSTRAPPERPATH}"
-        DetailPrint "$(installingWebview2)"
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        File "/oname=$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2BOOTSTRAPPERPATH}"
+        StrCpy $6 "$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe"
         Goto install_webview2
       !endif
 
       !if "${INSTALLWEBVIEW2MODE}" == "offlineInstaller"
-        Delete "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
-        File "/oname=$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe" "${WEBVIEW2INSTALLERPATH}"
-        DetailPrint "$(installingWebview2)"
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
+        File "/oname=$PLUGINSDIR\MicrosoftEdgeWebView2RuntimeInstaller.exe" "${WEBVIEW2INSTALLERPATH}"
+        StrCpy $6 "$PLUGINSDIR\MicrosoftEdgeWebView2RuntimeInstaller.exe"
         Goto install_webview2
       !endif
 
@@ -695,7 +916,9 @@ Section WebView2
       install_webview2:
         DetailPrint "$(installingWebview2)"
         ; $6 holds the path to the webview2 installer
-        ExecWait "$6 ${WEBVIEW2INSTALLERARGS} /install" $1
+        ClearErrors
+        ExecWait '"$6" ${WEBVIEW2INSTALLERARGS} /install' $1
+        ${IfThen} ${Errors} ${|} StrCpy $1 -1 ${|}
         ${If} $1 = 0
           DetailPrint "$(webview2InstallSuccess)"
         ${Else}
@@ -725,7 +948,12 @@ Section WebView2
             ${If} $1 = 0
               DetailPrint "$(webview2InstallSuccess)"
             ${Else}
+              ${If} ${Silent}
+              ${OrIf} $PassiveMode = 1
+                Abort "$(webview2AbortError)"
+              ${EndIf}
               MessageBox MB_ICONEXCLAMATION|MB_ABORTRETRYIGNORE "$(webview2InstallError)" IDIGNORE ignore IDRETRY update_webview
+              SetErrorLevel 2
               Quit
               ignore:
             ${EndIf}
@@ -736,7 +964,19 @@ Section WebView2
 SectionEnd
 
 Section Install
+  !if "${PRODUCTNAME}" == "SuWifi"
+    !insertmacro SuVenirCheckServiceDir $INSTDIR Quit
+    ${If} ${Errors}
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+  !endif
+  ClearErrors
   SetOutPath $INSTDIR
+  ${If} ${Errors}
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
     !insertmacro NSIS_HOOK_PREINSTALL
@@ -745,6 +985,8 @@ Section Install
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
   ; Copy main executable
+  AllowSkipFiles off
+  ClearErrors
   File "${MAINBINARYSRCPATH}"
 
   ; Copy resources
@@ -760,6 +1002,13 @@ Section Install
     File /a "/oname={{this}}" "{{no-escape @key}}"
   {{/each}}
 
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  ${If} ${Errors}
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
+  AllowSkipFiles on
+
   ; Create file associations
   {{#each file_associations as |association| ~}}
     {{#each association.ext as |ext| ~}}
@@ -774,9 +1023,6 @@ Section Install
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   {{/each}}
-
-  ; Create uninstaller
-  WriteUninstaller "$INSTDIR\uninstall.exe"
 
   ; Save $INSTDIR in registry for future installations
   WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
@@ -854,13 +1100,12 @@ Function .onInstSuccess
 FunctionEnd
 
 Function un.onInit
+  StrCpy $DeleteAppDataCheckboxState 0
   !insertmacro SetContext
 
   !if "${INSTALLMODE}" == "both"
     !insertmacro MULTIUSER_UNINIT
   !endif
-
-  !insertmacro MUI_UNGETLANGUAGE
 
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
@@ -871,6 +1116,16 @@ Function un.onInit
   ${IfNot} ${Errors}
     StrCpy $UpdateMode 1
   ${EndIf}
+  ; MUI_UNGETLANGUAGE opens LangDLL when no saved preference exists.
+  ReadRegStr $0 HKCU "${MANUPRODUCTKEY}" "Installer Language"
+  ${If} $0 == ${LANG_SIMPCHINESE}
+  ${OrIf} $0 == ${LANG_ENGLISH}
+    StrCpy $LANGUAGE $0
+  ${EndIf}
+  !if "${PRODUCTNAME}" == "SuWifi"
+    !insertmacro SuVenirCheckServiceDir $INSTDIR Abort
+    ${IfThen} ${Errors} ${|} Abort ${|}
+  !endif
 FunctionEnd
 
 Section Uninstall
@@ -881,9 +1136,11 @@ Section Uninstall
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
-  ; Delete the app directory and its content from disk
-  ; Copy main executable
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
+  ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
 
   ; Delete resources
   {{#each resources}}
@@ -894,6 +1151,12 @@ Section Uninstall
   {{#each binaries}}
     Delete "$INSTDIR\\{{this}}"
   {{/each}}
+  !if "${PRODUCTNAME}" == "SuWifi"
+    ${If} ${FileExists} "$INSTDIR\suwifi-service.exe"
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+  !endif
 
   ; Delete app associations
   {{#each file_associations as |association| ~}}
@@ -969,6 +1232,8 @@ Section Uninstall
   ; and if not updating
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
+  ${AndIf} $PassiveMode <> 1
+  ${AndIfNot} ${Silent}
     ; Clear the install location $INSTDIR from registry
     DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
     DeleteRegKey /ifempty SHCTX "${MANUKEY}"
@@ -981,6 +1246,10 @@ Section Uninstall
     SetShellVarContext current
     RmDir /r "$APPDATA\${BUNDLEID}"
     RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
+    !if "${PRODUCTNAME}" == "SuWifi"
+      Delete "$LOCALAPPDATA\SuWifi\ui.xml"
+      RMDir "$LOCALAPPDATA\SuWifi"
+    !endif
   ${EndIf}
 
   !ifmacrodef NSIS_HOOK_POSTUNINSTALL

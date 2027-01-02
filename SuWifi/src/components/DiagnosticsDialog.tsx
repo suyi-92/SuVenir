@@ -1,7 +1,7 @@
 import {Button, Dialog, EmptyState, Notice, Tabs, useScrollArea, type MenuItemEntry} from '@sukit/primitives';
-import {useRef, useState, type RefObject} from 'react';
+import {useLayoutEffect, useRef, useState, type RefObject} from 'react';
 import {Check, FileText, RefreshCw} from 'lucide-react';
-import {accountLabel, targetLabel} from '../domain/status';
+import {accountLabel, orderLogNewestFirst, targetLabel, type DiagnosticLogSource} from '../domain/status';
 import type {DiagnosticsRequest, ServiceSnapshot} from '../runtime/contracts';
 import {copyToClipboard} from '../runtime/contextMenuGuard';
 import type {Controller} from '../state/controller';
@@ -62,18 +62,41 @@ function Summary({service, onRefresh, refreshing}: {service: ServiceSnapshot | n
 
 function Log({
   text,
+  source,
   transactionId,
   logRef,
   onRefresh,
   refreshing,
 }: {
   text: string;
+  source: DiagnosticLogSource;
   transactionId?: string;
   logRef: RefObject<HTMLPreElement | null>;
   onRefresh: () => void;
   refreshing?: boolean;
 }) {
   const scrollRef = useScrollArea(logRef);
+  const displayText = transactionId ? text : orderLogNewestFirst(text, source);
+  const viewKey = source + ':' + (transactionId ?? '');
+  const anchorRef = useRef<{key: string; text: string; scrollHeight: number}>({key: '', text: '', scrollHeight: 0});
+  useLayoutEffect(() => {
+    const el = logRef.current;
+    if (!el) return;
+    const prev = anchorRef.current;
+    if (
+      !transactionId &&
+      prev.key === viewKey &&
+      prev.text &&
+      displayText !== prev.text &&
+      displayText.endsWith('\n' + prev.text) &&
+      el.scrollTop > 0 &&
+      prev.scrollHeight > 0
+    ) {
+      const delta = el.scrollHeight - prev.scrollHeight;
+      if (delta > 0) el.scrollTop += delta;
+    }
+    anchorRef.current = {key: viewKey, text: displayText, scrollHeight: el.scrollHeight};
+  });
   const items: MenuItemEntry[] = [
     {
       id: 'copy-log',
@@ -81,7 +104,7 @@ function Log({
       label: '复制选中或全部日志内容',
       onSelect: () => {
         const sel = window.getSelection()?.toString().trim();
-        copyToClipboard(sel || logRef.current?.innerText || text);
+        copyToClipboard(sel || logRef.current?.innerText || displayText);
       },
     },
     {
@@ -95,7 +118,8 @@ function Log({
   if (!transactionId) {
     return (
       <DesktopContextMenu label="诊断日志快捷操作" items={items}>
-        <pre ref={scrollRef} className="diagnostic-text" tabIndex={0}>{text}</pre>
+        <pre ref={scrollRef} className="diagnostic-text" tabIndex={0}
+          onScroll={e => { anchorRef.current.scrollHeight = e.currentTarget.scrollHeight; }}>{displayText}</pre>
       </DesktopContextMenu>
     );
   }
@@ -154,7 +178,7 @@ export function DiagnosticsDialog({dialog, actions, service}: Props) {
                       icon={<Check size={13} style={{visibility: wrap ? 'visible' : 'hidden'}} />}
                       onClick={() => setWrap(!wrap)}>自动换行</Button>
                     <Button size="sm" onClick={() => {
-                      if (log.current) log.current.scrollTop = log.current.scrollHeight;
+                      if (log.current) log.current.scrollTop = 0;
                     }}>跳至最新</Button>
                   </>}
                   {refresh}
@@ -162,7 +186,7 @@ export function DiagnosticsDialog({dialog, actions, service}: Props) {
               </div>
               {error && <Notice tone="danger">{error.message}</Notice>}
               {!result ? !error && <p role="status">读取中…</p> :
-                hasText || transactionId ? <Log logRef={log} text={result.text} transactionId={transactionId}
+                hasText || transactionId ? <Log logRef={log} source={key} text={result.text} transactionId={transactionId}
                   onRefresh={() => actions.diagnostics(request, true)} refreshing={dialog.refreshing} /> :
                 <EmptyState className="diagnostic-empty" role="status" icon={<FileText size={24} />}
                   title={labels[key] + ' · 暂无记录'} description={empty[key]} />}

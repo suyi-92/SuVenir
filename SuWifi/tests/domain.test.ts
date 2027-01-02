@@ -16,7 +16,9 @@ import {
 import {
   checkBaseline, checkCapacity, commandLength, confirmationQueue, preflight, submissionXml,
 } from '../src/domain/deployment.ts';
-import {accountLabel, serviceLabel, serviceStatus, staleThreshold, StatusAge, targetLabel} from '../src/domain/status.ts';
+import {
+  accountLabel, orderLogNewestFirst, serviceLabel, serviceStatus, staleThreshold, StatusAge, targetLabel,
+} from '../src/domain/status.ts';
 
 const v: {
   defaults: Settings; settings: Settings; timing: typeof timingBounds;
@@ -438,4 +440,51 @@ test('表格列顺序与列宽校验钳制、模板生成与默认态检测', as
   });
   assert.equal(keyPrevented, true);
   disposeGuard();
+});
+
+test('诊断日志按从新到旧倒序展示，并保持多行部署事务块内部顺序', () => {
+  assert.equal(orderLogNewestFirst('', 'events'), '');
+  assert.equal(orderLogNewestFirst('\r\n\n', 'events'), '');
+
+  const eventsRaw = [
+    '2026-12-31 17:15:55  服务启动  最早记录',
+    '2026-12-31 17:16:25  联网正常  中间记录',
+    '2026-12-31 19:10:08  联网正常  最新记录',
+  ].join('\r\n') + '\r\n';
+  assert.equal(
+    orderLogNewestFirst(eventsRaw, 'events'),
+    [
+      '2026-12-31 19:10:08  联网正常  最新记录',
+      '2026-12-31 17:16:25  联网正常  中间记录',
+      '2026-12-31 17:15:55  服务启动  最早记录',
+    ].join('\n'),
+  );
+  assert.equal(
+    orderLogNewestFirst(eventsRaw, 'previousEvents'),
+    orderLogNewestFirst(eventsRaw, 'events'),
+  );
+
+  const tx1 = 'a'.repeat(32);
+  const tx2 = 'b'.repeat(32);
+  const setupRaw = [
+    '截断残留行 1',
+    '截断残留行 2',
+    `${tx1} 2026-12-31 17:00:00  部署开始  旧事务首行`,
+    '  步骤 1：写入配置',
+    '  步骤 2：启动服务',
+    `${tx2} 2026-12-31 18:00:00  部署完成  新事务首行`,
+    '  步骤 1：校验服务状态',
+  ].join('\r\n') + '\r\n';
+  assert.equal(
+    orderLogNewestFirst(setupRaw, 'setup'),
+    [
+      `${tx2} 2026-12-31 18:00:00  部署完成  新事务首行`,
+      '  步骤 1：校验服务状态',
+      `${tx1} 2026-12-31 17:00:00  部署开始  旧事务首行`,
+      '  步骤 1：写入配置',
+      '  步骤 2：启动服务',
+      '截断残留行 1',
+      '截断残留行 2',
+    ].join('\n'),
+  );
 });

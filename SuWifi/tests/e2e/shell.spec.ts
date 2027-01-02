@@ -355,12 +355,16 @@ test('重测期间弱化旧结果，完成后保留用户主动移走的焦点',
 test('长日志宽屏、自动换行、同源刷新保留阅读位置与跳至最新', async ({page}) => {
   await page.setViewportSize({width: 1680, height: 1120});
   await openLegacy(page);
-  await page.evaluate(() => sessionStorage.setItem('events', ('Fixture '.repeat(64) + '\n').repeat(120)));
+  await page.evaluate(() => sessionStorage.setItem(
+    'events',
+    '2026-12-31 17:15:55  服务启动  最早记录\n' + ('Fixture '.repeat(64) + '\n').repeat(120),
+  ));
   await button(page, '查看日志').click();
   await page.getByRole('tab', {name: '当前事件'}).click();
   const drawer = page.getByRole('dialog');
   const pre = drawer.locator('pre');
   await expect(pre).toBeVisible();
+  expect(await pre.evaluate(el => el.textContent!.endsWith('2026-12-31 17:15:55  服务启动  最早记录'))).toBe(true);
   await expect(button(page, '自动换行')).toHaveAttribute('data-variant', 'secondary');
   await expect(button(page, '自动换行')).toHaveAttribute('aria-pressed', 'true');
   expect((await drawer.boundingBox())!.width).toBeCloseTo(680, 0);
@@ -372,18 +376,24 @@ test('长日志宽屏、自动换行、同源刷新保留阅读位置与跳至�
   await button(page, '自动换行').click();
   expect(await pre.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
   await button(page, '自动换行').click();
-  await pre.evaluate(el => {el.scrollTop = 2300; el.setAttribute('data-reading', 'true');});
+  const offsetBeforeRefresh = await pre.evaluate(el => {
+    el.scrollTop = 2300;
+    el.setAttribute('data-reading', 'true');
+    return el.scrollHeight - el.scrollTop;
+  });
   await hold(page, 'read_diagnostics');
   await button(page, '刷新诊断').click();
   await expect(button(page, '刷新诊断')).toHaveAttribute('aria-busy', 'true');
   await expect(pre).toHaveAttribute('data-reading', 'true');
-  await page.evaluate(() => sessionStorage.setItem('events', sessionStorage.getItem('events') + '最新记录'));
+  await page.evaluate(() => sessionStorage.setItem('events', sessionStorage.getItem('events') + '最新记录\n'));
   await resume(page);
   await expect(pre).toContainText('最新记录');
+  expect(await pre.evaluate(el => el.textContent!.startsWith('最新记录\n'))).toBe(true);
   await expect(pre).toHaveAttribute('data-reading', 'true');
-  expect(await pre.evaluate(el => el.scrollTop)).toBe(2300);
+  expect(await pre.evaluate(el => el.scrollTop)).toBeGreaterThan(2300);
+  expect(await pre.evaluate(el => el.scrollHeight - el.scrollTop)).toBe(offsetBeforeRefresh);
   await button(page, '跳至最新').click();
-  expect(await pre.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2);
+  expect(await pre.evaluate(el => el.scrollTop)).toBe(0);
   await button(page, '收窄').click();
   await expect(drawer).toHaveCSS('width', '680px');
   await page.emulateMedia({reducedMotion: 'reduce'});

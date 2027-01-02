@@ -1,5 +1,25 @@
-import type {ServiceSnapshot, Settings} from '../runtime/contracts.ts';
+import type {DiagnosticsRequest, ServiceSnapshot, Settings} from '../runtime/contracts.ts';
 import {hasInternet} from './probePolicy.ts';
+
+export type DiagnosticLogSource = Exclude<DiagnosticsRequest['source'], 'status'>;
+
+export function orderLogNewestFirst(raw: string, source: DiagnosticLogSource): string {
+  const normalized = raw.replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+  if (!normalized) return '';
+  const lines = normalized.split('\n');
+  if (source === 'setup' && lines.some(line => /^[a-f0-9]{32} /i.test(line))) {
+    const blocks: string[][] = [];
+    for (const line of lines) {
+      if (/^[a-f0-9]{32} /i.test(line) || blocks.length === 0) {
+        blocks.push([line]);
+      } else {
+        blocks[blocks.length - 1].push(line);
+      }
+    }
+    return blocks.reverse().map(block => block.join('\n')).join('\n');
+  }
+  return lines.reverse().join('\n');
+}
 
 export function staleThreshold(deployed: Pick<Settings, 'interval' | 'roundDelay'> | null): number {
   return Math.max(60, deployed?.interval ?? 8, 120, deployed?.roundDelay ?? 15) + 60;

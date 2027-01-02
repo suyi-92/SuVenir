@@ -10,6 +10,9 @@ const expectedIcoSizes = [16, 24, 32, 48, 64, 128, 256];
 
 const mappings = [
   ['assets/windows/suwifi.ico', 'src-tauri/icons/icon.ico'],
+  ['assets/png/32/suwifi.png', 'src-tauri/icons/32x32.png'],
+  ['assets/png/128/suwifi.png', 'src-tauri/icons/128x128.png'],
+  ['assets/png/256/suwifi.png', 'src-tauri/icons/128x128@2x.png'],
   ['assets/png/256/suwifi.png', 'src-tauri/icons/icon.png'],
   ['assets/png/256/suwifi.png', 'public/suwifi.png'],
   ['assets/png/32/suwifi.png', 'public/suwifi-32.png'],
