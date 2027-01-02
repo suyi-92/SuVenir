@@ -1,4 +1,5 @@
 import ctypes
+from ctypes import wintypes
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import importlib.util
@@ -16,11 +17,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
+import win32api
 import win32con as win
 import win32event
 import win32gui as gui
 import win32process
-from PIL import Image
+from PIL import Image, ImageFilter
 
 SCRIPT_PATH = Path(__file__).resolve().parent / "generate-installer-assets.py"
 spec = importlib.util.spec_from_file_location("generate_installer_assets", SCRIPT_PATH)
@@ -190,7 +192,7 @@ class WizardTemplateTests(unittest.TestCase):
             wizard = mod.SUVENIR_ROOT / app["tauri_dir"] / "windows/nsis"
             self.assertEqual((wizard / "sukit_ui.dll").read_bytes(), raw)
             with Image.open(wizard / "app-icon.png") as icon:
-                self.assertEqual((icon.mode, icon.size), ("RGBA", (128, 128)))
+                self.assertEqual((icon.mode, icon.size), ("RGBA", (256, 256)))
                 self.assertEqual(icon.getextrema()[3], (0, 255))
 
     def test_dialog_resources(self):
@@ -251,9 +253,21 @@ class WizardTemplateTests(unittest.TestCase):
     def test_reinstall_does_not_read_gui_state(self):
         source = (SHARED / "installer.nsi").read_text(encoding="utf-8")
         leave = source.split("Function PageLeaveReinstall\n")[1].split("FunctionEnd")[0]
+        validate = source.split("Function SuVenirValidateReinstall\n")[1].split("FunctionEnd")[0]
+        guard = """  ${IfNot} ${Silent}
+  ${AndIf} $PassiveMode <> 1
+  ${AndIf} $UpdateMode <> 1
+    Call SuVenirValidateReinstall
+  ${EndIf}"""
+        self.assertIn(guard, leave)
+        self.assertEqual(source.count("Call SuVenirValidateReinstall"), 1)
+        self.assertNotRegex(leave, r"\$R[23]\b|BM_GETCHECK")
+        for radio in ("$R2", "$R3"):
+            self.assertIn(f"SendMessage {radio} ${{BM_GETCHECK}} 0 0", validate)
+        self.assertIn("Call SuVenirResolveReinstall", validate)
+        self.assertRegex(validate, r"\$1 != \$ReinstallAction\s+StrCpy \$ReinstallAction \$1\s+Abort")
         self.assertIn('$ReinstallAction == "inplace"', leave)
         self.assertNotIn("NSD_GetState", source)
-        self.assertNotIn("$R2", leave)
         self.assertNotIn(r"$TEMP\MicrosoftEdge", source)
 
     def test_update_requires_original_directory_and_checks_previous_executable(self):
@@ -393,12 +407,21 @@ class WizardTemplateTests(unittest.TestCase):
         return re.sub(r"{{(\w+)}}", lambda m: str(data.get(m[1], "")), source)
 
 
-def preview_source(source, lang):
+def preview_source(source, lang, probe=False):
     """Use the real pages and choice callbacks with a synthetic previous installation and inert sections."""
     prefix = source.split("Function FindWixInstall\n")[0]
     prefix = re.sub(r"(?m)^!define MUI_LANGDLL_REGISTRY_.*$", "", prefix)
     choices = source[source.index('  ${If} $ReinstallPageCheck == ""'):source.index("Function SuVenirPreferInPlaceUpgrade\n")]
-    callbacks = source[source.index("Function PageReinstallUpdateSelection\n"):source.index("Function PageLeaveReinstall\n")]
+    leave = source.index("Function PageLeaveReinstall\n")
+    callbacks = source[source.index("Function PageReinstallUpdateSelection\n"):
+                       source.index('  ${If} $ReinstallAction == "inplace"', leave)]
+    if probe:
+        prefix += '\n!addplugindir /x86-unicode "."\n'
+        choices = choices.replace("  Call SuVenirSyncReinstallRadios",
+                                  "  probe::Watch /NOUNLOAD $mui.WelcomePage $R4\n  Call SuVenirSyncReinstallRadios")
+        choices = choices.replace("  nsDialogs::Show", "  probe::Expose /NOUNLOAD\n  nsDialogs::Show")
+        callbacks = callbacks.replace("    Call SuVenirValidateReinstall",
+                                      "    probe::Validate /NOUNLOAD\n    Call SuVenirValidateReinstall")
     pages = source[source.index("; 5. Choose install directory page"):source.index("Function .onInit\n")]
     pages = re.sub(r"Function RunMainBinary\n.*?FunctionEnd", "Function RunMainBinary\nFunctionEnd", pages, flags=re.S)
     skip = source[source.index("Function Skip\n"):source.index("Function CreateOrUpdateStartMenuShortcut\n")]
@@ -412,7 +435,6 @@ Function PageReinstall
   StrCpy $R3 "$(upgradeInPlace)"
   !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(chooseHowToInstall)"
 ''' + choices + callbacks + r'''
-Function PageLeaveReinstall
   ${If} $ReinstallAction == "uninstall"
     StrCpy $SuVenirUpgradeDir ""
   ${EndIf}
@@ -424,6 +446,10 @@ Function .onInit
 FunctionEnd
 Function un.onInit
   StrCpy $LANGUAGE {lang}
+  ${{GetOptions}} $CMDLINE "/leaf=" $0
+  ${{If}} $0 != ""
+    StrCpy $INSTDIR "C:\\{'Shared directory for a previous installation' * 3}\\SuMemo\\$0"
+  ${{EndIf}}
 FunctionEnd
 ''' + r'''
 Function CreateOrUpdateDesktopShortcut
@@ -444,7 +470,7 @@ SectionEnd
 
 
 @contextmanager
-def hidden_desktop():
+def hidden_desktop(active):
     user = ctypes.WinDLL("user32", use_last_error=True)
     user.CreateDesktopW.restype = user.GetThreadDesktop.restype = ctypes.c_void_p
     user.SetThreadDesktop.argtypes = user.CloseDesktop.argtypes = (ctypes.c_void_p,)
@@ -460,7 +486,7 @@ def hidden_desktop():
             raise ctypes.WinError(ctypes.get_last_error())
         previous = user.SetThreadDpiAwarenessContext(-4)
         try:
-            yield name, desktop
+            yield name, desktop, active
         finally:
             user.SetThreadDpiAwarenessContext(previous)
             user.SetThreadDesktop(original)
@@ -478,15 +504,28 @@ def wait_for(probe, description):
     raise AssertionError(f"Timed out waiting for {description}")
 
 
+def stop_preview(active):
+    if not active:
+        return
+    process = active.pop()
+    try:
+        if win32event.WaitForSingleObject(process, 0) != 0:
+            win32process.TerminateProcess(process, 1)
+            win32event.WaitForSingleObject(process, 3000)
+    finally:
+        process.Close()
+
+
 @contextmanager
-def preview_window(desktop, exe, uninstall=False, expected_exit=0):
-    name, handle = desktop
+def preview_window(desktop, exe, uninstall=False, expected_exit=0, leaf=None):
+    name, handle, active = desktop
     startup = win32process.STARTUPINFO()
     startup.lpDesktop = name
-    command = f'"{exe}"' + (f' _?={exe.parent}' if uninstall else "")
+    command = f'"{exe}"' + (f' /leaf={leaf}' if leaf else '') + (f' _?={exe.parent}' if uninstall else "")
     env = dict(os.environ, TEMP=str(exe.parent), TMP=str(exe.parent))
     process, thread, pid, _ = win32process.CreateProcess(str(exe), command, None, None, False, 0,
                                                          env, str(exe.parent), startup)
+    active.append(process)
     thread.Close()
     try:
         def window():
@@ -509,10 +548,7 @@ def preview_window(desktop, exe, uninstall=False, expected_exit=0):
         if win32process.GetExitCodeProcess(process) != expected_exit:
             raise AssertionError(f"{exe.name} failed: {win32process.GetExitCodeProcess(process)}")
     finally:
-        if win32event.WaitForSingleObject(process, 0) != 0:
-            win32process.TerminateProcess(process, 1)
-            win32event.WaitForSingleObject(process, 3000)
-        process.Close()
+        stop_preview(active)
 
 
 def child(parent, ident):
@@ -526,7 +562,43 @@ def children(parent, cls):
             and gui.GetClassName(h).lower() == cls.lower()]
 
 
-def capture(hwnd):
+@contextmanager
+def preview_input(root):
+    """Share only the synthetic desktop's queue, never inject system input."""
+    user = ctypes.windll.user32
+    current = ctypes.windll.kernel32.GetCurrentThreadId()
+    target = win32process.GetWindowThreadProcessId(root)[0]
+    if not user.AttachThreadInput(current, target, True):
+        raise ctypes.WinError()
+    try:
+        yield
+    finally:
+        user.AttachThreadInput(current, target, False)
+
+
+@contextmanager
+def key(hwnd, vk, modifier=None):
+    user = ctypes.windll.user32
+    state = (ctypes.c_ubyte * 256)()
+    if modifier:
+        state[modifier] = 0x80
+        if not user.SetKeyboardState(state):
+            raise ctypes.WinError()
+    try:
+        gui.PostMessage(hwnd, win.WM_KEYDOWN, vk, 1)
+        gui.PostMessage(hwnd, win.WM_KEYUP, vk, 0xC0000001)
+        yield
+    finally:
+        if modifier:
+            state[modifier] = 0
+            user.SetKeyboardState(state)
+
+
+def rgb_mask(frame, rgb):
+    return np.all(frame == tuple(rgb.to_bytes(3)), axis=2)
+
+
+def capture(hwnd, live=False):
     _, _, width, height = gui.GetClientRect(hwnd)
     dc = gui.GetDC(hwnd)
     buffer = gui.CreateCompatibleDC(dc)
@@ -539,8 +611,15 @@ def capture(hwnd):
         raise ctypes.WinError()
     old = gui.SelectObject(buffer, bitmap)
     try:
-        if not ctypes.windll.user32.PrintWindow(hwnd, buffer, 1):
+        if live:
+            dc = gui.GetWindowDC(hwnd)
+            try:
+                gui.BitBlt(buffer, 0, 0, width, height, dc, 0, 0, win.SRCCOPY)
+            finally:
+                gui.ReleaseDC(hwnd, dc)
+        elif not ctypes.windll.user32.PrintWindow(hwnd, buffer, 1 if gui.GetClassName(hwnd) == "#32770" else 3):
             raise ctypes.WinError()
+        ctypes.windll.gdi32.GdiFlush()
         pixels = ctypes.string_at(bits, width * height * 4)
         return np.frombuffer(pixels, dtype=np.uint8).reshape(height, width, 4)[:, :, 2::-1]
     finally:
@@ -551,25 +630,409 @@ def capture(hwnd):
 
 class WizardDesktopTests(unittest.TestCase):
     def test_hidden_desktop(self):
+        self.run_preview(self.exercise, (2052, 1033))
+
+    def run_preview(self, exercise, languages=(1033,), probe=False):
         root = mod.SUVENIR_ROOT / mod.APPS[0]["tauri_dir"]
         config = json.loads((root / "tauri.conf.json").read_text(encoding="utf-8"))
-        for lang in (2052, 1033):
+        for lang in languages:
             with self.subTest(lang=lang), tempfile.TemporaryDirectory(prefix="SuKit UI ") as tmp:
                 work = Path(tmp)
                 for name in ("FileAssociation.nsh", "utils.nsh"):
                     shutil.copyfile(SHARED / "fixtures" / name, work / name)
                 source = WizardTemplateTests.render_smoke_fixture(root, config, work, "currentUser")
-                preview = preview_source(source, lang)
+                if probe:
+                    (work / "probe.dll").write_bytes(mod.build_plugin(SHARED / "fixtures"))
+                preview = preview_source(source, lang, probe)
                 self.assertNotRegex(preview, r"(?im)^\s*(WriteReg|Exec|Delete |RMDir |nsis_tauri_utils::|NSISdl::)")
                 (work / "preview.nsi").write_text(preview, encoding="utf-8-sig")
                 result = subprocess.run([mod.NSIS / "makensis.exe", "-OUTPUTCHARSET", "UTF8", "-V2", "preview.nsi"],
                                         cwd=work, capture_output=True, encoding="utf-8", timeout=30)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                with ThreadPoolExecutor(1) as pool:
-                    pool.submit(self.exercise, work).result()
+                raw = (work / "SuVenir-test.exe").read_bytes()
+                self.assertEqual(struct.unpack_from("<H", raw, struct.unpack_from("<I", raw, 60)[0] + 4)[0], 0x14C)
+                active = []
+                pool = ThreadPoolExecutor(1)
+                try:
+                    pool.submit(exercise, work, active).result(timeout=60)
+                except TimeoutError:
+                    stop_preview(active)
+                    raise
+                finally:
+                    pool.shutdown(wait=False, cancel_futures=True)
 
-    def exercise(self, work):
-        with hidden_desktop() as desktop:
+    @staticmethod
+    def next_page(root, previous=None):
+        if previous:
+            WizardDesktopTests.advance(root)
+        return wait_for(lambda: next((p for p in children(root, "#32770")
+                                      if p != previous and gui.GetWindowText(p)), None), "bound wizard page")
+
+    def maintenance(self, root):
+        page = self.next_page(root, self.next_page(root))
+        radios = sorted(children(page, "Button"), key=lambda h: gui.GetWindowRect(h)[1])
+        self.assertEqual(len(radios), 2)
+        return page, radios
+
+    def test_transition_commit_and_aborted_leave(self):
+        self.run_preview(self.exercise_transition, probe=True)
+
+    def exercise_transition(self, work, active):
+        with hidden_desktop(active) as desktop, preview_window(desktop, work / "SuVenir-test.exe",
+                                                              expected_exit=1) as root:
+            def check(name):
+                value = wait_for(lambda: ctypes.windll.user32.GetPropW(root, name), name)
+                self.assertEqual(value, 1, name)
+
+            page, radios = self.maintenance(root)
+            check("BluePalette")
+            check("ZeroIconGuard")
+            check("IncomingHidden")
+            check("RestoredShell")
+            check("RestoredButton")
+            check("DpiFrozenTransition")
+            check("VisibleCommit")
+            zero_rect = wintypes.RECT(0, 0, 0, 0)
+            ctypes.windll.user32.SendMessageW(root, 0x02E0, 0, ctypes.byref(zero_rect))
+            self.assertGreater(gui.GetClientRect(root)[2], 0)
+            # Inconsistent check state forces the real LEAVE validation to abort.
+            gui.SendMessage(radios[1], win.BM_SETCHECK, 0)
+            gui.SendMessage(radios[0], win.BM_SETCHECK, 1)
+            self.advance(root)
+            check("LiveValidation")
+            self.assertTrue(gui.IsWindowVisible(page))
+            self.check_hover(root, (3, win.IDOK, win.IDCANCEL))
+            gui.PostMessage(child(root, 6102), win.BM_CLICK, 0, 0)
+
+    def test_reinstall_keyboard_focus_and_action_sync(self):
+        self.run_preview(self.exercise_keyboard)
+
+    def test_reinstall_keyboard_only_navigation(self):
+        self.run_preview(self.exercise_enter)
+
+    def exercise_enter(self, work, active):
+        with hidden_desktop(active) as desktop:
+            for selected in (0, 1):
+                with self.subTest(selected=selected), preview_window(
+                    desktop, work / "SuVenir-test.exe", expected_exit=0 if selected else 1
+                ) as root:
+                    page, radios = self.maintenance(root)
+                    with preview_input(root):
+                        wait_for(lambda: gui.GetFocus() == radios[1], "default maintenance choice")
+                        for index, vk in [(0, win.VK_UP), (1, win.VK_DOWN)][:selected + 1]:
+                            with key(gui.GetFocus(), vk):
+                                wait_for(lambda: gui.GetFocus() == radios[index] and
+                                         gui.SendMessage(radios[index], win.BM_GETCHECK), "keyboard selection")
+                            caption = gui.GetWindowText(child(root, win.IDOK)).replace("&", "")
+                            self.assertTrue(caption.startswith("Install" if index else "Next"), caption)
+                        with key(gui.GetFocus(), win.VK_SPACE):
+                            self.assertEqual([gui.SendMessage(r, win.BM_GETCHECK) for r in radios],
+                                             [1 - selected, selected])
+                        with key(gui.GetFocus(), win.VK_RETURN):
+                            wait_for(lambda: not gui.IsWindowVisible(page), "Enter leaves maintenance")
+                    target = self.next_page(root)
+                    self.assertTrue(gui.IsWindowVisible(child(target, 1016 if selected else 1019)))
+                    if selected:
+                        self.next_page(root, target)
+                        self.advance(root)
+                    else:
+                        gui.PostMessage(child(root, 6102), win.BM_CLICK, 0, 0)
+
+    def exercise_keyboard(self, work, active):
+        with hidden_desktop(active) as desktop:
+            for selected in (0, 1):
+                with preview_window(desktop, work / "SuVenir-test.exe", expected_exit=1 if not selected else 0) as root:
+                    page, radios = self.maintenance(root)
+                    def check(index):
+                        expected = [1 - index, index]
+                        self.assertEqual([gui.SendMessage(r, win.BM_GETCHECK) for r in radios], expected)
+                        self.assertEqual([bool(gui.GetWindowLong(r, win.GWL_STYLE) & win.WS_TABSTOP)
+                                          for r in radios], expected)
+
+                    with preview_input(root):
+                        check(1)
+                        for h in radios:
+                            gui.SendMessage(root, win.WM_NEXTDLGCTL, h, 1)
+                            self.assertEqual(gui.GetFocus(), h)
+                            check(1)
+                        with key(radios[1], win.VK_TAB):
+                            wait_for(lambda: gui.GetFocus() not in radios, "Tab leaves radio group")
+                        check(1)
+                        with key(gui.GetFocus(), win.VK_TAB, win.VK_SHIFT):
+                            wait_for(lambda: gui.GetFocus() == radios[1], "Shift+Tab to checked radio")
+                        check(1)
+                        for index, vk in ((0, win.VK_UP), (1, win.VK_DOWN)):
+                            with key(gui.GetFocus(), vk):
+                                wait_for(lambda: gui.SendMessage(radios[index], win.BM_GETCHECK), "arrow selection")
+                            check(index)
+                        for index in (0, 1, selected):
+                            gui.SendMessage(radios[index], win.BM_CLICK)
+                            check(index)
+                            self.click_row(radios[index])
+                            check(index)
+                    target = self.next_page(root, page)
+                    self.assertTrue(gui.IsWindowVisible(child(target, 1016 if selected else 1019)))
+                    if selected:
+                        self.advance(root)
+                        wait_for(lambda: not gui.IsWindow(target), "finish page")
+                        self.advance(root)
+                    else:
+                        gui.PostMessage(child(root, 6102), win.BM_CLICK, 0, 0)
+
+    def assert_shield(self, h):
+        shield, = children(h, "SuKit.PaintShield")
+        self.assertTrue(gui.GetWindowLong(h, win.GWL_STYLE) & win.WS_CLIPCHILDREN)
+        self.assertFalse(gui.GetWindowLong(shield, win.GWL_STYLE) & win.WS_TABSTOP)
+        self.assertEqual(gui.GetWindowRect(shield), gui.GetWindowRect(h))
+        self.assertEqual(gui.SendMessage(shield, win.WM_NCHITTEST), win.HTTRANSPARENT)
+        dc = gui.GetDC(h)
+        try:
+            rect = wintypes.RECT()
+            self.assertEqual(ctypes.windll.gdi32.GetClipBox(dc, ctypes.byref(rect)), win.NULLREGION)
+        finally:
+            gui.ReleaseDC(h, dc)
+
+    def assert_warm(self, frame):
+        for rgb in (0x0078D7, 0xF0F0F0, 0xD4D0C8):
+            self.assertFalse(rgb_mask(frame, rgb).any(), f"native overpaint #{rgb:06X}")
+
+    @staticmethod
+    def painted(h):
+        surface = gui.FindWindowEx(h, 0, "SuKit.PaintShield", None) or h
+        gui.UpdateWindow(surface)
+        gui.SendMessage(surface, win.WM_NULL)
+        return capture(h, live=True)
+
+    def probe_message(self, h, msg, wp=0, lp=0, *, changed=None):
+        before = self.painted(h)
+        if msg == win.WM_ENABLE:
+            ctypes.windll.user32.EnableWindow(h, wp)
+        else:
+            gui.SendMessage(h, msg, wp, lp)
+        immediate = capture(h, live=True)
+        if msg == win.WM_ENABLE:
+            self.assertEqual(bool(gui.IsWindowEnabled(h)), bool(wp))
+        after = self.painted(h)
+        self.assert_warm(immediate)
+        self.assert_warm(after)
+        self.assertTrue(np.array_equal(immediate, before) or np.array_equal(immediate, after),
+                        f"intermediate native frame on {gui.GetClassName(h)} msg={msg:#x}")
+        if changed is not None:
+            self.assertEqual(not np.array_equal(before, after), changed, (gui.GetWindowText(h), hex(msg), wp))
+        return after
+
+    def test_no_synchronous_native_overpaint(self):
+        self.run_preview(self.exercise_surfaces)
+
+    def exercise_surfaces(self, work, active):
+        with hidden_desktop(active) as desktop, preview_window(desktop, work / "SuVenir-test.exe") as root:
+            page, radios = self.maintenance(root)
+            cancel = child(root, win.IDCANCEL)
+            for h in (child(root, win.IDOK), cancel, *radios):
+                self.assert_shield(h)
+                title = gui.GetWindowText(h)
+                for caption in (title, "Changed &label", title):
+                    self.probe_message(h, win.WM_SETTEXT, 0, caption, changed=caption != gui.GetWindowText(h))
+                    self.assertEqual(gui.GetWindowText(h), caption)
+                for enabled in (0, 1):
+                    self.probe_message(h, win.WM_ENABLE, enabled, changed=True)
+                for state in (1, 0):
+                    self.probe_message(h, 0x0128, (3 << 16) | (state + 1))  # WM_UPDATEUISTATE
+                    self.probe_message(h, win.BM_SETSTATE, state, changed=True)
+                if h in radios:
+                    initial = gui.SendMessage(h, win.BM_GETCHECK)
+                    for state in (1 - initial, initial):
+                        self.probe_message(h, win.BM_SETCHECK, state, changed=True)
+                        self.assertEqual(gui.SendMessage(h, win.BM_GETCHECK), state)
+                else:
+                    style = gui.GetWindowLong(h, win.GWL_STYLE) & 15
+                    self.probe_message(h, win.BM_SETSTYLE, 1 - style, 1)
+                    self.probe_message(h, win.BM_SETSTYLE, style, 1)
+            self.click_row(radios[0])
+            page = self.next_page(root, page)
+            edit = child(page, 1019)
+            self.assert_shield(edit)
+            with preview_input(root):
+                gui.SendMessage(root, win.WM_NEXTDLGCTL, edit, 1)
+                self.assertEqual(gui.GetFocus(), edit)
+                caret = self.probe_message(edit, win.EM_SETSEL)
+                self.assertGreaterEqual(rgb_mask(caret[:, :5], 0x1C1917).sum(axis=0).max(), len(caret) - 3)
+                length = gui.SendMessage(edit, win.WM_GETTEXTLENGTH)
+                with key(edit, ord("A"), win.VK_CONTROL):
+                    wait_for(lambda: gui.SendMessage(edit, win.EM_GETSEL) == length << 16, "Ctrl+A")
+                selected = self.painted(edit)
+                self.assert_warm(selected)
+                self.assertGreater(rgb_mask(selected, 0xECC8B8).sum(), 100)
+                self.probe_message(edit, win.EM_SETSEL, 0, 0)
+                selected = self.probe_message(edit, win.EM_SETSEL, 0, -1)
+                self.assertGreater(rgb_mask(selected, 0xECC8B8).sum(), 100)
+                self.probe_message(edit, win.WM_LBUTTONDBLCLK, win.MK_LBUTTON, 0x00090040)
+                word = self.probe_message(edit, win.WM_LBUTTONUP, 0, 0x00090040)
+                self.assertGreater(rgb_mask(word, 0xECC8B8).sum(), 10)
+            page = self.next_page(root, page)
+            log = child(page, 1016)
+            wait_for(lambda: gui.SendMessage(log, 0x1004) > 0, "log rows")
+            self.assertEqual(gui.SendMessage(log, 0x1037) & 0x14000, 0x14000)
+            self.assertEqual(gui.SendMessage(log, 0x101D, 0), gui.GetClientRect(log)[2])
+            gui.PostMessage(log, win.WM_LBUTTONDOWN, win.MK_LBUTTON, 0x0007000F)
+            gui.PostMessage(log, win.WM_LBUTTONUP, 0, 0x0007000F)
+            wait_for(lambda: gui.SendMessage(log, 0x102C, 0, 3) == 3, "selected and focused log row")
+            self.assert_warm(capture(log, live=True))
+            frame = self.painted(log)
+            self.assert_warm(frame)
+            self.assertGreater(rgb_mask(frame, 0xE8E0D2).sum(), 100)
+            self.next_page(root, page)
+            self.advance(root)
+
+    def set_dpi(self, root, dpi):
+        rect = wintypes.RECT(*gui.GetWindowRect(root))
+        monitor = win32api.MonitorFromWindow(root, win.MONITOR_DEFAULTTONEAREST)
+        x, y, right, bottom = win32api.GetMonitorInfo(monitor)["Work"]
+        scale = min(dpi / 96, (right - x) / 720, (bottom - y) / 480)
+        px = lambda n: int(n * scale + 0.5)
+        ctypes.windll.user32.SendMessageW(root, 0x02E0, dpi * 0x10001, ctypes.byref(rect))
+        self.assertEqual(gui.GetClientRect(root)[2:], (px(720), px(480)), dpi)
+        return px
+
+    def check_hover(self, root, ids):
+        buttons = [child(root, i) for i in ids]
+        for h in buttons:
+            gui.SendMessage(h, win.WM_MOUSELEAVE)
+        idle = [self.painted(h) for h in buttons]
+        bounds = [gui.GetWindowRect(h) for h in buttons]
+        for i, h in enumerate(buttons):
+            gui.SendMessage(h, win.WM_MOUSEMOVE, 0, 0x00090009)
+            if i:
+                gui.SendMessage(buttons[i - 1], win.WM_MOUSELEAVE)
+            for j, other in enumerate(buttons):
+                self.assertEqual(np.array_equal(self.painted(other), idle[j]), i != j, (ids[i], ids[j]))
+                self.assertEqual(gui.GetWindowRect(other), bounds[j])
+        gui.SendMessage(buttons[-1], win.WM_MOUSELEAVE)
+
+    def test_dpi_clear_type_and_icon_matrix(self):
+        self.run_preview(self.exercise_dpi)
+
+    def exercise_dpi(self, work, active):
+        def setting(action):
+            value = wintypes.UINT()
+            self.assertTrue(ctypes.windll.user32.SystemParametersInfoW(action, 0, ctypes.byref(value), 0))
+            return value.value
+
+        clear_type = setting(0x004A) and setting(0x200A) == 2
+        tiers = (96, 120, 144, 168, 192)
+        icon_path = mod.SUVENIR_ROOT / mod.APPS[0]["tauri_dir"] / "windows/nsis/app-icon.png"
+        with Image.open(icon_path) as image:
+            master = image.convert("RGBA")
+        with hidden_desktop(active) as desktop:
+            with preview_window(desktop, work / "SuVenir-test.exe") as root:
+                page, radios = self.maintenance(root)
+                for dpi in tiers:
+                    px = self.set_dpi(root, dpi)
+                    for h in (*radios, child(root, win.IDOK)):
+                        self.assert_shield(h)
+                    self.check_hover(root, (6101, 6102))
+                    self.check_hover(root, (3, win.IDOK, win.IDCANCEL))
+                    frame = capture(root)
+
+                    def region(x, y, w, h):
+                        return frame[px(y):px(y + h), px(x):px(x + w)]
+
+                    if clear_type:
+                        for name, area in (("shell", region(22, 125, 172, 28)),
+                                           ("page", region(246, 144, 444, 74)),
+                                           ("button", region(600, 441, 84, 22)),
+                                           ("choice", region(295, 231, 370, 24))):
+                            # Neutral paper and ink differ by <= 12 channels, including grayscale blends.
+                            chroma = np.ptp(area.astype(int), axis=2)
+                            self.assertGreater((chroma > 32).sum(), 10, (name, dpi))
+                    for x, y, size in ((15, 7, 24), (20, 58, 60)):
+                        n = px(size)
+                        icon = frame[px(y):px(y) + n, px(x):px(x) + n].astype(float)
+                        self.assertGreater(np.unique(icon.reshape(-1, 3), axis=0).shape[0], 100)
+                        self.assertLess(rgb_mask(icon, 0xECE6DB).mean(), 0.5)
+                        paper = Image.new("RGBA", (n, n), "#ECE6DB")
+                        paper.alpha_composite(master.resize((n, n), Image.Resampling.LANCZOS))
+                        reference = np.asarray(paper.convert("RGB"), dtype=float)
+                        blurred = np.asarray(paper.filter(ImageFilter.GaussianBlur(2.2)).convert("RGB"), dtype=float)
+                        mae = np.abs(icon - reference).mean()
+                        self.assertLess(mae, 12.0, (dpi, n))
+                        self.assertLess(mae, np.abs(blurred - reference).mean(), (dpi, n))
+                        def sharpness(pixels):
+                            return sum(np.square(np.diff(pixels, axis=axis)).mean() for axis in (0, 1))
+                        self.assertGreater(sharpness(icon), sharpness(blurred), (dpi, n))
+                    for strip, color, end in ((frame[:px(38)], 0xE3DCD0, 624),
+                                              (frame[px(315):px(343)], 0xF3DDD3, 675)):
+                        columns = np.where(rgb_mask(strip, color))[1]
+                        self.assertGreater(len(columns), px(16))
+                        self.assertLessEqual(columns.max(), px(end))
+                self.click_row(radios[0])
+                page = self.next_page(root, page)
+                edit = child(page, 1019)
+                with preview_input(root):
+                    for dpi in tiers:
+                        px = self.set_dpi(root, dpi)
+                        self.assert_shield(edit)
+                        left, top, right, bottom = gui.GetWindowRect(edit)
+                        x, y = gui.ScreenToClient(page, (left, top))
+                        self.assertEqual((x, x + right - left), (px(28), px(323)))
+                        self.assertLessEqual(abs(2 * y + bottom - top - px(55) - px(89)), 1)
+                        self.assertEqual(gui.SendMessage(edit, win.EM_GETMARGINS), 0)
+                        gui.SendMessage(root, win.WM_NEXTDLGCTL, child(root, win.IDOK), 1)
+                        for dx, dy in ((20, 55), (330, 88)):
+                            point = px(dx), px(dy)
+                            sx, sy = gui.ClientToScreen(page, point)
+                            gui.SendMessage(page, win.WM_NCHITTEST, 0, (sy << 16) | (sx & 65535))
+                            self.assertTrue(gui.SendMessage(page, win.WM_SETCURSOR, page,
+                                                            win.HTCLIENT | (win.WM_MOUSEMOVE << 16)))
+                            self.assertEqual(gui.GetCursor(), gui.LoadCursor(0, win.IDC_IBEAM))
+                            gui.SendMessage(page, win.WM_LBUTTONDOWN, win.MK_LBUTTON, point[1] << 16 | point[0])
+                            self.assertEqual(gui.GetFocus(), edit)
+                            self.assertEqual(gui.GetCapture(), edit)
+                            gui.SendMessage(edit, win.WM_LBUTTONUP, 0,
+                                            (px(8) << 16) | (0 if dx == 20 else right - left - 1))
+                            end = gui.SendMessage(edit, win.WM_GETTEXTLENGTH) if dx > 20 else 0
+                            self.assertEqual(gui.SendMessage(edit, win.EM_GETSEL), end * 65537)
+                        padding = px(72) << 16 | px(21)
+                        gui.SendMessage(page, win.WM_LBUTTONDOWN, win.MK_LBUTTON, padding)
+                        self.assertEqual(gui.GetCapture(), edit)
+                        self.assertEqual(gui.SendMessage(edit, win.EM_GETSEL), 0)
+                        drag = (bottom - top) // 2 << 16 | px(115)
+                        gui.SendMessage(edit, win.WM_MOUSEMOVE, win.MK_LBUTTON, drag)
+                        gui.SendMessage(edit, win.WM_LBUTTONUP, 0, drag)
+                        selection = gui.SendMessage(edit, win.EM_GETSEL)
+                        self.assertEqual(selection & 65535, 0)
+                        self.assertGreater(selection >> 16, 2)
+                        self.assertLess(selection >> 16, end)
+                        gui.SendMessage(page, win.WM_LBUTTONDOWN, win.MK_LBUTTON | win.MK_SHIFT,
+                                        px(56) << 16 | px(200))
+                        gui.SendMessage(edit, win.WM_LBUTTONUP, win.MK_SHIFT, (px(8) << 16) | px(172))
+                        extended = gui.SendMessage(edit, win.EM_GETSEL)
+                        self.assertEqual(extended & 65535, 0)
+                        self.assertGreater(extended >> 16, selection >> 16)
+                        gui.SendMessage(page, win.WM_LBUTTONDBLCLK, win.MK_LBUTTON, px(56) << 16 | px(85))
+                        gui.SendMessage(edit, win.WM_LBUTTONUP, 0, (px(8) << 16) | px(57))
+                        word = gui.SendMessage(edit, win.EM_GETSEL)
+                        self.assertLess(word & 65535, word >> 16)
+                        self.assertLess((word >> 16) - (word & 65535), end)
+                page = self.next_page(root, page)
+                self.next_page(root, page)
+                self.advance(root)
+
+            paths = {}
+            for leaf in ("1.20.32", "1.20.33"):
+                with preview_window(desktop, work / "uninstall.exe", True, expected_exit=1, leaf=leaf) as root:
+                    self.next_page(root)
+                    for dpi in tiers:
+                        px = self.set_dpi(root, dpi)
+                        path = capture(root)[px(245):px(282), px(277):px(659)]
+                        if dpi in paths:
+                            self.assertTrue(np.array_equal(path[:, :px(40)], paths[dpi][:, :px(40)]))
+                            self.assertFalse(np.array_equal(path, paths[dpi]), f"lost path leaf at {dpi}")
+                        paths[dpi] = path
+                    gui.PostMessage(child(root, 6102), win.BM_CLICK, 0, 0)
+
+    def exercise(self, work, active):
+        with hidden_desktop(active) as desktop:
             with preview_window(desktop, work / "SuVenir-test.exe") as root:
                 self.geometry = None
                 page = self.check_page(root, "welcome")
@@ -658,8 +1121,10 @@ class WizardDesktopTests(unittest.TestCase):
         self.assertTrue((frame[px(40):-1, px(216)] == (219, 212, 199)).all(), f"sidebar divider on {kind}")
         area = frame[px(40):px(476), px(218):px(718)].astype(int)
         r, g, b = area.transpose(2, 0, 1)
-        self.assertFalse(((b > 150) & (b > r + 75) & (b > g + 40)).any(), f"cold blue on {kind}")
-        self.assertFalse(((g > 160) & (g > r + 70) & (g > b + 70)).any(), f"bright green on {kind}")
+        self.assertFalse(((r == 0) & (g == 120) & (b == 215)).any(), f"system selection on {kind}")
+        # ClearType produces isolated colored edges. Flat native fills span adjacent columns.
+        for mask in ((b > 150) & (b > r + 75) & (b > g + 40), (g > 160) & (g > r + 70) & (g > b + 70)):
+            self.assertFalse((mask[:, :-1] & mask[:, 1:]).any(), f"cold fill on {kind}")
         def pixels(region, rgb):
             return np.all(region == tuple(rgb.to_bytes(3)), axis=2).sum()
 

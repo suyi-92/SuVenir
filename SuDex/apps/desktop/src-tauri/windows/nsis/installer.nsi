@@ -465,15 +465,19 @@ Function PageReinstall
   Pop $R1
   ${NSD_CreateFirstRadioButton} 12u 46u -12u 16u $R2
   Pop $R2
+  SendMessage $R2 0x00F8 1 0 ; BM_SETDONTCLICK
   ${NSD_OnClick} $R2 PageReinstallUpdateSelection
   ${NSD_CreateAdditionalRadioButton} 12u 70u -12u 16u $R3
   Pop $R3
+  SendMessage $R3 0x00F8 1 0
   ${NSD_OnClick} $R3 PageReinstallUpdateSelection
   ${IfThen} $WixMode = 1 ${|} EnableWindow $R3 0 ${|}
   !if "${ALLOWDOWNGRADES}" == "false"
     ${IfThen} $R0 = -1 ${|} EnableWindow $R3 0 ${|}
   !endif
 
+  Call SuVenirSyncReinstallRadios
+  Call SuVenirSyncReinstallPrimaryButton
   ${If} $SuVenirUpgradeDir != ""
     sukit_ui::BindPage maintenance $R4 $R1 $R2 $R3 "$(removeFirstInfo)" "$(upgradeInfo)" "$(recommended)"
   ${ElseIf} $WixMode = 0
@@ -483,13 +487,10 @@ Function PageReinstall
     sukit_ui::BindPage maintenance $R4 $R1 $R2 $R3 "$(removeFirstInfo)" "$(directInfo)" ""
   ${EndIf}
   ${If} $ReinstallPageCheck = 2
-    SendMessage $R3 ${BM_SETCHECK} ${BST_CHECKED} 0
     ${NSD_SetFocus} $R3
   ${Else}
-    SendMessage $R2 ${BM_SETCHECK} ${BST_CHECKED} 0
     ${NSD_SetFocus} $R2
   ${EndIf}
-  Call SuVenirSyncReinstallPrimaryButton
   nsDialogs::Show
 FunctionEnd
 
@@ -526,13 +527,39 @@ FunctionEnd
 
 Function PageReinstallUpdateSelection
   Pop $0
+  ${If} $0 != $R2
+  ${AndIf} $0 != $R3
+    Return
+  ${EndIf}
+  System::Call 'user32::IsWindowEnabled(p r0) i.r1'
+  ${IfThen} $1 = 0 ${|} Return ${|}
+  SendMessage $0 ${BM_GETCHECK} 0 0 $1
+  ${IfThen} $1 <> ${BST_CHECKED} ${|} Return ${|}
   ${If} $0 == $R2
     StrCpy $ReinstallPageCheck 1
   ${Else}
     StrCpy $ReinstallPageCheck 2
   ${EndIf}
+  Call SuVenirSyncReinstallRadios
   Call SuVenirResolveReinstall
   Call SuVenirSyncReinstallPrimaryButton
+FunctionEnd
+
+Function SuVenirSyncReinstallRadios
+  StrCpy $0 $R2
+  StrCpy $1 $R3
+  ${If} $ReinstallPageCheck = 2
+    StrCpy $0 $R3
+    StrCpy $1 $R2
+  ${EndIf}
+  SendMessage $1 ${BM_SETCHECK} ${BST_UNCHECKED} 0
+  SendMessage $0 ${BM_SETCHECK} ${BST_CHECKED} 0
+  System::Call 'user32::GetWindowLongW(p r0, i -16) i.r2'
+  IntOp $2 $2 | ${WS_TABSTOP}
+  System::Call 'user32::SetWindowLongW(p r0, i -16, i r2)'
+  System::Call 'user32::GetWindowLongW(p r1, i -16) i.r2'
+  IntOp $2 $2 & 0xFFFEFFFF
+  System::Call 'user32::SetWindowLongW(p r1, i -16, i r2)'
 FunctionEnd
 
 Function SuVenirSyncReinstallPrimaryButton
@@ -570,7 +597,32 @@ Function SuVenirResolveReinstall
   ${EndIf}
 FunctionEnd
 
+Function SuVenirValidateReinstall
+  SendMessage $R2 ${BM_GETCHECK} 0 0 $0
+  SendMessage $R3 ${BM_GETCHECK} 0 0 $1
+  ${If} $ReinstallPageCheck = 1
+    ${IfThen} $0 <> ${BST_CHECKED} ${|} Abort ${|}
+    ${IfThen} $1 <> ${BST_UNCHECKED} ${|} Abort ${|}
+  ${ElseIf} $ReinstallPageCheck = 2
+    ${IfThen} $0 <> ${BST_UNCHECKED} ${|} Abort ${|}
+    ${IfThen} $1 <> ${BST_CHECKED} ${|} Abort ${|}
+  ${Else}
+    Abort
+  ${EndIf}
+  StrCpy $1 $ReinstallAction
+  Call SuVenirResolveReinstall
+  ${If} $1 != $ReinstallAction
+    StrCpy $ReinstallAction $1
+    Abort
+  ${EndIf}
+FunctionEnd
+
 Function PageLeaveReinstall
+  ${IfNot} ${Silent}
+  ${AndIf} $PassiveMode <> 1
+  ${AndIf} $UpdateMode <> 1
+    Call SuVenirValidateReinstall
+  ${EndIf}
   ${If} $ReinstallAction == "inplace"
     ${IfThen} $SuVenirUpgradeDir != "" ${|} StrCpy $INSTDIR $SuVenirUpgradeDir ${|}
     Return

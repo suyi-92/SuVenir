@@ -787,7 +787,7 @@ def build_app_visual_bundle(suicons_root: Path, app: dict) -> dict:
     small_src = Image.open(suicons_root / "sources" / "small-masters" / f"{app['slug']}.png").convert("RGBA")
 
     out: dict = {
-        "app_icon": render_wizard_icon(master_src, app["hero_scale"], 128),
+        "app_icon": render_wizard_icon(master_src, app["hero_scale"], 256),
         "sidebar_icon": render_wizard_icon(master_src, app["hero_scale"], 84),
         "header_icon": render_wizard_icon(master_src, app["hero_scale"], 38),
         "occlusion_raw": {"install": {}, "uninstall": {}},
