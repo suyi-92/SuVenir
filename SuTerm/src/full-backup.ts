@@ -695,7 +695,7 @@ export function createFullBackupPayload(
     format: fullBackupPayloadFormat,
     version: fullBackupVersion,
     createdAt: meta.createdAt ?? new Date().toISOString(),
-    appVersion: meta.appVersion ?? "0.1.7",
+    appVersion: meta.appVersion ?? "0.1.8",
     sourcePlatform: meta.sourcePlatform ?? "windows",
     app,
     ...(ssh ? { ssh } : {}),
